@@ -636,6 +636,65 @@ class UlgFvmHllcSpec:
     lib_path: str | None = None
 
 
+@dataclass
+class UlgChemRosenbrockSpec:
+    """Immutable physics context for differentiable stiff Rosenbrock-2 Arrhenius chemistry."""
+
+    dt: float = 1e-3
+    n_steps: int = 1
+    A_pre: tuple[float, float, float] | None = None
+    b_exp: tuple[float, float, float] | None = None
+    Ea_R: tuple[float, float, float] | None = None
+    K_eq_inv: tuple[float, float, float] | None = None
+    temp_scale: float = 1.0
+    A_scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    lib_path: str | None = None
+
+
+@dataclass
+class UlgNeutronics6GroupSpec:
+    """Immutable physics context for differentiable transient multigroup + 6-precursor neutronics."""
+
+    n_steps: int = 1
+    dx: float = 5.0
+    dt: float = 0.01
+    bc_mode: int = 0
+    use_keff_scaling: bool = False
+    k_ref: float = 0.0
+    keff_tol: float = 1e-14
+    max_power_iters: int = 2000
+    D: tuple[float, ...] | None = None
+    sigma_t: tuple[float, ...] | None = None
+    nu_sigma_f: tuple[float, ...] | None = None
+    chi: tuple[float, ...] | None = None
+    sigma_s: tuple[float, ...] | None = None
+    inv_v: tuple[float, ...] | None = None
+    beta: tuple[float, ...] | None = None
+    lam: tuple[float, ...] | None = None
+    lib_path: str | None = None
+
+
+@dataclass
+class UlgDecPotentialSpec:
+    """
+    Immutable physics context for differentiable 3D DEC elliptic SPD potential solves.
+
+    Grid flattening follows the native C `dec_idx3(ix, iy, iz, nx, ny) = (iz * ny + iy) * nx + ix`
+    convention: pass `kappa` and `rhs` either as 1D `(nx * ny * nz,)` or 3D `(nz, ny, nx)`.
+    """
+
+    nx: int
+    ny: int
+    nz: int
+    dirichlet_mask: tuple[int, ...]
+    dirichlet_val: tuple[float, ...]
+    domain_len: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    max_iters: int = 120
+    tol: float = 1e-13
+    kappa_scale: float = 1.0
+    lib_path: str | None = None
+
+
 if _HAS_TORCH:
 
     class UlgVayPusherFn(torch.autograd.Function):  # type: ignore[misc]
@@ -942,6 +1001,459 @@ if _HAS_TORCH:
             )
             return out_r, out_u, out_p, None
 
+    class UlgChemRosenbrockFn(torch.autograd.Function):  # type: ignore[misc]
+        """
+        Exact native C11 reverse-mode differentiable stiff Rosenbrock-2 Arrhenius chemistry.
+
+        Inputs:
+          - `species0`: Tensor[N, 8] initial species concentrations (CH4, O2, CO2, H2O, N2, Fe, FeO, H2)
+          - `temp_k`:   Tensor[N]    per-cell temperature (scaled by `spec.temp_scale`) [K]
+          - `A_pre`:    Optional Tensor[3] Arrhenius pre-exponentials (scaled by `spec.A_scale`), or None
+          - `spec`:     `UlgChemRosenbrockSpec`
+
+        Output:
+          - `species_out`: Tensor[N, 8] matching `species0` dtype and device.
+        """
+
+        @staticmethod
+        def forward(
+            ctx: Any,
+            species0: Any,
+            temp_k: Any,
+            A_pre: Any,
+            spec: UlgChemRosenbrockSpec,
+        ) -> Any:
+            if not isinstance(spec, UlgChemRosenbrockSpec):
+                raise TypeError("spec must be an UlgChemRosenbrockSpec instance")
+            if species0.ndim != 2 or species0.shape[1] != 8:
+                raise ValueError(f"Expected species0 shape (N, 8), got {tuple(species0.shape)}")
+            n_cells = int(species0.shape[0])
+            if n_cells < 1:
+                raise ValueError("species0 must have at least 1 cell")
+            if temp_k.ndim != 1 or temp_k.shape != (n_cells,):
+                raise ValueError(f"Expected temp_k shape ({n_cells},), got {tuple(temp_k.shape)}")
+            if A_pre is not None and (A_pre.ndim != 1 or A_pre.shape != (3,)):
+                raise ValueError(f"Expected A_pre shape (3,), got {tuple(A_pre.shape)}")
+
+            sp_meta = (species0.dtype, species0.device, tuple(species0.shape))
+            t_meta = (temp_k.dtype, temp_k.device, tuple(temp_k.shape))
+            a_meta = (A_pre.dtype, A_pre.device, tuple(A_pre.shape)) if A_pre is not None else None
+
+            sp_np = _to_cpu_f64_numpy(species0)
+            t_np = _to_cpu_f64_numpy(temp_k)
+            a_np = _to_cpu_f64_numpy(A_pre) if A_pre is not None else None
+
+            a_eff: Sequence[float] | None
+            if a_np is not None:
+                a_scale = np.asarray(spec.A_scale, dtype=np.float64)
+                a_eff = (a_np * a_scale).tolist()
+            else:
+                a_eff = spec.A_pre
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            res = client.chemistry_adjoint(
+                sp_np.reshape(8 * n_cells).tolist(),
+                dL_dspecies_out=None,
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                temp_k=float(t_np[0]) * spec.temp_scale,
+                cell_temp_k=(t_np * spec.temp_scale).tolist(),
+                A_pre=a_eff,
+                b_exp=spec.b_exp,
+                Ea_R=spec.Ea_R,
+                K_eq_inv=spec.K_eq_inv,
+            )
+
+            sp_out = _from_f64_numpy(
+                np.asarray(res["species_out"], dtype=np.float64).reshape(n_cells, 8),
+                sp_meta[0], sp_meta[1], sp_meta[2],
+            )
+            if any(ctx.needs_input_grad[:3]):
+                ctx.saved_np = (
+                    np.array(sp_np, dtype=np.float64, copy=True),
+                    np.array(t_np, dtype=np.float64, copy=True),
+                    np.array(a_np, dtype=np.float64, copy=True) if a_np is not None else None,
+                )
+            else:
+                ctx.saved_np = None
+            ctx.spec = spec
+            ctx.metas = (sp_meta, t_meta, a_meta)
+            ctx.n_cells = n_cells
+            return sp_out
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(ctx: Any, grad_species_out: Any) -> tuple[Any, Any, Any, None]:
+            saved = getattr(ctx, "saved_np", None)
+            if saved is None or grad_species_out is None:
+                return None, None, None, None
+            sp_np, t_np, a_np = saved
+            spec: UlgChemRosenbrockSpec = ctx.spec
+            n_cells = ctx.n_cells
+
+            g_np = _to_cpu_f64_numpy(grad_species_out)
+            if g_np.shape != (n_cells, 8):
+                raise ValueError(f"Expected grad_species_out shape ({n_cells}, 8), got {g_np.shape}")
+
+            a_scale = np.asarray(spec.A_scale, dtype=np.float64)
+            a_eff = (a_np * a_scale).tolist() if a_np is not None else spec.A_pre
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            adj = client.chemistry_adjoint(
+                sp_np.reshape(8 * n_cells).tolist(),
+                dL_dspecies_out=g_np.reshape(8 * n_cells).tolist(),
+                dt=spec.dt,
+                n_steps=spec.n_steps,
+                temp_k=float(t_np[0]) * spec.temp_scale,
+                cell_temp_k=(t_np * spec.temp_scale).tolist(),
+                A_pre=a_eff,
+                b_exp=spec.b_exp,
+                Ea_R=spec.Ea_R,
+                K_eq_inv=spec.K_eq_inv,
+            )
+
+            sp_meta, t_meta, a_meta = ctx.metas
+            out_sp = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dspecies0"], dtype=np.float64).reshape(n_cells, 8),
+                    sp_meta[0], sp_meta[1], sp_meta[2],
+                )
+                if ctx.needs_input_grad[0]
+                else None
+            )
+            out_t = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dtemp_k"], dtype=np.float64) * spec.temp_scale,
+                    t_meta[0], t_meta[1], t_meta[2],
+                )
+                if ctx.needs_input_grad[1]
+                else None
+            )
+            out_a = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dA_f"], dtype=np.float64) * a_scale,
+                    a_meta[0], a_meta[1], a_meta[2],
+                )
+                if (a_meta is not None and ctx.needs_input_grad[2])
+                else None
+            )
+            return out_sp, out_t, out_a, None
+
+    class UlgNeutronics6GroupFn(torch.autograd.Function):  # type: ignore[misc]
+        """
+        Exact native C11 reverse-mode differentiable transient multigroup + 6-precursor neutronics.
+
+        Inputs:
+          - `phi0`:       Tensor[N, G] initial neutron flux (`1 <= G <= 6`)
+          - `prec0`:      Tensor[N, 6] initial 6 delayed neutron precursor densities
+          - `sigma_a`:    Optional Tensor[N, G] per-cell absorption cross-section override (or None)
+          - `nu_sigma_f`: Optional Tensor[N, G] per-cell fission cross-section override (or None)
+          - `spec`:       `UlgNeutronics6GroupSpec`
+
+        Outputs:
+          - `(phi_out[N, G], prec_out[N, 6])` matching `phi0` and `prec0` dtype and device.
+        """
+
+        @staticmethod
+        def forward(
+            ctx: Any,
+            phi0: Any,
+            prec0: Any,
+            sigma_a: Any,
+            nu_sigma_f: Any,
+            spec: UlgNeutronics6GroupSpec,
+        ) -> tuple[Any, Any]:
+            if not isinstance(spec, UlgNeutronics6GroupSpec):
+                raise TypeError("spec must be an UlgNeutronics6GroupSpec instance")
+            if phi0.ndim != 2:
+                raise ValueError(f"Expected 2D phi0 shape (N, G), got {tuple(phi0.shape)}")
+            n_cells, n_groups = int(phi0.shape[0]), int(phi0.shape[1])
+            if n_cells < 1 or n_groups < 1 or n_groups > 6:
+                raise ValueError(f"Invalid neutronics shape (N={n_cells}, G={n_groups})")
+            if prec0.ndim != 2 or prec0.shape != (n_cells, 6):
+                raise ValueError(f"Expected prec0 shape ({n_cells}, 6), got {tuple(prec0.shape)}")
+            if sigma_a is not None and (sigma_a.ndim != 2 or sigma_a.shape != (n_cells, n_groups)):
+                raise ValueError(f"Expected sigma_a shape ({n_cells}, {n_groups}), got {tuple(sigma_a.shape)}")
+            if nu_sigma_f is not None and (nu_sigma_f.ndim != 2 or nu_sigma_f.shape != (n_cells, n_groups)):
+                raise ValueError(f"Expected nu_sigma_f shape ({n_cells}, {n_groups}), got {tuple(nu_sigma_f.shape)}")
+
+            phi_meta = (phi0.dtype, phi0.device, tuple(phi0.shape))
+            prec_meta = (prec0.dtype, prec0.device, tuple(prec0.shape))
+            sa_meta = (sigma_a.dtype, sigma_a.device, tuple(sigma_a.shape)) if sigma_a is not None else None
+            nsf_meta = (nu_sigma_f.dtype, nu_sigma_f.device, tuple(nu_sigma_f.shape)) if nu_sigma_f is not None else None
+
+            phi_np = _to_cpu_f64_numpy(phi0)
+            prec_np = _to_cpu_f64_numpy(prec0)
+            sa_np = _to_cpu_f64_numpy(sigma_a) if sigma_a is not None else None
+            nsf_np = _to_cpu_f64_numpy(nu_sigma_f) if nu_sigma_f is not None else None
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            res = client.neutronics_adjoint(
+                phi_np.reshape(n_cells * n_groups).tolist(),
+                prec_np.reshape(n_cells * 6).tolist(),
+                n_cells=n_cells,
+                n_energy_groups=n_groups,
+                n_steps=spec.n_steps,
+                dx=spec.dx,
+                dt=spec.dt,
+                bc_mode=spec.bc_mode,
+                use_keff_scaling=spec.use_keff_scaling,
+                k_ref=spec.k_ref,
+                keff_tol=spec.keff_tol,
+                max_power_iters=spec.max_power_iters,
+                D=spec.D,
+                sigma_t=spec.sigma_t,
+                nu_sigma_f=spec.nu_sigma_f,
+                chi=spec.chi,
+                sigma_s=spec.sigma_s,
+                inv_v=spec.inv_v,
+                beta=spec.beta,
+                lam=spec.lam,
+                cell_sigma_a=sa_np.reshape(n_cells * n_groups).tolist() if sa_np is not None else None,
+                cell_nu_sigma_f=nsf_np.reshape(n_cells * n_groups).tolist() if nsf_np is not None else None,
+                dL_dphi_out=None,
+                dL_dprec_out=None,
+            )
+
+            phi_t = _from_f64_numpy(
+                np.asarray(res["phi_out"], dtype=np.float64).reshape(n_cells, n_groups),
+                phi_meta[0], phi_meta[1], phi_meta[2],
+            )
+            prec_t = _from_f64_numpy(
+                np.asarray(res["prec_out"], dtype=np.float64).reshape(n_cells, 6),
+                prec_meta[0], prec_meta[1], prec_meta[2],
+            )
+
+            if any(ctx.needs_input_grad[:4]):
+                ctx.saved_np = (
+                    np.array(phi_np, dtype=np.float64, copy=True),
+                    np.array(prec_np, dtype=np.float64, copy=True),
+                    np.array(sa_np, dtype=np.float64, copy=True) if sa_np is not None else None,
+                    np.array(nsf_np, dtype=np.float64, copy=True) if nsf_np is not None else None,
+                )
+            else:
+                ctx.saved_np = None
+            ctx.spec = spec
+            ctx.metas = (phi_meta, prec_meta, sa_meta, nsf_meta)
+            ctx.dims = (n_cells, n_groups)
+            return phi_t, prec_t
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(
+            ctx: Any,
+            grad_phi_out: Any,
+            grad_prec_out: Any,
+        ) -> tuple[Any, Any, Any, Any, None]:
+            saved = getattr(ctx, "saved_np", None)
+            if saved is None or (grad_phi_out is None and grad_prec_out is None):
+                return None, None, None, None, None
+            phi_np, prec_np, sa_np, nsf_np = saved
+            spec: UlgNeutronics6GroupSpec = ctx.spec
+            n_cells, n_groups = ctx.dims
+
+            gphi_list = None
+            if grad_phi_out is not None:
+                gp = _to_cpu_f64_numpy(grad_phi_out)
+                if gp.shape != (n_cells, n_groups):
+                    raise ValueError(f"Expected grad_phi_out shape ({n_cells}, {n_groups}), got {gp.shape}")
+                gphi_list = gp.reshape(n_cells * n_groups).tolist()
+
+            gprec_list = None
+            if grad_prec_out is not None:
+                gc = _to_cpu_f64_numpy(grad_prec_out)
+                if gc.shape != (n_cells, 6):
+                    raise ValueError(f"Expected grad_prec_out shape ({n_cells}, 6), got {gc.shape}")
+                gprec_list = gc.reshape(n_cells * 6).tolist()
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            adj = client.neutronics_adjoint(
+                phi_np.reshape(n_cells * n_groups).tolist(),
+                prec_np.reshape(n_cells * 6).tolist(),
+                n_cells=n_cells,
+                n_energy_groups=n_groups,
+                n_steps=spec.n_steps,
+                dx=spec.dx,
+                dt=spec.dt,
+                bc_mode=spec.bc_mode,
+                use_keff_scaling=spec.use_keff_scaling,
+                k_ref=spec.k_ref,
+                keff_tol=spec.keff_tol,
+                max_power_iters=spec.max_power_iters,
+                D=spec.D,
+                sigma_t=spec.sigma_t,
+                nu_sigma_f=spec.nu_sigma_f,
+                chi=spec.chi,
+                sigma_s=spec.sigma_s,
+                inv_v=spec.inv_v,
+                beta=spec.beta,
+                lam=spec.lam,
+                cell_sigma_a=sa_np.reshape(n_cells * n_groups).tolist() if sa_np is not None else None,
+                cell_nu_sigma_f=nsf_np.reshape(n_cells * n_groups).tolist() if nsf_np is not None else None,
+                dL_dphi_out=gphi_list,
+                dL_dprec_out=gprec_list,
+            )
+
+            phi_meta, prec_meta, sa_meta, nsf_meta = ctx.metas
+            out_phi = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dphi0"], dtype=np.float64).reshape(n_cells, n_groups),
+                    phi_meta[0], phi_meta[1], phi_meta[2],
+                )
+                if ctx.needs_input_grad[0]
+                else None
+            )
+            out_prec = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dprec0"], dtype=np.float64).reshape(n_cells, 6),
+                    prec_meta[0], prec_meta[1], prec_meta[2],
+                )
+                if ctx.needs_input_grad[1]
+                else None
+            )
+            out_sa = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dsigma_a"], dtype=np.float64).reshape(n_cells, n_groups),
+                    sa_meta[0], sa_meta[1], sa_meta[2],
+                )
+                if (sa_meta is not None and ctx.needs_input_grad[2])
+                else None
+            )
+            out_nsf = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dnu_sigma_f"], dtype=np.float64).reshape(n_cells, n_groups),
+                    nsf_meta[0], nsf_meta[1], nsf_meta[2],
+                )
+                if (nsf_meta is not None and ctx.needs_input_grad[3])
+                else None
+            )
+            return out_phi, out_prec, out_sa, out_nsf, None
+
+    class UlgDecPotentialFn(torch.autograd.Function):  # type: ignore[misc]
+        """
+        Exact O(1)-solve adjoint-state differentiable 3D DEC elliptic SPD potential solver.
+
+        Inputs:
+          - `kappa`: Tensor of shape `(nx*ny*nz,)` or `(nz, ny, nx)` (conductivity/permeability,
+                     scaled by `spec.kappa_scale`)
+          - `rhs`:   Optional Tensor matching `kappa.shape`, or None (zero RHS)
+          - `spec`:  `UlgDecPotentialSpec`
+
+        Output:
+          - `phi`: Tensor matching `kappa` dtype, device, and shape.
+        """
+
+        @staticmethod
+        def forward(
+            ctx: Any,
+            kappa: Any,
+            rhs: Any,
+            spec: UlgDecPotentialSpec,
+        ) -> Any:
+            if not isinstance(spec, UlgDecPotentialSpec):
+                raise TypeError("spec must be an UlgDecPotentialSpec instance")
+            n = int(spec.nx) * int(spec.ny) * int(spec.nz)
+            if spec.nx < 2 or spec.ny < 2 or spec.nz < 2:
+                raise ValueError(f"DEC grid dimensions must be >= 2, got ({spec.nx}, {spec.ny}, {spec.nz})")
+            if kappa.ndim == 1:
+                if kappa.shape != (n,):
+                    raise ValueError(f"Expected 1D kappa shape ({n},), got {tuple(kappa.shape)}")
+            elif kappa.ndim == 3:
+                if kappa.shape != (spec.nz, spec.ny, spec.nx):
+                    raise ValueError(
+                        f"Expected 3D kappa shape ({spec.nz}, {spec.ny}, {spec.nx}), got {tuple(kappa.shape)}"
+                    )
+            else:
+                raise ValueError(f"Expected 1D or 3D kappa tensor, got ndim={kappa.ndim}")
+
+            if rhs is not None and tuple(rhs.shape) != tuple(kappa.shape):
+                raise ValueError(f"rhs shape {tuple(rhs.shape)} must match kappa shape {tuple(kappa.shape)}")
+
+            k_meta = (kappa.dtype, kappa.device, tuple(kappa.shape))
+            r_meta = (rhs.dtype, rhs.device, tuple(rhs.shape)) if rhs is not None else None
+
+            k_np = _to_cpu_f64_numpy(kappa).reshape(n)
+            r_np = _to_cpu_f64_numpy(rhs).reshape(n) if rhs is not None else None
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            res = client.dec_adjoint(
+                (k_np * spec.kappa_scale).tolist(),
+                spec.dirichlet_mask,
+                spec.dirichlet_val,
+                nx=spec.nx,
+                ny=spec.ny,
+                nz=spec.nz,
+                rhs=r_np.tolist() if r_np is not None else None,
+                dL_dphi_out=None,
+                domain_len=spec.domain_len,
+                max_iters=spec.max_iters,
+                tol=spec.tol,
+            )
+
+            phi_t = _from_f64_numpy(
+                np.asarray(res["phi_out"], dtype=np.float64),
+                k_meta[0], k_meta[1], k_meta[2],
+            )
+            if any(ctx.needs_input_grad[:2]):
+                ctx.saved_np = (
+                    np.array(k_np, dtype=np.float64, copy=True),
+                    np.array(r_np, dtype=np.float64, copy=True) if r_np is not None else None,
+                )
+            else:
+                ctx.saved_np = None
+            ctx.spec = spec
+            ctx.metas = (k_meta, r_meta)
+            ctx.n_total = n
+            return phi_t
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(ctx: Any, grad_phi: Any) -> tuple[Any, Any, None]:
+            saved = getattr(ctx, "saved_np", None)
+            if saved is None or grad_phi is None:
+                return None, None, None
+            k_np, r_np = saved
+            spec: UlgDecPotentialSpec = ctx.spec
+            k_meta, r_meta = ctx.metas
+            n = ctx.n_total
+
+            gp = _to_cpu_f64_numpy(grad_phi)
+            if tuple(gp.shape) != k_meta[2]:
+                raise ValueError(f"Expected grad_phi shape {k_meta[2]}, got {gp.shape}")
+
+            client = UlgMultiphysicsClient(lib_path=spec.lib_path)
+            adj = client.dec_adjoint(
+                (k_np * spec.kappa_scale).tolist(),
+                spec.dirichlet_mask,
+                spec.dirichlet_val,
+                nx=spec.nx,
+                ny=spec.ny,
+                nz=spec.nz,
+                rhs=r_np.tolist() if r_np is not None else None,
+                dL_dphi_out=gp.reshape(n).tolist(),
+                domain_len=spec.domain_len,
+                max_iters=spec.max_iters,
+                tol=spec.tol,
+            )
+
+            out_k = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_dsigma"], dtype=np.float64) * spec.kappa_scale,
+                    k_meta[0], k_meta[1], k_meta[2],
+                )
+                if ctx.needs_input_grad[0]
+                else None
+            )
+            out_r = (
+                _from_f64_numpy(
+                    np.asarray(adj["dL_drhs"], dtype=np.float64),
+                    r_meta[0], r_meta[1], r_meta[2],
+                )
+                if (r_meta is not None and ctx.needs_input_grad[1])
+                else None
+            )
+            return out_k, out_r, None
+
 else:  # pragma: no cover
 
     class UlgVayPusherFn:  # type: ignore[no-redef]
@@ -953,6 +1465,21 @@ else:  # pragma: no cover
         @classmethod
         def apply(cls, *args: Any, **kwargs: Any) -> Any:
             raise ImportError("PyTorch is required to invoke UlgFvmHllcFn.apply()")
+
+    class UlgChemRosenbrockFn:  # type: ignore[no-redef]
+        @classmethod
+        def apply(cls, *args: Any, **kwargs: Any) -> Any:
+            raise ImportError("PyTorch is required to invoke UlgChemRosenbrockFn.apply()")
+
+    class UlgNeutronics6GroupFn:  # type: ignore[no-redef]
+        @classmethod
+        def apply(cls, *args: Any, **kwargs: Any) -> Any:
+            raise ImportError("PyTorch is required to invoke UlgNeutronics6GroupFn.apply()")
+
+    class UlgDecPotentialFn:  # type: ignore[no-redef]
+        @classmethod
+        def apply(cls, *args: Any, **kwargs: Any) -> Any:
+            raise ImportError("PyTorch is required to invoke UlgDecPotentialFn.apply()")
 
 
 def ulg_vay_push_torch(
@@ -974,3 +1501,36 @@ def ulg_fvm_hllc_torch(
 ) -> tuple[Any, Any, Any, Any]:
     """Functional PyTorch wrapper around `UlgFvmHllcFn.apply`."""
     return UlgFvmHllcFn.apply(rho0, u0, p0, spec)
+
+
+def ulg_chem_rosenbrock_torch(
+    species0: Any,
+    temp_k: Any,
+    spec: UlgChemRosenbrockSpec | None = None,
+    *,
+    A_pre: Any | None = None,
+) -> Any:
+    """Functional PyTorch wrapper around `UlgChemRosenbrockFn.apply`."""
+    eff_spec = spec if spec is not None else UlgChemRosenbrockSpec()
+    return UlgChemRosenbrockFn.apply(species0, temp_k, A_pre, eff_spec)
+
+
+def ulg_neutronics_6group_torch(
+    phi0: Any,
+    prec0: Any,
+    sigma_a: Any,
+    nu_sigma_f: Any,
+    spec: UlgNeutronics6GroupSpec | None = None,
+) -> tuple[Any, Any]:
+    """Functional PyTorch wrapper around `UlgNeutronics6GroupFn.apply`."""
+    eff_spec = spec if spec is not None else UlgNeutronics6GroupSpec()
+    return UlgNeutronics6GroupFn.apply(phi0, prec0, sigma_a, nu_sigma_f, eff_spec)
+
+
+def ulg_dec_potential_torch(
+    kappa: Any,
+    rhs: Any,
+    spec: UlgDecPotentialSpec,
+) -> Any:
+    """Functional PyTorch wrapper around `UlgDecPotentialFn.apply`."""
+    return UlgDecPotentialFn.apply(kappa, rhs, spec)

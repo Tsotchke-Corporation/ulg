@@ -317,6 +317,307 @@ export {
   createSphPhaseDemoApi
 } from './sphPhaseDemoMountHelpers.js';
 
+const OVERLAY_ESHKOL_LAW_HASH_RE = /^[0-9a-f]{16,64}$/i;
+const OVERLAY_ESHKOL_LAW_MAX_WGSL_BYTES = 256 * 1024;
+const OVERLAY_ESHKOL_LAW_DEFAULT_SCHEMA = 'ulg2.view.eshkol-live-law-panel.v1';
+const FORBIDDEN_LAUNCH_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const OVERLAY_ESHKOL_LAW_BINDING_STACKS = new WeakMap();
+
+function stripWgslComments(source) {
+  let out = '';
+  let blockDepth = 0;
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i];
+    const next = i + 1 < n ? source[i + 1] : '';
+    if (blockDepth === 0) {
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < n && source[i] !== '\n' && source[i] !== '\r') i += 1;
+        out += ' ';
+      } else if (ch === '/' && next === '*') {
+        blockDepth = 1;
+        i += 2;
+        out += ' ';
+      } else {
+        out += ch;
+        i += 1;
+      }
+    } else if (ch === '/' && next === '*') {
+      blockDepth += 1;
+      i += 2;
+    } else if (ch === '*' && next === '/') {
+      blockDepth -= 1;
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  return blockDepth === 0 ? out : null;
+}
+
+function parsePositiveWgslIntLiteral(token) {
+  if (!/^(?:0[xX][0-9a-fA-F]+|[0-9]+)[ui]?$/.test(token)) return null;
+  const numeric = token.endsWith('u') || token.endsWith('i') ? token.slice(0, -1) : token;
+  const parsed = numeric.startsWith('0x') || numeric.startsWith('0X')
+    ? Number.parseInt(numeric.slice(2), 16)
+    : Number.parseInt(numeric, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 0xffffffff) return null;
+  return parsed;
+}
+
+export function hasScalarOrUnverifiedWorkgroupSize(wgsl) {
+  if (typeof wgsl !== 'string') return true;
+  const stripped = stripWgslComments(wgsl);
+  if (stripped === null) return true;
+  const attrRe = /@\s*workgroup_size\b/gi;
+  let match;
+  while ((match = attrRe.exec(stripped)) !== null) {
+    let idx = match.index + match[0].length;
+    while (idx < stripped.length && /\s/.test(stripped[idx])) idx += 1;
+    if (stripped[idx] !== '(') return true;
+    let depth = 1;
+    let cursor = idx + 1;
+    while (cursor < stripped.length && depth > 0) {
+      if (stripped[cursor] === '(') depth += 1;
+      else if (stripped[cursor] === ')') depth -= 1;
+      cursor += 1;
+    }
+    if (depth !== 0) return true;
+    const rawArgs = stripped.slice(idx + 1, cursor - 1);
+    const parts = rawArgs.split(',').map((part) => part.trim());
+    if (parts.length > 1 && parts[parts.length - 1] === '') {
+      parts.pop();
+    }
+    if (parts.length < 1 || parts.length > 3) return true;
+    let product = 1;
+    for (const part of parts) {
+      const dim = parsePositiveWgslIntLiteral(part);
+      if (dim === null) return true;
+      product *= dim;
+    }
+    if (!Number.isFinite(product) || product <= 1) return true;
+  }
+  return false;
+}
+
+export function normalizeOverlayEshkolLaw(rawLaw) {
+  if (!rawLaw || typeof rawLaw !== 'object' || Array.isArray(rawLaw)) return null;
+  if (typeof rawLaw.lawHashSha256 !== 'string' || !OVERLAY_ESHKOL_LAW_HASH_RE.test(rawLaw.lawHashSha256)) {
+    return null;
+  }
+  if (typeof rawLaw.wgsl !== 'string' || rawLaw.wgsl.trim().length === 0) {
+    return null;
+  }
+  const wgsl = rawLaw.wgsl;
+  if (wgsl.length > OVERLAY_ESHKOL_LAW_MAX_WGSL_BYTES) {
+    return null;
+  }
+  const wgslBytes = typeof TextEncoder === 'function'
+    ? new TextEncoder().encode(wgsl).byteLength
+    : wgsl.length;
+  if (wgslBytes <= 0 || wgslBytes > OVERLAY_ESHKOL_LAW_MAX_WGSL_BYTES) {
+    return null;
+  }
+  if (hasScalarOrUnverifiedWorkgroupSize(wgsl)) {
+    return null;
+  }
+  if (!rawLaw.coupling || typeof rawLaw.coupling !== 'object' || Array.isArray(rawLaw.coupling)) {
+    return null;
+  }
+  const rawBulk = rawLaw.coupling.bulkModulusFactor;
+  const rawAlpha = rawLaw.coupling.thermalAlphaFactor;
+  if (
+    typeof rawBulk !== 'number' || !Number.isFinite(rawBulk) || rawBulk <= 0
+    || typeof rawAlpha !== 'number' || !Number.isFinite(rawAlpha) || rawAlpha <= 0
+  ) {
+    return null;
+  }
+  if (
+    rawLaw.schemaVersion !== undefined
+    && (typeof rawLaw.schemaVersion !== 'string' || rawLaw.schemaVersion.trim().length === 0)
+  ) {
+    return null;
+  }
+  let wgslHashSha256 = null;
+  if (rawLaw.wgslHashSha256 !== undefined && rawLaw.wgslHashSha256 !== null) {
+    if (
+      typeof rawLaw.wgslHashSha256 !== 'string'
+      || !OVERLAY_ESHKOL_LAW_HASH_RE.test(rawLaw.wgslHashSha256)
+    ) {
+      return null;
+    }
+    wgslHashSha256 = rawLaw.wgslHashSha256.toLowerCase();
+  }
+  const bulkModulusFactor = Math.min(10.0, Math.max(0.1, rawBulk));
+  const thermalAlphaFactor = Math.min(10.0, Math.max(0.1, rawAlpha));
+  return Object.freeze({
+    lawHashSha256: rawLaw.lawHashSha256.toLowerCase(),
+    wgslHashSha256,
+    wgsl,
+    wgslChars: wgsl.length,
+    wgslBytes,
+    coupling: Object.freeze({
+      bulkModulusFactor,
+      thermalAlphaFactor
+    }),
+    schemaVersion: String(rawLaw.schemaVersion || OVERLAY_ESHKOL_LAW_DEFAULT_SCHEMA).trim()
+  });
+}
+
+export function stripNonScalarLaunchParams(rawLaunchParams) {
+  const scalarParams = Object.create(null);
+  const strippedKeys = [];
+  let eshkolLaw = null;
+  if (rawLaunchParams instanceof URLSearchParams) {
+    for (const [key, val] of rawLaunchParams.entries()) {
+      if (FORBIDDEN_LAUNCH_PARAM_KEYS.has(key)) continue;
+      if (key === 'eshkolLaw') {
+        strippedKeys.push(key);
+        continue;
+      }
+      scalarParams[key] = String(val);
+    }
+    return Object.freeze({
+      scalarParams: Object.freeze(scalarParams),
+      eshkolLaw,
+      strippedKeys: Object.freeze(strippedKeys)
+    });
+  }
+  if (!rawLaunchParams || typeof rawLaunchParams !== 'object' || Array.isArray(rawLaunchParams)) {
+    return Object.freeze({
+      scalarParams: Object.freeze(scalarParams),
+      eshkolLaw,
+      strippedKeys: Object.freeze(strippedKeys)
+    });
+  }
+  for (const [key, val] of Object.entries(rawLaunchParams)) {
+    if (!Object.hasOwn(rawLaunchParams, key) || FORBIDDEN_LAUNCH_PARAM_KEYS.has(key)) continue;
+    if (key === 'eshkolLaw') {
+      eshkolLaw = normalizeOverlayEshkolLaw(val);
+      strippedKeys.push(key);
+      continue;
+    }
+    if (val === null || val === undefined) {
+      strippedKeys.push(key);
+      continue;
+    }
+    if (typeof val === 'string') {
+      scalarParams[key] = val;
+      continue;
+    }
+    if (typeof val === 'number') {
+      if (Number.isFinite(val)) scalarParams[key] = String(val);
+      else strippedKeys.push(key);
+      continue;
+    }
+    if (typeof val === 'boolean') {
+      scalarParams[key] = String(val);
+      continue;
+    }
+    strippedKeys.push(key);
+  }
+  return Object.freeze({
+    scalarParams: Object.freeze(scalarParams),
+    eshkolLaw,
+    strippedKeys: Object.freeze(strippedKeys)
+  });
+}
+
+export function bindOverlayEshkolLaw(overlay, rawLaunchParams, targetGlobal = globalThis) {
+  const extracted = stripNonScalarLaunchParams(rawLaunchParams);
+  const { scalarParams, eshkolLaw, strippedKeys } = extracted;
+  if (!eshkolLaw) {
+    return Object.freeze({
+      scalarParams,
+      eshkolLaw: null,
+      strippedKeys,
+      badgeEl: null,
+      release() {}
+    });
+  }
+  let badgeEl = null;
+  const doc = overlay?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (overlay && doc && typeof doc.createElement === 'function' && typeof overlay.appendChild === 'function') {
+    const hash10 = eshkolLaw.lawHashSha256.slice(0, 10);
+    const kStr = eshkolLaw.coupling.bulkModulusFactor.toFixed(2);
+    const aStr = eshkolLaw.coupling.thermalAlphaFactor.toFixed(2);
+    badgeEl = doc.createElement('span');
+    badgeEl.id = 'sph-eshkol-law-badge';
+    badgeEl.setAttribute('data-ulg-active-eshkol-law', eshkolLaw.lawHashSha256);
+    if (badgeEl.style) {
+      badgeEl.style.cssText =
+        'position:absolute;right:12px;bottom:12px;z-index:66;pointer-events:none;'
+        + 'border:1px solid #1d8b6d;background:rgba(4,12,14,0.88);color:#75f7b4;'
+        + 'padding:3px 7px;border-radius:5px;font:600 10.5px ui-monospace,monospace;'
+        + 'max-width:min(360px,calc(100vw - 24px));overflow-wrap:anywhere;';
+    }
+    badgeEl.textContent = `Eshkol Law: ${hash10} (k=${kStr}x, a=${aStr}x)`;
+    overlay.appendChild(badgeEl);
+    overlay.__sphActiveEshkolLaw = eshkolLaw;
+  }
+  const bindingToken = Symbol('overlayEshkolLawBinding');
+  if (targetGlobal && typeof targetGlobal === 'object') {
+    let stackState = OVERLAY_ESHKOL_LAW_BINDING_STACKS.get(targetGlobal);
+    if (!stackState || stackState.entries.length === 0) {
+      stackState = {
+        hadBase: Object.prototype.hasOwnProperty.call(targetGlobal, '__ULG_ACTIVE_ESHKOL_LAW__'),
+        baseValue: targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__,
+        entries: []
+      };
+      OVERLAY_ESHKOL_LAW_BINDING_STACKS.set(targetGlobal, stackState);
+    }
+    stackState.entries.push({ token: bindingToken, law: eshkolLaw });
+    targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ = eshkolLaw;
+  }
+  let released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    if (badgeEl) {
+      try { badgeEl.remove?.(); } catch {}
+      badgeEl = null;
+    }
+    if (overlay && overlay.__sphActiveEshkolLaw === eshkolLaw) {
+      overlay.__sphActiveEshkolLaw = null;
+    }
+    if (targetGlobal && typeof targetGlobal === 'object') {
+      const stackState = OVERLAY_ESHKOL_LAW_BINDING_STACKS.get(targetGlobal);
+      if (stackState) {
+        const entryIdx = stackState.entries.findIndex((entry) => entry.token === bindingToken);
+        if (entryIdx >= 0) {
+          const wasTop = entryIdx === stackState.entries.length - 1;
+          stackState.entries.splice(entryIdx, 1);
+          if (wasTop && targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ === eshkolLaw) {
+            if (stackState.entries.length > 0) {
+              targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ = stackState.entries[stackState.entries.length - 1].law;
+            } else {
+              targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ = (
+                stackState.hadBase && stackState.baseValue !== undefined
+              )
+                ? stackState.baseValue
+                : null;
+            }
+          }
+          if (stackState.entries.length === 0) {
+            OVERLAY_ESHKOL_LAW_BINDING_STACKS.delete(targetGlobal);
+          }
+        }
+      } else if (targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ === eshkolLaw) {
+        targetGlobal.__ULG_ACTIVE_ESHKOL_LAW__ = null;
+      }
+    }
+  }
+  return Object.freeze({
+    scalarParams,
+    eshkolLaw,
+    strippedKeys,
+    badgeEl,
+    release
+  });
+}
+
 /**
  * Open the visual SPH phase demo overlay. Returns a close handle.
  */
@@ -342,6 +643,9 @@ export async function mountSphPhaseDemoOverlay({
 } = {}) {
   const overlay = buildOverlayShell();
   if (studioManaged) overlay.classList.add('ulg-studio-managed');
+  const eshkolLawBinding = bindOverlayEshkolLaw(overlay, launchParams);
+  const scalarLaunchParams = eshkolLawBinding.scalarParams;
+  try {
   document.body.appendChild(overlay);
   const bootstrapPresentation = document.querySelector('#sph-bootstrap-presentation');
   if (bootstrapPresentation) {
@@ -1309,7 +1613,7 @@ export async function mountSphPhaseDemoOverlay({
       ? new URLSearchParams()
       : new URLSearchParams(window.location.search);
     const hash = (studioManaged || launchParams != null)
-      ? new URLSearchParams(launchParams || {})
+      ? new URLSearchParams(Object.entries(scalarLaunchParams))
       : new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const rawEngineParam = String(hash.get('engine') ?? query.get('engine') ?? '').trim().toLowerCase();
     const rawSse1Param = hash.get('eshkolSse1Engine') ?? query.get('eshkolSse1Engine');
@@ -1777,7 +2081,7 @@ export async function mountSphPhaseDemoOverlay({
     ? new URLSearchParams()
     : new URLSearchParams(window.location.search);
   const initialHash = (studioManaged || launchParams != null)
-    ? new URLSearchParams(launchParams || {})
+    ? new URLSearchParams(Object.entries(scalarLaunchParams))
     : new URLSearchParams(window.location.hash.replace(/^#/, ''));
   const initialEngineParam = String(
     initialHash.get('engine')
@@ -3051,12 +3355,14 @@ export async function mountSphPhaseDemoOverlay({
       }
       const close = () => {
         initialRendererWebGpuDeviceResult?.device?.destroy?.();
+        eshkolLawBinding.release();
         overlay.remove();
       };
       overlay.querySelector('#sph-close')?.addEventListener('click', close, { once: true });
       return {
         close,
         overlay,
+        getActiveEshkolLaw: () => eshkolLawBinding.eshkolLaw,
         simulationRuntimePrerequisite: initialSimulationRuntimePrerequisite
       };
     }
@@ -7239,11 +7545,10 @@ export async function mountSphPhaseDemoOverlay({
       );
       const adaptiveFloorSteps = Math.min(
         evidence.effectiveStepCount,
-        twoLevelReactingCadence ? 4 : (lawInputs.reactions?.checked ? 16 : 8)
+        twoLevelReactingCadence ? 8 : (lawInputs.reactions?.checked ? 16 : 8)
       );
       const bootstrapFirstWorkerFrame = Boolean(
         adaptiveSyncCadenceEnabled
-        && !initialTier0RealtimePacing
         && !lawInputs.reactions?.checked
         && evidence.workerLaneActive
         && !isWorkerOffscreenFirstFramePresented()
@@ -10176,7 +10481,6 @@ export async function mountSphPhaseDemoOverlay({
       );
       const shouldYieldForInitialWorkerVisualFrame = Boolean(
         workerLaneScheduleCompletionContinuation
-        && !initialTier0RealtimePacing
         && !isWorkerOffscreenFirstFramePresented()
       );
       const runAfterWorkerFirstFramePresented = (launchNext) => {
@@ -10187,7 +10491,7 @@ export async function mountSphPhaseDemoOverlay({
         }
         waitingForFirstWorkerVisualFrame = true;
         const waitStartMs = performance.now();
-        const MAX_FIRST_FRAME_PRESENT_WAIT_MS = 2500;
+        const MAX_FIRST_FRAME_PRESENT_WAIT_MS = 12000;
         const pollFirstFrame = () => {
           if (!overlay.isConnected || resetRebuildPending) {
             waitingForFirstWorkerVisualFrame = false;
@@ -13243,6 +13547,7 @@ export async function mountSphPhaseDemoOverlay({
       'sph-demo-close-active-background-image'
     );
     initialRendererWebGpuDeviceResult?.device?.destroy?.();
+    eshkolLawBinding.release();
     overlay.remove();
   }
   overlay.querySelector('#sph-close').addEventListener('click', close);
@@ -13475,8 +13780,12 @@ export async function mountSphPhaseDemoOverlay({
         fpsText: fpsEl?.textContent || '',
         statusText: statusEl?.textContent || '',
         simTimeS: residentSimTimeS,
-        stepCount: residentStepCount
+        stepCount: residentStepCount,
+        ...(eshkolLawBinding.eshkolLaw ? { activeEshkolLaw: eshkolLawBinding.eshkolLaw } : {})
       };
+    },
+    getActiveEshkolLaw() {
+      return eshkolLawBinding.eshkolLaw;
     },
     isVisualReady() {
       return this.getTelemetrySnapshot().visualUpdatesReady;
@@ -13488,4 +13797,9 @@ export async function mountSphPhaseDemoOverlay({
       return overlay.__sphLocalBackgroundImage || null;
     }
   };
+  } catch (err) {
+    try { eshkolLawBinding.release(); } catch {}
+    try { overlay.remove?.(); } catch {}
+    throw err;
+  }
 }

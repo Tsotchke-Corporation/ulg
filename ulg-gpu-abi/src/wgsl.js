@@ -1216,6 +1216,64 @@ fn thermal_phase_conductivity(
   return select(0.0, k, thermal_value_finite(k) && k > 0.0);
 }
 
+// Reference-pressure liquid->vapor boiling front (T_boil_K, u_l_sat, u_g_sat)
+// for a material, read from the explicit-caloric saturation tail packed after
+// params.response_count in response_thermal_conductivities, falling back to any
+// legacy phase 2 -> 3 plateau segment on the material's response ladder.
+fn thermal_boiling_front(material_id: f32) -> vec3<f32> {
+  let cond_len = arrayLength(&response_thermal_conductivities);
+  var idx = params.response_count;
+  loop {
+    if (idx + 3u >= cond_len) {
+      break;
+    }
+    let rec_mat = response_thermal_conductivities[idx];
+    if (rec_mat == material_id) {
+      let t_boil = response_thermal_conductivities[idx + 1u];
+      let u_l_sat = response_thermal_conductivities[idx + 2u];
+      let u_g_sat = response_thermal_conductivities[idx + 3u];
+      if (
+        thermal_value_finite(t_boil) && t_boil > 0.0
+        && thermal_value_finite(u_l_sat)
+        && thermal_value_finite(u_g_sat)
+        && u_g_sat > u_l_sat
+      ) {
+        return vec3<f32>(t_boil, u_l_sat, u_g_sat);
+      }
+      break;
+    }
+    idx = idx + 4u;
+  }
+  for (var record_index = 0u; record_index < params.material_count; record_index = record_index + 1u) {
+    let record = phase_response_records[record_index * 2u];
+    if (record.x == material_id && record.w == 1.0) {
+      let offset = u32(max(record.y, 0.0));
+      let count = u32(max(record.z, 0.0));
+      for (var local = 0u; local < count; local = local + 1u) {
+        let candidate = offset + local;
+        if (candidate >= params.response_count) { break; }
+        let row0 = response_row0(candidate);
+        let row1 = response_row1(candidate);
+        if (
+          abs(row0.y - 2.0) < 0.5
+          && row0.w == 1.0
+          && row0.z >= 0.0
+          && abs(row1.z - 2.0) < 0.5
+          && abs(row1.w - 3.0) < 0.5
+          && row1.y > row1.x
+        ) {
+          let t_boil = sample_temperature_from_graph(u32(row0.z), row1.x);
+          if (thermal_value_finite(t_boil) && t_boil > 0.0) {
+            return vec3<f32>(t_boil, row1.x, row1.y);
+          }
+        }
+      }
+      break;
+    }
+  }
+  return vec3<f32>(0.0, 0.0, 0.0);
+}
+
 // Edge of the cube with the parcel's rest volume (m); 0 when unknown.
 fn parcel_edge_m(mass_kg: f32, rest_density_kg_per_m3: f32) -> f32 {
   if (mass_kg <= 0.0 || rest_density_kg_per_m3 <= 0.0) { return 0.0; }
@@ -1643,12 +1701,64 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 	    let distance = wall_distance(position, face);
 	    if (params.wall_rate > 0.0 && wall_conductivity > 0.0
 	      && wall_parcel_edge_m > 0.0 && distance < wall_parcel_edge_m) {
-	      let wall_path_m = max(distance, 0.5 * wall_parcel_edge_m);
-	      let wall_conductance_w_per_k =
-	        wall_conductivity * wall_parcel_edge_m * wall_parcel_edge_m / wall_path_m;
 	      let face_wall_temperature = wall_temperature(face);
 	      let current_u = vel_u.w + du;
 	      let current_temperature = temperature + du * temperature_slope;
+	      var wall_path_m = max(distance, 0.5 * wall_parcel_edge_m);
+	      // Unstably stratified horizontal fluid wall (heated from below or
+	      // cooled from above): Rayleigh-Benard turbulent convective boundary
+	      // layer thickness delta_BL = 1 / (0.15 * (g*beta*|dT| / (4*alpha^2))^(1/3))
+	      // derived from the carrier's own (k, rho, c_p, T), avoiding stagnant
+	      // mesh-sized conduction resistance on coarse fluid parcels.
+	      let unstable_fluid_wall = row0.y >= 1.5
+	        && face_wall_temperature > 0.0
+	        && (
+	          (face == 2u && face_wall_temperature > current_temperature)
+	          || (face == 3u && face_wall_temperature < current_temperature)
+	        );
+	      if (unstable_fluid_wall && row0.w > 0.0 && temperature_slope > 0.0) {
+	        let delta_t_k = abs(face_wall_temperature - current_temperature);
+	        let thermal_diffusivity = wall_conductivity * temperature_slope / max(row0.w, 1.0e-6);
+	        let thermal_expansion = select(4.0e-4, 1.0 / max(current_temperature, 50.0), row0.y >= 2.5);
+	        let ra_per_m3 = 9.81 * thermal_expansion * delta_t_k
+	          / max(4.0 * thermal_diffusivity * thermal_diffusivity, 1.0e-18);
+	        let rb_bl_m = 1.0 / max(0.15 * pow(max(ra_per_m3, 1.0), 1.0 / 3.0), 1.0e-6);
+	        wall_path_m = min(wall_path_m, max(rb_bl_m, 1.0e-4));
+	      }
+	      var wall_conductance_w_per_k =
+	        wall_conductivity * wall_parcel_edge_m * wall_parcel_edge_m / wall_path_m;
+	      // Kutateladze-Zuber (1959) / Rohsenow (1952) nucleate pool boiling
+	      // conductance on a superheated floor (face == 2, liquid phase,
+	      // T_wall > T_boil) derived strictly from the carrier's own
+	      // (L_v, rho_l, T_boil, T_wall).
+	      if (
+	        face == 2u
+	        && abs(row0.y - 2.0) < 0.5
+	        && face_wall_temperature > 0.0
+	        && row0.w > 10.0
+	        && temperature_slope > 0.0
+	      ) {
+	        let boil_front = thermal_boiling_front(row0.x);
+	        if (boil_front.x > 0.0 && face_wall_temperature > boil_front.x) {
+	          let latent_v = max(boil_front.z - boil_front.y, 0.0);
+	          if (latent_v > 1.0e4 && thermal_value_finite(latent_v)) {
+	            let rho_v_est = max(0.05, 6.0e-4 * row0.w);
+	            let q_chf = 0.131 * latent_v * sqrt(rho_v_est)
+	              * pow(max(0.06 * 9.81 * max(row0.w - rho_v_est, 1.0), 1.0), 0.25);
+	            let superheat_ratio = clamp(
+	              (face_wall_temperature - boil_front.x) / max(0.08 * boil_front.x, 10.0),
+	              0.0,
+	              1.0
+	            );
+	            let q_boil = 0.15 * q_chf * superheat_ratio * superheat_ratio * superheat_ratio;
+	            let h_boil = q_boil / max(face_wall_temperature - current_temperature, 1.0);
+	            wall_conductance_w_per_k = max(
+	              wall_conductance_w_per_k,
+	              h_boil * wall_parcel_edge_m * wall_parcel_edge_m
+	            );
+	          }
+	        }
+	      }
 	      let raw_du_specific = wall_conductance_w_per_k * (face_wall_temperature - current_temperature) * params.dt / mass;
 	      let equilibrium_limited_du = clamp_wall_du_specific(
 	        raw_du_specific,
@@ -1667,16 +1777,17 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
 	  // Radiative exchange with the ambient environment (box interior at
 	  // params.ambient_temperature_k): full-sphere gray-body Stefan-Boltzmann.
-	  // This is a documented open-system source/sink (the environment absorbs
-	  // or supplies the energy, like the wall coupling above). The crossing
-	  // clamp guarantees a substep never overshoots past ambient equilibrium.
+	  // For gas/vapor phases (phase >= 3), scale radiating cross-section by
+	  // optically thin density ratio (rho_gas / rho_condensed_ref) per Kirchhoff's
+	  // law so low-density vapors do not radiate like 100x-area opaque solids.
 	  if (
 	    params.ambient_radiation_exchange_enabled == 1u
 	    && self_emissivity > 0.0
 	    && self_nominal_radius_m > 0.0
 	    && params.ambient_temperature_k > 0.0
 	  ) {
-	    let surface_area_m2 = 4.0 * 3.14159265359 * self_nominal_radius_m * self_nominal_radius_m;
+	    let gas_optical_thickness_scale = select(1.0, clamp(row0.w / 1000.0, 0.001, 1.0), row0.y >= 2.5);
+	    let surface_area_m2 = 4.0 * 3.14159265359 * self_nominal_radius_m * self_nominal_radius_m * gas_optical_thickness_scale;
 	    let current_u = vel_u.w + du;
 	    let current_temperature = temperature + du * temperature_slope;
 	    let raw_ambient_dE = self_emissivity * STEFAN_BOLTZMANN_W_PER_M2_K4

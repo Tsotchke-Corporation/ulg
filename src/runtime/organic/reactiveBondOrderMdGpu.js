@@ -140,8 +140,17 @@ var<workgroup> wg3: array<f32, 64>;
 var<workgroup> wg_v0: array<vec3<f32>, 64>;
 var<workgroup> wg_v1: array<vec3<f32>, 64>;
 
-fn hash_f(x: f32) -> f32 {
-  return fract(sin(x * 127.1 + params.seed_f * 31.7) * 43758.5453);
+fn hash_u32_f(v_in: u32) -> f32 {
+  let x = v_in * 747796405u + 2891336453u;
+  let word = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return f32((word >> 22u) ^ word) * (1.0 / 4294967296.0);
+}
+
+fn tri_noise_u32(base_seed: u32, channel: u32) -> f32 {
+  let u1 = hash_u32_f(base_seed ^ (channel * 1597334677u + 0x9e3779b9u));
+  let u2 = hash_u32_f(base_seed ^ ((channel + 17u) * 3812015801u + 0x85ebca6bu));
+  // Unit-variance triangular noise: Var(U1 + U2 - 1) = 1/6 -> multiply by sqrt(6) = 2.4494897 for exact Var = 1.0!
+  return (u1 + u2 - 1.0) * 2.4494897;
 }
 
 fn eval_bond_order(dist: f32, r_eq: f32, nom_ord: f32) -> f32 {
@@ -402,21 +411,26 @@ fn integrate_organic_atoms(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inv_m = a.pos_m.w;
   let f = a.frc_r.xyz;
 
-  // Deterministic pseudo-Gaussian Langevin thermal kick proportional to sqrt(T * gamma / m)
+  // Exact Ornstein-Uhlenbeck FDT Langevin thermostat (symmetric OBABO velocity splitting matching inst_t = KE/(1.5*N)*9200).
   // For free molecular bearing rotor atoms (react_mode == 3 && ref_mount.w < 0.5), use smooth superlubric
   // phonon drag + quadratic high-RPM governor so even max torque spins briskly without centrifugal bond rupture!
   let is_free_rotor = (params.react_mode == 3u && ref_mount[i].w < 0.5);
   let spd_i = length(a.vel_q.xyz);
   let gamma_eff = select(params.gamma_damp, 0.88 + 0.38 * min(4.0, spd_i), is_free_rotor);
-  let s0 = f32(i) * 19.31 + f32(params.step_index) * 3.73;
-  // Unit-variance triangular noise: Var(U1 + U2 - 1) = 1/6 -> multiply by sqrt(6) = 2.4494897 for exact Var = 1.0!
-  let rx = (hash_f(s0 + 1.1) + hash_f(s0 + 2.3) - 1.0) * 2.4494897;
-  let ry = (hash_f(s0 + 3.7) + hash_f(s0 + 5.1) - 1.0) * 2.4494897;
-  let rz = (hash_f(s0 + 7.3) + hash_f(s0 + 9.9) - 1.0) * 2.4494897;
-  let sigma_v = sqrt(max(0.0, params.temp_k * 0.00018 * gamma_eff * inv_m * dt));
+  let n_f = max(1.0, f32(params.atom_count));
+  // Equipartition DOF correction compensating Eckart frame removal (3 trans + 3 rot DOFs for non-bearing N > 3)
+  let dof_corr = select(1.0, (3.0 * n_f) / max(1.0, 3.0 * n_f - 6.0), params.react_mode != 3u && params.atom_count > 3u);
+  let a_half = exp(-0.5 * gamma_eff * dt);
+  let sigma_half = sqrt(max(0.0, (1.0 - a_half * a_half) * (params.temp_k / 9200.0) * dof_corr * inv_m));
+  let seed_u = u32(max(1.0, round(params.seed_f * 1000.0)));
+  let base1 = (i * 2654435761u) ^ (params.step_index * 2246822519u) ^ (seed_u * 3266489917u);
+  let base2 = base1 ^ 0x27d4eb2du;
+  let n1 = vec3<f32>(tri_noise_u32(base1, 1u), tri_noise_u32(base1, 2u), tri_noise_u32(base1, 3u));
+  let n2 = vec3<f32>(tri_noise_u32(base2, 4u), tri_noise_u32(base2, 5u), tri_noise_u32(base2, 6u));
 
-  var v = a.vel_q.xyz + f * (inv_m * dt);
-  v = v * exp(-gamma_eff * dt) + vec3<f32>(rx, ry, rz) * sigma_v;
+  var v = a.vel_q.xyz * a_half + n1 * sigma_half;
+  v = v + f * (inv_m * dt);
+  v = v * a_half + n2 * sigma_half;
   v = clamp(v, vec3<f32>(-12.0), vec3<f32>(12.0));
   let p = a.pos_m.xyz + v * dt;
 
@@ -469,12 +483,79 @@ fn recenter_organic_com(@builtin(local_invocation_id) lid: vec3<u32>) {
   //     physically drives bearing precession/wobble while keeping the rotor cleanly inside the macrocycle!
   let corr_r = r_com * select(0.25, 0.04, is_bearing);
   let corr_v = v_com * select(1.0, 0.08, is_bearing);
+  // Eckart rotational-drift removal (omega = I^-1 * L) for non-bearing molecules so rigid tumbling
+  // never drifts out of the molecular pi-orbital frame while preserving 100% of internal vibrations!
+  var omega = vec3<f32>(0.0);
+  if (!is_bearing && end_n >= 3u) {
+    var l_acc = vec3<f32>(0.0);
+    var i_diag = vec3<f32>(0.0);
+    var i_xy = 0.0;
+    var i_xz = 0.0;
+    var i_yz = 0.0;
+    var k = tid;
+    loop {
+      if (k >= end_n) { break; }
+      let ak = atoms[k];
+      let mk = 1.0 / max(1e-4, ak.pos_m.w);
+      let rk = ak.pos_m.xyz - r_com;
+      let vk = ak.vel_q.xyz - corr_v;
+      l_acc = l_acc + mk * cross(rk, vk);
+      i_diag = i_diag + mk * vec3<f32>(rk.y * rk.y + rk.z * rk.z, rk.x * rk.x + rk.z * rk.z, rk.x * rk.x + rk.y * rk.y);
+      i_xy = i_xy - mk * rk.x * rk.y;
+      i_xz = i_xz - mk * rk.x * rk.z;
+      i_yz = i_yz - mk * rk.y * rk.z;
+      k = k + 64u;
+    }
+    wg_v0[tid] = l_acc;
+    wg_v1[tid] = i_diag;
+    wg0[tid] = i_xy;
+    wg1[tid] = i_xz;
+    wg2[tid] = i_yz;
+    workgroupBarrier();
+    var sr = 32u;
+    loop {
+      if (sr == 0u) { break; }
+      if (tid < sr) {
+        wg_v0[tid] = wg_v0[tid] + wg_v0[tid + sr];
+        wg_v1[tid] = wg_v1[tid] + wg_v1[tid + sr];
+        wg0[tid] = wg0[tid] + wg0[tid + sr];
+        wg1[tid] = wg1[tid] + wg1[tid + sr];
+        wg2[tid] = wg2[tid] + wg2[tid + sr];
+      }
+      workgroupBarrier();
+      sr = sr >> 1u;
+    }
+    let L = wg_v0[0];
+    let reg = 1e-3 * max(1.0, wg_v1[0].x + wg_v1[0].y + wg_v1[0].z);
+    let a00 = wg_v1[0].x + reg;
+    let a11 = wg_v1[0].y + reg;
+    let a22 = wg_v1[0].z + reg;
+    let a01 = wg0[0];
+    let a02 = wg1[0];
+    let a12 = wg2[0];
+    let c00 = a11 * a22 - a12 * a12;
+    let c01 = a02 * a12 - a01 * a22;
+    let c02 = a01 * a12 - a02 * a11;
+    let c11 = a00 * a22 - a02 * a02;
+    let c12 = a01 * a02 - a00 * a12;
+    let c22 = a00 * a11 - a01 * a01;
+    let det = a00 * c00 + a01 * c01 + a02 * c02;
+    if (abs(det) > 1e-8) {
+      let inv_det = 1.0 / det;
+      omega = vec3<f32>(
+        (c00 * L.x + c01 * L.y + c02 * L.z) * inv_det,
+        (c01 * L.x + c11 * L.y + c12 * L.z) * inv_det,
+        (c02 * L.x + c12 * L.y + c22 * L.z) * inv_det
+      );
+    }
+  }
   var j = tid;
   loop {
     if (j >= end_n) { break; }
     var a = atoms[j];
+    let rj = a.pos_m.xyz - r_com;
     a.pos_m = vec4<f32>(a.pos_m.xyz - corr_r, a.pos_m.w);
-    a.vel_q = vec4<f32>(a.vel_q.xyz - corr_v, a.vel_q.w);
+    a.vel_q = vec4<f32>(a.vel_q.xyz - corr_v - cross(omega, rj), a.vel_q.w);
     atoms[j] = a;
     j = j + 64u;
   }
@@ -725,7 +806,7 @@ export function createReactiveBondOrderMdSessionWebGpu(device, {
     computeBufferBinding(6, 'read-only-storage')
   ];
   const mkPipe = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-organic-md-${entryPoint}.v6-vdw-bearing`,
+    cacheKey: `ulg-organic-md-${entryPoint}.v7-ou-eckart`,
     label: `${label}-${entryPoint}`,
     code: reactiveBondOrderMdWgsl,
     entryPoint,
@@ -736,7 +817,10 @@ export function createReactiveBondOrderMdSessionWebGpu(device, {
   const comPipe = mkPipe('recenter_organic_com');
   const telPipe = mkPipe('reduce_organic_telemetry');
 
-  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 64, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const MAX_SUBSTEPS = 12;
+  const PARAMS_STRIDE = 256;
+  const paramsBuf = device.createBuffer({ label: `${label}-params`, size: MAX_SUBSTEPS * PARAMS_STRIDE, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const paramsStage = new ArrayBuffer(MAX_SUBSTEPS * PARAMS_STRIDE);
   const atomsBuf = device.createBuffer({ label: `${label}-atoms`, size: atomInit.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST });
   const bondsBuf = device.createBuffer({ label: `${label}-bonds`, size: bondInit.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_SRC | GPU_BUF.COPY_DST });
   const anglesBuf = device.createBuffer({ label: `${label}-angles`, size: angleInit.byteLength, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
@@ -752,11 +836,11 @@ export function createReactiveBondOrderMdSessionWebGpu(device, {
   device.queue.writeBuffer(dihedralsBuf, 0, dihInit);
   device.queue.writeBuffer(refMountBuf, 0, refMountInit);
 
-  const bg = createCachedExplicitBindGroup(device, {
+  const subBgs = Array.from({ length: MAX_SUBSTEPS }, (_, slot) => createCachedExplicitBindGroup(device, {
     layout: forcePipe.bindGroupLayout,
-    label: `${label}-bg`,
+    label: `${label}-bg-${slot}`,
     entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 0, resource: { buffer: paramsBuf, offset: slot * PARAMS_STRIDE, size: 64 } },
       { binding: 1, resource: { buffer: atomsBuf } },
       { binding: 2, resource: { buffer: bondsBuf } },
       { binding: 3, resource: { buffer: anglesBuf } },
@@ -764,7 +848,7 @@ export function createReactiveBondOrderMdSessionWebGpu(device, {
       { binding: 5, resource: { buffer: telBuf } },
       { binding: 6, resource: { buffer: refMountBuf } }
     ]
-  });
+  }));
 
   let curTempK = Math.max(5, Number(temperatureK) || 300);
   let curEps = Math.max(1, Number(dielectricEr) || 1.0);
@@ -813,17 +897,20 @@ export function createReactiveBondOrderMdSessionWebGpu(device, {
     const dtSafe = Math.max(0.004, Math.min(0.022, Number(dt) || 0.014));
     const seedF = ((seed % 997) * 0.17) + 1.3;
 
-    const enc = device.createCommandEncoder({ label: `${label}-enc-${stepIndex}` });
+    // Pre-write all distinct per-substep uniform slots in one writeBuffer so every substep gets independent thermal noise!
     for (let s = 0; s < sub; s += 1) {
       stepIndex += 1;
-      const ab = new ArrayBuffer(64);
-      new Uint32Array(ab, 0, 8).set([n, bondList.length, g.angles.length, g.dihedrals.length, stepIndex, reactMode, reactA, reactB]);
-      new Float32Array(ab, 32, 6).set([dtSafe, curTempK, curEps, reactProgress, 3.8, seedF]);
-      new Uint32Array(ab, 56, 2).set([reactC, reactD]);
-      device.queue.writeBuffer(paramsBuf, 0, ab);
+      const off = s * PARAMS_STRIDE;
+      new Uint32Array(paramsStage, off, 8).set([n, bondList.length, g.angles.length, g.dihedrals.length, stepIndex, reactMode, reactA, reactB]);
+      new Float32Array(paramsStage, off + 32, 6).set([dtSafe, curTempK, curEps, reactProgress, 3.8, seedF]);
+      new Uint32Array(paramsStage, off + 56, 2).set([reactC, reactD]);
+    }
+    device.queue.writeBuffer(paramsBuf, 0, paramsStage, 0, sub * PARAMS_STRIDE);
 
+    const enc = device.createCommandEncoder({ label: `${label}-enc-${stepIndex}` });
+    for (let s = 0; s < sub; s += 1) {
       const pass = enc.beginComputePass({ label: `${label}-sub-${s}` });
-      pass.setBindGroup(0, bg);
+      pass.setBindGroup(0, subBgs[s]);
       pass.setPipeline(forcePipe.pipeline);
       pass.dispatchWorkgroups(wgAtoms);
       pass.setPipeline(intPipe.pipeline);

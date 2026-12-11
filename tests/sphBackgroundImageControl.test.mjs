@@ -19,6 +19,22 @@ import {
   parseStagedConfigFromUrlSearchParams,
   serializeStagedConfigToUrlSearchParams
 } from '../src/visualization/ulgSimStudioModel.js';
+import {
+  submitWorkerOffscreenRenderRowsRecord
+} from '../src/visualization/sphSceneWorkerOffscreenContinuationRunners.js';
+
+const SPH_PHASE_SCENE_COMPANION_PATHS = Object.freeze([
+  '../src/visualization/sphPhaseScene.js',
+  '../src/visualization/sphSceneSurfaceBatchAndStateRunners.js',
+  '../src/visualization/sphSceneWorkerOffscreenContinuationRunners.js'
+]);
+
+async function readSphPhaseSceneWithCompanions() {
+  const sources = await Promise.all(
+    SPH_PHASE_SCENE_COMPANION_PATHS.map((relPath) => readFile(new URL(relPath, import.meta.url), 'utf8'))
+  );
+  return sources.join('\n');
+}
 
 test('local SPH background images accept bounded browser-decodable raster files', () => {
   assert.equal(SPH_LOCAL_BACKGROUND_IMAGE_CONTROL_VALUE, '__local-background-image__');
@@ -66,13 +82,7 @@ test('local SPH background validation rejects empty, oversized, and active-conte
 });
 
 test('native background image failures are fenced to the current pending URL', async () => {
-  const source = (await readFile(
-    new URL('../src/visualization/sphPhaseScene.js', import.meta.url),
-    'utf8'
-  )) + '\n' + (await readFile(
-    new URL('../src/visualization/sphSceneSurfaceBatchAndStateRunners.js', import.meta.url),
-    'utf8'
-  ));
+  const source = await readSphPhaseSceneWithCompanions();
   assert.match(
     source,
     /previousUrl !== url[\s\S]{0,500}envMapPendingUrl = null;[\s\S]{0,250}envMapFailedUrl = null;[\s\S]{0,250}backgroundImageFailedUrl = null;/
@@ -84,19 +94,27 @@ test('native background image failures are fenced to the current pending URL', a
 });
 
 test('scene background changes send complete current appearance without a source reset', async () => {
-  const source = await readFile(new URL('../src/visualization/sphSceneSurfaceBatchAndStateRunners.js', import.meta.url), 'utf8');
+  const source = await readFile(
+    new URL('../src/visualization/sphSceneSurfaceBatchAndStateRunners.js', import.meta.url),
+    'utf8'
+  );
   const start = source.indexOf('export function setBackgroundImageRecord(');
   const end = source.indexOf('export function setLightingModeRecord(', start);
+  assert.ok(start >= 0 && end > start);
   const setters = source.slice(start, end);
-  assert.match(setters, /ctx\.sceneBackgroundImageUrl = url;[\s\S]*ctx\.setBackgroundColor\(ctx\.sceneBackgroundColorHex/);
-  assert.match(setters, /ctx\.workerOffscreenPresentationBridge\?\.setBackgroundColor\?\.\(ctx\.sceneBackgroundColorHex, \{\s*reason,\s*nativeSurfaceAppearance: ctx\.workerOffscreenNativeSurfaceAppearance\(\)/);
+  assert.match(setters, /(?:ctx\.)?sceneBackgroundImageUrl = url;[\s\S]*(?:ctx\.)?setBackgroundColor\((?:ctx\.)?sceneBackgroundColorHex/);
+  assert.match(setters, /(?:ctx\.)?workerOffscreenPresentationBridge\?\.setBackgroundColor\?\.\((?:ctx\.)?sceneBackgroundColorHex, \{\s*reason,\s*nativeSurfaceAppearance: (?:ctx\.)?workerOffscreenNativeSurfaceAppearance\(\)/);
   assert.doesNotMatch(setters, /clearResident|resetPresented|setDisplayOwner/);
 });
 
 test('explicit main-thread bridge suppression still clears worker pixels without claiming main admission', async () => {
-  const { submitWorkerOffscreenRenderRowsRecord } = await import(
-    '../src/visualization/sphSceneWorkerOffscreenContinuationRunners.js'
+  const source = await readFile(
+    new URL('../src/visualization/sphSceneWorkerOffscreenContinuationRunners.js', import.meta.url),
+    'utf8'
   );
+  const start = source.indexOf('export function submitWorkerOffscreenRenderRowsRecord(');
+  const end = source.indexOf('  const positionsM = decoded?.positionsM || null;', start);
+  assert.ok(start >= 0 && end > start);
   const calls = [];
   const bridge = {
     drawRenderRows() { throw new Error('suppression must not draw'); },

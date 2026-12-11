@@ -14,6 +14,9 @@ import {
   MAX_WORKSHOP_MATERIALS,
   buildWorkshopMaterialGpuBank,
   countDistinctWorkshopMaterials,
+  formatWorkshopMaterialKey,
+  normalizeWorkshopIsotopeForMaterial,
+  parseWorkshopMaterialSpec,
   resolveWorkshopMaterial
 } from './workshopMaterialPhysics.js';
 
@@ -393,9 +396,11 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
   const rawId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64).trim() : '';
   const id = rawId || `part-${index + 1}`;
   const rawMat = typeof raw.material === 'string' ? raw.material.trim().slice(0, 24).trim() : '';
-  const material = rawMat || 'Fe';
+  const parsedMatSpec = parseWorkshopMaterialSpec(rawMat || 'Fe', raw.isotope ?? null);
+  const material = parsedMatSpec.material;
+  const isotope = normalizeWorkshopIsotopeForMaterial(material, parsedMatSpec.isotope);
   const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 64).trim() : '';
-  const name = rawName || `${material} ${shape} ${index + 1}`;
+  const name = rawName || `${isotope || material} ${shape} ${index + 1}`;
   const rawWeld = typeof raw.weldGroupId === 'string' ? raw.weldGroupId.trim().slice(0, 48).trim() : '';
   const weldGroupId = rawWeld || null;
   const posArr = Array.isArray(raw.pos) ? raw.pos : [];
@@ -409,6 +414,7 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     name,
     shape,
     material,
+    isotope,
     pos: [
       clamp(finiteNum(posArr[0], 0), -12, 12),
       clamp(finiteNum(posArr[1], 0.3), 0.02, 12),
@@ -839,7 +845,7 @@ export function compileWorkshopAssembly(assemblyIn, {
 } = {}) {
   const assembly = normalizeWorkshopAssembly(assemblyIn);
   const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
-  const matKeys = assembly.parts.map((p) => p.material);
+  const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope));
   const materialBank = buildWorkshopMaterialGpuBank(matKeys);
 
   // Separate deformable/fracturable/meltable MLS-MPM continuum parts from rigid SE(3) parts (zero mass duplication!)
@@ -848,9 +854,10 @@ export function compileWorkshopAssembly(assemblyIn, {
   for (let i = 0; i < assembly.parts.length; i += 1) {
     const p = assembly.parts[i];
     if (p.continuum) {
+      const mKey = formatWorkshopMaterialKey(p.material, p.isotope);
       continuumParts.push({
         ...p,
-        matIdx: materialBank.keyToIndex.get(p.material) ?? 0
+        matIdx: materialBank.keyToIndex.get(mKey) ?? 0
       });
     } else {
       rigidParts.push(p);
@@ -892,7 +899,8 @@ export function compileWorkshopAssembly(assemblyIn, {
     const grp = groups[bIdx];
     const members = grp.partIndices.map((idx) => {
       const part = rigidParts[idx];
-      const matIdx = materialBank.keyToIndex.get(part.material) ?? 0;
+      const mKey = formatWorkshopMaterialKey(part.material, part.isotope);
+      const matIdx = materialBank.keyToIndex.get(mKey) ?? 0;
       const mat = materialBank.materials[matIdx];
       const geom = computePrimitiveVolumeAndInertia(part, mat.rhoSolid);
       const qWorld = eulerDegToQuat(part.rotDeg);
@@ -1199,8 +1207,8 @@ export function buildWorkshopPresets() {
       { id: 'post-lr', name: 'Left Rear Stanchion', shape: 'Box', material: 'Fe', pos: [-0.34, 0.240, -0.106], scale: [0.068, 0.165, 0.040], weldGroupId: 'frame', isStatic: true },
       { id: 'post-rf', name: 'Right Front Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.240, 0.106], scale: [0.068, 0.165, 0.040], weldGroupId: 'frame', isStatic: true },
       { id: 'post-rr', name: 'Right Rear Stanchion', shape: 'Box', material: 'Fe', pos: [0.34, 0.240, -0.106], scale: [0.068, 0.165, 0.040], weldGroupId: 'frame', isStatic: true },
-      { id: 'shaft-l', name: 'Left Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.050, 0.185, 0.050], weldGroupId: 'rotor-l', initAngVel: [0, 0, 9.0] },
-      { id: 'gear-l', name: 'Drive Gear (12T W)', shape: 'Gear', material: 'W', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.365, 0.058, 0.365], teeth: 12, weldGroupId: 'rotor-l', initAngVel: [0, 0, 9.0] },
+      { id: 'shaft-l', name: 'Left Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.050, 0.185, 0.050], weldGroupId: 'rotor-l', initAngVel: [0, 0, 18.0] },
+      { id: 'gear-l', name: 'Drive Gear (12T W)', shape: 'Gear', material: 'W', pos: [-0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.365, 0.058, 0.365], teeth: 12, weldGroupId: 'rotor-l', initAngVel: [0, 0, 18.0] },
       { id: 'shaft-r', name: 'Right Cu Shaft', shape: 'Cylinder', material: 'Cu', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 0], scale: [0.050, 0.185, 0.050], weldGroupId: 'rotor-r' },
       { id: 'gear-r', name: 'Driven Gear (12T)', shape: 'Gear', material: 'Ti', pos: [0.34, 0.48, 0], rotDeg: [90, 0, 15], scale: [0.365, 0.052, 0.365], teeth: 12, weldGroupId: 'rotor-r' }
     ]
@@ -1341,7 +1349,7 @@ export function buildWorkshopPresets() {
       };
     }),
     { id: 'plasma-vessel', name: 'W/316LN Plasma Torus Chamber', shape: 'Torus', material: 'W', pos: [0, 0.82, 0], scale: [0.90, 0.22, 0.90], innerRadiusRatio: 0.68, tempK: 900, cavityFill: 'dt_plasma', weldGroupId: 'tokamak-vessel', isStatic: true },
-    { id: 'blanket-outer', name: 'Li Breeding Blanket Ring', shape: 'Tube', material: 'Li', pos: [0, 0.82, 0], scale: [0.92, 0.16, 0.92], innerRadiusRatio: 0.92, tempK: 650, weldGroupId: 'tokamak-vessel', isStatic: true }
+    { id: 'blanket-outer', name: 'LiF Breeding Blanket Ring', shape: 'Tube', material: 'LiF', pos: [0, 0.82, 0], scale: [0.92, 0.16, 0.92], innerRadiusRatio: 0.92, tempK: 650, weldGroupId: 'tokamak-vessel', isStatic: true }
   ];
   // 8 symmetric cryogenic Nb3Sn toroidal field coils vaulted onto the central solenoid (3.8+ cm vacuum gap around plasma vessel!)
   // Under extrinsic XYZ (`Rz * Ry * Rx`) `eulerDegToQuat`, `rotDeg: [90, -degY, 0]` aligns every Torus hole axis strictly with phiHat = (-sin(ang), 0, cos(ang))!
@@ -1400,15 +1408,18 @@ export function buildWorkshopPresets() {
     // Exact rigid-body velocity matching at 3/9 o'clock horizontal crank: v_pin_y = v_wrist_y = crankPinSign * crankR * initOmega, omega_rod = 0!
     const exactVy = Number.isFinite(initPistonVy) ? initPistonVy : (crankPinSign * crankR * initOmega);
     return [
-      // Open-sump engine bed rails + cross-ties + precision Graphite (C) main bearings (3.2 mm radial, ±4.0 mm axial!) + cylinder risers
-      { id: `${prefix}-base-l`, name: `${cylMat} Bed Rail L`, shape: 'Box', material: cylMat, pos: [-0.40, 0.05, 0.02], scale: [0.18, 0.05, 0.26], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
-      { id: `${prefix}-base-r`, name: `${cylMat} Bed Rail R`, shape: 'Box', material: cylMat, pos: [0.40, 0.05, 0.02], scale: [0.18, 0.05, 0.26], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
-      { id: `${prefix}-tie-f`, name: 'Front Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.05, 0.190], scale: [0.24, 0.05, 0.050], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
-      { id: `${prefix}-tie-r`, name: 'Rear Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.05, -0.190], scale: [0.24, 0.05, 0.050], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      // Open-sump engine bed rails (clear outside r=0.355 m flywheel!) + cross-ties + precision Graphite (C) 3-bearing straddle main bearings (ZERO cantilever shaft tilt!) + cylinder risers
+      { id: `${prefix}-base-l`, name: `${cylMat} Bed Rail L`, shape: 'Box', material: cylMat, pos: [-0.46, 0.05, -0.11], scale: [0.09, 0.05, 0.39], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-base-r`, name: `${cylMat} Bed Rail R`, shape: 'Box', material: cylMat, pos: [0.46, 0.05, -0.11], scale: [0.09, 0.05, 0.39], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-tie-f`, name: 'Front Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.05, 0.190], scale: [0.40, 0.05, 0.050], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-tie-r`, name: 'Rear Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.05, -0.190], scale: [0.40, 0.05, 0.050], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-tie-fly`, name: 'Flywheel Outboard Cross-Tie', shape: 'Box', material: cylMat, pos: [0, 0.05, -0.475], scale: [0.40, 0.05, 0.042], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-mb-f`, name: 'Front Graphite Main Bearing', shape: 'Tube', material: 'C', pos: [0, crankY, 0.190], rotDeg: [90, 0, 0], scale: [0.098, 0.048, 0.098], innerRadiusRatio: 0.604, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-mb-r`, name: 'Rear Graphite Main Bearing', shape: 'Tube', material: 'C', pos: [0, crankY, -0.190], rotDeg: [90, 0, 0], scale: [0.098, 0.048, 0.098], innerRadiusRatio: 0.604, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-mb-fly`, name: 'Outboard Flywheel Graphite Bearing', shape: 'Tube', material: 'C', pos: [0, crankY, -0.475], rotDeg: [90, 0, 0], scale: [0.098, 0.042, 0.098], innerRadiusRatio: 0.604, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-col-f`, name: 'Front Block Post', shape: 'Box', material: cylMat, pos: [0, 0.195, 0.190], scale: [0.085, 0.105, 0.046], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-col-r`, name: 'Rear Block Post', shape: 'Box', material: cylMat, pos: [0, 0.195, -0.190], scale: [0.085, 0.105, 0.046], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
+      { id: `${prefix}-col-fly`, name: 'Outboard Flywheel Pedestal', shape: 'Box', material: cylMat, pos: [0, 0.195, -0.475], scale: [0.085, 0.105, 0.042], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-riser-f`, name: 'Front Cylinder Support Column', shape: 'Box', material: cylMat, pos: [0, 0.62, 0.232], scale: [0.085, 0.165, 0.032], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       { id: `${prefix}-riser-r`, name: 'Rear Cylinder Support Column', shape: 'Box', material: cylMat, pos: [0, 0.62, -0.232], scale: [0.085, 0.165, 0.032], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
       // Two-zone seamless cylinder bore: lower skirt (y=0.75..1.11) holds ambient 1-atm air below piston crown (ZERO crankcase blast on conrod/crank!),
@@ -1418,13 +1429,13 @@ export function buildWorkshopPresets() {
       headInnerRadiusRatio > 0
         ? { id: `${prefix}-head`, name: `${cylMat} Cylinder Head`, shape: 'Tube', material: cylMat, pos: [0, 1.56, 0], scale: [0.30, 0.09, 0.30], innerRadiusRatio: headInnerRadiusRatio, tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true }
         : { id: `${prefix}-head`, name: `${cylMat} Cylinder Head`, shape: 'Cylinder', material: cylMat, pos: [0, 1.56, 0], scale: [0.30, 0.09, 0.30], tempK: cylTempK, weldGroupId: `${prefix}-block`, isStatic: true },
-      // Full-circle dynamically balanced Fe crankshaft (6 mm axial capture against Graphite main bearings & con-rod big-end!) + dense W flywheel (25 mm clear of riser-r!)
-      { id: `${prefix}-cj-f`, name: 'Crankshaft Journal F', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, 0.210], rotDeg: [90, 0, 0], scale: [0.056, 0.140, 0.056], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
-      { id: `${prefix}-cj-r`, name: 'Crankshaft Journal R', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, -0.245], rotDeg: [90, 0, 0], scale: [0.056, 0.160, 0.056], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      // Full-circle dynamically balanced Fe crankshaft straddle-supported across 3 Graphite main bearings + straddled W flywheel!
+      { id: `${prefix}-cj-f`, name: 'Crankshaft Journal F', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, 0.210], rotDeg: [90, 0, 0], scale: [0.056, 0.145, 0.056], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-cj-r`, name: 'Crankshaft Journal R', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, -0.320], rotDeg: [90, 0, 0], scale: [0.056, 0.220, 0.056], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
       { id: `${prefix}-web-f`, name: 'Balanced Crank Disc Front', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, 0.112], rotDeg: [90, 0, 0], scale: [crankR + 0.060, 0.024, crankR + 0.060], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
       { id: `${prefix}-web-r`, name: 'Balanced Crank Disc Rear', shape: 'Cylinder', material: 'Fe', pos: [0, crankY, -0.112], rotDeg: [90, 0, 0], scale: [crankR + 0.060, 0.024, crankR + 0.060], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
       { id: `${prefix}-cpin`, name: 'Crankpin', shape: 'Cylinder', material: 'Fe', pos: [crankPinX, crankPinY, 0], rotDeg: [90, 0, 0], scale: [0.044, 0.115, 0.044], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
-      { id: `${prefix}-fly`, name: 'W Balanced Flywheel', shape: 'Cylinder', material: 'W', pos: [0, crankY, -0.325], rotDeg: [90, 0, 0], scale: [flywheelR, flywheelHy, flywheelR], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
+      { id: `${prefix}-fly`, name: 'W Balanced Flywheel', shape: 'Cylinder', material: 'W', pos: [0, crankY, -0.350], rotDeg: [90, 0, 0], scale: [flywheelR, flywheelHy, flywheelR], tempK: cylTempK, weldGroupId: `${prefix}-crank`, initAngVel: [0, 0, initOmega] },
       // Sturdy Fe-beam Connecting Rod with precision Graphite (C) big-end & small-end bushings (3.23 mm radial, ±6.0 mm full-circle axial capture!)
       { id: `${prefix}-rod-big`, name: 'Con-Rod Graphite Big-End', shape: 'Tube', material: 'C', pos: [crankPinX, crankPinY, 0], rotDeg: [90, 0, 0], scale: [0.082, 0.082, 0.082], innerRadiusRatio: 0.576, tempK: cylTempK, weldGroupId: `${prefix}-conrod`, initVel: [0, exactVy, 0] },
       { id: `${prefix}-rod-arm`, name: 'Con-Rod Fe Beam', shape: 'Box', material: 'Fe', pos: [rodMidX, rodMidY, 0], rotDeg: [0, 0, rodTiltDeg], scale: [0.044, Math.max(0.06, 0.5 * rodLen - 0.064), 0.044], tempK: cylTempK, weldGroupId: `${prefix}-conrod`, initVel: [0, exactVy, 0] },
@@ -1438,11 +1449,21 @@ export function buildWorkshopPresets() {
     ];
   }
 
-  // 5. Reciprocating Uniflow Steam Engine (2-phase Cu boiler feeds compressible live steam through stm-pipe into dry steam cylinder — ZERO liquid-water hydrolock!)
+  // 5. Reciprocating Uniflow Steam Engine with real 90-deg Stephenson Eccentric Gate Valve (ZERO role tags!)
+  // Boiler feeds steam through a split steam chest; a 90-deg-phased eccentric on the crankshaft drives a solid Cu
+  // gate spool that physically opens the steam passage on the power downstroke and seals it shut on the return upstroke!
+  const stmEccX = 0.0;
+  const stmEccY = 0.38 - 0.135;
+  const stmValX = -0.37;
+  const stmValPinY = 0.94;
+  const stmVrodLen = Math.hypot(stmValX - stmEccX, stmValPinY - stmEccY);
+  const stmVrodTiltDeg = (Math.atan2(stmEccX - stmValX, stmValPinY - stmEccY) * 180) / Math.PI;
+  const stmOmega = 16.0;
+  const stmValInitVy = ((stmValX - stmEccX) * (0.135 * stmOmega)) / (stmValPinY - stmEccY);
   const steamEngine = {
     id: 'steam-piston-engine',
     name: '5. Reciprocating Steam Engine',
-    description: 'Glowing C firebox heats a Cu H₂O boiler (~435 K compressible wet steam, ~6.5 bar); throttled live steam flows through the Cu feed pipe into the upper Fe cylinder to drive the Al piston down and vent cleanly through twin wide BDC uniflow exhaust ports across multiple sustained revolutions.',
+    description: 'Glowing C firebox heats a Cu H₂O boiler (~475 K compressible wet steam); a real 90°-phased Stephenson eccentric gate valve opens live steam on the downstroke and seals shut on the upstroke while twin BDC uniflow exhaust ports vent cleanly across sustained multi-revolution cycles.',
     environment: 'earth_lab',
     parts: buildReciprocatingEngineCore({
       prefix: 'stm',
@@ -1452,60 +1473,87 @@ export function buildWorkshopPresets() {
       cylTempK: 415,
       pistonY: 0.90,
       crankR: 0.15,
-      flywheelR: 0.34,
-      initOmega: 16.0,
+      flywheelR: 0.355,
+      flywheelHy: 0.060,
+      initOmega: stmOmega,
       crankPinSign: -1,
       extraParts: [
-        { id: 'stm-fly-ring', name: 'W Flywheel Rim', shape: 'Cylinder', material: 'W', pos: [0, 0.38, -0.378], rotDeg: [90, 0, 0], scale: [0.34, 0.028, 0.34], tempK: 415, weldGroupId: 'stm-crank', initAngVel: [0, 0, 16.0] },
-        { id: 'stm-firebox', name: 'Hot Carbon Firebox', shape: 'Box', material: 'C', pos: [-0.78, 0.235, 0], scale: [0.28, 0.235, 0.26], tempK: 780, weldGroupId: 'stm-block', isStatic: true },
-        { id: 'stm-boiler', name: 'Cu Steam Boiler Vessel', shape: 'Tube', material: 'Cu', pos: [-0.78, 0.96, 0], scale: [0.32, 0.50, 0.32], innerRadiusRatio: 0.78, cavityFill: 'h2o', tempK: 435, weldGroupId: 'stm-block', isStatic: true },
-        { id: 'stm-boiler-lid', name: 'Cu Boiler Pressure Cap', shape: 'Cylinder', material: 'Cu', pos: [-0.78, 1.49, 0], scale: [0.33, 0.04, 0.33], tempK: 425, weldGroupId: 'stm-block', isStatic: true },
-        { id: 'stm-pipe', name: 'Cu Top Steam Inlet Pipe', shape: 'Tube', material: 'Cu', pos: [-0.41, 1.35, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.19, 0.072], innerRadiusRatio: 0.72, cavityFill: 'none', tempK: 430, weldGroupId: 'stm-block', isStatic: true },
-        { id: 'stm-exhaust', name: 'Fe BDC Uniflow Exhaust Port E', shape: 'Tube', material: 'Fe', pos: [0.34, 1.19, 0], rotDeg: [0, 0, 90], scale: [0.155, 0.13, 0.155], innerRadiusRatio: 0.84, tempK: 390, weldGroupId: 'stm-block', isStatic: true },
-        { id: 'stm-exhaust-r', name: 'Fe BDC Uniflow Exhaust Port R', shape: 'Tube', material: 'Fe', pos: [0, 1.19, -0.34], rotDeg: [90, 0, 0], scale: [0.155, 0.13, 0.155], innerRadiusRatio: 0.84, tempK: 390, weldGroupId: 'stm-block', isStatic: true }
+        { id: 'stm-firebox', name: 'Hot Carbon Firebox', shape: 'Box', material: 'C', pos: [-0.78, 0.235, 0], scale: [0.32, 0.235, 0.30], tempK: 1280, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-boiler', name: 'Cu Steam Boiler Vessel', shape: 'Tube', material: 'Cu', pos: [-0.78, 0.96, 0], scale: [0.32, 0.50, 0.32], innerRadiusRatio: 0.78, cavityFill: 'h2o', tempK: 455, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-boiler-lid', name: 'Cu Boiler Pressure Cap', shape: 'Cylinder', material: 'Cu', pos: [-0.78, 1.49, 0], scale: [0.33, 0.04, 0.33], tempK: 450, weldGroupId: 'stm-block', isStatic: true },
+        // Split Cu steam inlet pipes + static Fe steam-chest front/back walls + twin C vertical valve guides (offset cleanly at z=+0.33 vs vrod at z=+0.435!)
+        { id: 'stm-pipe', name: 'Cu Boiler Outlet Pipe', shape: 'Tube', material: 'Cu', pos: [-0.525, 1.375, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.080, 0.072], innerRadiusRatio: 0.76, cavityFill: 'none', tempK: 455, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-pipe-r', name: 'Cu Cylinder Admission Pipe', shape: 'Tube', material: 'Cu', pos: [-0.230, 1.375, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.065, 0.072], innerRadiusRatio: 0.76, cavityFill: 'none', tempK: 455, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-chest-f', name: 'Fe Steam Chest Wall F', shape: 'Box', material: 'Fe', pos: [-0.37, 1.40, 0.105], scale: [0.095, 0.10, 0.025], tempK: 450, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-chest-r', name: 'Fe Steam Chest Wall R', shape: 'Box', material: 'Fe', pos: [-0.37, 1.40, -0.105], scale: [0.095, 0.10, 0.025], tempK: 450, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-chest-top', name: 'Fe Steam Chest Bonnet', shape: 'Box', material: 'Fe', pos: [-0.37, 1.515, 0], scale: [0.095, 0.025, 0.125], tempK: 450, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-vbrkt-lo', name: 'Fe Lower Valve Guide Bracket', shape: 'Box', material: 'Fe', pos: [-0.465, 0.78, 0.165], scale: [0.045, 0.042, 0.175], tempK: 415, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-vguide-lo', name: 'Graphite Lower Valve Guide', shape: 'Tube', material: 'C', pos: [stmValX, 0.78, 0.330], scale: [0.062, 0.060, 0.062], innerRadiusRatio: 0.585, tempK: 415, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-vbrkt-hi', name: 'Fe Upper Valve Guide Bracket', shape: 'Box', material: 'Fe', pos: [-0.465, 1.59, 0.165], scale: [0.045, 0.065, 0.175], tempK: 415, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-vguide-hi', name: 'Graphite Upper Valve Guide', shape: 'Tube', material: 'C', pos: [stmValX, 1.62, 0.330], scale: [0.062, 0.055, 0.062], innerRadiusRatio: 0.585, tempK: 415, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-exhaust', name: 'Fe BDC Uniflow Exhaust Port E', shape: 'Tube', material: 'Fe', pos: [0.34, 1.09, 0], rotDeg: [0, 0, 90], scale: [0.118, 0.13, 0.118], innerRadiusRatio: 0.80, tempK: 390, weldGroupId: 'stm-block', isStatic: true },
+        { id: 'stm-exhaust-r', name: 'Fe BDC Uniflow Exhaust Port R', shape: 'Tube', material: 'Fe', pos: [0, 1.09, -0.34], rotDeg: [90, 0, 0], scale: [0.118, 0.13, 0.118], innerRadiusRatio: 0.80, tempK: 390, weldGroupId: 'stm-block', isStatic: true },
+        // 90-deg phased Stephenson Eccentric mounted on front of stm-crank (eccentric pin plane z=+0.435, 73+ mm clear of vstem at z=+0.330!)
+        { id: 'stm-ecc-web', name: 'Fe Stephenson Eccentric Disc', shape: 'Cylinder', material: 'Fe', pos: [0, 0.38, 0.365], rotDeg: [90, 0, 0], scale: [0.180, 0.015, 0.180], tempK: 415, weldGroupId: 'stm-crank', initAngVel: [0, 0, stmOmega] },
+        { id: 'stm-ecc-pin', name: 'Fe Eccentric Crankpin', shape: 'Cylinder', material: 'Fe', pos: [stmEccX, stmEccY, 0.435], rotDeg: [90, 0, 0], scale: [0.032, 0.068, 0.032], tempK: 415, weldGroupId: 'stm-crank', initAngVel: [0, 0, stmOmega] },
+        { id: 'stm-ecc-cap', name: 'Fe Eccentric Thrust Cap', shape: 'Cylinder', material: 'Fe', pos: [stmEccX, stmEccY, 0.496], rotDeg: [90, 0, 0], scale: [0.056, 0.012, 0.056], tempK: 415, weldGroupId: 'stm-crank', initAngVel: [0, 0, stmOmega] },
+        // Eccentric Connecting Rod (stm-vrod — Body 4, cleanly in plane z=+0.435!)
+        { id: 'stm-vrod-big', name: 'Eccentric Rod Big-End', shape: 'Tube', material: 'C', pos: [stmEccX, stmEccY, 0.435], rotDeg: [90, 0, 0], scale: [0.060, 0.040, 0.060], innerRadiusRatio: 0.592, tempK: 415, weldGroupId: 'stm-vrod', initVel: [0, stmValInitVy * 0.5, 0] },
+        { id: 'stm-vrod-arm', name: 'Eccentric Rod Beam', shape: 'Box', material: 'Al', pos: [0.5 * (stmEccX + stmValX), 0.5 * (stmEccY + stmValPinY), 0.435], rotDeg: [0, 0, stmVrodTiltDeg], scale: [0.024, Math.max(0.06, 0.5 * stmVrodLen - 0.052), 0.024], tempK: 415, weldGroupId: 'stm-vrod', initVel: [0, stmValInitVy * 0.5, 0] },
+        { id: 'stm-vrod-sm', name: 'Eccentric Rod Small-End', shape: 'Tube', material: 'C', pos: [stmValX, stmValPinY, 0.435], rotDeg: [90, 0, 0], scale: [0.054, 0.036, 0.054], innerRadiusRatio: 0.585, tempK: 415, weldGroupId: 'stm-vrod', initVel: [0, stmValInitVy * 0.5, 0] },
+        // Sliding Cu Steam Gate Valve Assembly (stm-valve — Body 5: vertical stem at z=+0.330, pin out to z=+0.495, Cu gate spool at z=0!)
+        { id: 'stm-vstem', name: 'Al Valve Guide Stem', shape: 'Cylinder', material: 'Al', pos: [stmValX, 1.18, 0.330], scale: [0.032, 0.62, 0.032], tempK: 415, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] },
+        { id: 'stm-vpin', name: 'Fe Valve Wrist Pin', shape: 'Cylinder', material: 'Fe', pos: [stmValX, stmValPinY, 0.405], rotDeg: [90, 0, 0], scale: [0.028, 0.088, 0.028], tempK: 415, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] },
+        { id: 'stm-vpin-cap', name: 'Fe Valve Pin Cap', shape: 'Cylinder', material: 'Fe', pos: [stmValX, stmValPinY, 0.496], rotDeg: [90, 0, 0], scale: [0.048, 0.012, 0.048], tempK: 415, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] },
+        { id: 'stm-varm', name: 'Al Valve Yoke Arm', shape: 'Box', material: 'Al', pos: [stmValX, stmValPinY, 0.165], scale: [0.030, 0.024, 0.175], tempK: 415, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] },
+        { id: 'stm-vpost', name: 'Cu Valve Spool Stem', shape: 'Box', material: 'Cu', pos: [stmValX, 1.055, 0], scale: [0.030, 0.115, 0.030], tempK: 430, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] },
+        { id: 'stm-vspool', name: 'Cu Steam Cutoff Gate Spool', shape: 'Box', material: 'Cu', pos: [stmValX, 1.17, 0], scale: [0.064, 0.082, 0.064], tempK: 450, weldGroupId: 'stm-valve', initVel: [0, stmValInitVy, 0] }
       ]
     })
   };
 
-  // 6. 2-Stroke Combustion Engine (crankPinSign=+1 starts on compression upstroke -> ambient 300 K galvanic W spark ignites right at TDC -> forward power stroke + bore-flush BDC scavenging!)
+  // 6. 2-Stroke Combustion Engine (crankPinSign=+1 starts on compression upstroke -> ambient 300 K galvanic W spark ignites right at TDC -> forward power stroke + Schnurle BDC blowdown/scavenge!)
   const twoStrokeEngine = {
     id: 'two-stroke-engine',
     name: '6. 2-Stroke Combustion Engine',
-    description: 'Al cylinder bore with cool fuel-air scavenge intake plenum, wide BDC exhaust port uncovered by piston crown at bottom dead center, onboard Li|LiF|CoO₂ galvanic ignition stack heating an ambient W spark electrode inside a SiO₂ insulator, and precision Graphite bearings sustaining multi-revolution combustion.',
+    description: 'Al cylinder bore with cool stoichiometric fuel-air scavenge plenum, Schnürle higher-edge BDC exhaust port for clean blowdown before scavenging, onboard Li|LiF|CoO₂ galvanic ignition stack heating an ambient W spark electrode inside a SiO₂ insulator, and straddle-supported W flywheel sustaining multi-revolution combustion.',
     environment: 'earth_lab',
     parts: buildReciprocatingEngineCore({
       prefix: 'ic2',
       cylMat: 'Al',
       pistonMat: 'Al',
       cavityFill: 'fuel_air',
-      cylTempK: 505,
+      cylTempK: 425,
       pistonY: 0.90,
       crankR: 0.15,
-      flywheelR: 0.34,
-      initOmega: 16.5,
+      flywheelR: 0.355,
+      flywheelHy: 0.075,
+      initOmega: 22.0,
       crankPinSign: 1,
       headInnerRadiusRatio: 0.30,
       extraParts: [
-        { id: 'ic2-fly-ring', name: 'W Flywheel Rim', shape: 'Cylinder', material: 'W', pos: [0, 0.38, -0.378], rotDeg: [90, 0, 0], scale: [0.34, 0.028, 0.34], tempK: 505, weldGroupId: 'ic2-crank', initAngVel: [0, 0, 16.5] },
-        { id: 'ic2-squish-l', name: 'Al Head Squish Dome L', shape: 'Cone', material: 'Al', pos: [-0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 505, weldGroupId: 'ic2-block', isStatic: true },
-        { id: 'ic2-squish-r', name: 'Al Head Squish Dome R', shape: 'Cone', material: 'Al', pos: [0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 505, weldGroupId: 'ic2-block', isStatic: true },
+        // Real 8.5:1 Otto squish-band combustion chamber (bottom y=1.340 matching diesel compression ratio, framing central W spark plug cleanly!)
+        { id: 'ic2-squish-l', name: 'Al Head Squish Band L', shape: 'Box', material: 'Al', pos: [-0.119, 1.415, 0], scale: [0.070, 0.075, 0.096], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-squish-r', name: 'Al Head Squish Band R', shape: 'Box', material: 'Al', pos: [0.140, 1.415, 0], scale: [0.049, 0.075, 0.096], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-squish-f', name: 'Al Head Squish Band F', shape: 'Box', material: 'Al', pos: [0, 1.415, 0.119], scale: [0.080, 0.075, 0.070], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-squish-b', name: 'Al Head Squish Band B', shape: 'Box', material: 'Al', pos: [0, 1.415, -0.119], scale: [0.080, 0.075, 0.070], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-pad', name: 'Al₂O₃ Battery Pedestal', shape: 'Box', material: 'Al2O3', pos: [-0.70, 0.41, 0], scale: [0.36, 0.289, 0.14], weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-an', name: 'Li Ignition Anode', shape: 'Box', material: 'Li', pos: [-0.46, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-el', name: 'LiF Ignition Electrolyte', shape: 'Box', material: 'LiF', pos: [-0.70, 0.82, 0], scale: [0.119, 0.119, 0.119], weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-ca', name: 'CoO₂ Ignition Cathode', shape: 'Box', material: 'CoO2', pos: [-0.94, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic2-block', isStatic: true },
-        { id: 'ic2-ign-gnd', name: 'Al Ground Return Strap', shape: 'Box', material: 'Al', pos: [-0.295, 0.82, 0], scale: [0.055, 0.08, 0.08], tempK: 505, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-ign-gnd', name: 'Al Ground Return Strap', shape: 'Box', material: 'Al', pos: [-0.295, 0.82, 0], scale: [0.055, 0.08, 0.08], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-riser', name: 'Cu HT Ignition Riser', shape: 'Box', material: 'Cu', pos: [-0.94, 1.41, 0], scale: [0.055, 0.47, 0.055], weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-ign-bus', name: 'Cu Ignition Lead', shape: 'Box', material: 'Cu', pos: [-0.52, 1.88, 0], scale: [0.475, 0.04, 0.055], weldGroupId: 'ic2-block', isStatic: true },
-        { id: 'ic2-plug-iso', name: 'SiO₂ Spark Insulator', shape: 'Tube', material: 'SiO2', pos: [0, 1.76, 0], scale: [0.092, 0.13, 0.092], innerRadiusRatio: 0.54, weldGroupId: 'ic2-block', isStatic: true },
-        { id: 'ic2-plug-gnd', name: 'W Spark Ground Electrode', shape: 'Box', material: 'W', pos: [0.069, 1.49, 0], scale: [0.021, 0.07, 0.045], tempK: 505, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-plug-iso', name: 'SiO₂ Spark Insulator', shape: 'Tube', material: 'SiO2', pos: [0, 1.69, 0], scale: [0.092, 0.20, 0.092], innerRadiusRatio: 0.54, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-plug-gnd', name: 'W Spark Ground Electrode', shape: 'Box', material: 'W', pos: [0.069, 1.440, 0], scale: [0.021, 0.050, 0.048], tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
         { id: 'ic2-plug-tip', name: 'W Spark Electrode', shape: 'Cylinder', material: 'W', pos: [0, 1.68, 0], scale: [0.048, 0.26, 0.048], tempK: 300, weldGroupId: 'ic2-plug', isStatic: true },
-        { id: 'ic2-exhaust', name: 'Fe BDC Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.155, 0], rotDeg: [0, 0, 90], scale: [0.134, 0.13, 0.134], innerRadiusRatio: 0.80, tempK: 505, weldGroupId: 'ic2-block', isStatic: true },
-        { id: 'ic2-intake', name: 'Al₂O₃ Fuel-Air Scavenge Port', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.17, 0], rotDeg: [0, 0, 90], scale: [0.125, 0.18, 0.125], innerRadiusRatio: 0.78, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'ic2-block', isStatic: true }
+        { id: 'ic2-exhaust', name: 'Fe BDC Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.06, 0], rotDeg: [0, 0, 90], scale: [0.105, 0.13, 0.105], innerRadiusRatio: 0.80, tempK: 425, weldGroupId: 'ic2-block', isStatic: true },
+        { id: 'ic2-intake', name: 'Al₂O₃ Fuel-Air Scavenge Port', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.05, 0], rotDeg: [0, 0, 90], scale: [0.112, 0.18, 0.112], innerRadiusRatio: 0.80, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'ic2-block', isStatic: true }
       ]
     })
   };
 
-  // 7. 4-Stroke Timing-Gear Combustion Engine (meshing 2:1 8T/16T timing gears cleanly forward of block risers + dual cam collars + bore-flush ports!)
+  // 7. 4-Stroke Timing-Gear Combustion Engine (meshing 2:1 8T/16T timing gears cleanly forward of block risers + straddled W flywheel!)
   const fourStrokeEngine = {
     id: 'four-stroke-engine',
     name: '7. 4-Stroke Combustion Engine (2:1 Timing Gears)',
@@ -1516,64 +1564,71 @@ export function buildWorkshopPresets() {
       cylMat: 'Al',
       pistonMat: 'Al',
       cavityFill: 'fuel_air',
-      cylTempK: 505,
+      cylTempK: 425,
       pistonY: 0.90,
       crankR: 0.15,
-      flywheelR: 0.34,
-      initOmega: 15.0,
+      flywheelR: 0.355,
+      flywheelHy: 0.075,
+      initOmega: 22.0,
       crankPinSign: 1,
       headInnerRadiusRatio: 0.30,
       extraParts: [
-        { id: 'ic4-gear-crank', name: 'Crank Timing Gear (8T)', shape: 'Gear', material: 'Fe', pos: [0, 0.38, 0.315], rotDeg: [90, 0, 0], scale: [0.16, 0.036, 0.16], teeth: 8, tempK: 505, weldGroupId: 'ic4-crank', initAngVel: [0, 0, 15.0] },
-        { id: 'ic4-cam-post-f', name: 'Front Cam Bearing Pedestal', shape: 'Box', material: 'Al', pos: [0.41, 0.27, 0.20], scale: [0.068, 0.17, 0.042], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-cam-post-r', name: 'Rear Cam Bearing Pedestal', shape: 'Box', material: 'Al', pos: [0.41, 0.27, 0.02], scale: [0.068, 0.17, 0.042], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-cam-bear-f', name: 'Front Graphite Cam Bearing', shape: 'Tube', material: 'C', pos: [0.41, 0.51, 0.20], rotDeg: [90, 0, 0], scale: [0.090, 0.042, 0.090], innerRadiusRatio: 0.636, tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-cam-bear-r', name: 'Rear Graphite Cam Bearing', shape: 'Tube', material: 'C', pos: [0.41, 0.51, 0.02], rotDeg: [90, 0, 0], scale: [0.090, 0.042, 0.090], innerRadiusRatio: 0.636, tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-cam-shaft', name: 'Fe Camshaft', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.145], rotDeg: [90, 0, 0], scale: [0.054, 0.210, 0.054], tempK: 505, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -7.5] },
-        { id: 'ic4-cam-collar', name: 'Fe Cam Rear Thrust Collar', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, -0.042], rotDeg: [90, 0, 0], scale: [0.078, 0.016, 0.078], tempK: 505, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -7.5] },
-        { id: 'ic4-cam-collar-f', name: 'Fe Cam Front Thrust Collar', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.262], rotDeg: [90, 0, 0], scale: [0.078, 0.015, 0.078], tempK: 505, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -7.5] },
-        { id: 'ic4-gear-cam', name: 'Cam Timing Gear (16T)', shape: 'Gear', material: 'Al', pos: [0.41, 0.51, 0.315], rotDeg: [90, 0, 15], scale: [0.30, 0.036, 0.30], teeth: 16, tempK: 505, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -7.5] },
-        { id: 'ic4-valve-in', name: 'Ti Intake Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [-0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-valve-ex', name: 'Ti Exhaust Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-exhaust', name: 'Fe Side Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.17, 0], rotDeg: [0, 0, 90], scale: [0.140, 0.13, 0.140], innerRadiusRatio: 0.80, tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-intake', name: 'Al₂O₃ Fuel-Air Intake Plenum', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.17, 0], rotDeg: [0, 0, 90], scale: [0.125, 0.18, 0.125], innerRadiusRatio: 0.78, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-gear-crank', name: 'Crank Timing Gear (8T)', shape: 'Gear', material: 'Fe', pos: [0, 0.38, 0.315], rotDeg: [90, 0, 0], scale: [0.16, 0.036, 0.16], teeth: 8, tempK: 425, weldGroupId: 'ic4-crank', initAngVel: [0, 0, 22.0] },
+        { id: 'ic4-cam-post-f', name: 'Front Cam Bearing Pedestal', shape: 'Box', material: 'Al', pos: [0.41, 0.27, 0.20], scale: [0.068, 0.17, 0.042], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-cam-post-r', name: 'Rear Cam Bearing Pedestal', shape: 'Box', material: 'Al', pos: [0.41, 0.27, 0.02], scale: [0.068, 0.17, 0.042], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-cam-bear-f', name: 'Front Graphite Cam Bearing', shape: 'Tube', material: 'C', pos: [0.41, 0.51, 0.20], rotDeg: [90, 0, 0], scale: [0.090, 0.042, 0.090], innerRadiusRatio: 0.636, tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-cam-bear-r', name: 'Rear Graphite Cam Bearing', shape: 'Tube', material: 'C', pos: [0.41, 0.51, 0.02], rotDeg: [90, 0, 0], scale: [0.090, 0.042, 0.090], innerRadiusRatio: 0.636, tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-cam-shaft', name: 'Fe Camshaft', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.145], rotDeg: [90, 0, 0], scale: [0.054, 0.210, 0.054], tempK: 425, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -11.0] },
+        { id: 'ic4-cam-collar', name: 'Fe Cam Rear Thrust Collar', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, -0.042], rotDeg: [90, 0, 0], scale: [0.078, 0.016, 0.078], tempK: 425, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -11.0] },
+        { id: 'ic4-cam-collar-f', name: 'Fe Cam Front Thrust Collar', shape: 'Cylinder', material: 'Fe', pos: [0.41, 0.51, 0.262], rotDeg: [90, 0, 0], scale: [0.078, 0.015, 0.078], tempK: 425, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -11.0] },
+        { id: 'ic4-gear-cam', name: 'Cam Timing Gear (16T)', shape: 'Gear', material: 'Al', pos: [0.41, 0.51, 0.315], rotDeg: [90, 0, 15], scale: [0.30, 0.036, 0.30], teeth: 16, tempK: 425, weldGroupId: 'ic4-cam', initAngVel: [0, 0, -11.0] },
+        // Real 8.5:1 pent-roof squish-band combustion chamber (bottom y=1.340 matching diesel compression ratio, framing central W spark plug cleanly!)
+        { id: 'ic4-squish-l', name: 'Al Head Squish Band L', shape: 'Box', material: 'Al', pos: [-0.119, 1.415, 0], scale: [0.070, 0.075, 0.096], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-squish-r', name: 'Al Head Squish Band R', shape: 'Box', material: 'Al', pos: [0.140, 1.415, 0], scale: [0.049, 0.075, 0.096], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-squish-f', name: 'Al Head Squish Band F', shape: 'Box', material: 'Al', pos: [0, 1.415, 0.119], scale: [0.080, 0.075, 0.070], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-squish-b', name: 'Al Head Squish Band B', shape: 'Box', material: 'Al', pos: [0, 1.415, -0.119], scale: [0.080, 0.075, 0.070], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-valve-in', name: 'Ti Intake Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [-0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-valve-ex', name: 'Ti Exhaust Poppet Valve Seat', shape: 'Cone', material: 'Ti', pos: [0.12, 1.52, 0], rotDeg: [180, 0, 0], scale: [0.045, 0.08, 0.045], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-exhaust', name: 'Fe Side Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.06, 0], rotDeg: [0, 0, 90], scale: [0.105, 0.13, 0.105], innerRadiusRatio: 0.80, tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-intake', name: 'Al₂O₃ Fuel-Air Intake Plenum', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.05, 0], rotDeg: [0, 0, 90], scale: [0.112, 0.18, 0.112], innerRadiusRatio: 0.80, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-pad', name: 'Al₂O₃ Ignition Pedestal', shape: 'Box', material: 'Al2O3', pos: [-0.70, 0.41, 0], scale: [0.36, 0.289, 0.14], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-an', name: 'Li Ignition Anode', shape: 'Box', material: 'Li', pos: [-0.46, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-el', name: 'LiF Ignition Electrolyte', shape: 'Box', material: 'LiF', pos: [-0.70, 0.82, 0], scale: [0.119, 0.119, 0.119], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-ca', name: 'CoO₂ Ignition Cathode', shape: 'Box', material: 'CoO2', pos: [-0.94, 0.82, 0], scale: [0.12, 0.12, 0.12], weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-ign-gnd', name: 'Al Ground Strap', shape: 'Box', material: 'Al', pos: [-0.295, 0.82, 0], scale: [0.055, 0.08, 0.08], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-ign-gnd', name: 'Al Ground Strap', shape: 'Box', material: 'Al', pos: [-0.295, 0.82, 0], scale: [0.055, 0.08, 0.08], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-riser', name: 'Cu HT Ignition Riser', shape: 'Box', material: 'Cu', pos: [-0.94, 1.41, 0], scale: [0.055, 0.47, 0.055], weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-ign-bus', name: 'Cu Ignition Lead', shape: 'Box', material: 'Cu', pos: [-0.52, 1.88, 0], scale: [0.475, 0.04, 0.055], weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-plug-iso', name: 'SiO₂ Spark Insulator', shape: 'Tube', material: 'SiO2', pos: [0, 1.76, 0], scale: [0.092, 0.13, 0.092], innerRadiusRatio: 0.54, weldGroupId: 'ic4-block', isStatic: true },
-        { id: 'ic4-plug-gnd', name: 'W Spark Ground Electrode', shape: 'Box', material: 'W', pos: [0.069, 1.49, 0], scale: [0.021, 0.07, 0.045], tempK: 505, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-plug-iso', name: 'SiO₂ Spark Insulator', shape: 'Tube', material: 'SiO2', pos: [0, 1.69, 0], scale: [0.092, 0.20, 0.092], innerRadiusRatio: 0.54, weldGroupId: 'ic4-block', isStatic: true },
+        { id: 'ic4-plug-gnd', name: 'W Spark Ground Electrode', shape: 'Box', material: 'W', pos: [0.069, 1.440, 0], scale: [0.021, 0.050, 0.048], tempK: 425, weldGroupId: 'ic4-block', isStatic: true },
         { id: 'ic4-spark', name: 'W Spark Electrode', shape: 'Cylinder', material: 'W', pos: [0, 1.68, 0], scale: [0.048, 0.26, 0.048], tempK: 300, weldGroupId: 'ic4-plug', isStatic: true }
       ]
     })
   };
 
-  // 8. Diesel Compression-Ignition Engine (cool 430 K charge, ZERO spark plug, high-compression adiabatic auto-ignition + bore-flush BDC exhaust & scavenge!)
+  // 8. Diesel Compression-Ignition Engine (cool 410 K charge, ZERO spark plug, high-compression adiabatic auto-ignition + BDC exhaust & scavenge!)
   const dieselEngine = {
     id: 'diesel-engine',
     name: '8. Diesel Compression-Ignition Engine',
-    description: 'Zero spark plug! Cool 430 K fuel-air charge inside a high-compression Fe cylinder is compressed adiabatically by a forged Al piston & balanced W flywheel until GPU FVM compression heating crosses Arrhenius auto-ignition (~490 K), scavenging cleanly at BDC across multiple sustained revolutions.',
+    description: 'Zero spark plug! Cool 410 K fuel-air charge inside a high-compression Fe cylinder is compressed adiabatically by a forged Al piston & straddle-supported W flywheel until GPU FVM compression heating crosses Arrhenius auto-ignition (~510 K), scavenging cleanly at BDC across multiple sustained revolutions.',
     environment: 'earth_lab',
     parts: buildReciprocatingEngineCore({
       prefix: 'dsl',
       cylMat: 'Fe',
       pistonMat: 'Al',
       cavityFill: 'fuel_air',
-      cylTempK: 435,
+      cylTempK: 410,
       pistonY: 0.90,
       crankR: 0.15,
-      flywheelR: 0.34,
+      flywheelR: 0.355,
+      flywheelHy: 0.075,
       initOmega: 22.0,
       crankPinSign: 1,
       extraParts: [
-        { id: 'dsl-comp-head', name: 'Fe High-Compression Head Plug', shape: 'Cylinder', material: 'Fe', pos: [0, 1.415, 0], scale: [0.194, 0.075, 0.194], tempK: 435, weldGroupId: 'dsl-block', isStatic: true },
-        { id: 'dsl-fly-ring', name: 'W Flywheel Rim', shape: 'Cylinder', material: 'W', pos: [0, 0.38, -0.378], rotDeg: [90, 0, 0], scale: [0.36, 0.040, 0.36], tempK: 435, weldGroupId: 'dsl-crank', initAngVel: [0, 0, 22.0] },
-        { id: 'dsl-exhaust', name: 'Fe BDC Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.13, 0], rotDeg: [0, 0, 90], scale: [0.130, 0.13, 0.130], innerRadiusRatio: 0.80, tempK: 435, weldGroupId: 'dsl-block', isStatic: true },
-        { id: 'dsl-intake', name: 'Al₂O₃ Scavenge Intake Plenum', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.13, 0], rotDeg: [0, 0, 90], scale: [0.118, 0.18, 0.118], innerRadiusRatio: 0.78, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'dsl-block', isStatic: true },
-        { id: 'dsl-inj', name: 'W High-Pressure Injector', shape: 'Cone', material: 'W', pos: [0, 1.80, 0], rotDeg: [180, 0, 0], scale: [0.055, 0.24, 0.055], tempK: 435, weldGroupId: 'dsl-block', isStatic: true }
+        { id: 'dsl-balancer', name: 'W Front Harmonic Damper', shape: 'Cylinder', material: 'W', pos: [0, 0.38, 0.315], rotDeg: [90, 0, 0], scale: [0.22, 0.038, 0.22], tempK: 410, weldGroupId: 'dsl-crank', initAngVel: [0, 0, 22.0] },
+        { id: 'dsl-comp-head', name: 'Fe High-Compression Head Plug', shape: 'Cylinder', material: 'Fe', pos: [0, 1.415, 0], scale: [0.194, 0.075, 0.194], tempK: 410, weldGroupId: 'dsl-block', isStatic: true },
+        { id: 'dsl-exhaust', name: 'Fe BDC Exhaust Port', shape: 'Tube', material: 'Fe', pos: [0.34, 1.06, 0], rotDeg: [0, 0, 90], scale: [0.105, 0.13, 0.105], innerRadiusRatio: 0.80, tempK: 410, weldGroupId: 'dsl-block', isStatic: true },
+        { id: 'dsl-intake', name: 'Al₂O₃ Scavenge Intake Plenum', shape: 'Tube', material: 'Al2O3', pos: [-0.39, 1.05, 0], rotDeg: [0, 0, 90], scale: [0.112, 0.18, 0.112], innerRadiusRatio: 0.80, cavityFill: 'fuel_air', tempK: 340, weldGroupId: 'dsl-block', isStatic: true },
+        { id: 'dsl-inj', name: 'W High-Pressure Injector', shape: 'Cone', material: 'W', pos: [0, 1.80, 0], rotDeg: [180, 0, 0], scale: [0.055, 0.24, 0.055], tempK: 410, weldGroupId: 'dsl-block', isStatic: true }
       ]
     })
   };

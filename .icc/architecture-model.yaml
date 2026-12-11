@@ -126,6 +126,20 @@ components:
       - { path: "ulg-gpu-abi/src/serviceContract.js", symbol: "createUlgServiceManifest" }
     description: "ADR-0007 Atoms-to-Qubits-to-Silicon cross-repository co-design contracts binding ULG with Eshkol, MoonLab/quantum_simulator, TensorCore, libirrep, QGTL, SbNN, PeerCompute, and MoThRA."
 
+  - id: sodium-water-reacting-lab
+    role: multi-material-reacting-solver
+    modules:
+      - "ulg-core/operators/sodium_water_multimat.esk"
+      - "ulg-core/compiler/eshkol_sodium_water_emitter.c"
+      - "ulg-core/compiler/eshkol_sodium_water_emitter.h"
+      - "ulg-core/runtime/sodiumWaterGpuEngine.js"
+      - "ulg-apps/sodium-water-lab/sodiumWaterLabApp.js"
+    entry_points:
+      - { path: "ulg-core/compiler/eshkol_sodium_water_emitter.c", symbol: "eshkol_emit_sw_wgsl" }
+      - { path: "ulg-core/runtime/sodiumWaterGpuEngine.js", symbol: "createSodiumWaterGpuEngine" }
+      - { path: "ulg-apps/sodium-water-lab/sodiumWaterLabApp.js", symbol: "initSodiumWaterLabApp" }
+    description: "Phase 10 Eshkol-compiled multi-material reacting sodium-water solver (5 GPU/CPU backends, zero-CAS active-grid SoA, per-active-cell symmetric face-contact reaction, zero-readback 3D WebGPU lab)."
+
 dataflows:
   - id: canonical-operators-to-facilities
     producer: canonical-gpu-operators
@@ -756,3 +770,35 @@ invariants:
     evidence:
       trace_event_kind: "test_result"
       trace_name_pattern: "workshop-emergent-machines-full-rotation"
+
+  # ---- 11. Phase 10 Multi-Material Reacting Sodium-Water Lab Invariants ----
+  - id: phase10-sodium-water-zero-cas
+    kind: authority
+    severity: critical
+    incident: "Phase 10 zero-CAS active-grid determinism invariant: all 5 sodium-water GPU backends must never emit atomic CAS spin-loops (atomicCompareExchangeWeak/atomic_compare_exchange/atomicCAS/atomicCompSwap)."
+    config:
+      name: "sw_cell_face_react"
+    decision:
+      path: "ulg-core/compiler/eshkol_sodium_water_emitter.c"
+    forbidden_override:
+      pattern: "atomicCompareExchangeWeak|atomic_compare_exchange|atomicCAS|atomicCompSwap"
+
+  - id: phase10-sodium-water-zero-readback
+    kind: authority
+    severity: critical
+    incident: "Phase 10 zero-readback interactive 3D rendering invariant: sodiumWaterLabApp.js must render directly from engine.getParticleSoaBuffer() without calling readbackConservationAndHash."
+    config:
+      name: "getParticleSoaBuffer"
+    decision:
+      path: "ulg-apps/sodium-water-lab/sodiumWaterLabApp.js"
+    forbidden_override:
+      pattern: "readbackConservationAndHash"
+
+  - id: phase10-sodium-water-symmetric-face-rxn
+    kind: authority
+    severity: high
+    incident: "Phase 10 H1 audit invariant: symmetric intra-cell + 6-neighbor contact-face reaction must execute once per active cell in dedicated sw_cell_face_react stage rather than redundantly inside per-particle G2P."
+    config:
+      name: "sw_cell_face_react"
+    decision:
+      path: "ulg-core/runtime/sodiumWaterGpuEngine.js"

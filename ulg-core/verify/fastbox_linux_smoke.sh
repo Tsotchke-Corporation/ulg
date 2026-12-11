@@ -77,6 +77,7 @@ bash "${REPO_ROOT}/ulg-view/native/build_native.sh" > /dev/null
 PYTHONDONTWRITEBYTECODE=1 "${PYTHON_BIN}" "${REPO_ROOT}/ulg-core/io/test_io_formats.py"
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/io/test_se3_surrogate_distiller.mjs"
 "${NODE_BIN}" "${REPO_ROOT}/ulg-core/tests/test_browser_eshkol_vm_bridge.mjs" | tail -n 6
+"${NODE_BIN}" --check "${REPO_ROOT}/src/demos/ulgWorkshopDemo.js" "${REPO_ROOT}/src/visualization/sphPhaseDemoMount.js"
 echo "[PASS] Stage 1: Pure-Node, ulg-view/ulg-apps, @tsotchkecorp/ulg-core, 11 open-format IO, SE(3) & Eshkol VM bridge passed"
 
 # ----------------------------------------------------------------------------
@@ -160,7 +161,69 @@ fi
 "${WORK_DIR}/test_phase2_facilities" \
   --ops-dir "${REPO_ROOT}/ulg-core/operators" \
   --emit-wgsl-dir "${EMIT_DIR}"
-echo "[PASS] Stage 2: C99/C11 Eshkol MPM + Facilities emitters & MMS verified"
+
+"${CC}" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+  -I"${REPO_ROOT}/ulg-core/compiler" \
+  "${REPO_ROOT}/ulg-core/compiler/vm_wgsl_emitter.c" \
+  "${REPO_ROOT}/ulg-core/compiler/eshkol_sodium_water_emitter.c" \
+  "${REPO_ROOT}/ulg-core/compiler/ulg_sodium_water_compile.c" \
+  -lm -o "${WORK_DIR}/ulg_sodium_water_compile"
+
+"${WORK_DIR}/ulg_sodium_water_compile" \
+  "${REPO_ROOT}/ulg-core/operators/sodium_water_multimat.esk" \
+  "${EMIT_DIR}"
+
+for req_sw in \
+  sodium_water_f32.wgsl sodium_water_sf64.wgsl \
+  sodium_water_metal.metal \
+  sodium_water_cuda_f32.cu sodium_water_cuda_f64.cu \
+  sodium_water_vulkan_f32.glsl sodium_water_vulkan_f64.glsl \
+  sodium_water_emitted_c99.h; do
+  if [[ ! -s "${EMIT_DIR}/${req_sw}" ]]; then
+    echo "FAIL: Missing or empty emitted Phase 10 artifact: ${EMIT_DIR}/${req_sw}" >&2
+    exit 1
+  fi
+  if ! cmp -s "${EMIT_DIR}/${req_sw}" "${REPO_ROOT}/ulg-core/generated/${req_sw}"; then
+    echo "FAIL: [L1] Stale checked-in Phase 10 artifact differs from fresh emitter output: ulg-core/generated/${req_sw}" >&2
+    exit 1
+  fi
+done
+
+if [[ -n "${GLSLC_BIN}" ]]; then
+  "${PYTHON_BIN}" - "${EMIT_DIR}/sodium_water_vulkan_f32.glsl" "${EMIT_DIR}/sodium_water_vulkan_f64.glsl" "${GLSLC_BIN}" "${WORK_DIR}/vk_emit_spv_sw" <<'PY'
+import pathlib, re, struct, subprocess, sys
+src_f32, src_f64, glslc, out_dir = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
+out_dir.mkdir(parents=True, exist_ok=True)
+total = 0
+for tag, src_path in (("f32", src_f32), ("f64", src_f64)):
+    parts = re.split(r"(?m)^// === MODULE: (\S+) ===\n", src_path.read_text(encoding="utf-8"))
+    count = 0
+    for i in range(1, len(parts), 2):
+        name, body = parts[i], parts[i + 1]
+        comp = out_dir / f"{tag}_{name}.comp"
+        spv = out_dir / f"{tag}_{name}.spv"
+        comp.write_text(body, encoding="utf-8")
+        subprocess.check_call([
+            glslc, "-fshader-stage=comp", "--target-env=vulkan1.3", "-Werror",
+            str(comp), "-o", str(spv)
+        ])
+        raw = spv.read_bytes()
+        assert len(raw) >= 20 and len(raw) % 4 == 0
+        magic = struct.unpack("<I", raw[:4])[0]
+        assert magic == 0x07230203, f"Bad SPIR-V magic in {tag}/{name}: 0x{magic:08x}"
+        count += 1
+    assert count == 12, f"Expected 12 Vulkan sodium-water shader modules in {src_path.name}, got {count}"
+    total += count
+assert total == 24, f"Expected 24 total Vulkan sodium-water modules, got {total}"
+print(f"[PASS] Emitted sodium_water Vulkan f32+f64: {total}/24 modules compiled to verified SPIR-V 1.3 via glslc -Werror")
+PY
+fi
+
+"${CC}" -std=c99 -O3 -Wall -Wextra -Werror -ffp-contract=off \
+  "${REPO_ROOT}/ulg-core/tests/test_phase10_sodium_water.c" \
+  -lm -o "${WORK_DIR}/test_phase10_sodium_water"
+"${WORK_DIR}/test_phase10_sodium_water" "${REPO_ROOT}/ulg-core/generated"
+echo "[PASS] Stage 2: C99/C11 Eshkol MPM + Facilities + Sodium-Water emitters & MMS verified"
 
 # ----------------------------------------------------------------------------
 # [3/4] Native libulg_core SDK Build & Tri-GPU (CUDA / Vulkan 1.3 / Metal)

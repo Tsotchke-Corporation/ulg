@@ -514,6 +514,14 @@ export async function mountUlgUniversesDemo() {
     log10ViewSpanM = UNIVERSES_SCALES[reqLvl].log10SpanM;
   }
 
+  const requestedUrlLevel = urlParams.has('level')
+    ? Math.max(0, Math.min(7, Number.parseInt(urlParams.get('level'), 10) || 0))
+    : null;
+  const requestedStarSpanWithoutBody = !shareParams.bodyId && (
+    requestedUrlLevel === 3
+    || ((shareParams.log10SpanM != null || urlParams.has('scale')) && log10ViewSpanM <= 9.95 && log10ViewSpanM >= 8.75)
+  );
+
   // DOM References
   const canvas = document.getElementById('uv-canvas');
   const reticleCanvas = document.getElementById('uv-reticle-canvas');
@@ -9372,6 +9380,17 @@ export async function mountUlgUniversesDemo() {
   }
   if (shareParams.useSol !== null) {
     await physics.setUseSolReference(shareParams.useSol);
+  }
+  if (requestedStarSpanWithoutBody && !shareParams.bodyId) {
+    physics.setFocusedSolarBody(0);
+    const catBootStar = physics.getActiveSystemCatalog();
+    await physics.syncStellarRegimeForStar(catBootStar[0] || null, { initializeNow: true });
+    currentLevel = resolvePrimaryLevelFromSpan(log10ViewSpanM, {
+      focusedSolarBodyIndex: physics.focusedSolarBodyIndex,
+      focusedBodyIsStar: isFocusedSolarBodyStar(),
+      focusedBodyRadiusKm: getFocusedSolarBodySpec()?.radiusKm,
+      galaxyBranch: physics.galaxyBranch
+    });
   }
   await warmVisibleLevels(log10ViewSpanM);
   if (shareParams.bodyId) {

@@ -149,9 +149,9 @@ export const SPH_PHASE_SCENARIO_PRESETS = Object.freeze([
       dropn: '3',
       basen: '5',
       ironh: '1.01',
-      boxx: '5',
-      boxy: '5',
-      boxz: '5',
+      boxx: '3',
+      boxy: '3',
+      boxz: '3',
       wxmin: '300',
       wxmax: '300',
       wymin: '400',
@@ -162,8 +162,10 @@ export const SPH_PHASE_SCENARIO_PRESETS = Object.freeze([
     runtime: {
       reactionActivationPolicy:
         SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_DISABLED,
+      ambientPressurePa: '101325',
       exactEnergyLedger: '1',
       dynamicHierarchyLod: '1',
+      avAlpha: '0',
       wallModel: 'infinite-fixed-temperature-reservoir',
       cameraPositionNormalized: '0.80,0.44,1.60',
       cameraTargetNormalized: '0.50,0.34,0.50'
@@ -221,6 +223,7 @@ export const SPH_PHASE_SCENARIO_PRESETS = Object.freeze([
         SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_DISABLED,
       exactEnergyLedger: '1',
       dynamicHierarchyLod: '1',
+      avAlpha: '0',
       sceneLengthScale: '0.014',
       wallModel: 'adiabatic',
       ss: '1',
@@ -345,8 +348,9 @@ export const SPH_PHASE_SCENARIO_PRESETS = Object.freeze([
     runtime: {
       reactionActivationPolicy:
         SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_AUTHORITATIVE,
+      ambientPressurePa: '101325',
       dynamicHierarchyLod: '1',
-      sdt: '0.0002',
+      sdt: '0.0004',
       cfl: '0.8',
       cflSafety: '0.2',
       bodies: CESIUM_FLUORINE_TWO_LEVEL_BODIES,

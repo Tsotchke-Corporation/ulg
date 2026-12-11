@@ -2023,8 +2023,898 @@ int main(void) {
                "Metal Ds 1e15+B / 1.4e19 / dt=1e-45 / gamma=1+1e-9, Nuc & Chem fail-closed\n");
     }
 
+    /* 22. Phase 9A Suite: 5/5 Apple Metal 3.0 GPU Multiphysics Parity + 5/5 Exact C11 Reverse-Mode Adjoints */
+    {
+        /* 22a. ABI v2.2 & v2.1 binary struct layout preservation */
+        CHECK(ulg_mp_abi_version() == 0x00020200u, "Multiphysics ABI must be v2.2 (0x00020200)");
+        CHECK(offsetof(ulg_mp_neutronics_config_t, use_gpu) == offsetof(ulg_mp_neutronics_config_t, reserved0),
+              "ulg_mp_neutronics_config_t use_gpu/reserved0 offset mismatch");
+        CHECK(offsetof(ulg_mp_dec_stats_t, used_gpu) == offsetof(ulg_mp_dec_stats_t, reserved0),
+              "ulg_mp_dec_stats_t used_gpu/reserved0 offset mismatch");
+
+        /* 22b. Solver 1: 3D FVM HLLC + Van Leer MUSCL-Hancock + 5-var Positivity Limiter on Metal 3.0 */
+        double fvm3d_rel = 0.0;
+        uint64_t fvm3d_gpu_ns = 0u;
+        {
+            const uint32_t nx = 6u, ny = 6u, nz = 6u;
+            const uint32_t nc = nx * ny * nz;
+            double* u_cpu = (double*)malloc((size_t)nc * 5u * sizeof(double));
+            double* u_gpu = (double*)malloc((size_t)nc * 5u * sizeof(double));
+            double* u_str = (double*)malloc((size_t)nc * 5u * sizeof(double));
+            CHECK(u_cpu && u_gpu && u_str, "3D FVM Metal test alloc failed");
+            for (uint32_t iz = 0u; iz < nz; ++iz) {
+                for (uint32_t iy = 0u; iy < ny; ++iy) {
+                    for (uint32_t ix = 0u; ix < nx; ++ix) {
+                        uint32_t id = (iz * ny + iy) * nx + ix;
+                        int core = (ix >= 2u && ix <= 3u && iy >= 2u && iy <= 3u && iz >= 2u && iz <= 3u);
+                        double rho = core ? 1.4 : 0.7;
+                        double p   = core ? 1.5 : 0.45;
+                        double ux  = 0.15 * sin(2.0 * 3.14159265358979323846 * (double)ix / (double)nx);
+                        double uy  = -0.12 * cos(2.0 * 3.14159265358979323846 * (double)iy / (double)ny);
+                        double uz  = 0.10 * sin(2.0 * 3.14159265358979323846 * (double)iz / (double)nz);
+                        u_cpu[5u*id+0u] = rho;
+                        u_cpu[5u*id+1u] = rho * ux;
+                        u_cpu[5u*id+2u] = rho * uy;
+                        u_cpu[5u*id+3u] = rho * uz;
+                        u_cpu[5u*id+4u] = p / 0.4 + 0.5 * rho * (ux*ux + uy*uy + uz*uz);
+                    }
+                }
+            }
+            memcpy(u_gpu, u_cpu, (size_t)nc * 5u * sizeof(double));
+            memcpy(u_str, u_cpu, (size_t)nc * 5u * sizeof(double));
+
+            ulg_mp_fvm_config_t fc3;
+            ulg_mp_fvm_config_init(&fc3);
+            fc3.n_cells = nc; fc3.nx = nx; fc3.ny = ny; fc3.nz = nz; fc3.n_vars = 5u;
+            fc3.n_steps = 8u; fc3.dx = 0.2; fc3.dy = 0.2; fc3.dz = 0.2; fc3.dt = 0.01;
+            fc3.bc_mode = 1u;
+
+            ulg_mp_fvm_stats_t stc, stg, sts;
+            fc3.use_gpu = 0u;
+            CHECK(ulg_mp_step_fvm_hllc(&fc3, u_cpu, &stc) == ULG_OK, "3D FVM CPU failed");
+            fc3.use_gpu = 1u;
+            CHECK(ulg_mp_step_fvm_hllc(&fc3, u_gpu, &stg) == ULG_OK, "3D FVM Metal AUTO failed");
+            double sqe = 0.0, sqr = 0.0;
+            for (size_t i = 0u; i < (size_t)nc * 5u; ++i) {
+                double d = u_gpu[i] - u_cpu[i];
+                sqe += d * d; sqr += u_cpu[i] * u_cpu[i];
+            }
+            fvm3d_rel = sqrt(sqe / sqr);
+            fvm3d_gpu_ns = stg.gpu_time_ns;
+            CHECK(fvm3d_rel < 1e-4, "3D FVM Metal vs CPU parity exceeded 1e-4");
+            CHECK(stg.rel_mass_drift < 1e-5 && stg.rel_energy_drift < 1e-5,
+                  "3D FVM Metal mass/energy drift exceeded 1e-5");
+#ifdef __APPLE__
+            CHECK(stg.used_gpu == 1u && stg.gpu_time_ns > 0u, "3D FVM Metal must execute on GPU");
+            fc3.use_gpu = 2u;
+            CHECK(ulg_mp_step_fvm_hllc(&fc3, u_str, &sts) == ULG_OK && sts.used_gpu == 1u,
+                  "3D FVM Metal strict use_gpu=2 failed");
+            /* 3D CFL > 0.45 fail-closed on Metal */
+            double* u_cfl = (double*)malloc((size_t)nc * 5u * sizeof(double));
+            CHECK(u_cfl != NULL, "3D FVM CFL test alloc failed");
+            memcpy(u_cfl, u_gpu, (size_t)nc * 5u * sizeof(double));
+            ulg_mp_fvm_config_t bad3 = fc3;
+            bad3.n_steps = 1u; bad3.dt = 0.5;
+            CHECK(ulg_mp_step_fvm_hllc(&bad3, u_cfl, NULL) == ULG_ERR_ENVELOPE_EXIT,
+                  "3D FVM Metal CFL > 0.45 must fail closed");
+            CHECK(memcmp(u_cfl, u_gpu, (size_t)nc * 5u * sizeof(double)) == 0,
+                  "3D FVM Metal failed CFL must leave state unchanged");
+            free(u_cfl);
+#endif
+            free(u_cpu); free(u_gpu); free(u_str);
+        }
+
+        /* 22c. Solver 2: 6-Group Delayed-Precursor Neutronics on Metal 3.0 Ds */
+        double nuc_keff_err = 0.0, nuc_prec_err = 0.0, nuc_trans_rel = 0.0;
+        uint64_t nuc_gpu_ns = 0u;
+        {
+            const uint32_t nc = 16u, ng = 6u;
+            ulg_mp_neutronics_config_t ncfg;
+            ulg_mp_neutronics_config_init(&ncfg, nc, ng);
+            ncfg.dx = 8.0; ncfg.dt = 10.0; ncfg.n_steps = 200u; /* 2000 s -> exp(-0.0124*2000) ~ 1.7e-11 */
+            ncfg.mode = ULG_MP_NUC_MODE_EIGENVALUE_PREC;
+            ncfg.use_keff_scaling = 1u;
+            ncfg.max_power_iters = 2000u;
+
+            double phi_c[16 * 6], prec_c[16 * 6], phi_g[16 * 6], prec_g[16 * 6];
+            for (uint32_t i = 0u; i < nc * ng; ++i) { phi_c[i] = 1.0; phi_g[i] = 1.0; }
+            memset(prec_c, 0, sizeof(prec_c)); memset(prec_g, 0, sizeof(prec_g));
+
+            ulg_mp_neutronics_stats_t nsc, nsg;
+            ulg_mp_gpu_exec_stats_t gsc, gsg;
+            CHECK(ulg_mp_step_neutronics_6group_ex(&ncfg, 0u, phi_c, prec_c, &nsc, &gsc) == ULG_OK,
+                  "6-group neutronics CPU eigenvalue failed");
+            CHECK(ulg_mp_step_neutronics_6group_ex(&ncfg, 1u, phi_g, prec_g, &nsg, &gsg) == ULG_OK,
+                  "6-group neutronics Metal Ds eigenvalue failed");
+            nuc_keff_err = rel_err(nsg.k_eff, nsc.k_eff);
+            nuc_prec_err = nsg.max_precursor_eq_err;
+            nuc_gpu_ns   = gsg.gpu_time_ns;
+            CHECK(nuc_keff_err < 1e-5, "6-group neutronics Metal k_eff parity exceeded 1e-5");
+            CHECK(nuc_prec_err < 1e-5, "6-group neutronics Metal precursor eq err exceeded 1e-5");
+#ifdef __APPLE__
+            CHECK(gsg.used_gpu == 1u && gsg.gpu_time_ns > 0u,
+                  "6-group neutronics eigenvalue must execute on Metal 3.0 GPU");
+#endif
+            /* Transient mode parity CPU vs Metal Ds (strict use_gpu=2 on Apple) */
+            ncfg.mode = ULG_MP_NUC_MODE_TRANSIENT;
+            ncfg.n_steps = 25u; ncfg.dt = 0.5;
+            double pt_c[16 * 6], ct_c[16 * 6], pt_g[16 * 6], ct_g[16 * 6];
+            memcpy(pt_c, phi_c, sizeof(phi_c)); memcpy(pt_g, phi_c, sizeof(phi_c));
+            memset(ct_c, 0, sizeof(ct_c)); memset(ct_g, 0, sizeof(ct_g));
+            CHECK(ulg_mp_step_neutronics_6group_ex(&ncfg, 0u, pt_c, ct_c, &nsc, &gsc) == ULG_OK,
+                  "6-group neutronics CPU transient failed");
+            uint32_t gpu_mode = 1u;
+#ifdef __APPLE__
+            gpu_mode = 2u;
+#endif
+            CHECK(ulg_mp_step_neutronics_6group_ex(&ncfg, gpu_mode, pt_g, ct_g, &nsg, &gsg) == ULG_OK,
+                  "6-group neutronics Metal Ds transient failed");
+            double sqe = 0.0, sqr = 0.0;
+            for (uint32_t i = 0u; i < nc * ng; ++i) {
+                double d = pt_g[i] - pt_c[i];
+                sqe += d * d; sqr += pt_c[i] * pt_c[i];
+            }
+            for (uint32_t i = 0u; i < nc * 6u; ++i) {
+                double d = ct_g[i] - ct_c[i];
+                sqe += d * d; sqr += ct_c[i] * ct_c[i];
+            }
+            nuc_trans_rel = sqrt(sqe / sqr);
+            CHECK(nuc_trans_rel < 1e-5, "6-group neutronics transient Metal parity exceeded 1e-5");
+#ifdef __APPLE__
+            CHECK(gsg.used_gpu == 1u && gsg.gpu_time_ns > 0u,
+                  "6-group neutronics transient strict GPU must execute on Metal 3.0");
+#endif
+        }
+
+        /* 22d. Solver 3: Batched Stiff Rosenbrock-2 Arrhenius Chemistry on Metal 3.0 Ds (kf*h > 900) */
+        double chem_gpu_elem = 0.0, chem_gpu_rel = 0.0, chem_kfh = 0.0;
+        uint64_t chem_gpu_ns = 0u;
+        {
+            const uint32_t nc = 32u;
+            double sp_c[32 * 8], sp_g[32 * 8], temps[32];
+            for (uint32_t c = 0u; c < nc; ++c) {
+                temps[c] = 1320.0 + 7.5 * (double)c;
+                sp_c[8u*c+0u] = 1.0 + 0.02 * (double)(c % 5u); /* CH4 */
+                sp_c[8u*c+1u] = 3.0 + 0.05 * (double)(c % 4u); /* O2  */
+                sp_c[8u*c+2u] = 0.1;                           /* CO2 */
+                sp_c[8u*c+3u] = 0.5;                           /* H2O */
+                sp_c[8u*c+4u] = 4.0;                           /* N2  */
+                sp_c[8u*c+5u] = 2.0 + 0.03 * (double)(c % 3u); /* Fe  */
+                sp_c[8u*c+6u] = 0.05;                          /* FeO */
+                sp_c[8u*c+7u] = 0.8;                           /* H2  */
+            }
+            memcpy(sp_g, sp_c, sizeof(sp_c));
+
+            ulg_mp_chem_config_t chc;
+            ulg_mp_chem_config_init(&chc);
+            chc.n_cells = nc; chc.n_steps = 120u; chc.dt = 1e-3;
+            chc.temp_k = 1400.0; chc.cell_temp_k = temps;
+
+            ulg_mp_chem_stats_t csc, csg;
+            ulg_mp_gpu_exec_stats_t gsc, gsg;
+            CHECK(ulg_mp_step_chemistry_rosenbrock2_ex(&chc, 0u, sp_c, &csc, &gsc) == ULG_OK,
+                  "Batched chemistry CPU failed");
+            uint32_t gpu_mode = 1u;
+#ifdef __APPLE__
+            gpu_mode = 2u;
+#endif
+            CHECK(ulg_mp_step_chemistry_rosenbrock2_ex(&chc, gpu_mode, sp_g, &csg, &gsg) == ULG_OK,
+                  "Batched chemistry Metal Ds failed");
+            chem_kfh = csg.max_stiffness_kfh;
+            chem_gpu_elem = csg.max_elem_rel_err;
+            chem_gpu_ns = gsg.gpu_time_ns;
+            double sqe = 0.0, sqr = 0.0;
+            for (uint32_t i = 0u; i < nc * 8u; ++i) {
+                double d = sp_g[i] - sp_c[i];
+                sqe += d * d; sqr += sp_c[i] * sp_c[i];
+            }
+            chem_gpu_rel = sqrt(sqe / sqr);
+            CHECK(chem_kfh > 900.0, "Batched chemistry Metal test must be stiff (kf*h > 900)");
+            CHECK(chem_gpu_elem < 1e-10, "Batched chemistry Metal Ds elemental conservation exceeded 1e-10");
+            CHECK(chem_gpu_rel < 1e-5, "Batched chemistry Metal Ds species parity vs CPU FP64 exceeded 1e-5");
+            CHECK(csg.min_concentration >= 0.0, "Batched chemistry Metal produced negative concentration");
+#ifdef __APPLE__
+            CHECK(gsg.used_gpu == 1u && gsg.gpu_time_ns > 0u,
+                  "Batched chemistry strict GPU must execute on Metal 3.0 Ds");
+#endif
+        }
+
+        /* 22e. Solver 5: 10^12:1 3D DEC Elliptic Potential on Metal 3.0 Ds + direct SpMV/RB-GS hook */
+        double dec_gpu_res = 0.0, dec_gpu_rel = 0.0;
+        uint64_t dec_gpu_ns = 0u;
+        {
+            const uint32_t dn = 12u;
+            const size_t dN = (size_t)dn * dn * dn;
+            double*  sig   = (double*)malloc(dN * sizeof(double));
+            uint8_t* mask  = (uint8_t*)calloc(dN, sizeof(uint8_t));
+            double*  bval  = (double*)calloc(dN, sizeof(double));
+            double*  phi_c = (double*)calloc(dN, sizeof(double));
+            double*  phi_g = (double*)calloc(dN, sizeof(double));
+            CHECK(sig && mask && bval && phi_c && phi_g, "DEC Metal test alloc failed");
+            for (uint32_t iz = 0u; iz < dn; ++iz) {
+                for (uint32_t iy = 0u; iy < dn; ++iy) {
+                    for (uint32_t ix = 0u; ix < dn; ++ix) {
+                        size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                        sig[id] = (ix < dn / 2u) ? 5.96e7 : 5.96e-5;
+                        if (ix == 0u)           { mask[id] = 1u; bval[id] = 1.0; }
+                        else if (ix + 1u == dn) { mask[id] = 1u; bval[id] = 0.0; }
+                    }
+                }
+            }
+            ulg_mp_dec_config_t dcfg;
+            ulg_mp_dec_config_init(&dcfg, dn, dn, dn);
+            dcfg.max_iters = 80u; dcfg.tol = 1e-11;
+
+            ulg_mp_dec_stats_t dsc, dsg;
+            ulg_mp_gpu_exec_stats_t gsc, gsg;
+            CHECK(ulg_mp_solve_dec_potential_ex(&dcfg, 0u, sig, NULL, mask, bval, phi_c, &dsc, &gsc) == ULG_OK,
+                  "DEC 10^12:1 CPU failed");
+            uint32_t gpu_mode = 1u;
+#ifdef __APPLE__
+            gpu_mode = 2u;
+#endif
+            CHECK(ulg_mp_solve_dec_potential_ex(&dcfg, gpu_mode, sig, NULL, mask, bval, phi_g, &dsg, &gsg) == ULG_OK,
+                  "DEC 10^12:1 Metal Ds failed");
+            dec_gpu_res = dsg.relative_residual;
+            dec_gpu_ns  = gsg.gpu_time_ns;
+            double sqe = 0.0, sqr = 0.0;
+            for (size_t i = 0u; i < dN; ++i) {
+                double d = phi_g[i] - phi_c[i];
+                sqe += d * d; sqr += phi_c[i] * phi_c[i];
+            }
+            dec_gpu_rel = sqrt(sqe / sqr);
+            CHECK(dsg.converged == 1u && dec_gpu_res < 1e-8, "DEC 10^12:1 Metal Ds rel_res exceeded 1e-8");
+            CHECK(dec_gpu_rel < 1e-6, "DEC 10^12:1 Metal Ds phi parity vs CPU FP64 exceeded 1e-6");
+#ifdef __APPLE__
+            CHECK(dsg.used_gpu == 1u && gsg.used_gpu == 1u && gsg.gpu_time_ns > 0u,
+                  "DEC 10^12:1 strict GPU must execute on Metal 3.0 Ds");
+            /* Direct ulg_mp_metal_dec_spmv_rbgs guard + SpMV smoke test */
+            double gx8[8] = {1,0,1,0,1,0,1,0}, gy8[8] = {1,1,0,0,1,1,0,0}, gz8[8] = {1,1,1,1,0,0,0,0};
+            double dd8[8] = {3,3,3,3,3,3,3,3}, x8[8] = {1,2,3,4,5,6,7,8}, out8[8];
+            uint8_t bc8[8] = {1,0,0,0,0,0,0,1};
+            uint64_t spmv_ns = 0u;
+            CHECK(ulg_mp_metal_dec_spmv_rbgs(1u, 2u, 2u, 0u, 1u, gx8, gy8, gz8, dd8, bc8, x8, NULL, out8, &spmv_ns) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_metal_dec_spmv_rbgs nx=1 must fail closed");
+            CHECK(ulg_mp_metal_dec_spmv_rbgs(2u, 2u, 2u, 0u, 1u, gx8, gy8, gz8, dd8, bc8, x8, NULL, out8, &spmv_ns) == ULG_OK,
+                  "ulg_mp_metal_dec_spmv_rbgs 2x2x2 SpMV failed");
+            CHECK(out8[0] == 0.0 && out8[7] == 0.0 && isfinite(out8[1]), "ulg_mp_metal_dec_spmv_rbgs output invalid");
+#endif
+            free(sig); free(mask); free(bval); free(phi_c); free(phi_g);
+        }
+
+        /* 22f. Exact C11 Reverse-Mode Adjoint #3: ulg_mp_chemistry_adjoint vs Central FD */
+        double max_chem_adj_err = 0.0;
+        {
+            const uint32_t nc = 2u;
+            double sp0[16] = {
+                1.0, 2.8, 0.15, 0.45, 3.5, 1.8, 0.08, 0.7,
+                0.8, 2.4, 0.20, 0.60, 3.0, 1.5, 0.12, 0.9
+            };
+            double ct0[2] = { 1380.0, 1460.0 };
+            double cot[16];
+            for (int i = 0; i < 16; ++i) cot[i] = 0.3 + 0.25 * sin(1.1 * (double)i + 0.2);
+
+            ulg_mp_chem_config_t cc;
+            ulg_mp_chem_config_init(&cc);
+            cc.n_cells = nc; cc.n_steps = 4u; cc.dt = 5e-4;
+            cc.temp_k = ct0[0]; cc.cell_temp_k = ct0;
+
+            double sp_out[16], g_sp0[16], g_T[2], g_A[3];
+            CHECK(ulg_mp_chemistry_adjoint(&cc, sp0, cot, sp_out, g_sp0, g_T, g_A) == ULG_OK,
+                  "ulg_mp_chemistry_adjoint failed");
+
+            /* Pointer-aliasing safety check */
+            double sp_al[16], g_sp_al[16], g_T_al[2], g_A_al[3];
+            memcpy(sp_al, sp0, sizeof(sp0));
+            CHECK(ulg_mp_chemistry_adjoint(&cc, sp_al, cot, sp_al, g_sp_al, g_T_al, g_A_al) == ULG_OK,
+                  "Aliased ulg_mp_chemistry_adjoint failed");
+            for (int i = 0; i < 16; ++i) {
+                CHECK(fabs(sp_al[i] - sp_out[i]) <= 1e-15 && fabs(g_sp_al[i] - g_sp0[i]) <= 1e-15,
+                      "Aliased ulg_mp_chemistry_adjoint diverged");
+            }
+            CHECK(fabs(g_T_al[0] - g_T[0]) <= 1e-15 && fabs(g_A_al[0] - g_A[0]) <= 1e-15,
+                  "Aliased chemistry adjoint T/A diverged");
+
+            /* Central FD vs dL_dspecies0 */
+            const double eps_y = 1e-6;
+            for (int idx = 0; idx < 16; ++idx) {
+                double yp[16], ym[16];
+                memcpy(yp, sp0, sizeof(sp0)); memcpy(ym, sp0, sizeof(sp0));
+                yp[idx] += eps_y; ym[idx] -= eps_y;
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cc, yp, NULL) == ULG_OK, "Chem FD y+ failed");
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cc, ym, NULL) == ULG_OK, "Chem FD y- failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (int j = 0; j < 16; ++j) { Lp += cot[j] * yp[j]; Lm += cot[j] * ym[j]; }
+                double fd = (Lp - Lm) / (2.0 * eps_y);
+                double e = rel_err(g_sp0[idx], fd);
+                if (e > max_chem_adj_err) max_chem_adj_err = e;
+            }
+            /* Central FD vs dL_dtemp_k */
+            for (uint32_t c = 0u; c < nc; ++c) {
+                double eps_T = 1e-6 * ct0[c];
+                double tp[2] = { ct0[0], ct0[1] }, tm[2] = { ct0[0], ct0[1] };
+                tp[c] += eps_T; tm[c] -= eps_T;
+                ulg_mp_chem_config_t cp = cc, cm = cc;
+                cp.cell_temp_k = tp; cm.cell_temp_k = tm;
+                double yp[16], ym[16];
+                memcpy(yp, sp0, sizeof(sp0)); memcpy(ym, sp0, sizeof(sp0));
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cp, yp, NULL) == ULG_OK, "Chem FD T+ failed");
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cm, ym, NULL) == ULG_OK, "Chem FD T- failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (int j = 0; j < 16; ++j) { Lp += cot[j] * yp[j]; Lm += cot[j] * ym[j]; }
+                double fd = (Lp - Lm) / (2.0 * eps_T);
+                double e = rel_err(g_T[c], fd);
+                if (e > max_chem_adj_err) max_chem_adj_err = e;
+            }
+            /* Central FD vs dL_dA_f[0..2] */
+            for (int r = 0; r < 3; ++r) {
+                double eps_A = 1e-6 * cc.A_pre[r];
+                ulg_mp_chem_config_t cp = cc, cm = cc;
+                cp.A_pre[r] += eps_A; cm.A_pre[r] -= eps_A;
+                double yp[16], ym[16];
+                memcpy(yp, sp0, sizeof(sp0)); memcpy(ym, sp0, sizeof(sp0));
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cp, yp, NULL) == ULG_OK, "Chem FD A+ failed");
+                CHECK(ulg_mp_step_chemistry_rosenbrock2(&cm, ym, NULL) == ULG_OK, "Chem FD A- failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (int j = 0; j < 16; ++j) { Lp += cot[j] * yp[j]; Lm += cot[j] * ym[j]; }
+                double fd = (Lp - Lm) / (2.0 * eps_A);
+                double e = rel_err(g_A[r], fd);
+                if (e > max_chem_adj_err) max_chem_adj_err = e;
+            }
+            CHECK(max_chem_adj_err < 1e-5, "ulg_mp_chemistry_adjoint vs central FD exceeded 1e-5");
+
+            /* Fail-closed guards */
+            double bad_sp[16];
+            memcpy(bad_sp, sp0, sizeof(sp0)); bad_sp[0] = -0.1;
+            CHECK(ulg_mp_chemistry_adjoint(&cc, bad_sp, cot, sp_out, g_sp0, g_T, g_A) == ULG_ERR_INVALID_ARG,
+                  "Chemistry adjoint must reject negative concentration");
+        }
+
+        /* 22g. Exact C11 Reverse-Mode Adjoint #4: ulg_mp_neutronics_adjoint vs Central FD */
+        double max_nuc_adj_err = 0.0;
+        {
+            const uint32_t nc = 4u, ng = 6u;
+            ulg_mp_neutronics_config_t nc6;
+            ulg_mp_neutronics_config_init(&nc6, nc, ng);
+            nc6.dx = 8.0; nc6.dt = 0.02; nc6.n_steps = 3u;
+            nc6.bc_mode = 0u; /* Marshak vacuum */
+            nc6.mode = ULG_MP_NUC_MODE_TRANSIENT;
+            nc6.use_keff_scaling = 0u;
+
+            double phi0[4 * 6], prec0[4 * 6], sa0[4 * 6], nsf0[4 * 6];
+            double w_phi[4 * 6], w_prec[4 * 6];
+            for (uint32_t c = 0u; c < nc; ++c) {
+                for (uint32_t g = 0u; g < ng; ++g) {
+                    size_t id = (size_t)c * ng + g;
+                    double sig_s_out = 0.0;
+                    for (uint32_t gp = 0u; gp < ng; ++gp) {
+                        if (gp != g) sig_s_out += nc6.sigma_s[g * 6u + gp];
+                    }
+                    double base_sa = nc6.sigma_t[g] - nc6.sigma_s[g * 6u + g] - sig_s_out;
+                    phi0[id]  = 1.0 + 0.15 * sin(0.7 * (double)id + 0.2);
+                    sa0[id]   = base_sa * (1.0 + 0.08 * (double)c);
+                    nsf0[id]  = nc6.nu_sigma_f[g] * (1.0 + 0.05 * (double)(nc - 1u - c));
+                    w_phi[id] = 0.5 + 0.3 * cos(0.9 * (double)id + 0.4);
+                }
+                for (uint32_t k = 0u; k < 6u; ++k) {
+                    size_t pid = (size_t)c * 6u + k;
+                    prec0[pid]  = 0.2 + 0.05 * (double)(c + k);
+                    w_prec[pid] = 0.4 + 0.2 * sin(0.6 * (double)pid + 0.1);
+                }
+            }
+
+            double phi_out[24], prec_out[24], g_phi0[24], g_prec0[24], g_sa[24], g_nsf[24];
+            CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, prec0, sa0, nsf0, w_phi, w_prec,
+                                            phi_out, prec_out, g_phi0, g_prec0, g_sa, g_nsf) == ULG_OK,
+                  "6-group ulg_mp_neutronics_adjoint failed");
+
+            /* Pointer-aliasing safety check */
+            double phi_al[24], prec_al[24], g_phi_al[24], g_prec_al[24], g_sa_al[24], g_nsf_al[24];
+            memcpy(phi_al, phi0, sizeof(phi0)); memcpy(prec_al, prec0, sizeof(prec0));
+            CHECK(ulg_mp_neutronics_adjoint(&nc6, phi_al, prec_al, sa0, nsf0, w_phi, w_prec,
+                                            phi_al, prec_al, g_phi_al, g_prec_al, g_sa_al, g_nsf_al) == ULG_OK,
+                  "Aliased ulg_mp_neutronics_adjoint failed");
+            for (int i = 0; i < 24; ++i) {
+                CHECK(fabs(phi_al[i] - phi_out[i]) <= 1e-15 && fabs(g_phi_al[i] - g_phi0[i]) <= 1e-15 &&
+                      fabs(g_sa_al[i] - g_sa[i]) <= 1e-15 && fabs(g_nsf_al[i] - g_nsf[i]) <= 1e-15,
+                      "Aliased ulg_mp_neutronics_adjoint diverged");
+            }
+
+            /* Central FD checks across phi0, prec0, cell_sigma_a, cell_nu_sigma_f */
+            const double eps_n = 1e-6;
+            for (int idx = 0; idx < 24; ++idx) {
+                double pp[24], pm[24], po[24], co[24];
+                /* dL/dphi0 (fast groups have inv_v/dt ~ 1e-7 -> exact adj ~ 1e-9 while FD rounds to 0; guard abs floor 1e-7) */
+                memcpy(pp, phi0, sizeof(phi0)); memcpy(pm, phi0, sizeof(phi0));
+                pp[idx] += eps_n; pm[idx] -= eps_n;
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, pp, prec0, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD phi+ failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, pm, prec0, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD phi- failed");
+                for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                double fd_phi = (Lp - Lm) / (2.0 * eps_n);
+                double e1 = fabs(g_phi0[idx] - fd_phi) / fmax(fmax(fabs(fd_phi), fabs(g_phi0[idx])), 1.0);
+                if (e1 > max_nuc_adj_err) max_nuc_adj_err = e1;
+
+                /* dL/dprec0 */
+                memcpy(pp, prec0, sizeof(prec0)); memcpy(pm, prec0, sizeof(prec0));
+                pp[idx] += eps_n; pm[idx] -= eps_n;
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, pp, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD prec+ failed");
+                Lp = 0.0; Lm = 0.0;
+                for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, pm, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD prec- failed");
+                for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                double e2 = rel_err(g_prec0[idx], (Lp - Lm) / (2.0 * eps_n));
+                if (e2 > max_nuc_adj_err) max_nuc_adj_err = e2;
+
+                /* dL/dsigma_a */
+                double eps_sa = eps_n * fmax(1e-3, fabs(sa0[idx]));
+                memcpy(pp, sa0, sizeof(sa0)); memcpy(pm, sa0, sizeof(sa0));
+                pp[idx] += eps_sa; pm[idx] -= eps_sa;
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, prec0, pp, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD sa+ failed");
+                Lp = 0.0; Lm = 0.0;
+                for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, prec0, pm, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD sa- failed");
+                for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                double e3 = rel_err(g_sa[idx], (Lp - Lm) / (2.0 * eps_sa));
+                if (e3 > max_nuc_adj_err) max_nuc_adj_err = e3;
+
+                /* dL/dnu_sigma_f */
+                double eps_nf = eps_n * fmax(1e-3, fabs(nsf0[idx]));
+                memcpy(pp, nsf0, sizeof(nsf0)); memcpy(pm, nsf0, sizeof(nsf0));
+                pp[idx] += eps_nf; pm[idx] -= eps_nf;
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, prec0, sa0, pp, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD nsf+ failed");
+                Lp = 0.0; Lm = 0.0;
+                for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                CHECK(ulg_mp_neutronics_adjoint(&nc6, phi0, prec0, sa0, pm, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Nuc FD nsf- failed");
+                for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                double e4 = rel_err(g_nsf[idx], (Lp - Lm) / (2.0 * eps_nf));
+                if (e4 > max_nuc_adj_err) max_nuc_adj_err = e4;
+            }
+            /* Prompt-timescale (dt=1e-7, n_steps=1) non-trivial dL/dphi0 FD verification across all 6 groups */
+            {
+                ulg_mp_neutronics_config_t nc_fast = nc6;
+                nc_fast.dt = 1e-7; nc_fast.n_steps = 1u;
+                double gf_phi[24];
+                CHECK(ulg_mp_neutronics_adjoint(&nc_fast, phi0, prec0, sa0, nsf0, w_phi, w_prec,
+                                                NULL, NULL, gf_phi, NULL, NULL, NULL) == ULG_OK,
+                      "Prompt-timescale neutronics adjoint failed");
+                for (int idx = 0; idx < 24; ++idx) {
+                    double pp[24], pm[24], po[24], co[24];
+                    memcpy(pp, phi0, sizeof(phi0)); memcpy(pm, phi0, sizeof(phi0));
+                    pp[idx] += eps_n; pm[idx] -= eps_n;
+                    CHECK(ulg_mp_neutronics_adjoint(&nc_fast, pp, prec0, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Fast FD+ failed");
+                    double Lp = 0.0, Lm = 0.0;
+                    for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                    CHECK(ulg_mp_neutronics_adjoint(&nc_fast, pm, prec0, sa0, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Fast FD- failed");
+                    for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                    double e_fast = rel_err(gf_phi[idx], (Lp - Lm) / (2.0 * eps_n));
+                    if (e_fast > max_nuc_adj_err) max_nuc_adj_err = e_fast;
+                }
+            }
+            CHECK(max_nuc_adj_err < 1e-5, "ulg_mp_neutronics_adjoint vs central FD exceeded 1e-5");
+
+            /* Reflective (bc_mode = 2) AND True Periodic Woodbury (bc_mode = 1, N=2 & N=5, G=6 asymmetric upscatter+downscatter) */
+            {
+                /* Reflective BC (bc_mode = 2) adjoint check vs central FD */
+                ulg_mp_neutronics_config_t nc_ref = nc6;
+                nc_ref.bc_mode = 2u; /* reflective */
+                double p_ref_out[24], c_ref_out[24], gp_ref[24], gsa_ref[24], gnsf_ref[24];
+                CHECK(ulg_mp_neutronics_adjoint(&nc_ref, phi0, prec0, sa0, nsf0, w_phi, w_prec,
+                                                p_ref_out, c_ref_out, gp_ref, NULL, gsa_ref, gnsf_ref) == ULG_OK,
+                      "Reflective bc_mode=2 ulg_mp_neutronics_adjoint failed");
+                double eps_sa = 1e-6 * fmax(1e-3, fabs(sa0[7]));
+                double pp[24], pm[24], po[24], co[24];
+                memcpy(pp, sa0, sizeof(sa0)); memcpy(pm, sa0, sizeof(sa0));
+                pp[7] += eps_sa; pm[7] -= eps_sa;
+                CHECK(ulg_mp_neutronics_adjoint(&nc_ref, phi0, prec0, pp, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Reflective FD+ failed");
+                double Lp = 0.0, Lm = 0.0;
+                for (int j = 0; j < 24; ++j) Lp += w_phi[j] * po[j] + w_prec[j] * co[j];
+                CHECK(ulg_mp_neutronics_adjoint(&nc_ref, phi0, prec0, pm, nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Reflective FD- failed");
+                for (int j = 0; j < 24; ++j) Lm += w_phi[j] * po[j] + w_prec[j] * co[j];
+                double e_ref = rel_err(gsa_ref[7], (Lp - Lm) / (2.0 * eps_sa));
+                CHECK(e_ref < 1e-5, "Reflective bc_mode=2 neutronics adjoint FD error exceeded 1e-5");
+            }
+            {
+                /* True Periodic Woodbury BC (bc_mode = 1) for BOTH N=2 and N=5, G=6 with asymmetric upscattering + downscattering, dt=1e-7 */
+                const uint32_t per_ns[2] = { 2u, 5u };
+                for (int ni = 0; ni < 2; ++ni) {
+                    const uint32_t pn = per_ns[ni];
+                    const uint32_t pg = 6u;
+                    const size_t pNG = (size_t)pn * pg;
+                    const size_t pN6 = (size_t)pn * 6u;
+                    ulg_mp_neutronics_config_t ncp;
+                    ulg_mp_neutronics_config_init(&ncp, pn, pg);
+                    ncp.bc_mode = 1u; /* true periodic Woodbury */
+                    ncp.mode = ULG_MP_NUC_MODE_TRANSIENT;
+                    ncp.use_keff_scaling = 0u;
+                    ncp.dx = 4.0;
+                    ncp.dt = 1e-7;
+                    ncp.n_steps = 2u;
+                    /* Add asymmetric upscattering (g_from > g_to) + downscattering (g_from < g_to) */
+                    for (uint32_t gf = 0u; gf < pg; ++gf) {
+                        for (uint32_t gt = 0u; gt < pg; ++gt) {
+                            if (gf == gt) continue;
+                            if (gf < gt) {
+                                ncp.sigma_s[gf * 6u + gt] += 0.015 / (double)(gt - gf);
+                            } else {
+                                ncp.sigma_s[gf * 6u + gt] += 0.008 / (double)(gf - gt);
+                            }
+                        }
+                        double out_s = 0.0;
+                        for (uint32_t gt = 0u; gt < pg; ++gt) {
+                            if (gt != gf) out_s += ncp.sigma_s[gf * 6u + gt];
+                        }
+                        if (ncp.sigma_t[gf] < ncp.sigma_s[gf * 6u + gf] + out_s + 0.05) {
+                            ncp.sigma_t[gf] = ncp.sigma_s[gf * 6u + gf] + out_s + 0.05;
+                        }
+                    }
+
+                    double p_phi0[30], p_prec0[30], p_sa0[30], p_nsf0[30], pw_phi[30], pw_prec[30];
+                    for (uint32_t c = 0u; c < pn; ++c) {
+                        for (uint32_t g = 0u; g < pg; ++g) {
+                            size_t id = (size_t)c * pg + g;
+                            double out_s = 0.0;
+                            for (uint32_t gt = 0u; gt < pg; ++gt) {
+                                if (gt != g) out_s += ncp.sigma_s[g * 6u + gt];
+                            }
+                            double base_sa = ncp.sigma_t[g] - ncp.sigma_s[g * 6u + g] - out_s;
+                            p_phi0[id] = 1.0 + 0.2 * sin(0.8 * (double)id + 0.3);
+                            p_sa0[id]  = base_sa * (1.0 + 0.12 * (double)c);
+                            p_nsf0[id] = ncp.nu_sigma_f[g] * (1.0 + 0.09 * (double)(pn - 1u - c));
+                            pw_phi[id] = 0.6 + 0.35 * cos(0.7 * (double)id + 0.2);
+                        }
+                        for (uint32_t k = 0u; k < 6u; ++k) {
+                            size_t pid = (size_t)c * 6u + k;
+                            p_prec0[pid] = 0.25 + 0.04 * (double)(c + k);
+                            pw_prec[pid] = 0.3 + 0.2 * sin(0.5 * (double)pid + 0.4);
+                        }
+                    }
+
+                    double po_p[30], co_p[30], gp_p[30], gc_p[30], gsa_p[30], gnsf_p[30];
+                    CHECK(ulg_mp_neutronics_adjoint(&ncp, p_phi0, p_prec0, p_sa0, p_nsf0, pw_phi, pw_prec,
+                                                    po_p, co_p, gp_p, gc_p, gsa_p, gnsf_p) == ULG_OK,
+                          "True Periodic Woodbury bc_mode=1 ulg_mp_neutronics_adjoint failed");
+
+                    double max_per_err = 0.0;
+                    for (size_t idx = 0u; idx < pNG; ++idx) {
+                        double pp[30], pm[30], po[30], co[30];
+                        double Lp = 0.0, Lm = 0.0;
+                        /* dL/dphi0 */
+                        memcpy(pp, p_phi0, pNG * sizeof(double));
+                        memcpy(pm, p_phi0, pNG * sizeof(double));
+                        pp[idx] += eps_n; pm[idx] -= eps_n;
+                        CHECK(ulg_mp_neutronics_adjoint(&ncp, pp, p_prec0, p_sa0, p_nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD phi+ failed");
+                        for (size_t j = 0u; j < pNG; ++j) Lp += pw_phi[j] * po[j];
+                        for (size_t j = 0u; j < pN6; ++j) Lp += pw_prec[j] * co[j];
+                        CHECK(ulg_mp_neutronics_adjoint(&ncp, pm, p_prec0, p_sa0, p_nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD phi- failed");
+                        for (size_t j = 0u; j < pNG; ++j) Lm += pw_phi[j] * po[j];
+                        for (size_t j = 0u; j < pN6; ++j) Lm += pw_prec[j] * co[j];
+                        double ep = rel_err(gp_p[idx], (Lp - Lm) / (2.0 * eps_n));
+                        if (ep > max_per_err) max_per_err = ep;
+
+                        /* dL/dsigma_a (check boundary & interior cells) */
+                        if ((idx % 3u) == 0u) {
+                            double eps_sa = eps_n * fmax(1e-3, fabs(p_sa0[idx]));
+                            memcpy(pp, p_sa0, pNG * sizeof(double));
+                            memcpy(pm, p_sa0, pNG * sizeof(double));
+                            pp[idx] += eps_sa; pm[idx] -= eps_sa;
+                            Lp = 0.0; Lm = 0.0;
+                            CHECK(ulg_mp_neutronics_adjoint(&ncp, p_phi0, p_prec0, pp, p_nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD sa+ failed");
+                            for (size_t j = 0u; j < pNG; ++j) Lp += pw_phi[j] * po[j];
+                            for (size_t j = 0u; j < pN6; ++j) Lp += pw_prec[j] * co[j];
+                            CHECK(ulg_mp_neutronics_adjoint(&ncp, p_phi0, p_prec0, pm, p_nsf0, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD sa- failed");
+                            for (size_t j = 0u; j < pNG; ++j) Lm += pw_phi[j] * po[j];
+                            for (size_t j = 0u; j < pN6; ++j) Lm += pw_prec[j] * co[j];
+                            double esa = rel_err(gsa_p[idx], (Lp - Lm) / (2.0 * eps_sa));
+                            if (esa > max_per_err) max_per_err = esa;
+
+                            double eps_nf = eps_n * fmax(1e-3, fabs(p_nsf0[idx]));
+                            memcpy(pp, p_nsf0, pNG * sizeof(double));
+                            memcpy(pm, p_nsf0, pNG * sizeof(double));
+                            pp[idx] += eps_nf; pm[idx] -= eps_nf;
+                            Lp = 0.0; Lm = 0.0;
+                            CHECK(ulg_mp_neutronics_adjoint(&ncp, p_phi0, p_prec0, p_sa0, pp, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD nsf+ failed");
+                            for (size_t j = 0u; j < pNG; ++j) Lp += pw_phi[j] * po[j];
+                            for (size_t j = 0u; j < pN6; ++j) Lp += pw_prec[j] * co[j];
+                            CHECK(ulg_mp_neutronics_adjoint(&ncp, p_phi0, p_prec0, p_sa0, pm, NULL, NULL, po, co, NULL, NULL, NULL, NULL) == ULG_OK, "Per FD nsf- failed");
+                            for (size_t j = 0u; j < pNG; ++j) Lm += pw_phi[j] * po[j];
+                            for (size_t j = 0u; j < pN6; ++j) Lm += pw_prec[j] * co[j];
+                            double enf = rel_err(gnsf_p[idx], (Lp - Lm) / (2.0 * eps_nf));
+                            if (enf > max_per_err) max_per_err = enf;
+                        }
+                    }
+                    CHECK(max_per_err < 1e-5, "True Periodic Woodbury bc_mode=1 (G=6 asymmetric) adjoint FD error exceeded 1e-5");
+                    if (max_per_err > max_nuc_adj_err) max_nuc_adj_err = max_per_err;
+                }
+            }
+            ulg_mp_neutronics_config_t bad_nc = nc6;
+            bad_nc.use_gpu = 2u;
+            CHECK(ulg_mp_neutronics_adjoint(&bad_nc, phi0, prec0, NULL, NULL, w_phi, NULL,
+                                            phi_out, prec_out, g_phi0, NULL, NULL, NULL) == ULG_ERR_UNAVAILABLE,
+                  "ulg_mp_neutronics_adjoint must reject use_gpu=2 with ULG_ERR_UNAVAILABLE");
+            bad_nc.use_gpu = 0u; bad_nc.mode = ULG_MP_NUC_MODE_EIGENVALUE_PREC;
+            CHECK(ulg_mp_neutronics_adjoint(&bad_nc, phi0, prec0, NULL, NULL, w_phi, NULL,
+                                            phi_out, prec_out, g_phi0, NULL, NULL, NULL) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_neutronics_adjoint must reject eigenvalue mode");
+        }
+
+        /* 22h. Exact C11 Reverse-Mode Adjoint #5: O(1)-solve ulg_mp_dec_adjoint vs Central FD */
+        double max_dec_adj_err = 0.0;
+        {
+            const uint32_t dn = 4u;
+            const size_t dN = 64u;
+            double sig[64], rhs_v[64], dval[64], w_phi[64];
+            uint8_t dmask[64];
+            for (uint32_t iz = 0u; iz < dn; ++iz) {
+                for (uint32_t iy = 0u; iy < dn; ++iy) {
+                    for (uint32_t ix = 0u; ix < dn; ++ix) {
+                        size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                        /* High-contrast 10^4:1 smooth+stepped conductivity field */
+                        double base = (ix < 2u) ? 100.0 : 0.05;
+                        sig[id]   = base * (1.0 + 0.35 * sin(0.7 * (double)id + 0.3));
+                        rhs_v[id] = 0.25 * cos(0.5 * (double)id + 0.1);
+                        dmask[id] = (ix == 0u || ix + 1u == dn) ? 1u : 0u;
+                        dval[id]  = (ix == 0u) ? 1.0 : 0.0;
+                        w_phi[id] = 0.4 + 0.6 * sin(0.8 * (double)id + 0.2);
+                    }
+                }
+            }
+            ulg_mp_dec_config_t dc;
+            ulg_mp_dec_config_init(&dc, dn, dn, dn);
+            dc.max_iters = 160u; dc.tol = 1e-14;
+
+            double phi_out[64], g_sig[64], g_rhs[64];
+            CHECK(ulg_mp_dec_adjoint(&dc, sig, rhs_v, dmask, dval, w_phi, phi_out, g_sig, g_rhs) == ULG_OK,
+                  "ulg_mp_dec_adjoint failed");
+
+            /* Pointer-aliasing safety check */
+            double sig_al[64], phi_al[64], g_rhs_al[64];
+            memcpy(sig_al, sig, sizeof(sig));
+            CHECK(ulg_mp_dec_adjoint(&dc, sig_al, rhs_v, dmask, dval, w_phi, phi_al, sig_al, g_rhs_al) == ULG_OK,
+                  "Aliased ulg_mp_dec_adjoint failed");
+            for (size_t i = 0u; i < dN; ++i) {
+                CHECK(fabs(phi_al[i] - phi_out[i]) <= 1e-15 && fabs(sig_al[i] - g_sig[i]) <= 1e-15 &&
+                      fabs(g_rhs_al[i] - g_rhs[i]) <= 1e-15,
+                      "Aliased ulg_mp_dec_adjoint diverged");
+            }
+
+            /* Central FD vs dL_dsigma across interior AND Dirichlet-adjacent cells + dL_drhs */
+            for (size_t idx = 0u; idx < dN; ++idx) {
+                double eps_s = 1e-5 * sig[idx];
+                double sp[64], sm[64], pp[64], pm[64];
+                memcpy(sp, sig, sizeof(sig)); memcpy(sm, sig, sizeof(sig));
+                sp[idx] += eps_s; sm[idx] -= eps_s;
+                CHECK(ulg_mp_solve_dec_potential(&dc, sp, rhs_v, dmask, dval, pp, NULL) == ULG_OK, "DEC FD sig+ failed");
+                CHECK(ulg_mp_solve_dec_potential(&dc, sm, rhs_v, dmask, dval, pm, NULL) == ULG_OK, "DEC FD sig- failed");
+                double dL = 0.0;
+                for (size_t j = 0u; j < dN; ++j) dL += w_phi[j] * (pp[j] - pm[j]);
+                double fd = dL / (2.0 * eps_s);
+                double e = rel_err(g_sig[idx], fd);
+                if (e > max_dec_adj_err) max_dec_adj_err = e;
+
+                if (!dmask[idx] && (idx % 4u == 1u)) {
+                    double eps_r = 1e-4;
+                    double rp[64], rm[64];
+                    memcpy(rp, rhs_v, sizeof(rhs_v)); memcpy(rm, rhs_v, sizeof(rhs_v));
+                    rp[idx] += eps_r; rm[idx] -= eps_r;
+                    CHECK(ulg_mp_solve_dec_potential(&dc, sig, rp, dmask, dval, pp, NULL) == ULG_OK, "DEC FD rhs+ failed");
+                    CHECK(ulg_mp_solve_dec_potential(&dc, sig, rm, dmask, dval, pm, NULL) == ULG_OK, "DEC FD rhs- failed");
+                    dL = 0.0;
+                    for (size_t j = 0u; j < dN; ++j) dL += w_phi[j] * (pp[j] - pm[j]);
+                    double er = rel_err(g_rhs[idx], dL / (2.0 * eps_r));
+                    if (er > max_dec_adj_err) max_dec_adj_err = er;
+                }
+            }
+            CHECK(max_dec_adj_err < 1e-6, "ulg_mp_dec_adjoint vs central FD exceeded 1e-6");
+
+            /* Fail-closed guards */
+            uint8_t zero_mask[64];
+            memset(zero_mask, 0, sizeof(zero_mask));
+            CHECK(ulg_mp_dec_adjoint(&dc, sig, rhs_v, zero_mask, dval, w_phi, phi_out, g_sig, g_rhs) == ULG_ERR_INVALID_ARG,
+                  "DEC adjoint without Dirichlet nodes must fail closed");
+        }
+
+        printf("[PASS] 22. Phase 9A 5/5 Metal 3.0 GPU + 5/5 Exact C11 Adjoints: "
+               "3D_FVM_metal=%.2e(gpu=%llu ns) Nuc6_metal_k=%.2e/tr=%.2e(gpu=%llu ns) "
+               "Chem_metal_elem=%.2e/sp=%.2e/kfh=%.1f(gpu=%llu ns) DEC1e12_metal_res=%.2e/phi=%.2e(gpu=%llu ns) | "
+               "FD_adj: chem=%.2e nuc=%.2e dec=%.2e\n",
+               fvm3d_rel, (unsigned long long)fvm3d_gpu_ns,
+               nuc_keff_err, nuc_trans_rel, (unsigned long long)nuc_gpu_ns,
+               chem_gpu_elem, chem_gpu_rel, chem_kfh, (unsigned long long)chem_gpu_ns,
+               dec_gpu_res, dec_gpu_rel, (unsigned long long)dec_gpu_ns,
+               max_chem_adj_err, max_nuc_adj_err, max_dec_adj_err);
+    }
+
+    /* ---- 23. Phase 9A Pro Audit Remediation Regressions (HIGH-1/2, MED-1/2, LOW-3) ---- */
+    {
+        /* 23a. HIGH-1: DEC 10^15:1 contrast + rhs=1e25 (early AUTO fallback) + runtime mid-PCG GPU Ds overflow fallback */
+        {
+            const uint32_t dn = 4u;
+            const size_t dN = 64u;
+            double sig[64], rhs_v[64], dval[64], phi_cpu[64], phi_auto[64], phi_strict[64];
+            uint8_t dmask[64];
+            for (uint32_t iz = 0u; iz < dn; ++iz) {
+                for (uint32_t iy = 0u; iy < dn; ++iy) {
+                    for (uint32_t ix = 0u; ix < dn; ++ix) {
+                        size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                        sig[id]   = (ix < 2u) ? 1.0e5 : 1.0e-10; /* 10^15:1 contrast */
+                        rhs_v[id] = 1.0e25;
+                        dmask[id] = (ix == 0u || ix + 1u == dn) ? 1u : 0u;
+                        dval[id]  = (ix == 0u) ? 1.0 : 0.0;
+                    }
+                }
+            }
+            ulg_mp_dec_config_t dc;
+            ulg_mp_dec_config_init(&dc, dn, dn, dn);
+            dc.max_iters = 200u; dc.tol = 1e-12;
+
+            ulg_mp_dec_stats_t dsc, dsa, dss;
+            ulg_mp_gpu_exec_stats_t gsc, gsa, gss;
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 0u, sig, rhs_v, dmask, dval, phi_cpu, &dsc, &gsc) == ULG_OK,
+                  "DEC 10^15:1 rhs=1e25 CPU FP64 failed");
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 1u, sig, rhs_v, dmask, dval, phi_auto, &dsa, &gsa) == ULG_OK,
+                  "DEC 10^15:1 rhs=1e25 AUTO use_gpu=1 must fall back cleanly to CPU FP64");
+            CHECK(dsa.used_gpu == 0u && gsa.used_gpu == 0u && dsa.converged == 1u,
+                  "DEC 10^15:1 rhs=1e25 AUTO must report used_gpu=0 fallback");
+            for (size_t i = 0u; i < dN; ++i) {
+                CHECK(isfinite(phi_auto[i]) && rel_err(phi_auto[i], phi_cpu[i]) <= 1e-14,
+                      "DEC 10^15:1 rhs=1e25 AUTO fallback must match CPU FP64");
+            }
+#ifdef __APPLE__
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 2u, sig, rhs_v, dmask, dval, phi_strict, &dss, &gss) == ULG_ERR_ENVELOPE_EXIT,
+                  "DEC 10^15:1 rhs=1e25 strict use_gpu=2 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+#endif
+        }
+        {
+            /* 23a-ii. Mid-PCG runtime GPU Ds overflow fallback (passes initial max_r/min_diag<=1e28, exceeds 1e30 during PCG) */
+            const uint32_t dn = 16u;
+            const size_t dN = (size_t)dn * dn * dn;
+            double* sig = (double*)malloc(dN * sizeof(double));
+            double* rhs_v = (double*)malloc(dN * sizeof(double));
+            double* dval = (double*)calloc(dN, sizeof(double));
+            double* phi_cpu = (double*)calloc(dN, sizeof(double));
+            double* phi_auto = (double*)calloc(dN, sizeof(double));
+            double* phi_strict = (double*)calloc(dN, sizeof(double));
+            uint8_t* dmask = (uint8_t*)calloc(dN, sizeof(uint8_t));
+            CHECK(sig && rhs_v && dval && phi_cpu && phi_auto && phi_strict && dmask, "OOM in DEC runtime fallback test");
+            for (uint32_t iz = 0u; iz < dn; ++iz) {
+                for (uint32_t iy = 0u; iy < dn; ++iy) {
+                    for (uint32_t ix = 0u; ix < dn; ++ix) {
+                        size_t id = ((size_t)iz * dn + iy) * dn + ix;
+                        sig[id]   = 1.0;
+                        rhs_v[id] = 1.0e27;
+                        if (ix == 0u || ix + 1u == dn) dmask[id] = 1u;
+                    }
+                }
+            }
+            ulg_mp_dec_config_t dc;
+            ulg_mp_dec_config_init(&dc, dn, dn, dn);
+            dc.domain_len[0] = 200.0; dc.domain_len[1] = 10.0; dc.domain_len[2] = 10.0;
+            dc.max_iters = 100u; dc.tol = 1e-11;
+            ulg_mp_dec_stats_t dsc, dsa, dss;
+            ulg_mp_gpu_exec_stats_t gsc, gsa, gss;
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 0u, sig, rhs_v, dmask, dval, phi_cpu, &dsc, &gsc) == ULG_OK,
+                  "DEC mid-PCG runtime overflow CPU FP64 failed");
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 1u, sig, rhs_v, dmask, dval, phi_auto, &dsa, &gsa) == ULG_OK,
+                  "DEC mid-PCG runtime overflow AUTO use_gpu=1 must cleanly recover to CPU FP64");
+            CHECK(dsa.used_gpu == 0u && gsa.used_gpu == 0u && dsa.converged == 1u,
+                  "DEC mid-PCG runtime overflow AUTO must report used_gpu=0");
+            for (size_t i = 0u; i < dN; ++i) {
+                CHECK(isfinite(phi_auto[i]) && rel_err(phi_auto[i], phi_cpu[i]) <= 1e-13,
+                      "DEC mid-PCG runtime overflow AUTO fallback diverged from CPU FP64");
+            }
+#ifdef __APPLE__
+            CHECK(ulg_mp_solve_dec_potential_ex(&dc, 2u, sig, rhs_v, dmask, dval, phi_strict, &dss, &gss) == ULG_ERR_ENVELOPE_EXIT,
+                  "DEC mid-PCG runtime overflow strict use_gpu=2 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+#endif
+            free(sig); free(rhs_v); free(dval); free(phi_cpu); free(phi_auto); free(phi_strict); free(dmask);
+        }
+
+        /* 23b. HIGH-2: Neutronics derived-operator overflow (D=sigma_t=nu_sigma_f=1e19, dx=1e-6, dt=1e-10, phi0=1e15) */
+        {
+            ulg_mp_neutronics_config_t nc;
+            ulg_mp_neutronics_config_init(&nc, 4u, 2u);
+            nc.bc_mode = 1u;
+            nc.mode = ULG_MP_NUC_MODE_TRANSIENT;
+            nc.dx = 1e-6;
+            nc.dt = 1e-10;
+            nc.n_steps = 2u;
+            for (uint32_t g = 0u; g < 2u; ++g) {
+                nc.D[g]          = 1e19;
+                nc.sigma_t[g]    = 1e19;
+                nc.nu_sigma_f[g] = 1e19;
+            }
+            double phi_cpu[8], prec_cpu[24], phi_auto[8], prec_auto[24], phi_strict[8], prec_strict[24];
+            for (int i = 0; i < 8; ++i) {
+                phi_cpu[i] = phi_auto[i] = phi_strict[i] = 1e15;
+            }
+            memset(prec_cpu, 0, sizeof(prec_cpu));
+            memset(prec_auto, 0, sizeof(prec_auto));
+            memset(prec_strict, 0, sizeof(prec_strict));
+
+            ulg_mp_neutronics_stats_t nsc, nsa, nss;
+            ulg_mp_gpu_exec_stats_t gsc, gsa, gss;
+            CHECK(ulg_mp_step_neutronics_6group_ex(&nc, 0u, phi_cpu, prec_cpu, &nsc, &gsc) == ULG_OK,
+                  "Neutronics extreme derived-operator CPU FP64 failed");
+            CHECK(ulg_mp_step_neutronics_6group_ex(&nc, 1u, phi_auto, prec_auto, &nsa, &gsa) == ULG_OK,
+                  "Neutronics extreme derived-operator AUTO use_gpu=1 must fall back to CPU FP64");
+            CHECK(gsa.used_gpu == 0u, "Neutronics extreme derived-operator AUTO must report used_gpu=0");
+            for (int i = 0; i < 8; ++i) {
+                CHECK(isfinite(phi_auto[i]) && rel_err(phi_auto[i], phi_cpu[i]) <= 1e-14,
+                      "Neutronics AUTO fallback phi must match CPU FP64");
+            }
+            for (int i = 0; i < 24; ++i) {
+                CHECK(isfinite(prec_auto[i]) && rel_err(prec_auto[i], prec_cpu[i]) <= 1e-14,
+                      "Neutronics AUTO fallback precursors must match CPU FP64");
+            }
+#ifdef __APPLE__
+            CHECK(ulg_mp_step_neutronics_6group_ex(&nc, 2u, phi_strict, prec_strict, &nss, &gss) == ULG_ERR_ENVELOPE_EXIT,
+                  "Neutronics extreme derived-operator strict use_gpu=2 must fail closed with ULG_ERR_ENVELOPE_EXIT");
+            CHECK(ulg_mp_metal_neutronics_6group(&nc, phi_strict, prec_strict, &nss, &gss) == ULG_ERR_ENVELOPE_EXIT,
+                  "Direct ulg_mp_metal_neutronics_6group must reject out-of-range derived operators");
+#endif
+        }
+
+        /* 23c. MEDIUM-2: ulg_mp_chemistry_adjoint at ultra-low T = 1e-200 (NULL and non-NULL cotangent) */
+        {
+            ulg_mp_chem_config_t cc;
+            ulg_mp_chem_config_init(&cc);
+            cc.n_cells = 1u; cc.n_steps = 2u; cc.dt = 1e-3; cc.temp_k = 1e-200;
+            double sp0[8] = { 1.0, 2.0, 0.2, 0.5, 3.0, 1.5, 0.1, 0.4 };
+            double cot[8] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
+            double sp_out[8], g_sp0[8], g_T[1], g_A[3];
+
+            /* NULL dL_dspecies_out */
+            CHECK(ulg_mp_chemistry_adjoint(&cc, sp0, NULL, sp_out, g_sp0, g_T, g_A) == ULG_OK,
+                  "ulg_mp_chemistry_adjoint at T=1e-200 (NULL cotangent) failed");
+            CHECK(isfinite(g_T[0]) && g_T[0] == 0.0, "T=1e-200 dL_dtemp_k must be exact finite 0.0");
+            for (int k = 0; k < 3; ++k) CHECK(isfinite(g_A[k]) && g_A[k] == 0.0, "T=1e-200 dL_dA_f must be 0.0");
+            for (int s = 0; s < 8; ++s) {
+                CHECK(isfinite(g_sp0[s]) && g_sp0[s] == 0.0 && sp_out[s] == sp0[s],
+                      "T=1e-200 (NULL cotangent) dL_dspecies0/species_out mismatch");
+            }
+
+            /* Non-NULL dL_dspecies_out */
+            CHECK(ulg_mp_chemistry_adjoint(&cc, sp0, cot, sp_out, g_sp0, g_T, g_A) == ULG_OK,
+                  "ulg_mp_chemistry_adjoint at T=1e-200 (non-NULL cotangent) failed");
+            CHECK(isfinite(g_T[0]) && g_T[0] == 0.0, "T=1e-200 (non-NULL) dL_dtemp_k must be exact finite 0.0");
+            for (int k = 0; k < 3; ++k) CHECK(isfinite(g_A[k]) && g_A[k] == 0.0, "T=1e-200 (non-NULL) dL_dA_f must be 0.0");
+            for (int s = 0; s < 8; ++s) {
+                CHECK(isfinite(g_sp0[s]) && fabs(g_sp0[s] - cot[s]) <= 1e-15 && sp_out[s] == sp0[s],
+                      "T=1e-200 (non-NULL) dL_dspecies0 must equal cotangent");
+            }
+        }
+
+        /* 23d. LOW-3: Direct Metal DEC nu_sweeps > 1000u fail-closed guard */
+#ifdef __APPLE__
+        {
+            double gx8[8] = {1,0,1,0,1,0,1,0}, gy8[8] = {1,1,0,0,1,1,0,0}, gz8[8] = {1,1,1,1,0,0,0,0};
+            double dd8[8] = {3,3,3,3,3,3,3,3}, x8[8] = {0}, rhs8[8] = {1,1,1,1,1,1,1,1}, out8[8] = {0};
+            uint8_t bc8[8] = {1,0,0,0,0,0,0,1};
+            uint64_t ns = 0u;
+            CHECK(ulg_mp_metal_dec_spmv_rbgs(2u, 2u, 2u, 1u, 1001u, gx8, gy8, gz8, dd8, bc8, x8, rhs8, out8, &ns) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_metal_dec_spmv_rbgs op_mode=1 nu_sweeps=1001 must return ULG_ERR_INVALID_ARG");
+            CHECK(ulg_mp_metal_dec_spmv_rbgs(2u, 2u, 2u, 2u, 1001u, gx8, gy8, gz8, dd8, bc8, x8, rhs8, out8, &ns) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_metal_dec_spmv_rbgs op_mode=2 nu_sweeps=1001 must return ULG_ERR_INVALID_ARG");
+            ulg_mp_metal_dec_ctx_t* dctx = NULL;
+            CHECK(ulg_mp_metal_dec_ctx_create(2u, 2u, 2u, gx8, gy8, gz8, dd8, bc8, &dctx) == ULG_OK && dctx != NULL,
+                  "ulg_mp_metal_dec_ctx_create failed");
+            CHECK(ulg_mp_metal_dec_ctx_smooth_pre(dctx, 1001u, rhs8, x8, out8) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_metal_dec_ctx_smooth_pre nu_sweeps=1001 must return ULG_ERR_INVALID_ARG");
+            CHECK(ulg_mp_metal_dec_ctx_smooth_post(dctx, 1001u, rhs8, x8) == ULG_ERR_INVALID_ARG,
+                  "ulg_mp_metal_dec_ctx_smooth_post nu_sweeps=1001 must return ULG_ERR_INVALID_ARG");
+            ulg_mp_metal_dec_ctx_destroy(dctx);
+        }
+#endif
+
+        printf("[PASS] 23. Phase 9A Pro Audit Remediation Regressions: "
+               "DEC 1e15:1+mid-PCG AUTO fallback=PASS | Nuc6 derived-op AUTO fallback=PASS | "
+               "True Periodic Woodbury(N=2,5,G=6)+Reflective FD=PASS | Chem T=1e-200=PASS | DEC nu_sweeps>1000=PASS\n");
+    }
+
     ulg_world_destroy(w);
     (void)tc_shutdown(pre_tc);
-    printf("=== ALL 22 C11 ABI + TRI-GPU + MULTIPHYSICS & ADJOINT TESTS PASSED ===\n");
+    printf("=== ALL 24 C11 ABI + TRI-GPU + 5/5 METAL MULTIPHYSICS & 5/5 ADJOINT TESTS PASSED ===\n");
     return 0;
 }

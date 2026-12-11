@@ -692,12 +692,16 @@ fn vv_second_kick_reduce(@builtin(global_invocation_id) id: vec3<u32>) {
   if (exp_mode == 3u) {
     let fy = p3.y / max(1.0e-5, box_l.y);
     let v_wall = params.ctrl.w;
+    let vx_stream_local = v_wall * clamp((fy - 0.5) / 0.32, -1.0, 1.0);
     if (fy < 0.18) {
       v_new.x = mix(v_new.x, -v_wall, 0.25);
     } else if (fy > 0.82) {
       v_new.x = mix(v_new.x, v_wall, 0.25);
     }
     if (therm_on) {
+      // Canonical Evans-Morriss (1986) Profile-Unbiased Thermostat (PUT): thermostat all 3 peculiar
+      // velocity components so viscous shear heating never runaway-boils the slab!
+      v_new.x = vx_stream_local + (v_new.x - vx_stream_local) * params.ctrl.y;
       v_new.y = v_new.y * params.ctrl.y;
       v_new.z = v_new.z * params.ctrl.y;
     }
@@ -728,8 +732,13 @@ fn vv_second_kick_reduce(@builtin(global_invocation_id) id: vec3<u32>) {
     let e_s = params.scale_cfg.x;
     let m_s = params.scale_cfg.y;
     let v_s = params.scale_cfg.z;
-    let ekin = 0.5 * m * dot(v_new, v_new);
-    let kin_v = m * (v_new * v_new);
+    // In Couette shear NEMD (exp_mode == 3), temperature is strictly thermal peculiar kinetic energy
+    // (subtracting macroscopic shear streaming profile u_x(y)) — never inflate T with wall drift speed!
+    let fy_t = p3.y / max(1.0e-5, box_l.y);
+    let vx_stream = select(0.0, params.ctrl.w * clamp((fy_t - 0.5) / 0.32, -1.0, 1.0), exp_mode == 3u);
+    let v_pec = vec3<f32>(v_new.x - vx_stream, v_new.y, v_new.z);
+    let ekin = 0.5 * m * dot(v_pec, v_pec);
+    let kin_v = m * (v_pec * v_pec);
     let disp = unwrapped[i].xyz - init_state[i].xyz;
     let msd_i = dot(disp, disp);
     let v0 = init_state[params.counts.x + i].xyz;

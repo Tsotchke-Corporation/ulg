@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as THREE from 'three';
+import {
+  promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord
+} from '../src/visualization/sphSceneInterfaceAndOpticalRunners.js';
+import {
+  publishMlsMpmResidentStepArtifactsRecord
+} from '../src/visualization/sphSceneMlsMpmStageRunners.js';
 import {
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_ROW_LANES,
   SPH_DISPERSED_MEDIUM_OPTICAL_CLOSURE_STATUS,
@@ -1422,33 +1427,19 @@ test('SPH scene phase-volume overlay release remains retryable after an authoriz
 });
 
 test('SPH scene publication forwards the prior resident final-consumer capability to both next-tick replacements', () => {
-  const interfaceRunnerSource = readFileSync(
-    new URL('../src/visualization/sphSceneInterfaceAndOpticalRunners.js', import.meta.url),
-    'utf8'
+  const promotionSource = Function.prototype.toString.call(
+    promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord
   );
-  const mlsRunnerSource = readFileSync(
-    new URL('../src/visualization/sphSceneMlsMpmStageRunners.js', import.meta.url),
-    'utf8'
+  const publicationSource = Function.prototype.toString.call(
+    publishMlsMpmResidentStepArtifactsRecord
   );
-  const promotionStart = interfaceRunnerSource.indexOf(
-    'export function promoteSchroederPressureInterfaceGasCellFieldImportFromResidentExecutionRecord'
-  );
-  const promotionEnd = interfaceRunnerSource.indexOf('\nexport function ', promotionStart + 1);
-  const publicationStart = mlsRunnerSource.indexOf(
-    'export function publishMlsMpmResidentStepArtifactsRecord'
-  );
-  const publicationEnd = mlsRunnerSource.indexOf('\nexport ', publicationStart + 1);
 
-  assert.ok(promotionStart >= 0);
-  assert.ok(promotionEnd > promotionStart);
-  assert.ok(publicationStart >= 0);
-  assert.ok(publicationEnd > publicationStart);
   assert.match(
-    interfaceRunnerSource.slice(promotionStart, promotionEnd),
-    /publishSphResidentPressureInterfaceState\(nextState,\s*\{\s*queueOrderedFinalConsumer:\s*execution\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null\s*\}\)/
+    promotionSource,
+    /(?:ctx\.)?publishSphResidentPressureInterfaceState\(nextState,\s*\{\s*queueOrderedFinalConsumer:\s*execution\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null\s*\}\)/
   );
   assert.match(
-    mlsRunnerSource.slice(publicationStart, publicationEnd),
+    publicationSource,
     /releaseSchroederPhaseVolumeOverlayTransfer\?\.\(\{[\s\S]*?queueOrderedFinalConsumer:\s*publishedExecution\s*\?\.queueOrderedPriorResidentExecutionFinalConsumer\s*\?\?\s*null/
   );
 });

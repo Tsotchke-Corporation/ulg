@@ -364,8 +364,10 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let pos_new = b.pos_m.xyz + v * dt;
-  let dq = 0.5 * q_mul(vec4<f32>(w, 0.0), b.quat) * dt;
-  let q_new = q_norm(b.quat + dq);
+  // Exact SO(3) exponential map q_new = exp(0.5 * w * dt) * q (zero O(w^3 dt^2) rotational energy leak!)
+  let half_ang = 0.5 * w_spd * dt;
+  let q_step = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>((w / max(1.0e-7, w_spd)) * sin(half_ang), cos(half_ang)), w_spd > 1.0e-7);
+  let q_new = q_norm(q_mul(q_step, b.quat));
 
   b.pos_m = vec4<f32>(pos_new, m);
   b.quat = q_new;
@@ -866,7 +868,9 @@ fn ppf_apply_deltas(@builtin(global_invocation_id) gid: vec3<u32>) {
   atomicStore(&gram_accum[off + 24u], bitcast<i32>(dx_new.y));
   atomicStore(&gram_accum[off + 25u], bitcast<i32>(dx_new.z));
   b.pos_m = vec4<f32>(p_prev + (lo_cur + dx_new), b.pos_m.w);
-  b.quat = q_norm(b.quat + 0.5 * q_mul(vec4<f32>(dw_s, 0.0), b.quat));
+  let dw_len = length(dw_s);
+  let q_dw = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>((dw_s / max(1.0e-7, dw_len)) * sin(0.5 * dw_len), cos(0.5 * dw_len)), dw_len > 1.0e-7);
+  b.quat = q_norm(q_mul(q_dw, b.quat));
   b.diag.w = f32(cnt);
   bodies[bi] = b;
 }
@@ -895,9 +899,11 @@ fn ppf_recover_velocities(@builtin(global_invocation_id) gid: vec3<u32>) {
   atomicStore(&gram_accum[off + 28u], bitcast<i32>(lo_new.z));
 
   var P = (dx_final / dt) * b.pos_m.w;
+  // Exact SO(3) logarithm map w = (2 * atan2(|dq.xyz|, |dq.w|) / dt) * dir (zero small-angle braking!)
   let dq = q_mul(b.quat, q_conj(q_prev));
   let sgn = select(-1.0, 1.0, dq.w >= 0.0);
-  let w_pos = (2.0 * sgn * dq.xyz) / dt;
+  let dq_v_len = length(dq.xyz);
+  let w_pos = select(vec3<f32>(0.0), (dq.xyz / max(1.0e-7, dq_v_len)) * ((2.0 * sgn * atan2(dq_v_len, abs(dq.w))) / dt), dq_v_len > 1.0e-7);
   let L_loc_pos = q_rot_inv(b.quat, w_pos) * max(b.inertia_r.xyz, vec3<f32>(1.0e-5));
   var L = q_rot(b.quat, L_loc_pos);
 
@@ -1198,6 +1204,7 @@ function buildInitialFieldArrays(compiled) {
   const fluidInit = new Float32Array(cellCount * 16);
   const emInit = new Float32Array(cellCount * 12);
   const nucInit = new Float32Array(cellCount * 16);
+  const plasmaSites = [];
 
   const subWorld = compiled.subPrims.map((s) => {
     const b = compiled.bodies[s.bodyIdx];
@@ -1285,6 +1292,7 @@ function buildInitialFieldArrays(compiled) {
             fluidInit[fo + 9] = fillTempK;
             fluidInit[fo + 10] = Math.min(0.45, Math.max(0.05, (fillTempK - 373.15) / 220.0));
             fluidInit[fo + 11] = 1.0;
+            fluidInit[fo + 12] = rhoW; // Exact seeded H2O cavity fill density for closed-loop condenser return
           } else {
             const rhoW = 880.0;
             const eW = 4186.0 * Math.max(10, fillTempK - 273.15);
@@ -1294,6 +1302,7 @@ function buildInitialFieldArrays(compiled) {
             fluidInit[fo + 9] = fillTempK;
             fluidInit[fo + 10] = 0.0;
             fluidInit[fo + 11] = 1.0;
+            fluidInit[fo + 12] = rhoW;
           }
         } else if (fillId === 2) {
           const tInit = Math.max(320, fillTempK);
@@ -1321,6 +1330,7 @@ function buildInitialFieldArrays(compiled) {
           emInit[eo + 9] = 12000.0;
           emInit[eo + 10] = 1.2e20;
           emInit[eo + 11] = 0.0;
+          plasmaSites.push([x, y, z]);
         }
 
         if (compiled.activePhysics.neutronics) {
@@ -1331,7 +1341,33 @@ function buildInitialFieldArrays(compiled) {
       }
     }
   }
-  return { fluidInit, emInit, nucInit };
+  let tracerCount = 0;
+  let tracersInit = null;
+  if (plasmaSites.length > 0) {
+    tracerCount = 384;
+    tracersInit = new Float32Array(tracerCount * 8);
+    for (let ti = 0; ti < tracerCount; ti += 1) {
+      const site = plasmaSites[(ti * 73) % plasmaSites.length];
+      const jx = (((ti * 37) % 100) / 100 - 0.5) * dx * 0.7;
+      const jy = (((ti * 53) % 100) / 100 - 0.5) * dy * 0.7;
+      const jz = (((ti * 89) % 100) / 100 - 0.5) * dz * 0.7;
+      const o = ti * 8;
+      tracersInit[o + 0] = site[0] + jx;
+      tracersInit[o + 1] = site[1] + jy;
+      tracersInit[o + 2] = site[2] + jz;
+      tracersInit[o + 3] = 12000.0;
+      tracersInit[o + 4] = (ti & 1) === 0 ? 1.0 : -1.0;
+      tracersInit[o + 5] = 0.75 + 0.55 * (((ti * 29) % 100) / 100);
+      tracersInit[o + 6] = 1.0;
+      tracersInit[o + 7] = 0.0;
+    }
+  }
+  return { fluidInit, emInit, nucInit, tracerCount, tracersInit };
+}
+
+export function prewarmWorkshopPpfPipelines(device) {
+  if (!device || typeof device.createComputePipeline !== 'function') return null;
+  return getOrCreateWorkshopPpfPipelines(device);
 }
 
 /**
@@ -1340,8 +1376,8 @@ function buildInitialFieldArrays(compiled) {
  */
 export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   gridDims = [24, 18, 24],
-  substepsPerFrame = 4,
-  ppfIterations = 16,
+  substepsPerFrame = 8,
+  ppfIterations = 12,
   eshkolClosuresEnabled = true,
   label = 'ulg-workshop-emergent'
 } = {}) {
@@ -1352,7 +1388,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const compiled = compileWorkshopAssembly(assemblyIn, { gridDims });
   const collisionMeshes = compileWorkshopCollisionMeshes(compiled);
   const pipelines = getOrCreateWorkshopPpfPipelines(device);
-  const { fluidInit, emInit, nucInit } = buildInitialFieldArrays(compiled);
+  const { fluidInit, emInit, nucInit, tracerCount, tracersInit } = buildInitialFieldArrays(compiled);
   const mpmPack = buildInitialMpmContinuum(compiled);
   const unifiedMatPacked = packWorkshopMaterialsAsUnifiedMatRows(compiled.materialBank);
 
@@ -1402,8 +1438,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     mpmBondCount: mpmPack.bondCount,
     mpmCapacity: mpmPack.capacity,
     mpmGridDims: [20, 18, 20],
-    mpmMeltGridDims: [32, 32, 32]
+    mpmMeltGridDims: [32, 32, 32],
+    tracerCount
   });
+  if (tracerCount > 0 && tracersInit && world.tracerBuf) {
+    device.queue.writeBuffer(world.tracerBuf, 0, tracersInit);
+  }
 
   const cellCount = world.grid.cellCount;
   const maxStorageBytes = Number(device.limits?.maxStorageBufferBindingSize) || (128 * 1024 * 1024);
@@ -1541,11 +1581,16 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   let disposed = false;
   let readingTelemetry = false;
   let interaction = { mode: 0, bodyIdx: -1, pos: [0, 0, 0], strength: 60, radius: 0.35 };
+  const hasStaticAnchor = compiled.bodies.some((b) => b.isStatic || b.mass <= 0);
 
   const wgBodies = Math.max(1, Math.ceil(Math.max(1, compiled.bodyCount) / 64));
   const wgMeshVerts = collisionMeshes.vertCount > 0 ? Math.ceil(collisionMeshes.vertCount / 64) : 0;
   const wgMeshEdges = collisionMeshes.edgeCount > 0 ? Math.ceil(collisionMeshes.edgeCount / 64) : 0;
-  const nSubFixed = Math.max(1, Math.min(8, Math.trunc(Number(substepsPerFrame) || 4)));
+  const requestedSub = Math.max(1, Math.min(12, Math.trunc(Number(substepsPerFrame) || 8)));
+  // First-principles rigid-body contact CFL: coupled high-pressure fluid FSI (10-30 bar) accelerates
+  // low-mass moving parts at ~5e3 m/s^2; requiring dt_sub <= 2.1 ms (nSub >= 8) keeps single-substep
+  // displacement 0.5*a*dt^2 below bearing/pin wall thickness without tunneling (1-substep static probes untouched).
+  const nSubFixed = (compiled.activePhysics.fluid && requestedSub > 1) ? Math.max(8, requestedSub) : requestedSub;
   const nItersFixed = Math.max(4, Math.min(24, Math.trunc(Number(ppfIterations) || 16)));
 
   // 2. Compose ONE Canonical Executing UnifiedLawGraph over `world`!
@@ -1560,47 +1605,58 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     matCount: compiled.materialBank.count
   }));
 
-  const emOp = lawGraph.registerOperator(createUnifiedMhdPlasmaEmOperator(world, {
-    useSolidVoxels: true,
-    bodiesBuf,
-    eshkolReceiptBuf,
-    pcgIters: 80,
-    vecPotSweeps: 14,
-    enableEshkolClosures: eshkolClosuresEnabled,
-    active: compiled.activePhysics.em,
-    after: [rasterOp.id]
-  }));
+  // Star Spec Dormant-Law Zero-Overhead: never compile unused EM/Neutronics/FVM pipelines when a law group
+  // is physically dormant (zero fissile/fertile species, zero EM/Seebeck/coil sources, zero fluid cavities).
+  const emOp = compiled.activePhysics.em
+    ? lawGraph.registerOperator(createUnifiedMhdPlasmaEmOperator(world, {
+      useSolidVoxels: true,
+      bodiesBuf,
+      eshkolReceiptBuf,
+      pcgIters: 80,
+      vecPotSweeps: 14,
+      enableEshkolClosures: eshkolClosuresEnabled,
+      active: true,
+      after: [rasterOp.id]
+    }))
+    : null;
 
-  const nucOp = lawGraph.registerOperator(createMultigroupNeutronicsOperator(world, {
-    useSolidVoxels: true,
-    sorSweeps: 10,
-    sorOmega: 1.35,
-    active: compiled.activePhysics.neutronics,
-    after: [rasterOp.id]
-  }));
+  const nucOp = compiled.activePhysics.neutronics
+    ? lawGraph.registerOperator(createMultigroupNeutronicsOperator(world, {
+      useSolidVoxels: true,
+      sorSweeps: 10,
+      sorOmega: 1.35,
+      active: true,
+      after: [rasterOp.id]
+    }))
+    : null;
 
-  const fvmOp = lawGraph.registerOperator(createCompressibleMultiphaseFvmOperator(world, {
-    useSolidVoxels: true,
-    bodiesBuf,
-    eshkolReceiptBuf,
-    cflAcousticCap: compiled.eosMode === 0 ? 480.0 : 450.0,
-    enableEshkolClosures: eshkolClosuresEnabled,
-    active: compiled.activePhysics.fluid,
-    after: [rasterOp.id, emOp.id, nucOp.id]
-  }));
+  const fvmAfter = [rasterOp.id, ...(emOp ? [emOp.id] : []), ...(nucOp ? [nucOp.id] : [])];
+  const fvmOp = compiled.activePhysics.fluid
+    ? lawGraph.registerOperator(createCompressibleMultiphaseFvmOperator(world, {
+      useSolidVoxels: true,
+      bodiesBuf,
+      eshkolReceiptBuf,
+      cflAcousticCap: compiled.eosMode === 0 ? 480.0 : 450.0,
+      enableEshkolClosures: eshkolClosuresEnabled,
+      active: true,
+      after: fvmAfter
+    }))
+    : null;
 
+  const chemAfter = [rasterOp.id, ...(emOp ? [emOp.id] : []), ...(fvmOp ? [fvmOp.id] : [])];
   const chemOp = lawGraph.registerOperator(createGate2ChemistryOperator(world, {
     materialKeys: compiled.materialBank.keys,
     includeFuelCombustion: compiled.activePhysics.fuelAir,
     includeAmbientO2: true,
     includeAmbientH2O: true,
-    after: [rasterOp.id, fvmOp.id]
+    after: chemAfter
   }));
 
   // Run MPM Continuum BEFORE Rigid-PPF so two-way molten debris reaction wrenches (splash, buoyancy, drag, heat)
   // accumulated by `mpm_couple_rigid_voxels` into `world.wrenchBuf` are consumed by `predict_bodies_se3` on the same frame!
+  const mpmAfter = [rasterOp.id, ...(fvmOp ? [fvmOp.id] : []), chemOp.id];
   const mpmOp = lawGraph.registerOperator(createUnifiedMlsMpmContinuumOperator(world, {
-    after: [rasterOp.id, fvmOp.id, chemOp.id],
+    after: mpmAfter,
     substeps: compiled.continuumParts.length > 0 ? 12 : 4,
     xpbdIters: compiled.continuumParts.length > 0 ? 4 : 0,
     floorYM: 0.0,
@@ -1614,11 +1670,19 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     rigidSubCount: compiled.subCount
   }));
 
+  const rigidPpfAfter = Object.freeze([
+    rasterOp.id,
+    ...(emOp ? [emOp.id] : []),
+    ...(nucOp ? [nucOp.id] : []),
+    ...(fvmOp ? [fvmOp.id] : []),
+    chemOp.id,
+    mpmOp.id
+  ]);
   const rigidPpfOp = lawGraph.registerOperator(Object.freeze({
     id: 'workshop-rigid-mesh-ppf',
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     adapterMode: LAW_ADAPTER_MODES.SOLID_PROXY,
-    after: Object.freeze([rasterOp.id, emOp.id, nucOp.id, fvmOp.id, chemOp.id, mpmOp.id]),
+    after: rigidPpfAfter,
     isActive: () => compiled.bodyCount > 0,
     prepareStep(_w, dtS) {
       const dtSub = Math.max(1e-5, dtS / nSubFixed);
@@ -1904,6 +1968,44 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         chemistry: chemTel,
         bodies: bodyStates
       };
+
+      // Exact integer-voxel Galilean grid recentering for unanchored mobile assemblies (e.g. rolling carts/vehicles):
+      // shifts ActiveGrid3D + canonical SSE1 meshSubDirectory origin by exact multiples of (dx, dz) when dynamic COM
+      // moves >= 0.40 m from grid center, keeping 3D EM/PPF/rasterization centered around moving machines indefinitely!
+      if (!hasStaticAnchor && bodyStates.length > 0 && !(mpmTel?.activeCount > 0) && typeof world.recenterGridOrigin === 'function') {
+        let mSum = 0;
+        let cx = 0;
+        let cz = 0;
+        for (let bi = 0; bi < bodyStates.length; bi += 1) {
+          const st = bodyStates[bi];
+          const bDesc = compiled.bodies[bi];
+          const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
+          if (m > 0 && st.intactFrac >= 0.05) {
+            mSum += m;
+            cx += st.pos[0] * m;
+            cz += st.pos[2] * m;
+          }
+        }
+        if (mSum > 0) {
+          cx /= mSum;
+          cz /= mSum;
+          const gMin = world.grid.domainMinM;
+          const gMax = world.grid.domainMaxM;
+          const midX = 0.5 * (gMin[0] + gMax[0]);
+          const midZ = 0.5 * (gMin[2] + gMax[2]);
+          const dxCell = world.grid.dx;
+          const dzCell = world.grid.dz;
+          const shiftX = Math.abs(cx - midX) >= 0.40 ? Math.round((cx - midX) / dxCell) * dxCell : 0;
+          const shiftZ = Math.abs(cz - midZ) >= 0.40 ? Math.round((cz - midZ) / dzCell) * dzCell : 0;
+          if (shiftX !== 0 || shiftZ !== 0) {
+            const nextMin = [gMin[0] + shiftX, gMin[1], gMin[2] + shiftZ];
+            const nextMax = [gMax[0] + shiftX, gMax[1], gMax[2] + shiftZ];
+            world.recenterGridOrigin(nextMin, nextMax);
+            meshSubDirectory.writeParams({ chartOrigin: nextMin });
+            if (emOp && typeof emOp.resetPotentials === 'function') emOp.resetPotentials();
+          }
+        }
+      }
     }
 
     return lastTelemetry;
@@ -1915,6 +2017,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     simTimeS = 0;
     stepCount = 0;
     world.resetClock();
+    if (typeof world.recenterGridOrigin === 'function') {
+      world.recenterGridOrigin(compiled.domainMinM, compiled.domainMaxM);
+    }
+    meshSubDirectory.writeParams({ chartOrigin: compiled.domainMinM });
     device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
     device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
     device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));
@@ -1922,11 +2028,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     device.queue.writeBuffer(world.fluidBufA, 0, fluidInit);
     device.queue.writeBuffer(world.fluidBufB, 0, fluidInit);
     device.queue.writeBuffer(world.emBufA, 0, emInit);
+    if (tracerCount > 0 && tracersInit && world.tracerBuf) {
+      device.queue.writeBuffer(world.tracerBuf, 0, tracersInit);
+    }
     device.queue.writeBuffer(world.neutronBufA, 0, nucInit);
     device.queue.writeBuffer(world.neutronBufB, 0, nucInit);
     device.queue.writeBuffer(world.wrenchBuf, 0, new Uint32Array(Math.max(1, compiled.bodyCount) * WRENCH_WORDS));
     device.queue.writeBuffer(eshkolReceiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
-    if (typeof emOp.resetPotentials === 'function') emOp.resetPotentials();
+    if (emOp && typeof emOp.resetPotentials === 'function') emOp.resetPotentials();
     if (typeof chemOp.resetStats === 'function') chemOp.resetStats();
 
     // Restore initial MPM continuum particles & spare pool cleanly
@@ -1984,6 +2093,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get emBuf() { return world.emBufA; },
     get fluidBuf() { return world.fluidReadBuf; },
     get neutronBuf() { return world.neutronBufA; },
+    get tracerBuf() { return world.tracerBuf; },
+    get tracerCount() { return world.tracerCount; },
     get simTimeS() { return simTimeS; },
     get stepCount() { return stepCount; },
     getTelemetry: () => lastTelemetry,

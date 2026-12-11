@@ -212,7 +212,7 @@ export function buildArticulatedJointsBuffer(jointSpecs = [], bodiesData = null,
     data[o + 20] = motorTargetVel;
     data[o + 21] = motorMaxForce;
     data[o + 22] = damping;
-    data[o + 23] = j.broken ? 1.0 : 0.0;
+    data[o + 23] = j.broken ? 1.0 : (j.reverseAtLimits ? -1.0 : 0.0);
   }
 
   return Object.freeze({
@@ -504,6 +504,17 @@ fn solve_articulated_joints(@builtin(global_invocation_id) gid: vec3<u32>) {
               bb.ang_mom_drag = vec4<f32>(bb.ang_mom_drag.xyz - cross(r_b, iv), bb.ang_mom_drag.w);
             }
           }
+          // Generic GPU mechanical endstop limit-switch reversal (motor_state.w < -0.5)
+          if (jp.iter_index == 0u && j.motor_state.w < -0.5 && abs(j.motor_state.x) > 1e-4) {
+            let speed_m = abs(j.motor_state.x);
+            if (s_pos <= s_min + 0.03 && j.motor_state.x < 0.0) {
+              j.motor_state.x = speed_m;
+              joints[ji] = j;
+            } else if (s_pos >= s_max - 0.03 && j.motor_state.x > 0.0) {
+              j.motor_state.x = -speed_m;
+              joints[ji] = j;
+            }
+          }
         }
       }
     }
@@ -596,6 +607,17 @@ fn solve_articulated_joints(@builtin(global_invocation_id) gid: vec3<u32>) {
               let tv = ax_b_now * lim_t;
               if (inv_m_a > 0.0) { ba.ang_mom_drag = vec4<f32>(ba.ang_mom_drag.xyz + tv, ba.ang_mom_drag.w); }
               if (has_b && inv_m_b > 0.0) { bb.ang_mom_drag = vec4<f32>(bb.ang_mom_drag.xyz - tv, bb.ang_mom_drag.w); }
+            }
+            // Generic GPU mechanical endstop limit-switch reversal for revolute joints (motor_state.w < -0.5)
+            if (jp.iter_index == 0u && j.motor_state.w < -0.5 && abs(j.motor_state.x) > 1e-4) {
+              let speed_r = abs(j.motor_state.x);
+              if (angle <= a_min + 0.035 && j.motor_state.x < 0.0) {
+                j.motor_state.x = speed_r;
+                joints[ji] = j;
+              } else if (angle >= a_max - 0.035 && j.motor_state.x > 0.0) {
+                j.motor_state.x = -speed_r;
+                joints[ji] = j;
+              }
             }
           }
         }

@@ -85,7 +85,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'HTS · 12.2 T',
     summary: 'Compact high-field REBCO tokamak (R₀=1.85 m, a=0.57 m, B₀=12.2 T, I_p=8.7 MA, n_e=3.1×10²⁰ m⁻³): intense B⁴ fusion power density reaches Q > 8 inside a compact 22 m³ chamber.',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 1.85, minorRadiusM: 0.57, elongationKappa: 1.97, triangularityDelta: 0.54,
-    toroidalFieldB0T: 12.2, plasmaCurrentMA: 8.7, electronDensity1e20: 3.1, auxHeatingMW: 11.0, initialCoreTempKev: 15.5,
+    toroidalFieldB0T: 12.2, plasmaCurrentMA: 8.7, electronDensity1e20: 2.1, auxHeatingMW: 11.0, initialCoreTempKev: 14.5,
     li6EnrichmentFrac: 0.65, cutawayDeg: 250
   },
   {
@@ -137,8 +137,8 @@ export const NUCLEAR_PRESETS = Object.freeze([
     tag: 'IGNITED · I_p=0',
     summary: 'Reactor-scale 5-period HTS Quasi-Isodynamic stellarator (R₀=7.8 m, a=1.35 m, B₀=7.2 T, I_p=0 MA): 3D GLM-MHD + anisotropic Braginskii transport + Bosch–Hale α-heating achieves steady-state burning plasma with ZERO disruptions!',
     fuel: TOKAMAK_FUELS.DT, majorRadiusM: 7.8, minorRadiusM: 1.35, elongationKappa: 1.90, triangularityDelta: 0.46,
-    fieldPeriods: 5, iotaEdge: 0.98, toroidalFieldB0T: 7.2, effectiveRippleEps: 0.007, electronDensity1e20: 1.85,
-    auxHeatingMW: 38.0, initialCoreTempKev: 14.5, cutawayDeg: 250
+    fieldPeriods: 5, iotaEdge: 0.98, toroidalFieldB0T: 7.2, effectiveRippleEps: 0.007, electronDensity1e20: 1.45,
+    auxHeatingMW: 30.0, initialCoreTempKev: 13.0, cutawayDeg: 250
   },
   {
     id: 'lhd-heliotron',
@@ -170,7 +170,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: '26.66 km superconducting FODO synchrotron (B_dip = 8.33 T, G_quad = 220 T/m, Nb RF cavities): counter-rotating 7.0 TeV proton bunches (γ ≈ 7,463) tracked through 248 thick-lens symplectic det(M)=1 FODO cells!',
     species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 195
   },
   {
     id: 'lep-electron-sync',
@@ -180,7 +180,7 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Relativistic electrons & positrons (γ ≈ 204,500!) in the same 27 km tunnel (ρ = 3,096.2 m, B = 0.1126 T) lose 3,410 MeV/turn via exact Sands/Larmor γ⁴ synchrotron radiation (10¹³× stronger than protons!).',
     species: ACCELERATOR_SPECIES.ELECTRON, circumferenceM: 26658.883, bendingRadiusM: 3096.175,
     dipoleFieldT: 0.1126, quadGradientTM: 4.5, rfVoltageMV: 4200.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 195
   },
   {
     id: 'pb-pb-qgp',
@@ -190,17 +190,17 @@ export const NUCLEAR_PRESETS = Object.freeze([
     summary: 'Fully stripped Lead-208 ions (Z=82, A=208 derived from Gate 1 deriveNuclearClosure!) accelerated to 5.5 TeV/nucleon (1.15 PeV total center-of-mass!) in the 26.66 km FODO lattice.',
     species: ACCELERATOR_SPECIES.LEAD208, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
     dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.0,
-    collidingMode: true, cutawayDeg: 270
+    collidingMode: true, cutawayDeg: 195
   },
   {
     id: 'acc-dipole-quench',
     facility: 'accelerator',
     name: 'Superconducting Magnet Quench & G=0 Loss',
     tag: 'QUENCH PROOF',
-    summary: 'Star Spec honesty proof: dropping superconducting Dipole match & Quadrupole focusing (G = 0) destroys Courant–Snyder strong focusing and dumps the relativistic beam straight into the 22 mm Tungsten collimator!',
+    summary: 'Star Spec honesty proof: a superconducting NbTi dipole sector quench drops B_live, destroys dispersive closed-orbit matching, and dumps the 362 MJ proton beam into the 22 mm Point-7 Tungsten collimator jaws (melting W past 3,695 K while venting He-II)!',
     species: ACCELERATOR_SPECIES.PROTON, circumferenceM: 26658.883, bendingRadiusM: 2803.95,
-    dipoleFieldT: 8.33, quadGradientTM: 0.0, rfVoltageMV: 0.0, dipoleQuenchFrac: 0.78,
-    collidingMode: true, cutawayDeg: 270
+    dipoleFieldT: 8.33, quadGradientTM: 220.0, rfVoltageMV: 16.0, dipoleQuenchFrac: 0.35,
+    collidingMode: true, cutawayDeg: 195
   },
 
   // ---- 4. Chernobyl-Style RBMK Fission Reactor + Unified IAPWS-97 FVM Steam Cycle ----
@@ -219,10 +219,10 @@ export const NUCLEAR_PRESETS = Object.freeze([
     facility: 'rbmk',
     name: 'April 26 Low-Power Xenon-135 Pit (260 MWth)',
     tag: 'Xe PIT · ORM LOW',
-    summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM, AR OFF). Manually raise/lower rods, trip the Main Circulation Pumps, or press AZ-5 Scram (with 1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
-    rodInsertionFrac: 0.08, uspInsertionFrac: 0.0, coolantPumpFlowFrac: 0.65, condenserTempK: 310.0,
-    initialPowerMW: 260.0, initialXenonNorm: 0.98, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
-    autoRegulatorEnabled: false, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
+    summary: 'Heavy ¹³⁵Xe neutron poisoning forced nearly all Boron control rods raised out of the core (low ORM) while Automatic Regulator (LAR) holds 260 MWth on a knife edge. Disable AR, trip the Main Circulation Pumps, or press AZ-5 Scram (1986 Graphite Tips ON vs retrofitted OFF!) to explore the historic positive-void excursion!',
+    rodInsertionFrac: 0.22, uspInsertionFrac: 0.0, coolantPumpFlowFrac: 0.16, condenserTempK: 345.0,
+    initialPowerMW: 260.0, initialXenonNorm: 0.42, initialVoidFrac: 0.12, initialFuelTempK: 760.0,
+    autoRegulatorEnabled: true, graphiteTippedRods: true, autoTriggerAz5: false, cutawayDeg: 235
   },
   {
     id: 'rbmk-az5-runaway',
@@ -594,26 +594,38 @@ function drawAcceleratorBeamScope(canvas, tel, sample) {
   ctx.moveTo(cx, cy - rad - 10); ctx.lineTo(cx, cy + rad + 10); ctx.stroke();
 
   const apMm = Math.max(5, Number(tel.pipeApertureMm) || 22);
+  let zoomFac = 1;
   if (sample && sample.length >= ACCELERATOR_PARTICLE_STRIDE_FLOATS) {
     // Canonical UnifiedBeamParticle layout (12 floats):
     //   [x_m, px, y_m, py, z_m, delta, s_ring, alive, turns, stepLostJ, radEv, cumLostJ]
     // Counter-rotating rings: Beam 1 = even index (i & 1 === 0, +s), Beam 2 = odd index (i & 1 === 1, -s)!
     const n = Math.floor(sample.length / ACCELERATOR_PARTICLE_STRIDE_FLOATS);
     const rPipe = apMm * 1e-3;
+    let maxAliveR = 0;
     for (let i = 0; i < n; i += 1) {
       const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
-      const dxNorm = Math.max(-1.15, Math.min(1.15, sample[o + 0] / rPipe));
-      const dyNorm = Math.max(-1.15, Math.min(1.15, sample[o + 2] / rPipe));
+      if (sample[o + 7] >= 0.5) {
+        maxAliveR = Math.max(maxAliveR, Math.hypot(sample[o + 0], sample[o + 2]));
+      }
+    }
+    if (maxAliveR > 1e-6 && maxAliveR < rPipe * 0.14) {
+      zoomFac = Math.min(20, Math.max(2, Math.floor((rPipe * 0.55) / maxAliveR)));
+    }
+    for (let i = 0; i < n; i += 1) {
+      const o = i * ACCELERATOR_PARTICLE_STRIDE_FLOATS;
+      const dxNorm = Math.max(-1.15, Math.min(1.15, (sample[o + 0] * zoomFac) / rPipe));
+      const dyNorm = Math.max(-1.15, Math.min(1.15, (sample[o + 2] * zoomFac) / rPipe));
       const alive = sample[o + 7];
       const isBeam2 = (i & 1) === 1;
       const px = cx + dxNorm * rad;
       const py = cy - dyNorm * rad;
       ctx.fillStyle = alive < 0.5 ? '#fb923c' : (isBeam2 ? 'rgba(244,114,182,0.85)' : 'rgba(56,189,248,0.85)');
-      ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
+      ctx.fillRect(px - 1.5, py - 1.5, 3.0, 3.0);
     }
   }
   ctx.fillStyle = light ? '#334155' : '#94a3b8'; ctx.font = '9px ui-monospace, monospace';
-  ctx.fillText(`±${Math.round(apMm)} mm Aperture (Surv ${(tel.beamSurvivalFrac * 100).toFixed(0)}%)`, 8, 12);
+  const zoomTag = zoomFac > 1 ? ` · ${zoomFac}× Core` : '';
+  ctx.fillText(`±${Math.round(apMm)} mm Aperture${zoomTag} (Surv ${(tel.beamSurvivalFrac * 100).toFixed(0)}%)`, 8, 12);
 }
 
 function drawMultiTraceScope(canvas, seriesList, yLabel, thresholdY = null, thresholdLabel = '') {
@@ -914,8 +926,8 @@ export async function bootNuclearInfrastructureDemo() {
       camera.distance = Math.max(15.0, (p.majorRadiusM + p.minorRadiusM * 2.2) * 2.95);
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'accelerator') {
-      camera.yaw = 0.72; camera.pitch = 0.58;
-      camera.distance = 19.0;
+      camera.yaw = 2.45; camera.pitch = 0.52;
+      camera.distance = 17.5;
       camera.target = [0, -0.2, 0];
     } else if (p.facility === 'rbmk') {
       camera.yaw = 2.35; camera.pitch = 0.26;

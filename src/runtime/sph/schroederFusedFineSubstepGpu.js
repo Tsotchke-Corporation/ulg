@@ -4642,6 +4642,7 @@ export function observeSchroederFusedMechanicsPrivateAdmission(device, closure) 
             capturedOperationCount: header?.capturedOperationCount ?? null,
             // Word 124: the first prepare_reject reason (0x5052xxxx), if any.
             statusCapture: words.length > 124 ? words[124] >>> 0 : null,
+            headWords: Array.from(words.slice(0, Math.min(words.length, 96))),
             tailWords: Array.from(words.slice(96, Math.min(words.length, 132)))
           });
         } catch {}

@@ -683,9 +683,10 @@ export function createRbmk1000UnifiedAssembly(device, options = {}) {
       const scramDur = params.scramDesign === '1986-graphite-tip' ? 18.0 : 2.5;
       params.controlRodInsertionFrac = Math.min(1.0, params.controlRodInsertionFrac + dt / scramDur);
     } else if (params.autoRegulatorEnabled && lastTel.hasGpuTelemetry) {
-      // Closed-loop Automatic Regulator (AR): gently moves rods to track 3,200 MWth target!
-      const pErr = (lastTel.thermalPowerMW - 3200.0) / 3200.0;
-      params.controlRodInsertionFrac = Math.max(0.0, Math.min(1.0, params.controlRodInsertionFrac + pErr * 0.12 * dt));
+      // Closed-loop Automatic Regulator (AR/LAR): gently moves rods to hold target thermal power setpoint!
+      const pTarget = Math.max(50.0, Number(params.targetPowerMW ?? params.initialPowerMW) || 3200.0);
+      const pErr = (lastTel.thermalPowerMW - pTarget) / pTarget;
+      params.controlRodInsertionFrac = Math.max(0.0, Math.min(1.0, params.controlRodInsertionFrac + pErr * 0.14 * dt));
     }
 
     const leftFlow = Math.max(0.0, Number(params.leftPumpFlowFrac ?? params.coolantFlowFrac));

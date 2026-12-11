@@ -471,6 +471,32 @@ export function createSpatialWorldGpu(device, {
     return dir;
   }
 
+  function recenterGridOrigin(nextMin, nextMax) {
+    if (disposed || !Array.isArray(nextMin) || !Array.isArray(nextMax)) return;
+    minM[0] = Number(nextMin[0]) || 0;
+    minM[1] = Number(nextMin[1]) || 0;
+    minM[2] = Number(nextMin[2]) || 0;
+    maxM[0] = Number(nextMax[0]) || (minM[0] + nx * dx);
+    maxM[1] = Number(nextMax[1]) || (minM[1] + ny * dy);
+    maxM[2] = Number(nextMax[2]) || (minM[2] + nz * dz);
+    const nextChart = createSchroederScaleChartDescriptor({
+      chartId: 0,
+      globalBaseLevel: 0,
+      localMinLevel: -2,
+      localMaxLevel: 4,
+      referenceSpacingM: baseSpacingM,
+      localBaseSpacingM: baseSpacingM,
+      originInParentUnits: minM,
+      label: `${label}-ss-chart`
+    });
+    const nextPlan = createSchroederScaleAtlasPlan({
+      referenceSpacingM: baseSpacingM,
+      charts: [nextChart]
+    });
+    device.queue.writeBuffer(scaleChartBuf, 0, packSchroederScaleAtlasChartTable(nextPlan));
+    writeGridHeader(1e-3, simTimeS);
+  }
+
   return {
     schema: ULG_SPATIAL_WORLD_SCHEMA,
     abiSchema: ULG_UNIFIED_ABI_SCHEMA,
@@ -478,6 +504,7 @@ export function createSpatialWorldGpu(device, {
     scaleChart,
     get scaleChartBuf() { return scaleChartBuf; },
     createSpatialDirectory,
+    recenterGridOrigin,
     derivedViews: Object.freeze({
       eulerianLeafGrid: 'active-grid-leaf-tile',
       mpmMechanicsField: 'mpm-bspline-field',
@@ -487,8 +514,8 @@ export function createSpatialWorldGpu(device, {
     label,
     grid: Object.freeze({
       nx, ny, nz, cellCount,
-      domainMinM: Object.freeze([...minM]),
-      domainMaxM: Object.freeze([...maxM]),
+      get domainMinM() { return minM; },
+      get domainMaxM() { return maxM; },
       dx, dy, dz,
       cellVolumeM3: dx * dy * dz
     }),

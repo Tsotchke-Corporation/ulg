@@ -21,7 +21,8 @@ export function createSchroederSpatialThermalDerivedPrepassWgsl({
       `  thermal_prepass_finalize_conductivity_row(
     conductivity_row_offset,
     selection.response_index
-  );`
+  );
+  thermal_prepass_apply_explicit_vaporization_front(row_offset);`
     );
   }
   if (!potential) {
@@ -247,7 +248,7 @@ export const SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_SIDECAR_HEADER_WORDS = 12;
 export const SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_SIDECAR_ROW_WORDS = 2;
 export const SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_STATUS_READY = 1;
 export const SCHROEDER_SPATIAL_THERMAL_CONDUCTIVITY_STATUS_MISSING = 2;
-export const SCHROEDER_SPATIAL_THERMAL_PARAMS_BYTES = 96;
+export const SCHROEDER_SPATIAL_THERMAL_PARAMS_BYTES = 144;
 // Phase 1 integer energy ledger (plan/todo/g2-integer-ledger-proposal.md).
 // Proposal rows gain one signed net packet per particle in this run format,
 // appended after the f32 rows; only the standard format is compiled in.
@@ -865,7 +866,10 @@ function createThermalParamsArray({
   mechanicalInterfaceReceiptRequired = false,
   mechanicalInterfaceSelectedLevel = 0,
   thermalDormancyEnabled = false,
-  interfaceFrontEpoch = 0
+  interfaceFrontEpoch = 0,
+  wallExchangeEnabled = false,
+  boxDimsM = null,
+  wallTemperaturesK = null
 }) {
   const buffer = new ArrayBuffer(SCHROEDER_SPATIAL_THERMAL_PARAMS_BYTES);
   const view = new DataView(buffer);
@@ -927,6 +931,29 @@ function createThermalParamsArray({
   );
   view.setUint32(88, thermalDormancyEnabled ? 1 : 0, true);
   view.setUint32(92, exactU32(interfaceFrontEpoch, 'interfaceFrontEpoch'), true);
+  const bx = Array.isArray(boxDimsM) ? finiteNumber(boxDimsM[0], 0) : 0;
+  const by = Array.isArray(boxDimsM) ? finiteNumber(boxDimsM[1], 0) : 0;
+  const bz = Array.isArray(boxDimsM) ? finiteNumber(boxDimsM[2], 0) : 0;
+  const wallsActive = wallExchangeEnabled === true && bx > 0 && by > 0 && bz > 0;
+  view.setUint32(96, wallsActive ? 1 : 0, true);
+  view.setFloat32(100, wallsActive ? bx : 0, true);
+  view.setFloat32(104, wallsActive ? by : 0, true);
+  view.setFloat32(108, wallsActive ? bz : 0, true);
+  const faceTemp = (key, idx) => {
+    if (!wallsActive || !wallTemperaturesK) return 0;
+    const raw = Array.isArray(wallTemperaturesK)
+      ? wallTemperaturesK[idx]
+      : wallTemperaturesK[key];
+    return Math.max(0, finiteNumber(raw, 0));
+  };
+  view.setFloat32(112, faceTemp('xMin', 0), true);
+  view.setFloat32(116, faceTemp('xMax', 1), true);
+  view.setFloat32(120, faceTemp('yMin', 2), true);
+  view.setFloat32(124, faceTemp('yMax', 3), true);
+  view.setFloat32(128, faceTemp('zMin', 4), true);
+  view.setFloat32(132, faceTemp('zMax', 5), true);
+  view.setUint32(136, 0, true);
+  view.setUint32(140, 0, true);
   return buffer;
 }
 
@@ -4275,6 +4302,67 @@ fn thermal_prepass_finalize_conductivity_row(
   }
 }
 
+// Explicit-branch condensables (e.g. phase-caloric liquid/vapor without a
+// legacy constant-T plateau row) pack their reference-pressure Clausius-
+// Clapeyron saturation quadruple [materialId, T_boil_K, u_l_sat, u_g_sat]
+// after thermal_params.response_count in response_thermal_conductivities.
+// Populate the Stefan upper/lower phase front when no legacy plateau row
+// already supplied one.
+fn thermal_prepass_apply_explicit_vaporization_front(
+  derived_row_offset: u32
+) {
+  if (derived_row_offset + 14u >= arrayLength(&thermal_derived)) {
+    return;
+  }
+  let temperature_k = bitcast<f32>(atomicLoad(&thermal_derived[derived_row_offset]));
+  if (!(temperature_k > 0.0) || !thermal_prepass_finite(temperature_k)) {
+    return;
+  }
+  let material_key = atomicLoad(&thermal_derived[derived_row_offset + 8u]);
+  let phase_key = atomicLoad(&thermal_derived[derived_row_offset + 9u]);
+  if (material_key == 0xffffffffu || (phase_key != 2u && phase_key != 3u)) {
+    return;
+  }
+  let cond_len = arrayLength(&response_thermal_conductivities);
+  var idx = thermal_params.response_count;
+  loop {
+    if (idx + 3u >= cond_len) {
+      break;
+    }
+    let rec_mat_f = response_thermal_conductivities[idx];
+    if (
+      thermal_prepass_finite(rec_mat_f)
+      && rec_mat_f >= 0.0
+      && u32(round(rec_mat_f)) == material_key
+    ) {
+      let t_boil = response_thermal_conductivities[idx + 1u];
+      let u_l_sat = response_thermal_conductivities[idx + 2u];
+      let u_g_sat = response_thermal_conductivities[idx + 3u];
+      if (
+        thermal_prepass_finite(t_boil) && t_boil > 0.0
+        && thermal_prepass_finite(u_l_sat)
+        && thermal_prepass_finite(u_g_sat)
+        && u_g_sat > u_l_sat
+      ) {
+        var targets = atomicLoad(&thermal_derived[derived_row_offset + 14u]);
+        if (phase_key == 2u && (targets & 0xffu) == 0u) {
+          atomicStore(&thermal_derived[derived_row_offset + 10u], bitcast<u32>(t_boil));
+          atomicStore(&thermal_derived[derived_row_offset + 11u], bitcast<u32>(u_g_sat));
+          targets = targets | 3u;
+          atomicStore(&thermal_derived[derived_row_offset + 14u], targets);
+        } else if (phase_key == 3u && ((targets >> 8u) & 0xffu) == 0u) {
+          atomicStore(&thermal_derived[derived_row_offset + 12u], bitcast<u32>(t_boil));
+          atomicStore(&thermal_derived[derived_row_offset + 13u], bitcast<u32>(u_l_sat));
+          targets = targets | (2u << 8u);
+          atomicStore(&thermal_derived[derived_row_offset + 14u], targets);
+        }
+      }
+      break;
+    }
+    idx = idx + 4u;
+  }
+}
+
 @compute @workgroup_size(64)
 fn finalize_conductivity(
   @builtin(global_invocation_id) global_id: vec3<u32>
@@ -4293,6 +4381,9 @@ fn finalize_conductivity(
   let response_index =
     atomicLoad(&thermal_conductivity_sidecar[row_offset]);
   thermal_prepass_finalize_conductivity_row(row_offset, response_index);
+  let derived_row_offset = ${SCHROEDER_SPATIAL_THERMAL_DERIVED_HEADER_WORDS}u
+    + particle_index * ${SCHROEDER_SPATIAL_THERMAL_DERIVED_ROW_WORDS}u;
+  thermal_prepass_apply_explicit_vaporization_front(derived_row_offset);
 }
 
 var<workgroup> thermal_finalize_checks: array<u32, 64>;
@@ -6241,6 +6332,20 @@ struct ThermalProposalParams {
   // Nonzero stamps this step's interface skin rows for the phase-carrier
   // transfer; zero publishes no skin rows.
   interface_front_epoch: u32,
+  // Wall boundary-layer interface skin boiling/condensation (exact same Fourier
+  // conductance law as honest walls in ulg-gpu-abi/src/wgsl.js).
+  wall_exchange_enabled: u32,
+  box_x_m: f32,
+  box_y_m: f32,
+  box_z_m: f32,
+  wall_x_min_k: f32,
+  wall_x_max_k: f32,
+  wall_y_min_k: f32,
+  wall_y_max_k: f32,
+  wall_z_min_k: f32,
+  wall_z_max_k: f32,
+  _wall_pad0: u32,
+  _wall_pad1: u32,
 };
 
 @group(0) @binding(0) var<storage, read> source_state: array<vec4<f32>>;
@@ -7615,6 +7720,137 @@ fn thermal_interface_skin_accumulate(
   }
 }
 
+fn thermal_interface_skin_accumulate_walls(
+  self_index: u32,
+  self_position: vec3<f32>,
+  self_temperature: f32,
+  self_radius_m: f32
+) {
+  if (
+    thermal_params.wall_exchange_enabled == 0u
+    || thermal_params.interface_front_epoch == 0u
+    || !(self_radius_m > 0.0)
+    || !(thermal_params.dt_s > 0.0)
+  ) { return; }
+  let wall_conductivity = thermal_particle_conductivity_w_per_mk(self_index);
+  if (!(wall_conductivity > 0.0) || !ss_exact_near_finite(wall_conductivity)) { return; }
+  let wall_parcel_edge_m = self_radius_m * 1.611991954;
+  let target_phases = thermal_derived_word(self_index, 14u);
+  if (target_phases == 0u) { return; }
+  for (var face = 0u; face < 6u; face = face + 1u) {
+    var face_wall_temp = 0.0;
+    var distance = 0.0;
+    var outward_normal = vec3<f32>(0.0);
+    if (face == 0u) {
+      face_wall_temp = thermal_params.wall_x_min_k;
+      distance = self_position.x;
+      outward_normal = vec3<f32>(-1.0, 0.0, 0.0);
+    } else if (face == 1u) {
+      face_wall_temp = thermal_params.wall_x_max_k;
+      distance = thermal_params.box_x_m - self_position.x;
+      outward_normal = vec3<f32>(1.0, 0.0, 0.0);
+    } else if (face == 2u) {
+      face_wall_temp = thermal_params.wall_y_min_k;
+      distance = self_position.y;
+      outward_normal = vec3<f32>(0.0, -1.0, 0.0);
+    } else if (face == 3u) {
+      face_wall_temp = thermal_params.wall_y_max_k;
+      distance = thermal_params.box_y_m - self_position.y;
+      outward_normal = vec3<f32>(0.0, 1.0, 0.0);
+    } else if (face == 4u) {
+      face_wall_temp = thermal_params.wall_z_min_k;
+      distance = self_position.z;
+      outward_normal = vec3<f32>(0.0, 0.0, -1.0);
+    } else {
+      face_wall_temp = thermal_params.wall_z_max_k;
+      distance = thermal_params.box_z_m - self_position.z;
+      outward_normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    if (
+      !(face_wall_temp > 0.0)
+      || !ss_exact_near_finite(distance)
+      || distance >= wall_parcel_edge_m
+    ) { continue; }
+    var wall_path_m = max(distance, 0.5 * wall_parcel_edge_m);
+    let self_phase_word = thermal_derived_word(self_index, 9u);
+    let self_temp_slope = thermal_derived_value(self_index, 1u);
+    let self_rest_density = source_state[self_index * 2u].w
+      / max(wall_parcel_edge_m * wall_parcel_edge_m * wall_parcel_edge_m, 1.0e-30);
+    let unstable_fluid_wall = self_phase_word >= 2u
+      && (
+        (face == 2u && face_wall_temp > self_temperature)
+        || (face == 3u && face_wall_temp < self_temperature)
+      );
+    if (unstable_fluid_wall && self_rest_density > 0.0 && self_temp_slope > 0.0) {
+      let delta_t_k = abs(face_wall_temp - self_temperature);
+      let thermal_diffusivity = wall_conductivity * self_temp_slope / max(self_rest_density, 1.0e-6);
+      let thermal_expansion = select(4.0e-4, 1.0 / max(self_temperature, 50.0), self_phase_word >= 3u);
+      let ra_per_m3 = 9.81 * thermal_expansion * delta_t_k
+        / max(4.0 * thermal_diffusivity * thermal_diffusivity, 1.0e-18);
+      let rb_bl_m = 1.0 / max(0.15 * pow(max(ra_per_m3, 1.0), 1.0 / 3.0), 1.0e-6);
+      wall_path_m = min(wall_path_m, max(rb_bl_m, 1.0e-4));
+    }
+    var wall_conductance = wall_conductivity * wall_parcel_edge_m * wall_parcel_edge_m / wall_path_m;
+    // Kutateladze-Zuber (1959) / Rohsenow (1952) nucleate pool boiling
+    // conductance on a superheated floor (face == 2, liquid phase, T_wall > T_boil)
+    // derived strictly from the carrier's own (L_v, rho_l, T_boil, T_wall).
+    if (
+      face == 2u
+      && self_phase_word == 2u
+      && (target_phases & 0xffu) == 3u
+      && self_rest_density > 10.0
+      && self_temp_slope > 0.0
+    ) {
+      let boil_t = thermal_derived_value(self_index, 10u);
+      let boil_ug = thermal_derived_value(self_index, 11u);
+      if (boil_t > 0.0 && face_wall_temp > boil_t && ss_exact_near_finite(boil_ug)) {
+        let u_self = source_state[self_index * 2u + 1u].w;
+        let u_l_boil = u_self + max(boil_t - self_temperature, 0.0) / max(self_temp_slope, 1.0e-12);
+        let latent_v = max(boil_ug - u_l_boil, 0.0);
+        if (latent_v > 1.0e4 && ss_exact_near_finite(latent_v)) {
+          let rho_v_est = max(0.05, 6.0e-4 * self_rest_density);
+          let q_chf = 0.131 * latent_v * sqrt(rho_v_est)
+            * pow(max(0.06 * 9.81 * max(self_rest_density - rho_v_est, 1.0), 1.0), 0.25);
+          let superheat_ratio = clamp(
+            (face_wall_temp - boil_t) / max(0.08 * boil_t, 10.0),
+            0.0,
+            1.0
+          );
+          let q_boil = 0.15 * q_chf * superheat_ratio * superheat_ratio * superheat_ratio;
+          let h_boil = q_boil / max(face_wall_temp - self_temperature, 1.0);
+          wall_conductance = max(wall_conductance, h_boil * wall_parcel_edge_m * wall_parcel_edge_m);
+        }
+      }
+    }
+    let wall_energy_j = wall_conductance * (face_wall_temp - self_temperature) * thermal_params.dt_s;
+    if (!ss_exact_near_finite(wall_energy_j) || wall_energy_j == 0.0) { continue; }
+    // Place the nucleated phase inside the boundary layer rather than on/past
+    // the solid wall plane (distance * 1.0 can round outside [0, box]).
+    let face_offset_m = outward_normal * clamp(distance * 0.75, 0.0, 0.4 * wall_parcel_edge_m);
+    if (wall_energy_j > 0.0 && (target_phases & 0xffu) != 0u) {
+      let front_temperature = thermal_derived_value(self_index, 10u);
+      if (front_temperature > self_temperature && front_temperature < face_wall_temp) {
+        let bulk_energy_j = wall_conductance * (front_temperature - self_temperature) * thermal_params.dt_s;
+        if (wall_energy_j > bulk_energy_j) {
+          let excess_j = wall_energy_j - bulk_energy_j;
+          thermal_interface_skin_upper_j = thermal_interface_skin_upper_j + excess_j;
+          thermal_interface_skin_upper_face_jm = thermal_interface_skin_upper_face_jm + face_offset_m * excess_j;
+        }
+      }
+    } else if (wall_energy_j < 0.0 && ((target_phases >> 8u) & 0xffu) != 0u) {
+      let front_temperature = thermal_derived_value(self_index, 12u);
+      if (front_temperature < self_temperature && front_temperature > face_wall_temp) {
+        let bulk_energy_j = wall_conductance * (front_temperature - self_temperature) * thermal_params.dt_s;
+        if (wall_energy_j < bulk_energy_j) {
+          let excess_j = wall_energy_j - bulk_energy_j;
+          thermal_interface_skin_lower_j = thermal_interface_skin_lower_j + excess_j;
+          thermal_interface_skin_lower_face_jm = thermal_interface_skin_lower_face_jm + face_offset_m * excess_j;
+        }
+      }
+    }
+  }
+}
+
 // One row per traversed particle. The dominant direction wins; the other
 // direction's latent share stays in the bulk, which the canonical apply has
 // already received in full, so energy is conserved either way.
@@ -8230,6 +8466,10 @@ ${thermalCandidateCsrAdmissionWgsl}
       return;
     }
   }
+  thermal_interface_skin_upper_j = 0.0;
+  thermal_interface_skin_lower_j = 0.0;
+  thermal_interface_skin_upper_face_jm = vec3<f32>(0.0);
+  thermal_interface_skin_lower_face_jm = vec3<f32>(0.0);
   let global_max_temperature_bits = atomicLoad(&thermal_derived[2u]);
   let global_min_temperature_bits = ~atomicLoad(&thermal_derived[3u]);
   if (global_max_temperature_bits == global_min_temperature_bits) {
@@ -8248,6 +8488,13 @@ ${thermalCandidateCsrAdmissionWgsl}
           bitcast<f32>(atomicLoad(&thermal_derived[derived_row_offset + 7u]))
         )
       );
+      thermal_interface_skin_accumulate_walls(
+        particle_index,
+        self_pos_mass.xyz,
+        self_temperature,
+        self_radius_m
+      );
+      thermal_interface_skin_publish(particle_index, self_vel_u.w);
     }
     return;
   }
@@ -8268,6 +8515,13 @@ ${thermalCandidateCsrDormantRouteWgsl}
         row_offset,
         vec4<f32>(0.0, 0.0, dormant_energy_lo, dormant_energy_hi)
       );
+      thermal_interface_skin_accumulate_walls(
+        particle_index,
+        self_pos_mass.xyz,
+        self_temperature,
+        self_radius_m
+      );
+      thermal_interface_skin_publish(particle_index, self_vel_u.w);
     }
     return;
   }
@@ -8925,6 +9179,12 @@ ${thermalCandidateCsrFinalizeCaptureWgsl}${thermalCandidateCsrExactTraversalSuff
       energy_lo,
       energy_hi
     )
+  );
+  thermal_interface_skin_accumulate_walls(
+    particle_index,
+    self_pos_mass.xyz,
+    self_temperature,
+    self_radius_m
   );
   thermal_interface_skin_publish(particle_index, self_vel_u.w);
 }
@@ -11837,7 +12097,11 @@ export function runSchroederSpatialThermalProposalWebGpu({
   conductionRate = PAIR_CONDUCTION_RATE_DEFAULT,
   exactEnergyLedger = false,
   thermalPotential = null,
-  thermalDormancy = null
+  thermalDormancy = null,
+  boxDimsM = null,
+  wallTemperaturesK = null,
+  wallReservoirAuthority = null,
+  wallRate = null
 } = {}) {
   if (!device?.createBuffer || !device?.createCommandEncoder || !device.queue?.writeBuffer) {
     throw new TypeError('Canonical thermal proposals require a WebGPU-like device');
@@ -12206,8 +12470,15 @@ export function runSchroederSpatialThermalProposalWebGpu({
     );
   }
   const interfaceFrontEpoch = nextThermalInterfaceFrontEpoch();
+  const resolvedWallExchangeEnabled = wallReservoirAuthority
+    ? wallReservoirAuthority.exchangeEnabled === true
+    : (wallRate != null && Number(wallRate) > 0);
+  const resolvedWallFaces = wallReservoirAuthority?.faces ?? wallTemperaturesK ?? null;
   device.queue.writeBuffer(paramsBuffer, 0, createThermalParamsArray({
     interfaceFrontEpoch,
+    wallExchangeEnabled: resolvedWallExchangeEnabled,
+    boxDimsM,
+    wallTemperaturesK: resolvedWallFaces,
     particleCount,
     materialCount: responseUpload.materialCount,
     responseCount: responseUpload.responseCount,
@@ -12239,8 +12510,8 @@ export function runSchroederSpatialThermalProposalWebGpu({
       )
     : null;
 
-  // front1: derived rows carry interface phase fronts and skin rows.
-  const directoryAbiCacheKey = `directory-v${directoryAbiVersion}.front2.g4rad2`;
+  // front7: Rohsenow cubic nucleate pool boiling + interior wall boundary-layer offset.
+  const directoryAbiCacheKey = `directory-v${directoryAbiVersion}.front7.g4rad2`;
   const defaultThermalProposalWgsl = directoryV2
     ? schroederSpatialThermalProposalV2Wgsl
     : schroederSpatialThermalProposalWgsl;
@@ -12256,7 +12527,7 @@ export function runSchroederSpatialThermalProposalWebGpu({
   );
   const derivedPipeline = createCachedExplicitComputePipeline(device, {
     cacheKey:
-      `ulg-schroeder-spatial-thermal-derived-prepass.v15.${directoryAbiCacheKey}${fuseConductivityIntoDerived ? '.fused-k' : ''}${potentialBindings ? '.potential-v2' : ''}`,
+      `ulg-schroeder-spatial-thermal-derived-prepass.v16.${directoryAbiCacheKey}${fuseConductivityIntoDerived ? '.fused-k' : ''}${potentialBindings ? '.potential-v2' : ''}`,
     label: 'ulg-schroeder-spatial-thermal-derived-prepass',
     code: (fuseConductivityIntoDerived || potentialBindings)
       ? createSchroederSpatialThermalDerivedPrepassWgsl({
@@ -12288,11 +12559,12 @@ export function runSchroederSpatialThermalProposalWebGpu({
     ? null
     : createCachedExplicitComputePipeline(device, {
         cacheKey:
-          `ulg-schroeder-spatial-thermal-conductivity-finalize.v2.${directoryAbiCacheKey}`,
+          `ulg-schroeder-spatial-thermal-conductivity-finalize.v3.${directoryAbiCacheKey}`,
         label: 'ulg-schroeder-spatial-thermal-conductivity-finalize',
         code: schroederSpatialThermalDerivedPrepassWgsl,
         entryPoint: 'finalize_conductivity',
         bindings: [
+          computeBufferBinding(6, 'storage'),
           computeBufferBinding(7, 'uniform'),
           computeBufferBinding(12, 'read-only-storage'),
           computeBufferBinding(13, 'storage')
@@ -12646,6 +12918,7 @@ export function runSchroederSpatialThermalProposalWebGpu({
       ? createCachedExplicitBindGroup(device, {
           layout: conductivityFinalizePipeline.bindGroupLayout,
           entries: [
+            { binding: 6, resource: { buffer: derivedBuffer } },
             { binding: 7, resource: { buffer: paramsBuffer } },
             {
               binding: 12,
@@ -15026,7 +15299,7 @@ export function createClassicThermalProposalWebGpuEncoderStage({
       && (Number(device?.limits?.maxStorageBuffersPerShaderStage) || 0) >= 13
     );
     const derivedPipeline = createCachedExplicitComputePipeline(device, {
-      cacheKey: `ulg-classic-thermal-v2-derived-prepass.v11${fuseClassicConductivityIntoDerived ? '.fused-k' : ''}`,
+      cacheKey: `ulg-classic-thermal-v2-derived-prepass.v12${fuseClassicConductivityIntoDerived ? '.fused-k' : ''}`,
       label: 'ulg-classic-thermal-v2-derived-prepass',
       code: fuseClassicConductivityIntoDerived
         ? createSchroederSpatialThermalDerivedPrepassWgsl({ fusedConductivity: true })
@@ -15052,11 +15325,12 @@ export function createClassicThermalProposalWebGpuEncoderStage({
     const conductivityFinalizePipeline = fuseClassicConductivityIntoDerived
       ? null
       : createCachedExplicitComputePipeline(device, {
-          cacheKey: 'ulg-classic-thermal-v2-conductivity-finalize.v3',
+          cacheKey: 'ulg-classic-thermal-v2-conductivity-finalize.v4',
           label: 'ulg-classic-thermal-v2-conductivity-finalize',
           code: schroederSpatialThermalDerivedPrepassWgsl,
           entryPoint: 'finalize_conductivity',
           bindings: [
+            computeBufferBinding(6, 'storage'),
             computeBufferBinding(7, 'uniform'),
             computeBufferBinding(12, 'read-only-storage'),
             computeBufferBinding(13, 'storage')
@@ -15161,6 +15435,7 @@ export function createClassicThermalProposalWebGpuEncoderStage({
           label: 'ulg-classic-thermal-v2-conductivity-finalize',
           layout: conductivityFinalizePipeline.bindGroupLayout,
           entries: [
+            { binding: 6, resource: { buffer: derivedBuffer } },
             { binding: 7, resource: { buffer: paramsBuffer } },
             {
               binding: 12,

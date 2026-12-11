@@ -2653,13 +2653,21 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   } else if (condensed) {
     var target_j = g2p_condensed_target_j(next_j, row4.z);
     if (!solid) {
-      // Gentle Eulerian grid-density reconciliation in well-supported liquid interior:
-      // prevents multiplicative J drift from leaving splashed parcels permanently stuck
-      // as pressureless dust (J > 1 -> P_gauge = 0) while preserving exact cavitation cutoff!
+      // Free-surface zero-gauge-pressure boundary condition & Eulerian interior density
+      // reconciliation: an isolated liquid parcel (no stencil neighbors) cannot sustain
+      // compressive hydrostatic stress (J < 1 -> P > 0), which otherwise interacts with
+      // grid vmax clipping to trap droplets on grid nodes. Eulerian rho_grid checks are
+      // only physically meaningful when the grid resolves particle volume (V0 <= 1.25 * h^3);
+      // coarser particles (V0 > 1.25 * h^3 on multi-level grids) would otherwise measure
+      // spurious self-density V0/h^3 > 1 and explode sideways from fake J = 0.95 pressure.
       let cell_vol = params.grid_spacing_m * params.grid_spacing_m * params.grid_spacing_m;
+      let grid_resolves_particle = row4.w <= 1.25 * cell_vol;
       let rho_grid = sampled_grid_mass / max(cell_vol, 1.0e-12);
       let rho0 = pos_mass.w / max(row4.w, 1.0e-12);
-      if (rho_grid >= 0.85 * rho0 && rho0 > 1.0e-6) {
+      let self_grid_mass = dot(wx, wx) * dot(wy, wy) * dot(wz, wz) * pos_mass.w;
+      if (rho0 > 1.0e-6 && (sampled_grid_mass < 1.35 * self_grid_mass || (grid_resolves_particle && rho_grid < 0.50 * rho0))) {
+        target_j = max(target_j, 1.0);
+      } else if (grid_resolves_particle && rho_grid >= 0.85 * rho0 && rho0 > 1.0e-6) {
         let j_grid = g2p_clamp(rho0 / max(rho_grid, 1.0e-6), 0.95, 1.05);
         target_j = mix(target_j, j_grid, 0.06);
       }

@@ -232,15 +232,35 @@ fn fetch_voxel(i: vec3<u32>) -> vec4<f32> {
   let dim = u.dim;
   let idx = (i.z * dim + i.y) * dim + i.x;
   if (u.channels == 4u) {
-    return vol_data[idx];
+    let raw = vol_data[idx];
+    if ((u.mode_flags & 4u) != 0u) {
+      // Signed 3D Yee-FDTD electromagnetic vector field (Ex, Ey, Ez, P_joule):
+      // map live |E(r,t)| amplitude & wave-phase polarity to luminous electric cyan/magenta wavefronts
+      // plus incandescent gold-orange eddy-current Joule dissipation inside conductors!
+      let e_vec = raw.xyz;
+      let e_mag = length(e_vec);
+      let p_j = max(0.0, raw.w);
+      let pol = clamp((e_vec.x + e_vec.z) / max(0.05, e_mag), -1.0, 1.0);
+      let pos_col = vec3<f32>(0.14, 0.82, 1.0);
+      let neg_col = vec3<f32>(1.0, 0.28, 0.78);
+      let wave_col = mix(neg_col, pos_col, 0.5 + 0.5 * pol);
+      let joule_w = clamp(p_j * 1.4, 0.0, 1.0);
+      let col_em = mix(wave_col, vec3<f32>(1.0, 0.78, 0.22), joule_w * 0.85);
+      let a_em = clamp(pow(clamp(e_mag * 0.90, 0.0, 1.0), 1.05) * 0.52 + joule_w * 0.45, 0.0, 0.78);
+      return vec4<f32>(col_em, a_em);
+    }
+    return raw;
   }
   let s = scalar_data[idx];
-  // Contrast-stretched periodic Bloch charge peaks + sharp Fermi isosurface shell (never over-exposed!)
-  let mod_s = pow(clamp((s - 0.12) / 0.88, 0.0, 1.0), 2.4);
-  let iso_d = (s - 0.52) * 18.0;
-  let iso = select(0.0, exp(-(iso_d * iso_d)), (u.mode_flags & 1u) != 0u);
-  let col = mix(u.tint.rgb * (0.25 + 0.90 * mod_s), vec3<f32>(1.0, 0.84, 0.35), iso * 0.85);
-  return vec4<f32>(col, clamp(mod_s * 0.24 + iso * 0.38, 0.0, 0.65));
+  // Periodic 3D Bloch charge density |psi_k(r)|^2 with crisp valence-bond & Fermi isosurface contour!
+  let mod_s = pow(clamp((s - 0.08) / 0.92, 0.0, 1.0), 1.35);
+  let iso_level = select(0.46, 0.52, (u.mode_flags & 1u) != 0u);
+  let iso_d = (s - iso_level) * 14.0;
+  let iso = exp(-(iso_d * iso_d));
+  let iso_col = select(vec3<f32>(0.36, 0.95, 0.82), vec3<f32>(1.0, 0.84, 0.35), (u.mode_flags & 1u) != 0u);
+  let base_col = mix(u.tint.rgb * 0.55, vec3<f32>(0.88, 0.98, 1.0), mod_s * 0.75);
+  let col = mix(base_col, iso_col, iso * 0.72);
+  return vec4<f32>(col, clamp(mod_s * 0.42 + iso * 0.48, 0.0, 0.78));
 }
 
 fn sample_voxel(p_unit: vec3<f32>) -> vec4<f32> {
@@ -351,7 +371,7 @@ struct AtomRenderUniforms {
   base_tint: vec4<f32>,    // (r, g, b, meltingTempK)
   render_cfg: vec4<f32>,   // (colorMode: 0=Temp 1=Phase/Coord 2=E_pot, eCohEv, wireMode: 0=live 1=refGhost, gravFlag)
   pbr_f0_met: vec4<f32>,   // (f0_r, f0_g, f0_b, metallic) from ULG material-physics electromagnetic closure
-  pbr_rgh_ior: vec4<f32>,  // (roughness, ior, thermal_phase_blend, 0)
+  pbr_rgh_ior: vec4<f32>,  // (roughness, ior, thermal_phase_blend, shear_wall_vel_A_per_fs)
 };
 
 @group(0) @binding(0) var<uniform> u: AtomRenderUniforms;
@@ -419,7 +439,12 @@ fn vs_atom(
   var col = u.base_tint.rgb;
   var glow = 0.0;
   let m_u_all = max(1.0, vel4.w);
-  let t_atom_k_live = (m_u_all * dot(vel4.xyz, vel4.xyz)) / (3.0 * 8.617333262e-5);
+  // Statistical-mechanics peculiar thermal velocity: subtract macroscopic Couette shear drift u_x(y)
+  // so sheared boundary walls show their true thermal temperature rather than drift speed!
+  let fy_atom = pos4.y / max(1.0e-4, u.box_l.y);
+  let vx_couette = u.pbr_rgh_ior.w * clamp((fy_atom - 0.5) / 0.32, -1.0, 1.0);
+  let v_peculiar = vec3<f32>(vel4.x - vx_couette, vel4.y, vel4.z);
+  let t_atom_k_live = (m_u_all * dot(v_peculiar, v_peculiar)) / (3.0 * 8.617333262e-5);
 
   if (cmode == 1u) {
     // Emergent Structural Phase / First-Shell Coordination z_i / Z_ideal from GPU pos.w!
@@ -452,10 +477,8 @@ fn vs_atom(
     );
     glow = clamp((u_rel - 0.85) * 0.4, 0.0, 0.28);
   } else {
-    // True Physical Per-Atom Kinetic Temperature T_i = m * v^2 / (3 k_B) normalized by T_m!
-    let m_u = max(1.0, vel4.w);
-    let v2 = dot(vel4.xyz, vel4.xyz);
-    let t_atom_k = (m_u * v2) / (3.0 * 8.617333262e-5);
+    // True Physical Per-Atom Peculiar Kinetic Temperature T_i = m * |v - u_flow|^2 / (3 k_B) normalized by T_m!
+    let t_atom_k = t_atom_k_live;
     let t_melt = max(25.0, u.base_tint.w);
     let heat = clamp(t_atom_k / (2.35 * t_melt), 0.0, 1.0);
     let cold_col = mix(vec3<f32>(0.28, 0.68, 1.0), u.base_tint.rgb, 0.52);
@@ -509,10 +532,12 @@ fn fs_atom(in: VsOut) -> FsOut {
   );
   let ao = 0.82 + 0.18 * nz;
   let fog = clamp(1.0 - max(0.0, in.view_z - 3.6) * 0.10, 0.58, 1.0);
-  // Dogfood canonical ULG Planck + Kirchhoff thermal incandescence on hot MD atoms (> 760 K Draper point)!
+  // Dogfood canonical ULG Planck + Kirchhoff thermal incandescence on hot MD atoms (> 760 K Draper point),
+  // bounded to realistic HDR exposure so individual high-tail Maxwell-Boltzmann atoms keep shaded 3D curvature!
   let trans_est = select(0.0, clamp((1.0 - metallic) * 0.65, 0.0, 0.65), u.pbr_rgh_ior.y > 1.15);
-  let planck_glow = ulg_thermal_emission_lin(in.temp_k, trans_est) * 0.35;
-  let hdr = ((direct_key + direct_fill + direct_rim + env_ibl) * ao + albedo_lin * (in.glow * 0.65) + planck_glow) * fog;
+  let t_emit = min(in.temp_k, max(2400.0, 2.2 * u.base_tint.w));
+  let planck_glow = min(vec3<f32>(1.35), ulg_thermal_emission_lin(t_emit, trans_est) * 0.22);
+  let hdr = ((direct_key + direct_fill + direct_rim + env_ibl) * ao + albedo_lin * (in.glow * 0.55) + planck_glow) * fog;
   let mapped = ulg_aces_filmic(hdr * 1.08);
   let srgb = ulg_linear_to_srgb(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)));
 
@@ -3358,7 +3383,8 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
     camDist = 2.85,
     cutaway = false,
     tint = [0.34, 0.76, 1.0],
-    showFermiIso = false
+    showFermiIso = false,
+    vectorFieldMode = false
   }) {
     const { w, h } = ensureCanvasSize();
     if (!depthTex) return;
@@ -3396,7 +3422,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       sBuf = cachedScalarBuf;
     }
 
-    const modeFlags = (showFermiIso ? 1 : 0) | (cutaway ? 2 : 0);
+    const modeFlags = (showFermiIso ? 1 : 0) | (cutaway ? 2 : 0) | (vectorFieldMode ? 4 : 0);
     const uBuf = new ArrayBuffer(48);
     new Float32Array(uBuf, 0, 4).set([w, h, yaw, pitch]);
     new Uint32Array(uBuf, 16, 3).set([dim >>> 0, channels >>> 0, modeFlags >>> 0]);
@@ -3449,7 +3475,8 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
     pitch = 0.32,
     camDist = 3.25,
     tint = [0.65, 0.80, 0.96],
-    pbrOptics = null
+    pbrOptics = null,
+    shearWallVel = 0.0
   }) {
     if (!positionsBuffer || !velocitiesBuffer || !(atomCount > 0)) return;
     const { w, h } = ensureCanvasSize();
@@ -3480,7 +3507,7 @@ export function createElementsLabWebGpuRenderer(device, canvas) {
       tint[0] ?? 0.65, tint[1] ?? 0.80, tint[2] ?? 0.96, safeTm,
       Number(colorMode) || 0, safeEcoh, 0.0, gravFlag,
       f0[0] ?? 0.05, f0[1] ?? 0.05, f0[2] ?? 0.05, met,
-      rgh, ior, 0.0, 0.0
+      rgh, ior, 0.0, Number(shearWallVel) || 0.0
     ]);
     device.queue.writeBuffer(atomUniformBuf, 0, uData);
 

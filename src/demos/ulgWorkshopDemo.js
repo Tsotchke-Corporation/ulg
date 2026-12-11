@@ -20,6 +20,8 @@ import {
   MAX_WORKSHOP_MATERIALS,
   WORKSHOP_MATERIAL_CATALOG,
   countDistinctWorkshopMaterials,
+  listWorkshopIsotopesForMaterial,
+  normalizeWorkshopIsotopeForMaterial,
   resolveWorkshopMaterial
 } from '../runtime/unified/workshopMaterialPhysics.js';
 import {
@@ -42,6 +44,7 @@ import {
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
   createWorkshopMultiphysicsSessionWebGpu,
+  prewarmWorkshopPpfPipelines,
   registerWorkshopMultiphysicsModule
 } from '../runtime/unified/workshopMultiphysicsGpu.js';
 import {
@@ -54,6 +57,10 @@ import {
   pickPartAtRay,
   projectRayOntoAxis
 } from './ulgWorkshopRenderer.js';
+import {
+  ESHKOL_LIVE_LAW_PANEL_SCHEMA,
+  mountEshkolLiveLawPanel
+} from '../../ulg-view/eshkolLiveLawPanel.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
   id: 'paper-light',
@@ -165,6 +172,8 @@ export async function mountUlgWorkshopDemo() {
   const btnLoadPreset = $('btn-load-preset');
   const btnEmptyCanvas = $('btn-empty-canvas');
   const presetDesc = $('preset-desc');
+  const selAddMat = $('sel-add-mat');
+  const selAddIsotope = $('sel-add-isotope');
   const chkGridSnap = $('chk-grid-snap');
   const btnSnapConcentric = $('btn-snap-concentric');
   const btnSnapFlush = $('btn-snap-flush');
@@ -191,6 +200,7 @@ export async function mountUlgWorkshopDemo() {
   const inpPartName = $('inp-part-name');
   const selPartShape = $('sel-part-shape');
   const selPartMat = $('sel-part-mat');
+  const selPartIsotope = $('sel-part-isotope');
   const matPhysicsReadout = $('mat-physics-readout');
   const chkPartStatic = $('chk-part-static');
   const inpPartWeld = $('inp-part-weld');
@@ -224,31 +234,67 @@ export async function mountUlgWorkshopDemo() {
   const telTau = $('tel-tau');
   const telFvm = $('tel-fvm');
   const telNuc = $('tel-nuc');
+  const cardEshkolLiveLaw = $('card-eshkol-live-law');
+  const eshkolLawMount = $('workshop-eshkol-live-law-mount');
+  const eshkolLawReadout = $('workshop-eshkol-law-readout');
 
   // Clear and populate static selects cleanly via DOM API (idempotent on remount!)
   selPreset.replaceChildren();
   for (const p of presets) {
     selPreset.appendChild(el('option', { value: p.id }, p.name));
   }
+  function populateMaterialSelect(selectEl, { includeAuto = false } = {}) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+    if (includeAuto) {
+      selectEl.appendChild(el('option', { value: '' }, 'Auto (By Shape)'));
+    }
+    const optGroupCurated = el('optgroup', { label: 'Curated Engineering & Physics Materials' });
+    const curatedKeys = new Set();
+    for (const m of WORKSHOP_MATERIAL_CATALOG) {
+      curatedKeys.add(m.key);
+      optGroupCurated.appendChild(el('option', { value: m.key }, m.label));
+    }
+    selectEl.appendChild(optGroupCurated);
+    const optGroupAll = el('optgroup', { label: 'All Gate 1 Elements (Z = 1..118)' });
+    for (let z = 1; z <= 118; z += 1) {
+      const sym = symbolForZ(z);
+      if (!sym || curatedKeys.has(sym)) continue;
+      optGroupAll.appendChild(el('option', { value: sym }, `Z=${z} · ${sym}`));
+    }
+    selectEl.appendChild(optGroupAll);
+  }
+
+  function populateIsotopeSelect(selectEl, materialKey, selectedIsotope = null) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+    selectEl.appendChild(el('option', { value: '' }, 'Natural / Standard'));
+    if (!materialKey) {
+      selectEl.value = '';
+      selectEl.disabled = true;
+      return;
+    }
+    selectEl.disabled = false;
+    const options = listWorkshopIsotopesForMaterial(materialKey);
+    const normIso = normalizeWorkshopIsotopeForMaterial(materialKey, selectedIsotope);
+    let hasSelected = false;
+    for (const opt of options) {
+      if (opt.isotope === normIso) hasSelected = true;
+      selectEl.appendChild(el('option', { value: opt.isotope }, opt.label));
+    }
+    if (normIso && !hasSelected) {
+      selectEl.appendChild(el('option', { value: normIso }, `${normIso} (Custom Gate 1)`));
+    }
+    selectEl.value = normIso || '';
+  }
+
   selPartShape.replaceChildren();
   for (const sh of WORKSHOP_SHAPE_LIST) {
     selPartShape.appendChild(el('option', { value: sh }, sh));
   }
-  selPartMat.replaceChildren();
-  const optGroupCurated = el('optgroup', { label: 'Curated Engineering & Physics Materials' });
-  const curatedKeys = new Set();
-  for (const m of WORKSHOP_MATERIAL_CATALOG) {
-    curatedKeys.add(m.key);
-    optGroupCurated.appendChild(el('option', { value: m.key }, m.label));
-  }
-  selPartMat.appendChild(optGroupCurated);
-  const optGroupAll = el('optgroup', { label: 'All Gate 1 Elements (Z = 1..118)' });
-  for (let z = 1; z <= 118; z += 1) {
-    const sym = symbolForZ(z);
-    if (!sym || curatedKeys.has(sym)) continue;
-    optGroupAll.appendChild(el('option', { value: sym }, `Z=${z} · ${sym}`));
-  }
-  selPartMat.appendChild(optGroupAll);
+  populateMaterialSelect(selPartMat, { includeAuto: false });
+  populateMaterialSelect(selAddMat, { includeAuto: true });
+  populateIsotopeSelect(selAddIsotope, selAddMat?.value || '', null);
   selEnv.replaceChildren();
   for (const env of Object.values(WORKSHOP_ENVIRONMENTS)) {
     selEnv.appendChild(el('option', { value: env.id }, env.label));
@@ -304,6 +350,74 @@ export async function mountUlgWorkshopDemo() {
   let lastRenderTs = performance.now();
   let fpsAvg = 60;
   let telemetryFrameMod = 0;
+  let eshkolLawPanel = null;
+  let activeCompiledEshkolLaw = null;
+  const isViteProd = Boolean(import.meta.env && import.meta.env.PROD);
+  const eshkolEmitterHref = isViteProd
+    ? new URL('./service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href
+    : new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href;
+  const eshkolVmBaseUrl = isViteProd
+    ? new URL('./service-assets/eshkol/vm', document.baseURI).href
+    : '/eshkol-vm';
+
+  function ensureEshkolLawPanelMounted() {
+    if (eshkolLawPanel || disposed || !eshkolLawMount) return eshkolLawPanel;
+    eshkolLawPanel = mountEshkolLiveLawPanel(eshkolLawMount, {
+      emitterUrl: eshkolEmitterHref,
+      vmBaseUrl: eshkolVmBaseUrl,
+      getGpuDevice: () => (disposed || deviceLost ? null : device),
+      onCompiled(receipt) {
+        if (
+          !receipt
+          || receipt.ok !== true
+          || receipt.wgslErrors !== 0
+          || typeof receipt.wgsl !== 'string'
+          || receipt.wgsl.trim().length === 0
+          || !receipt.lawHashSha256
+        ) {
+          return;
+        }
+        const rawBulk = Number(receipt.coupling?.bulkModulusFactor);
+        const rawAlpha = Number(receipt.coupling?.thermalAlphaFactor);
+        const bulkModulusFactor = Number.isFinite(rawBulk) && rawBulk > 0
+          ? Math.min(10.0, Math.max(0.1, rawBulk))
+          : 1.0;
+        const thermalAlphaFactor = Number.isFinite(rawAlpha) && rawAlpha > 0
+          ? Math.min(10.0, Math.max(0.1, rawAlpha))
+          : 1.0;
+        const compileMs = Number.isFinite(Number(receipt.compileMs)) ? Number(receipt.compileMs) : 0;
+        const coupling = Object.freeze({
+          bulkModulusFactor,
+          thermalAlphaFactor
+        });
+        activeCompiledEshkolLaw = Object.freeze({
+          lawHashSha256: String(receipt.lawHashSha256),
+          wgslHashSha256: String(receipt.wgslHashSha256 || ''),
+          wgslChars: receipt.wgsl.length,
+          coupling,
+          compileMs,
+          schemaVersion: String(receipt.schema || ESHKOL_LIVE_LAW_PANEL_SCHEMA)
+        });
+        if (eshkolLawReadout) {
+          const hash10 = activeCompiledEshkolLaw.lawHashSha256.slice(0, 10);
+          eshkolLawReadout.textContent =
+            `law: ${hash10} | k_eff=${bulkModulusFactor.toFixed(2)}x | alpha=${thermalAlphaFactor.toFixed(2)}x (${compileMs.toFixed(1)} ms)`;
+        }
+      }
+    });
+    return eshkolLawPanel;
+  }
+
+  if (cardEshkolLiveLaw) {
+    cardEshkolLiveLaw.addEventListener('toggle', () => {
+      if (cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+    }, { signal: sig });
+    const summaryEl = cardEshkolLiveLaw.querySelector('summary');
+    summaryEl?.addEventListener('click', () => {
+      if (!cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+    }, { signal: sig });
+    if (cardEshkolLiveLaw.open) ensureEshkolLawPanelMounted();
+  }
 
   const camera = {
     yaw: 0.62,
@@ -519,7 +633,10 @@ export async function mountUlgWorkshopDemo() {
       matBadge = el('span', { className: 'badge' });
       right.appendChild(matBadge);
     }
-    if (matBadge.textContent !== p.material) matBadge.textContent = p.material;
+    const matBadgeText = p.isotope
+      ? (p.material === p.isotope.split('-')[0] ? p.isotope : `${p.material} (${p.isotope})`)
+      : p.material;
+    if (matBadge.textContent !== matBadgeText) matBadge.textContent = matBadgeText;
     let weldBadge = matBadge.nextElementSibling;
     if (p.weldGroupId) {
       const weldText = `W:${p.weldGroupId.slice(0, 8)}`;
@@ -610,6 +727,7 @@ export async function mountUlgWorkshopDemo() {
       selPartMat.appendChild(el('option', { value: p.material }, p.material));
     }
     selPartMat.value = p.material;
+    populateIsotopeSelect(selPartIsotope, p.material, p.isotope || null);
     chkPartStatic.checked = Boolean(p.isStatic);
     inpPartWeld.value = p.weldGroupId || '';
     inpPx.value = String(Number(p.pos[0].toFixed(3)));
@@ -631,7 +749,7 @@ export async function mountUlgWorkshopDemo() {
     inpCoil.value = String(Math.round(p.coilCurrentA || 0));
     selCavity.value = p.cavityFill || 'none';
 
-    const m = resolveWorkshopMaterial(p.material);
+    const m = resolveWorkshopMaterial(p.material, p.isotope || null);
     const isFerro = m.mSatT > 0.01;
     const hasMagVal = Math.hypot(p.magnetizationT?.[0] || 0, p.magnetizationT?.[1] || 0, p.magnetizationT?.[2] || 0) > 1e-4;
     inpMx.disabled = !isFerro;
@@ -657,12 +775,18 @@ export async function mountUlgWorkshopDemo() {
     rowEmCoilCavity?.classList.toggle('hidden', !showCoil && !showCavity);
     rowEmCoilCavity?.classList.toggle('single-col', showCoil !== showCavity);
 
+    const isoPrefix = m.isotope && m.nuclearClosure
+      ? `${m.isotope} (${m.nuclearClosure.atomicMassU.toFixed(2)} u, B/A=${m.nuclearClosure.bindingPerNucleonMeV.toFixed(2)} MeV, ${m.nuclearClosure.dominantMode}) · `
+      : '';
     matPhysicsReadout.textContent =
-      `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
+      isoPrefix
+      + `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
       + (isFerro ? ` · Ferromagnet B_r≤${m.mSatT.toFixed(2)}T (Tc=${Math.round(m.curieTK)}K)` : '')
       + (m.isElectrolyte ? ' · Ionic Electrolyte' : '')
       + (m.tcScK > 1 ? ` · SC Tc=${m.tcScK.toFixed(1)}K` : '')
-      + (m.nuclear.macroSigF2 > 1e-4 ? ` · Fissile Σf2=${m.nuclear.macroSigF2.toFixed(2)}/m` : '')
+      + (m.nuclear.macroSigF2 > 1e-4
+        ? ` · Fissile Σf2=${m.nuclear.macroSigF2.toFixed(2)}/m`
+        : (m.isotopeZ >= 90 ? ` · Fertile (Σf2=0, Σa2=${m.nuclear.macroSigA2.toFixed(1)}/m)` : ''))
       + (m.nuclear.macroSigA2 > 50 ? ` · Absorber Σa2=${m.nuclear.macroSigA2.toFixed(0)}/m` : '');
   }
 
@@ -671,11 +795,14 @@ export async function mountUlgWorkshopDemo() {
     inspectorDirty = false;
     if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) return;
     const prev = assembly.parts[selectedIdx];
+    const nextMat = selPartMat.value;
+    const nextIso = normalizeWorkshopIsotopeForMaterial(nextMat, selPartIsotope?.value || null);
     const updated = normalizeWorkshopPrimitive({
       ...prev,
       name: inpPartName.value.trim() || prev.name,
       shape: selPartShape.value,
-      material: selPartMat.value,
+      material: nextMat,
+      isotope: nextIso,
       isStatic: chkPartStatic.checked,
       weldGroupId: inpPartWeld.value.trim() || null,
       pos: [
@@ -876,7 +1003,7 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     session = createWorkshopMultiphysicsSessionWebGpu(device, assembly, {
-      gridDims: [24, 18, 24],
+      gridDims: [24, 22, 24],
       substepsPerFrame: 3,
       ppfIterations: 12
     });
@@ -955,10 +1082,17 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     const refPart = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
-    const defaultMat = shapeName === 'Tube' ? 'Fe' : (shapeName === 'Torus' ? 'Cu' : 'Al');
-    const candidateMatCount = countDistinctWorkshopMaterials([...assembly.parts, { material: defaultMat }]);
+    const chosenAddMat = selAddMat?.value || '';
+    const defaultMat = chosenAddMat || (shapeName === 'Tube' ? 'Fe' : (shapeName === 'Torus' ? 'Cu' : 'Al'));
+    const chosenAddIso = chosenAddMat
+      ? normalizeWorkshopIsotopeForMaterial(defaultMat, selAddIsotope?.value || null)
+      : null;
+    const candidateMatCount = countDistinctWorkshopMaterials([
+      ...assembly.parts,
+      { material: defaultMat, isotope: chosenAddIso }
+    ]);
     if (candidateMatCount > MAX_WORKSHOP_MATERIALS) {
-      showToast(`Cannot add ${defaultMat} ${shapeName}: exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit.`);
+      showToast(`Cannot add ${chosenAddIso || defaultMat} ${shapeName}: exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit.`);
       return;
     }
     const wasSim = mode === 'simulate';
@@ -978,11 +1112,15 @@ export async function mountUlgWorkshopDemo() {
       ]
       : [0, Math.max(defaultScale[1] + 0.02, 0.20), 0];
     const seq = partSeq++;
+    const labelMat = chosenAddIso && defaultMat !== chosenAddIso.split('-')[0]
+      ? `${defaultMat} (${chosenAddIso})`
+      : (chosenAddIso || defaultMat);
     const nextPart = normalizeWorkshopPrimitive({
       id: `part-${seq}-${Date.now().toString(36).slice(-4)}`,
-      name: `${defaultMat} ${shapeName} ${assembly.parts.length + 1}`,
+      name: `${labelMat} ${shapeName} ${assembly.parts.length + 1}`,
       shape: shapeName,
       material: defaultMat,
+      isotope: chosenAddIso,
       pos,
       scale: defaultScale
     }, assembly.parts.length);
@@ -994,8 +1132,8 @@ export async function mountUlgWorkshopDemo() {
     markAssemblyMutated({ refreshList: true, refreshInspector: true });
     closeMobileDrawers();
     showToast(wasSim
-      ? `Switched to Build CAD — added ${nextPart.material} ${shapeName}`
-      : `Added ${nextPart.material} ${shapeName}`);
+      ? `Switched to Build CAD — added ${labelMat} ${shapeName}`
+      : `Added ${labelMat} ${shapeName}`);
   }
 
   // ---- Wire Controls with AbortController signal ----
@@ -1182,12 +1320,16 @@ export async function mountUlgWorkshopDemo() {
       : `Deleted "${delName}"`);
   }, { signal: sig });
 
+  selAddMat?.addEventListener('change', () => {
+    populateIsotopeSelect(selAddIsotope, selAddMat.value, selAddIsotope?.value || null);
+  }, { signal: sig });
+
   // Inspector commit handlers (track dirty on `input`, commit on `change`)
   const inspectorControls = [
-    inpPartName, selPartShape, selPartMat, chkPartStatic, inpPartWeld,
+    inpPartName, selPartShape, selPartMat, selPartIsotope, chkPartStatic, inpPartWeld,
     inpPx, inpPy, inpPz, inpSx, inpSy, inpSz, inpRx, inpRy, inpRz,
     inpInner, inpTeeth, inpTemp, inpWz, inpMx, inpMy, inpMz, inpCoil, selCavity
-  ];
+  ].filter(Boolean);
   for (const ctrl of inspectorControls) {
     ctrl.addEventListener('input', () => { inspectorDirty = true; }, { signal: sig });
     ctrl.addEventListener('change', () => applyInspectorToSelected(), { signal: sig });
@@ -1540,7 +1682,7 @@ export async function mountUlgWorkshopDemo() {
     const roleAttr = String(activeEl?.getAttribute?.('role') || '').toLowerCase();
     const interactiveRoles = new Set(['button', 'tab', 'checkbox', 'switch', 'link', 'option', 'menuitem']);
     if (activeEl?.isContentEditable
-      || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A'
+      || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY'
       || interactiveRoles.has(roleAttr)) {
       return;
     }
@@ -1570,6 +1712,11 @@ export async function mountUlgWorkshopDemo() {
   syncInspectorFromSelection();
   renderTemplateList();
   frameCameraToAssembly();
+  setTimeout(() => {
+    if (!disposed && !deviceLost) {
+      try { prewarmWorkshopPpfPipelines(device); } catch {}
+    }
+  }, 80);
 
   function renderCurrentFrame() {
     if (disposed || deviceLost) return;
@@ -1583,6 +1730,31 @@ export async function mountUlgWorkshopDemo() {
     const toolIndicator = mode === 'simulate' && dragState?.kind === 'interact' && Array.isArray(dragState.pos)
       ? { pos: dragState.pos, code: dragState.toolCode }
       : null;
+    if (mode === 'simulate' && !dragState && session) {
+      const telNow = session.getTelemetry?.();
+      const hasStatic = compiledPreview?.bodies?.some((b) => b.isStatic || b.mass <= 0);
+      if (!hasStatic && telNow?.bodies?.length > 0) {
+        let mSum = 0;
+        let cx = 0;
+        let cz = 0;
+        for (let bi = 0; bi < telNow.bodies.length; bi += 1) {
+          const bSt = telNow.bodies[bi];
+          const bDesc = compiledPreview.bodies[bi];
+          const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
+          if (m > 0 && bSt.intactFrac >= 0.05) {
+            mSum += m;
+            cx += bSt.pos[0] * m;
+            cz += bSt.pos[2] * m;
+          }
+        }
+        if (mSum > 0) {
+          cx /= mSum;
+          cz /= mSum;
+          camera.target[0] += (cx - camera.target[0]) * 0.14;
+          camera.target[2] += (cz - camera.target[2]) * 0.14;
+        }
+      }
+    }
     renderer.render({
       camera,
       compiled: compiledPreview,
@@ -1617,6 +1789,9 @@ export async function mountUlgWorkshopDemo() {
       enqueueGpuOp(async () => {
         if (disposed || deviceLost || distillInFlight || session !== activeSess) return;
         const tel = await activeSess.step(1 / 60, { readTelemetry: doRead });
+        // Single-flight GPU backpressure so rAF never piles up multi-second unrendered frame backlogs
+        // behind interactive Step/Pause/Tool actions on throttled or mobile GPUs.
+        if (!doRead && !disposed && !deviceLost) await device.queue.onSubmittedWorkDone();
         if (!disposed && !deviceLost && session === activeSess && doRead) updateTelemetryDom(tel);
       }).catch((err) => {
         console.error('[ulg-workshop-step-error]', err);
@@ -1639,6 +1814,12 @@ export async function mountUlgWorkshopDemo() {
     activeDistillAbort = null;
     abortCtrl.abort();
     if (toastTimer) clearTimeout(toastTimer);
+    eshkolLawPanel?.dispose?.();
+    eshkolLawPanel = null;
+    activeCompiledEshkolLaw = null;
+    if (eshkolLawReadout) {
+      eshkolLawReadout.textContent = 'Default canonical laws active';
+    }
     stopSimulation();
     renderer.dispose();
     bridge?.dispose?.();
@@ -1657,6 +1838,8 @@ export async function mountUlgWorkshopDemo() {
     isLightTheme: () => isLightThemeNow(),
     getAssembly: () => normalizeWorkshopAssembly(assembly),
     getCompiled: () => compiledPreview,
+    getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
+    getEshkolLawPanel: () => eshkolLawPanel,
     getTelemetry: () => (session ? session.getTelemetry() : null),
     setMode,
     loadPreset: (id) => {

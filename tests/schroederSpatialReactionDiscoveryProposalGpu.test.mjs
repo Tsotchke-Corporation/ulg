@@ -2663,3 +2663,72 @@ test('reaction discovery reuses buffers when the canonical spatial arena rotates
   assert.equal(artifacts[3].reactionRuleIndex, artifacts[0].reactionRuleIndex);
   assert.equal(destroySchroederSpatialReactionDiscoveryProposalCache(device), true);
 });
+
+test('reaction discovery indirect active proposal pairs with fail-closed seal_active against dormancy counts', async () => {
+  assert.match(schroederSpatialReactionDiscoveryProposalWgsl, /fn seal_active\(/);
+  assert.match(schroederSpatialReactionDiscoveryProposalWgsl, /let expected_active = reaction_active_counts\[0u\];/);
+  assert.match(
+    schroederSpatialReactionDiscoveryProposalWgsl,
+    /atomicLoad\(&traversal_evidence\[0u\]\) != expected_active/
+  );
+  const device = createFakeDevice();
+  device.limits = { ...device.limits, maxStorageBuffersPerShaderStage: 12 };
+  const createdPipelines = [];
+  const createdBindGroups = [];
+  const origCreatePipeline = device.createComputePipeline.bind(device);
+  const origCreateBindGroup = device.createBindGroup.bind(device);
+  device.createComputePipeline = (desc) => {
+    const res = origCreatePipeline(desc);
+    createdPipelines.push(res);
+    return res;
+  };
+  device.createBindGroup = (desc) => {
+    const res = origCreateBindGroup(desc);
+    createdBindGroups.push(res);
+    return res;
+  };
+  const activeNodeList = createActiveNodeList(device);
+  const sourceStateBuffer = activeNodeList.sourceStateBuffer;
+  const sourceThermoBuffer = device.createBuffer({
+    label: 'seal-active-source-thermo',
+    size: 96,
+    usage: 128
+  });
+  const generation = runSchroederSpatialEpochGenerationWebGpu({
+    device,
+    activeNodeList,
+    particleCount: 2
+  });
+  const artifact = await runSchroederSpatialReactionDiscoveryProposalWebGpu({
+    device,
+    generation,
+    sourceStateBuffer,
+    sourceThermoBuffer,
+    reactionTable: createReactionTable(),
+    observeGpuEvidence: false,
+    reactionDormancy: { boxM: [1, 1, 1], originM: [0, 0, 0] }
+  });
+  const sealPipeline = createdPipelines.find((p) => p.label?.includes('seal-active'));
+  assert.ok(sealPipeline, 'indirect active proposal must dispatch seal_active instead of full-capacity seal');
+  assert.equal(sealPipeline.compute?.entryPoint, 'seal_active');
+  const sealBindGroup = createdBindGroups.find((bg) => bg.label === 'ulg-schroeder-spatial-reaction-discovery-seal-active-bindings');
+  assert.ok(sealBindGroup, 'seal_active bind group must bind dormancy countBuffer at binding 12');
+  assert.equal(
+    sealBindGroup.entries.some((e) => e.binding === 12 && e.resource?.buffer === artifact.reactionDormancy?.countBuffer),
+    true
+  );
+  const dispatchedCommands = device.submissions
+    .flatMap((batch) => batch)
+    .flatMap((cmdBuf) => cmdBuf.events)
+    .filter((ev) => ev.kind === 'pass')
+    .flatMap((pass) => pass.commands);
+  assert.equal(
+    dispatchedCommands.some((cmd) => cmd.pipeline === sealPipeline.label && cmd.bindGroup?.label === sealBindGroup.label),
+    true,
+    'submitted compute pass must dispatch seal_active with seal-active bind group'
+  );
+  artifact.destroy();
+  releaseSchroederSpatialEpochGenerationAfterQueue(generation, device);
+  await generation.releasePromise;
+  destroySchroederSpatialReactionDiscoveryProposalCache(device);
+});

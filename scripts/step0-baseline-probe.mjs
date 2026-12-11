@@ -1387,6 +1387,13 @@ try {
     await page.addInitScript(globals => Object.assign(globalThis, globals), JSON.parse(process.env.S0_INIT_GLOBALS));
   }
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  // Headless Chrome 158 can initialize its NSS CertVerifierService ~300-800 ms into a fresh
+  // profile, aborting initial self-signed HTTPS ES-module fetches with ERR_CERT_VERIFIER_CHANGED.
+  await page.waitForTimeout(1200);
+  if (evidence.console.some(m => m.includes('ERR_CERT_VERIFIER_CHANGED'))) {
+    evidence.console.length = 0;
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  }
   // S0_WARMUP_S: cold two-level pipelines can take longer than the default
   // 240 s to reach the first step in a fresh browser profile.
   const warmupIterations = Math.max(1, Math.round(Number(process.env.S0_WARMUP_S || 240) / 2));

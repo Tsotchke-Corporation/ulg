@@ -1382,7 +1382,22 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
           if (companion_index < arrayLength(&dispersed_medium_optics_rows)) {
             let companion = dispersed_medium_optics_rows[companion_index];
             let row4_wet = render_row4(particle_index);
-            let suspended_condensate_fraction = clamp(1.0 - row2.y - row4_wet.x, 0.0, 1.0);
+            let equilibrium_condensate = clamp(1.0 - row2.y - row4_wet.x, 0.0, 1.0);
+            // Adiabatic isentropic expansion (Wilson condensation) of saturated
+            // condensable vapor into lower-pressure headspace (volume ratio J > 1):
+            // wet-vapor Zeuner isentrope (gamma_wet ~ 1.135) nucleates suspended
+            // micron-scale mist droplets even in adiabatic vacuum without altering
+            // rest-density (J <= 1.02) dry vapor or non-condensable permanent gases.
+            let expansion_j = max(row3.z, 1.0);
+            let wilson_expansion_condensate = select(
+              0.0,
+              clamp(0.28 * (1.0 - pow(expansion_j, -0.135)), 0.0, 0.25),
+              expansion_j > 1.02 && row1.z > 1.0
+            );
+            let suspended_condensate_fraction = max(
+              equilibrium_condensate,
+              wilson_expansion_condensate
+            );
             if (
               suspended_condensate_fraction > 0.0
               && sph_dispersed_medium_optics_row_is_ready(companion)

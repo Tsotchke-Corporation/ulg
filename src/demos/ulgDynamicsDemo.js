@@ -33,6 +33,7 @@ import {
   createEngineeringMeshByName,
   createGearMesh,
   createGripperJawMesh,
+  createTrayMesh,
   parseObjMesh,
   voxelizeMeshToRigidParticles
 } from '../runtime/sph/meshToRigidParticles.js';
@@ -96,10 +97,10 @@ export const DYNAMICS_PRESETS = Object.freeze([
     name: 'Alkali + Water Reaction (Na/Cs + H₂O)',
     tag: 'RXN + SPH',
     summary: 'Gate 2 chemistry live on GPU: Sodium (Na) & Cesium (Cs) ignite on contact with the H₂O SPH pool (2 M + 2 H₂O → 2 MOH + H₂), releasing exothermic heat, rising H₂ gas plumes & molten hydroxide while Fe & Au stay inert!',
-    materials: ['Na', 'Cs', 'Fe', 'Au'],
+    materials: ['Na', 'K', 'Cs', 'Na', 'Fe', 'Au'],
     shape: 'Box',
-    objectCount: 44,
-    resolution: 2,
+    objectCount: 60,
+    resolution: 3,
     initTempK: 295,
     floorTempK: 295,
     ambientTempK: 295,
@@ -108,10 +109,10 @@ export const DYNAMICS_PRESETS = Object.freeze([
     oscillate: true,
     ampX: 3.0, ampY: 0.6, ampZ: 2.2,
     gravityY: -9.81,
-    boxHalfX: 5.4, boxHeight: 14.0, boxHalfZ: 5.4,
+    boxHalfX: 5.4, boxHeight: 16.0, boxHalfZ: 5.4,
     thermalGain: 16.0,
     fractureGain: 0.35,
-    reactionGain: 1.5,
+    reactionGain: 0.1,
     initialFluidPool: true,
     waterBathThermal: true,
     waterBathChemical: true,
@@ -274,7 +275,7 @@ export const DYNAMICS_PRESETS = Object.freeze([
     objectCount: 18,
     resolution: 2,
     initTempK: 262,
-    floorTempK: 680,
+    floorTempK: 760,
     ceilingTempK: 180,
     ambientTempK: 310,
     sphereTempK: 620,
@@ -283,7 +284,7 @@ export const DYNAMICS_PRESETS = Object.freeze([
     ampX: 0, ampY: 0, ampZ: 0,
     gravityY: -9.81,
     boxHalfX: 5.2, boxHeight: 12.0, boxHalfZ: 5.2,
-    thermalGain: 42.0,
+    thermalGain: 56.0,
     fractureGain: 0.4,
     reactionGain: 0.0,
     initialFluidPool: false,
@@ -316,9 +317,9 @@ export const DYNAMICS_PRESETS = Object.freeze([
     fractureGain: 1.0,
     reactionGain: 0.0,
     initialFluidPool: false,
-    motorTargetVel: 3.4,
+    motorTargetVel: 2.6,
     emCoilCurrentA: 0,
-    shockEosGain: 0.2,
+    shockEosGain: 0.0,
     capillaryWettingGain: 0.0,
     customRig: 'gear-piston'
   },
@@ -398,16 +399,16 @@ export const DYNAMICS_PRESETS = Object.freeze([
     sphereRadius: 0.0,
     oscillate: false,
     ampX: 0, ampY: 0, ampZ: 0,
-    gravityY: -4.2,
-    boxHalfX: 4.8, boxHeight: 10.0, boxHalfZ: 4.8,
+    gravityY: -3.2,
+    boxHalfX: 5.2, boxHeight: 10.0, boxHalfZ: 5.0,
     thermalGain: 4.0,
     fractureGain: 0.1,
     reactionGain: 0.0,
     initialFluidPool: false,
-    motorTargetVel: 0,
+    motorTargetVel: 0.2,
     emCoilCurrentA: 0,
     shockEosGain: 0.0,
-    capillaryWettingGain: 1.8,
+    capillaryWettingGain: 2.2,
     customRig: 'capillary-wetting'
   }
 ]);
@@ -668,7 +669,7 @@ export async function mountUlgDynamicsDemo() {
     // Custom engineered showcase rigs (articulated joints, concave meshes, shocks, capillary wetting)
     if (preset.customRig === 'robotic-gripper') {
       const rV = 0.14;
-      // 0: Anchored Tungsten overhead gantry crosshead
+      // 0: Motorized vertical-rail Tungsten overhead gantry crosshead
       const gantryVox = voxelizeMeshToRigidParticles({
         mesh: createBeamMesh({ halfExtents: [1.8, 0.24, 0.34] }),
         particleRadius: rV,
@@ -676,7 +677,6 @@ export async function mountUlgDynamicsDemo() {
       });
       rigidBodySpecs.push({
         position: [0, 5.4, 0],
-        isStatic: true,
         materialKey: 'W',
         shapeId: 20,
         customMesh: gantryVox.centeredMesh,
@@ -727,7 +727,8 @@ export async function mountUlgDynamicsDemo() {
         limitMin: -0.55,
         limitMax: 0.45,
         motorTargetVel: params.motorTargetVel,
-        motorMaxTorque: 36000
+        motorMaxTorque: 36000,
+        reverseAtLimits: true
       });
       jointSpecs.push({
         bodyA: 2,
@@ -740,7 +741,22 @@ export async function mountUlgDynamicsDemo() {
         limitMin: -0.45,
         limitMax: 0.55,
         motorTargetVel: -params.motorTargetVel,
-        motorMaxTorque: 36000
+        motorMaxTorque: 36000,
+        reverseAtLimits: true
+      });
+      jointSpecs.push({
+        bodyA: 0,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.PRISMATIC_SLIDER,
+        anchorA: [0, 0, 0],
+        anchorB: [0, 5.4, 0],
+        axisA: [0, 1, 0],
+        axisB: [0, 1, 0],
+        limitMin: -1.65,
+        limitMax: 0.45,
+        motorTargetVel: -0.95,
+        motorMaxForce: 140000,
+        reverseAtLimits: true
       });
       activeMotorJointIndices.push(0, 1);
 
@@ -782,20 +798,21 @@ export async function mountUlgDynamicsDemo() {
     }
 
     if (preset.customRig === 'gear-piston') {
-      const rV = 0.14;
-      // 0 & 1: Interlocking Cu & Fe motorized spur gears mounted on world Z-hinges!
+      const rV = 0.13;
+      // 0 & 1: Interlocking Cu & Fe motorized spur gears mounted on world Z-hinges with exact pitch-circle clearance!
+      // outerR(1.35) + rootR(0.90) + 2*rV(0.26) = 2.51 < centerDist(2.58) -> zero tip-root binding, clean continuous mesh!
       const gearA = voxelizeMeshToRigidParticles({
-        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.92, holeRadius: 0.28, thickness: 0.44 }),
+        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.90, holeRadius: 0.28, thickness: 0.44 }),
         particleRadius: rV,
         material: 'Cu'
       });
       const gearB = voxelizeMeshToRigidParticles({
-        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.92, holeRadius: 0.28, thickness: 0.44 }),
+        mesh: createGearMesh({ teeth: 8, outerRadius: 1.35, rootRadius: 0.90, holeRadius: 0.28, thickness: 0.44 }),
         particleRadius: rV,
         material: 'Fe'
       });
       rigidBodySpecs.push({
-        position: [-1.22, 3.6, 0],
+        position: [-1.29, 3.6, 0],
         materialKey: 'Cu',
         shapeId: 24,
         customMesh: gearA.centeredMesh,
@@ -804,7 +821,7 @@ export async function mountUlgDynamicsDemo() {
         particles: gearA.particles
       });
       rigidBodySpecs.push({
-        position: [1.22, 3.6, 0],
+        position: [1.29, 3.6, 0],
         quaternion: [0, 0, Math.sin(Math.PI / 16), Math.cos(Math.PI / 16)],
         materialKey: 'Fe',
         shapeId: 25,
@@ -818,7 +835,7 @@ export async function mountUlgDynamicsDemo() {
         bodyB: -1,
         type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
         anchorA: [0, 0, 0],
-        anchorB: [-1.22, 3.6, 0],
+        anchorB: [-1.29, 3.6, 0],
         axisA: [0, 0, 1],
         axisB: [0, 0, 1],
         motorTargetVel: params.motorTargetVel,
@@ -829,21 +846,21 @@ export async function mountUlgDynamicsDemo() {
         bodyB: -1,
         type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
         anchorA: [0, 0, 0],
-        anchorB: [1.22, 3.6, 0],
+        anchorB: [1.29, 3.6, 0],
         axisA: [0, 0, 1],
         axisB: [0, 0, 1],
         damping: 0.04
       });
       activeMotorJointIndices.push(0);
 
-      // 2: Prismatic Slider Tungsten Piston Oscillating Vertically!
+      // 2: Prismatic Slider Tungsten Piston Reciprocating Vertically!
       const pistonVox = voxelizeMeshToRigidParticles({
         mesh: createBeamMesh({ halfExtents: [0.55, 0.35, 0.45] }),
         particleRadius: rV,
         material: 'W'
       });
       rigidBodySpecs.push({
-        position: [3.2, 3.8, 0],
+        position: [3.35, 3.6, 0],
         materialKey: 'W',
         shapeId: 26,
         customMesh: pistonVox.centeredMesh,
@@ -856,19 +873,20 @@ export async function mountUlgDynamicsDemo() {
         bodyB: -1,
         type: ARTICULATED_JOINT_TYPES.PRISMATIC_SLIDER,
         anchorA: [0, 0, 0],
-        anchorB: [3.2, 2.2, 0],
+        anchorB: [3.35, 2.2, 0],
         axisA: [0, 1, 0],
         axisB: [0, 1, 0],
-        limitMin: -1.1,
+        limitMin: -0.9,
         limitMax: 2.2,
-        motorTargetVel: -1.6,
-        motorMaxForce: 42000
+        motorTargetVel: -1.8,
+        motorMaxForce: 52000,
+        reverseAtLimits: true
       });
 
       // 3: Gold Ball-Socket Pendulum swinging down from overhead
       const bob = buildToychestShapeParticles({ shape: 'Sphere', resolution: 2, particleRadius: 0.22, material: 'Au' });
       rigidBodySpecs.push({
-        position: [-3.2, 5.2, 0],
+        position: [-3.4, 5.2, 0],
         velocity: [4.5, 0, 0],
         materialKey: 'Au',
         shape: 'Sphere',
@@ -882,19 +900,22 @@ export async function mountUlgDynamicsDemo() {
         bodyB: -1,
         type: ARTICULATED_JOINT_TYPES.SPRING_DAMPER,
         anchorA: [0, 0.35, 0],
-        anchorB: [-3.2, 7.6, 0],
+        anchorB: [-3.4, 7.6, 0],
         restLength: 2.0,
         stiffness: 18000,
-        damping: 120
+        damping: 4
       });
 
-      // Extra blocks dropped onto the gears & under the piston
+      // Extra payload blocks placed cleanly under the reciprocating piston & pendulum (keeping gear teeth unobstructed!)
       const extraMats = ['Au', 'SiO2', 'Cu', 'Fe'];
-      for (let k = 0; k < 12; k += 1) {
+      for (let k = 0; k < 10; k += 1) {
         const mk = extraMats[k % extraMats.length];
         const bSpec = buildToychestShapeParticles({ shape: 'Box', resolution: 2, particleRadius: 0.16, material: mk });
+        const underPiston = k < 6;
+        const bx = underPiston ? (2.85 + (k % 2) * 0.95) : (-3.7 + (k % 2) * 0.72);
+        const by = underPiston ? (0.45 + Math.floor(k / 2) * 0.70) : (0.45 + Math.floor((k - 6) / 2) * 0.70);
         rigidBodySpecs.push({
-          position: [-2.0 + (k % 4) * 1.45, 5.8 + Math.floor(k / 4) * 0.95, (rand() - 0.5) * 0.45],
+          position: [bx, by, (rand() - 0.5) * 0.40],
           quaternion: randomUnitQuat(rand),
           materialKey: mk,
           shape: 'Box',
@@ -944,20 +965,25 @@ export async function mountUlgDynamicsDemo() {
     }
 
     if (preset.customRig === 'capillary-wetting') {
-      // Twin static inclined substrates: Left = Hydrophilic Quartz (SiO2, cos theta > 0), Right = Hydrophobic Graphite (C, cos theta < 0)!
+      // Twin tilting-plate dynamic contact-angle goniometer stages on GPU Revolute Hinges:
+      // Left = Hydrophilic Quartz (SiO2, cos theta > 0 -> spreads into flat clinging meniscus),
+      // Right = Hydrophobic Graphite (C, cos theta < 0 -> beads into tall rounded sphere & rolls freely)!
       const slabL = voxelizeMeshToRigidParticles({
-        mesh: createBeamMesh({ halfExtents: [1.8, 0.26, 1.8] }),
+        mesh: createTrayMesh({ halfExtents: [1.85, 0.24, 1.75], lipHeight: 0.50, lipThickness: 0.28 }),
         particleRadius: 0.16,
-        material: 'SiO2'
+        material: 'SiO2',
+        maxParticles: 520
       });
       const slabR = voxelizeMeshToRigidParticles({
-        mesh: createBeamMesh({ halfExtents: [1.8, 0.26, 1.8] }),
+        mesh: createTrayMesh({ halfExtents: [1.85, 0.24, 1.75], lipHeight: 0.50, lipThickness: 0.28 }),
         particleRadius: 0.16,
-        material: 'C'
+        material: 'C',
+        maxParticles: 520
       });
+      const pivotY = 1.45;
+      const goniometerVel = Math.abs(params.motorTargetVel) > 0.01 ? params.motorTargetVel : 0.2;
       rigidBodySpecs.push({
-        position: [-2.1, 0.45, 0],
-        isStatic: true,
+        position: [-2.35, pivotY, 0],
         materialKey: 'SiO2',
         shapeId: 27,
         customMesh: slabL.centeredMesh,
@@ -966,8 +992,7 @@ export async function mountUlgDynamicsDemo() {
         particles: slabL.particles
       });
       rigidBodySpecs.push({
-        position: [2.1, 0.45, 0],
-        isStatic: true,
+        position: [2.35, pivotY, 0],
         materialKey: 'C',
         shapeId: 28,
         customMesh: slabR.centeredMesh,
@@ -975,17 +1000,47 @@ export async function mountUlgDynamicsDemo() {
         temperatureK: 295,
         particles: slabR.particles
       });
-      // Seed twin liquid H2O droplets above hydrophilic SiO2 (spreads!) and hydrophobic C (beads!)
+      jointSpecs.push({
+        bodyA: 0,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [0, 0, 0],
+        anchorB: [-2.35, pivotY, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        limitMin: -0.22,
+        limitMax: 0.22,
+        motorTargetVel: goniometerVel,
+        motorMaxTorque: 160000,
+        reverseAtLimits: true
+      });
+      jointSpecs.push({
+        bodyA: 1,
+        bodyB: -1,
+        type: ARTICULATED_JOINT_TYPES.REVOLUTE_HINGE,
+        anchorA: [0, 0, 0],
+        anchorB: [2.35, pivotY, 0],
+        axisA: [0, 0, 1],
+        axisB: [0, 0, 1],
+        limitMin: -0.22,
+        limitMax: 0.22,
+        motorTargetVel: goniometerVel,
+        motorMaxTorque: 160000,
+        reverseAtLimits: true
+      });
+      activeMotorJointIndices.push(0, 1);
+      // Seed compact capillary-scale liquid H2O droplets gently above hydrophilic SiO2 (spreads flat & clings!)
+      // and hydrophobic C graphite (beads into tall spherical droplet & rolls freely across the dark tray!)
       const dropR = 0.15;
-      const centers = [[-2.1, 1.85, 0], [2.1, 1.85, 0]];
+      const centers = [[-2.35, 2.24, 0], [2.35, 2.24, 0]];
       for (const c of centers) {
-        for (let ix = -3; ix <= 3; ix += 1) {
-          for (let iy = -3; iy <= 3; iy += 1) {
-            for (let iz = -3; iz <= 3; iz += 1) {
-              if (ix * ix + iy * iy + iz * iz > 9.2) continue;
+        for (let ix = -2; ix <= 2; ix += 1) {
+          for (let iy = -2; iy <= 2; iy += 1) {
+            for (let iz = -2; iz <= 2; iz += 1) {
+              if (ix * ix + iy * iy + iz * iz > 6.2) continue;
               freeFluidParticles.push({
-                position: [c[0] + ix * dropR * 1.9, c[1] + iy * dropR * 1.9, c[2] + iz * dropR * 1.9],
-                velocity: [0, -0.4, 0],
+                position: [c[0] + ix * dropR * 1.85, c[1] + iy * dropR * 1.85, c[2] + iz * dropR * 1.85],
+                velocity: [0, -0.15, 0],
                 radius: dropR,
                 materialKey: 'H2O',
                 temperatureK: 296,

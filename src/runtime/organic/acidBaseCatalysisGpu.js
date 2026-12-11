@@ -244,14 +244,17 @@ fn step_autocatalytic_field(@builtin(global_invocation_id) gid: vec3<u32>) {
     next_c = vec4<f32>(u_next, v_next, clamp(u_next * 0.75 + v_next * 0.25, 0.0, 1.0), 0.0);
   } else {
     // Prebiotic Open-System Autocatalytic RAF Synthesis (Feedstock F -> Autocatalyst X -> Polymer Y)
+    // Self-replicating Gray-Scott mitotic colony regime ((f+k)^2/f > 0.25 -> sustained dividing colonies, zero flat saturation!)
     let F = max(0.0, c.z);
     let X = max(0.0, c.x);
     let Y = max(0.0, c.y);
+    let k_kill = 0.062;
+    let dt_raf = min(0.85, dt * 4.5);
     let rxn = params.k_auto * F * X * X;
     let dF = params.feed_rate * (1.0 - F) - rxn + params.diff_b * lap.z;
-    let dX = rxn - (params.feed_rate + 0.056) * X + params.diff_a * lap.x;
-    let dY = 0.056 * X - 0.03 * Y + params.diff_a * 0.5 * lap.y;
-    next_c = clamp(vec4<f32>(X + dX * dt, Y + dY * dt, F + dF * dt, rxn), vec4<f32>(0.0), vec4<f32>(2.0));
+    let dX = rxn - (params.feed_rate + k_kill) * X + params.diff_a * lap.x;
+    let dY = k_kill * X - 0.045 * Y + params.diff_a * 0.45 * lap.y;
+    next_c = clamp(vec4<f32>(X + dX * dt_raf, Y + dY * dt_raf, F + dF * dt_raf, rxn), vec4<f32>(0.0), vec4<f32>(2.0));
   }
   field_out[idx] = next_c;
 }
@@ -364,14 +367,14 @@ export function createAutocatalyticNetworkSessionWebGpu(device, {
     computeBufferBinding(3, 'storage')
   ];
   const stepPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-organic-autocat-step.v1',
+    cacheKey: 'ulg-organic-autocat-step.v2-raf-colonies',
     label: `${label}-step`,
     code: autocatalyticNetworkWgsl,
     entryPoint: 'step_autocatalytic_field',
     bindings
   });
   const telPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-organic-autocat-tel.v1',
+    cacheKey: 'ulg-organic-autocat-tel.v2-raf-colonies',
     label: `${label}-tel`,
     code: autocatalyticNetworkWgsl,
     entryPoint: 'reduce_autocatalytic_telemetry',
@@ -437,10 +440,10 @@ export function createAutocatalyticNetworkSessionWebGpu(device, {
     if (disposed) return lastTelemetry;
     const sub = Math.max(1, Math.min(20, Math.trunc(substeps)));
     const dtSafe = Math.max(0.02, Math.min(0.24, Number(dt) || 0.16));
-    const kAuto = modeId === 0 ? 1.45 : (modeId === 1 ? 1.0 : 1.05);
-    const diffA = modeId === 2 ? 0.08 : 0.12;
-    const diffB = modeId === 2 ? 0.18 : 0.20;
-    const effFeed = modeId === 2 ? Math.min(0.08, Math.max(0.0, curFeed * 0.25)) : curFeed;
+    const kAuto = modeId === 0 ? 1.45 : (modeId === 1 ? 1.0 : 1.0);
+    const diffA = modeId === 2 ? 0.105 : 0.12;
+    const diffB = modeId === 2 ? 0.21 : 0.20;
+    const effFeed = modeId === 2 ? Math.min(0.044, Math.max(0.014, curFeed * 0.185)) : curFeed;
 
     const ab = new ArrayBuffer(48);
     new Uint32Array(ab, 0, 4).set([w, h, modeId, stepIndex + sub]);

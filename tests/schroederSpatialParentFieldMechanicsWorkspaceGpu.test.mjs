@@ -1223,6 +1223,17 @@ test('workspace WGSL has frozen coarse registry, causal affine routes, and seale
     schroederSpatialParentFieldMechanicsWorkspaceWgsl,
     /let causal_route_heat = max\(0\.0, -causal_kinetic_residual\)/
   );
+  // Pre-cancellation per-node L1 conditioning in prepare_fine_transaction so
+  // symmetric radial expansions (whose vector sums cancel near zero) are never
+  // false-rejected by net-sum-scaled momentum/angular tolerances.
+  assert.match(
+    schroederSpatialParentFieldMechanicsWorkspaceWgsl,
+    /let applied_momentum_sum_abs = max\(\s*length\(applied_fine_impulse\) \+ length\(applied_coarse_impulse\),\s*prepare_channel_f32\[38u\] \+ prepare_channel_f32\[39u\] \+ prepare_channel_f32\[40u\]\s*\+ prepare_channel_f32\[44u\] \+ prepare_channel_f32\[45u\] \+ prepare_channel_f32\[46u\]\s*\);/
+  );
+  assert.match(
+    schroederSpatialParentFieldMechanicsWorkspaceWgsl,
+    /let applied_angular_sum_abs = max\(\s*length\(applied_fine_angular\) \+ length\(applied_coarse_angular\),\s*prepare_channel_f32\[41u\] \+ prepare_channel_f32\[42u\] \+ prepare_channel_f32\[43u\]\s*\+ prepare_channel_f32\[47u\] \+ prepare_channel_f32\[48u\] \+ prepare_channel_f32\[49u\]\s*\);/
+  );
   assert.match(
     schroederSpatialParentFieldMechanicsWorkspaceWgsl,
     /fine_cross_level_pressure_compensation\s+\+ coarse_cross_level_pressure_compensation/

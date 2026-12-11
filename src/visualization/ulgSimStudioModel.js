@@ -325,23 +325,32 @@ export function buildStagedConfigFromCustomTemplate(templateId) {
         id: 'water-pool',
         domainId: 1,
         material: 'h2o',
-        sizeM: [0.8, 0.8, 0.8],
-        centerM: [0, 0.4, 0],
+        sizeM: [0.96, 0.96, 0.96],
+        centerM: [0, 0.48, 0],
         temperatureK: 293.15,
-        particlesPerEdge: [4, 4, 4],
+        particlesPerEdge: [8, 8, 8],
         velocityMPerS: [0, 0, 0]
       },
       {
         id: 'mercury-drop',
         domainId: 2,
         material: 'Hg',
-        sizeM: [0.4, 0.4, 0.4],
-        centerM: [0, 1.12, 0],
+        sizeM: [0.48, 0.48, 0.48],
+        centerM: [0, 1.32, 0],
         temperatureK: 293.15,
-        particlesPerEdge: [3, 3, 3],
+        particlesPerEdge: [4, 4, 4],
         velocityMPerS: [0, 0, 0]
       }
     ];
+    base.presetRuntimeOverlay = {
+      ...base.presetRuntimeOverlay,
+      sdt: '0.001',
+      cfl: '0.6',
+      cflSafety: '0.4',
+      avAlpha: '0',
+      submitBurstSteps: '8',
+      residentStepsPerSchedule: '64'
+    };
     return base;
   }
   if (templateId === 'cherenkov-pool') {
@@ -678,8 +687,15 @@ export function buildLaunchParamsFromStagedConfig(config) {
       ...internalBodies.map((body) => Number(body.temperatureK) || 293.15)
     );
     const airAcousticSpeedMPerS = Math.max(350, Math.sqrt(1.4 * 287.05 * maxSceneTempK));
+    // Air parcels in 3-level chains occupy coarse levels L1 (2*dx0) / L2 (4*dx0)
+    // and in 2-level air occupy L1 (2*dx0); size acoustic dt to the actual coarse
+    // air level spacing rather than fine L0 spacing so atmospheric scenes progress
+    // at physical speeds while staying strictly acoustic-CFL stable.
+    const airAcousticDxM = multiLevelChainAirEnabled
+      ? (twoLevelBaseDxM * 4)
+      : (twoLevelBaseDxM * 2);
     const twoLevelAcousticDtS = roundNice(
-      Math.min(0.0004, Math.max(1e-6, (0.4 * twoLevelBaseDxM) / airAcousticSpeedMPerS)),
+      Math.min(0.001, Math.max(1e-6, (0.4 * airAcousticDxM) / airAcousticSpeedMPerS)),
       5
     );
     if (multiLevelChainAirEnabled) {
@@ -693,8 +709,8 @@ export function buildLaunchParamsFromStagedConfig(config) {
         schroederBaseGridSpacingM: String(twoLevelBaseDxM),
         sdt: String(twoLevelAcousticDtS),
         cfl: '0.8',
-        cflSafety: '0.2',
-        residentStepsPerSchedule: '16',
+        cflSafety: '0.35',
+        residentStepsPerSchedule: '32',
         submitBurstSteps: '8',
         environmentAirParcels: 'mixture',
         exactEnergyLedger: '1',

@@ -1,22 +1,25 @@
 /**
  * @file ulg_world_multiphysics_gpu.h
- * @brief Additive v2.1 Native C11 + Apple Metal 3.0 Multiphysics & Adjoint ABI for `libulg_core`.
+ * @brief Additive v2.2 Native C11 + Apple Metal 3.0 Multiphysics & Adjoint ABI for `libulg_core`.
  *
  * Exposes five fail-closed, NaN/Inf-checked, overflow-checked multiphysics solvers
- * and two exact analytical reverse-mode adjoints:
+ * with 5/5 Apple Metal 3.0 GPU acceleration and 5/5 exact analytical reverse-mode adjoints:
  *   1. FVM 1D/3D HLLC + Van Leer MUSCL-Hancock compressible hydrodynamics
- *      (`ulg_mp_step_fvm_hllc`) with CFL <= 0.45 guard and Metal 3.0 GPU acceleration
+ *      (`ulg_mp_step_fvm_hllc`) with CFL <= 0.45 guard and 1D/3D Metal 3.0 GPU kernels
  *   2. 6-group delayed-precursor Point/1D multigroup neutronics
- *      (`ulg_mp_step_neutronics_6group`) with exact Thomas tridiagonal k_eff
- *      power iteration and stiffness-free implicit-flux / exponential-precursor update
- *   3. Stiff 8-species Arrhenius chemistry (`ulg_mp_step_chemistry_rosenbrock2`)
- *      using row-equilibrated pivoted LU Rosenbrock-2 with exact C/H/O/N/Fe conservation
+ *      (`ulg_mp_step_neutronics_6group` / `_ex`) with Thomas tridiagonal & Metal 3.0 Ds
+ *      RB-GS/source acceleration and stiffness-free implicit-flux / exponential-precursor update
+ *   3. Stiff 8-species Arrhenius chemistry (`ulg_mp_step_chemistry_rosenbrock2` / `_ex`)
+ *      using row-equilibrated pivoted LU Rosenbrock-2 (CPU FP64 + Metal 3.0 Ds 48-bit)
+ *      with exact C/H/O/N/Fe conservation
  *   4. Relativistic Vay & Boris particle pushers (`ulg_mp_step_accel_vay_boris`)
  *      with CPU FP64 reference and Apple Metal 3.0 48-bit Double-Single (Ds)
  *      + power-of-2 discriminant rescaling through gamma = 1e15
  *   5. High-contrast 10^12:1 3D DEC elliptic potential AMG-PCG solver &
- *      continuous-traction Maxwell stress force (`ulg_mp_solve_dec_potential`)
- *   6. Exact reverse-mode adjoints: `ulg_mp_fvm_adjoint` & `ulg_mp_vay_adjoint`
+ *      continuous-traction Maxwell stress force (`ulg_mp_solve_dec_potential` / `_ex`)
+ *      with Metal 3.0 Ds 48-bit fine-grid SpMV + RB-GS acceleration
+ *   6. 5/5 Exact reverse-mode adjoints: `ulg_mp_fvm_adjoint`, `ulg_mp_neutronics_adjoint`,
+ *      `ulg_mp_chemistry_adjoint`, `ulg_mp_vay_adjoint`, and `ulg_mp_dec_adjoint`
  */
 
 #ifndef ULG_CORE_SDK_ULG_WORLD_MULTIPHYSICS_GPU_H
@@ -29,8 +32,16 @@
 extern "C" {
 #endif
 
-/** Additive multiphysics ABI version (v2.1 = 0x00020100). */
-#define ULG_MULTIPHYSICS_ABI_VERSION 0x00020100u
+/** Additive multiphysics ABI version (v2.2 = 0x00020200; binary-compatible with v2.1). */
+#define ULG_MULTIPHYSICS_ABI_VERSION 0x00020200u
+
+/** Optional GPU execution telemetry returned by additive v2.2 `*_ex` entry points. */
+typedef struct ulg_mp_gpu_exec_stats_t {
+    uint32_t used_gpu;
+    uint32_t reserved0;
+    uint64_t gpu_time_ns;
+    uint64_t host_time_ns;
+} ulg_mp_gpu_exec_stats_t;
 
 /** Strict local unified-memory / Metal GPU buffer budget (64 MiB). */
 #define ULG_MP_MAX_METAL_BUFFER_BYTES (64u * 1024u * 1024u)
@@ -176,7 +187,10 @@ typedef struct ulg_mp_neutronics_config_t {
     uint32_t mode;                /**< ulg_mp_nuc_mode_t */
     uint32_t use_keff_scaling;    /**< 1 = scale fission by 1/k_ref (critical equilibrium) */
     uint32_t max_power_iters;     /**< Max k_eff power iterations (0 -> 500) */
-    uint32_t reserved0;
+    union {
+        uint32_t reserved0;       /**< v2.1 alias (0 = CPU f64) */
+        uint32_t use_gpu;         /**< v2.2: 0 = CPU f64, 1 = Metal w/ CPU fallback, 2 = strict Metal */
+    };
     double   dx;                  /**< Cell width [cm] (> 0) */
     double   dt;                  /**< Time step [s] (> 0) */
     double   k_ref;               /**< Optional fixed k_ref (0 -> use solved k_eff) */
@@ -220,6 +234,44 @@ ulg_status_t ulg_mp_step_neutronics_6group(
     double* phi,
     double* precursors,
     ulg_mp_neutronics_stats_t* out_stats
+);
+
+/**
+ * Additive v2.2 GPU-selectable variant of `ulg_mp_step_neutronics_6group`.
+ * `use_gpu`: 0 = CPU FP64, 1 = Metal 3.0 Ds w/ CPU fallback, 2 = strict Metal 3.0 Ds.
+ */
+ulg_status_t ulg_mp_step_neutronics_6group_ex(
+    const ulg_mp_neutronics_config_t* cfg,
+    uint32_t use_gpu,
+    double* phi,
+    double* precursors,
+    ulg_mp_neutronics_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
+);
+
+/**
+ * Exact discrete reverse-mode adjoint of transient multigroup neutron diffusion +
+ * 6 delayed-precursor exponential recurrence (`cfg->mode == ULG_MP_NUC_MODE_TRANSIENT`).
+ *
+ * `cell_sigma_a` (`n_cells * G`, optional NULL) overrides per-cell absorption cross-section
+ * (`sigma_r = sigma_a + sum_{g'!=g} sigma_s[g->g']`).
+ * `cell_nu_sigma_f` (`n_cells * G`, optional NULL) overrides per-cell fission cross-section.
+ * Any NULL cotangent input is treated as zero; any NULL output pointer is skipped.
+ */
+ulg_status_t ulg_mp_neutronics_adjoint(
+    const ulg_mp_neutronics_config_t* cfg,
+    const double* phi0,
+    const double* prec0,
+    const double* cell_sigma_a,
+    const double* cell_nu_sigma_f,
+    const double* dL_dphi_out,
+    const double* dL_dprec_out,
+    double* phi_out,
+    double* prec_out,
+    double* dL_dphi0,
+    double* dL_dprec0,
+    double* dL_dsigma_a,
+    double* dL_dnu_sigma_f
 );
 
 /* ============================================================================
@@ -273,6 +325,36 @@ ulg_status_t ulg_mp_step_chemistry_rosenbrock2(
     const ulg_mp_chem_config_t* cfg,
     double* species,
     ulg_mp_chem_stats_t* out_stats
+);
+
+/**
+ * Additive v2.2 GPU-selectable variant of `ulg_mp_step_chemistry_rosenbrock2`.
+ * `use_gpu`: 0 = CPU FP64, 1 = Metal 3.0 Ds w/ CPU fallback, 2 = strict Metal 3.0 Ds.
+ */
+ulg_status_t ulg_mp_step_chemistry_rosenbrock2_ex(
+    const ulg_mp_chem_config_t* cfg,
+    uint32_t use_gpu,
+    double* species,
+    ulg_mp_chem_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
+);
+
+/**
+ * Exact discrete reverse-mode adjoint of stiff pivoted Rosenbrock-2 Arrhenius chemistry.
+ *
+ * Propagates `species0[n_cells * 8]` forward `cfg->n_steps` steps (taping every accepted
+ * Rosenbrock-2 / implicit-Euler-Patankar substep in exact FP64) and backpropagates
+ * `dL_dspecies_out[n_cells * 8]` through the transposed 3x3 linear solves, analytical
+ * Jacobian derivatives, stoichiometric damping, and Arrhenius rate constants.
+ */
+ulg_status_t ulg_mp_chemistry_adjoint(
+    const ulg_mp_chem_config_t* cfg,
+    const double* species0,
+    const double* dL_dspecies_out,
+    double* species_out,
+    double* dL_dspecies0,
+    double* dL_dtemp_k,
+    double  dL_dA_f[3]
 );
 
 /* ============================================================================
@@ -374,7 +456,10 @@ typedef struct ulg_mp_dec_stats_t {
     uint32_t iterations;
     uint32_t converged;
     uint32_t mg_levels;
-    uint32_t reserved0;
+    union {
+        uint32_t reserved0;       /**< v2.1 alias */
+        uint32_t used_gpu;        /**< v2.2: 1 if Metal 3.0 Ds accelerated fine-grid SpMV/RB-GS */
+    };
     double   initial_residual;
     double   final_residual;
     double   relative_residual;
@@ -402,6 +487,43 @@ ulg_status_t ulg_mp_solve_dec_potential(
     ulg_mp_dec_stats_t* out_stats
 );
 
+/**
+ * Additive v2.2 GPU-selectable variant of `ulg_mp_solve_dec_potential`.
+ * `use_gpu`: 0 = CPU FP64, 1 = Metal 3.0 Ds fine-grid SpMV/RB-GS w/ CPU fallback,
+ * 2 = strict Metal 3.0 Ds.
+ */
+ulg_status_t ulg_mp_solve_dec_potential_ex(
+    const ulg_mp_dec_config_t* cfg,
+    uint32_t       use_gpu,
+    const double*  sigma,
+    const double*  rhs,
+    const uint8_t* dirichlet_mask,
+    const double*  dirichlet_val,
+    double*        phi_out,
+    ulg_mp_dec_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
+);
+
+/**
+ * Exact adjoint-state reverse-mode differentiation of the 3D DEC elliptic SPD system
+ * `-div(sigma grad phi) = rhs` in O(1) extra solves regardless of grid size N.
+ *
+ * Outputs `phi_out[N]`, exact per-cell conductivity gradient `dL_dsigma_out[N]`
+ * (via exact harmonic face conductance + Dirichlet boundary derivatives), and
+ * exact RHS gradient `dL_drhs_out[N] = lambda`. Any NULL output pointer is skipped.
+ */
+ulg_status_t ulg_mp_dec_adjoint(
+    const ulg_mp_dec_config_t* cfg,
+    const double*  sigma,
+    const double*  rhs,
+    const uint8_t* dirichlet_mask,
+    const double*  dirichlet_val,
+    const double*  dL_dphi_out,
+    double*        phi_out,
+    double*        dL_dsigma_out,
+    double*        dL_drhs_out
+);
+
 /* ---- Internal Darwin Metal 3.0 Multiphysics Hooks ---- */
 #ifdef __APPLE__
 int          ulg_mp_metal_probe_impl(char* device_name, size_t cap);
@@ -409,6 +531,24 @@ ulg_status_t ulg_mp_metal_fvm_hllc_1d(
     const ulg_mp_fvm_config_t* cfg,
     double* state_u,
     ulg_mp_fvm_stats_t* out_stats
+);
+ulg_status_t ulg_mp_metal_fvm_hllc_3d(
+    const ulg_mp_fvm_config_t* cfg,
+    double* state_u,
+    ulg_mp_fvm_stats_t* out_stats
+);
+ulg_status_t ulg_mp_metal_neutronics_6group(
+    const ulg_mp_neutronics_config_t* cfg,
+    double* phi,
+    double* precursors,
+    ulg_mp_neutronics_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
+);
+ulg_status_t ulg_mp_metal_chemistry_rosenbrock2(
+    const ulg_mp_chem_config_t* cfg,
+    double* species,
+    ulg_mp_chem_stats_t* out_stats,
+    ulg_mp_gpu_exec_stats_t* out_gpu_stats
 );
 ulg_status_t ulg_mp_metal_accel_vay_boris(
     const ulg_mp_accel_config_t* cfg,
@@ -419,6 +559,58 @@ ulg_status_t ulg_mp_metal_accel_vay_boris(
     double* gamma_m1_out,
     ulg_mp_accel_stats_t* out_stats
 );
+
+typedef struct ulg_mp_metal_dec_ctx_t ulg_mp_metal_dec_ctx_t;
+
+/**
+ * Single-call Metal 3.0 Ds 3D 7-point anisotropic SpMV / RB-GS operator.
+ * `op_mode`: 0 = SpMV (`out = A * x`), 1 = Pre-smooth RB-GS (`nu_sweeps` sweeps of R->B) + residual (`out = b - A*x`),
+ * 2 = Post-smooth RB-GS (`nu_sweeps` sweeps of B->R).
+ */
+ulg_status_t ulg_mp_metal_dec_spmv_rbgs(
+    uint32_t nx, uint32_t ny, uint32_t nz,
+    uint32_t op_mode,
+    uint32_t nu_sweeps,
+    const double*  gx,
+    const double*  gy,
+    const double*  gz,
+    const double*  d_diag,
+    const uint8_t* bc,
+    double*        x_inout,
+    const double*  rhs_in,
+    double*        out_vec,
+    uint64_t*      out_gpu_time_ns
+);
+
+ulg_status_t ulg_mp_metal_dec_ctx_create(
+    uint32_t nx, uint32_t ny, uint32_t nz,
+    const double*  gx,
+    const double*  gy,
+    const double*  gz,
+    const double*  d_diag,
+    const uint8_t* bc,
+    ulg_mp_metal_dec_ctx_t** out_ctx
+);
+ulg_status_t ulg_mp_metal_dec_ctx_spmv(
+    ulg_mp_metal_dec_ctx_t* ctx,
+    const double* x_in,
+    double* out_vec
+);
+ulg_status_t ulg_mp_metal_dec_ctx_smooth_pre(
+    ulg_mp_metal_dec_ctx_t* ctx,
+    uint32_t nu_sweeps,
+    const double* rhs_in,
+    double* x_out,
+    double* res_out
+);
+ulg_status_t ulg_mp_metal_dec_ctx_smooth_post(
+    ulg_mp_metal_dec_ctx_t* ctx,
+    uint32_t nu_sweeps,
+    const double* rhs_in,
+    double* x_inout
+);
+uint64_t ulg_mp_metal_dec_ctx_gpu_time_ns(const ulg_mp_metal_dec_ctx_t* ctx);
+void     ulg_mp_metal_dec_ctx_destroy(ulg_mp_metal_dec_ctx_t* ctx);
 #endif
 
 #ifdef __cplusplus

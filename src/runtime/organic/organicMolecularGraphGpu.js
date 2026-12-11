@@ -1314,6 +1314,18 @@ export function buildPiOrbitalCloudBufferWebGpu(device, graph, piResult, {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
 
+    // Center sampled pi-orbital cloud at mass-weighted COM matching reactiveBondOrderMdGpu recentering!
+    let mTot = 0;
+    let comX = 0; let comY = 0; let comZ = 0;
+    for (const a of graph.atoms) {
+      const ma = Math.max(1.0, Number(a.massU) || Number(a.Z) || 1.0);
+      mTot += ma;
+      comX += a.pos[0] * ma;
+      comY += a.pos[1] * ma;
+      comZ += a.pos[2] * ma;
+    }
+    if (mTot > 0) { comX /= mTot; comY /= mTot; comZ /= mTot; }
+
     for (let i = 0; i < pointCount; i += 1) {
       // Sample atom proportional to |c_pk|^2
       let rPick = rand() * Math.max(1e-6, wSum);
@@ -1322,7 +1334,8 @@ export function buildPiOrbitalCloudBufferWebGpu(device, graph, piResult, {
         rPick -= w.w;
         if (rPick <= 0) { chosen = w; break; }
       }
-      const center = graph.atoms[chosen.atomIdx].pos;
+      const rawCenter = graph.atoms[chosen.atomIdx].pos;
+      const center = [rawCenter[0] - comX, rawCenter[1] - comY, rawCenter[2] - comZ];
       // 2p_z Slater-type lobe distribution: r ~ Gamma, cos(theta) weighted toward ±normal
       const u1 = Math.max(1e-5, rand());
       const u2 = Math.max(1e-5, rand());

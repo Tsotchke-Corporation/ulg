@@ -179,6 +179,8 @@ function selectCandidateLattices(Z) {
   const shell = classifyValenceShellBonding(Z);
   if (shell.isClosedShell || shell.isMolecularNonmetal) return ['vdw-fcc'];
   if (shell.isCovalentTetrahedral) return ['diamond', 'fcc'];
+  // Half-filled p^3 solid pnictogen semimetals (As, Sb, Bi, Mc) undergo 3D Peierls dimerization into Rhombohedral A7!
+  if (shell.sOcc === 2 && shell.pOcc === 3) return ['rhombohedral-A7-hopper'];
   // Group 1 alkalis and mid-d metals strongly favor bcc/hcp/fcc competition
   if (!shell.dSub && !shell.pSub && shell.sOcc === 1) return ['bcc', 'fcc'];
   if (!shell.dSub && !shell.pSub && shell.sOcc === 2) return ['hcp', 'fcc', 'bcc'];
@@ -926,7 +928,9 @@ export async function solveBulkCrystalWebGpu(device, Z, atomResult, {
   } else {
     const candidates = selectCandidateLattices(Z);
     for (const cid of candidates) {
-      const struct = BULK_CRYSTAL_CANDIDATES[cid];
+      const ice9Cand = BULK_CRYSTAL_CANDIDATES[cid] ? null : ice9Root.getStructure(cid);
+      const struct = BULK_CRYSTAL_CANDIDATES[cid] || buildBulkCandidateFromIce9Structure(ice9Cand);
+      if (!struct) continue;
       const rMin = cid === 'vdw-fcc' ? Math.max(2.0, atomDesc.rVdwBohr * 0.72) : Math.max(1.3, atomDesc.rcBohr * 1.15);
       const rMax = cid === 'vdw-fcc' ? Math.max(rMin + 2.5, atomDesc.rVdwBohr * 1.45) : Math.max(rMin + 2.8, atomDesc.rcBohr * 3.1);
       const pts = 25;

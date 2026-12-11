@@ -1050,7 +1050,10 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               f_arch_react = params.gravity.xyz * (sub_j * mat_i.mech.y * Vj * share_ij);
             }
             let mu_sf = (mat_i.phase.y * 20.0 + 0.08) * params.box_min.w;
-            let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
+            // Hydrophobic Cassie-Baxter / Navier slip vs hydrophilic wetting pinning when capillary regime is active:
+            // bit-exact Newton's 3rd Law mirror between fluid-solid and solid-fluid pairs!
+            let slip_sf = select(1.0, clamp(0.5 * (1.0 + mat_j.plast_eos.w), 0.08, 1.0), params.em_shock_flags.y > 0.001);
+            let f_v = Vi * Vj * mu_sf * slip_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
             // Exact Newton's-3rd-law Akinci (2013) Young-Dupre solid-fluid wetting adhesion:
             // self-melt crystal wetting (same_mat -> 1.0) & Gate 1-2 contact_angle_cos prevent high-gamma
             // liquid metals (Sn 0.49, Cu 1.3, Fe 1.8 N/m) from unphysically expelling their own denser solid phase!
@@ -1075,7 +1078,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
               let f_n = max(0.0, k_sf * ov - c_sf * vn);
-              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_j));
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65 * slip_sf, 0.0, is_free_sol_j));
               f_rep = f_n * n + f_d;
             }
             f_sum = f_sum + f_arch_react + f_v + f_coh_sf + f_rep;
@@ -1094,7 +1097,8 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               f_arch = -params.gravity.xyz * (sub_i * mat_j.mech.y * Vi * share_ij);
             }
             let mu_sf = (mat_j.phase.y * 20.0 + 0.08) * params.box_min.w;
-            let f_v = Vi * Vj * mu_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
+            let slip_sf = select(1.0, clamp(0.5 * (1.0 + mat_i.plast_eos.w), 0.08, 1.0), params.em_shock_flags.y > 0.001);
+            let f_v = Vi * Vj * mu_sf * slip_sf * (wp_j.vel_b.xyz - vi) * (visc_lap_c * q);
             // Exact Newton's-3rd-law Akinci (2013) Young-Dupre solid-fluid wetting adhesion (bit-exact -f_coh_sf of fluid-solid pair!)
             let same_mat_sf = (min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u) == min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u));
             let wet_w = select(clamp(0.5 * (1.0 + mat_i.plast_eos.w), 0.0, 1.0), 1.0, same_mat_sf);
@@ -1115,7 +1119,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let v_rel = vi - wp_j.vel_b.xyz;
               let vn = dot(v_rel, n);
               let f_n = max(0.0, k_sf * ov - c_sf * vn);
-              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65, 0.0, is_free_sol_i));
+              let f_d = -(v_rel - vn * n) * (m_eff_sf * select(0.65 * slip_sf, 0.0, is_free_sol_i));
               f_rep = f_n * n + f_d;
             }
             let f_fluid = f_arch + f_v + f_coh_sf + f_rep;
@@ -1178,7 +1182,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // Nonlinear Hertzian softening + optional Mie-Gruneisen Rankine-Hugoniot shock stiffening & shock heating!
             var f_spring = k_pair * overlap * (0.65 + 0.70 * sqrt(strain)) * plast_soften;
-            if (params.em_shock_flags.x > 0.001 && (impact_v > 3.5 || strain > 0.08)) {
+            if (params.em_shock_flags.x > 0.001 && (impact_v > 8.5 || strain > 0.14)) {
               let shock_g = params.em_shock_flags.x;
               let rho0_i = max(100.0, mat_i.mech.x);
               let c0_i = max(400.0, mat_i.plast_eos.z);
@@ -1190,7 +1194,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
               let p_ref = rho0_i * c0_i * c0_i;
               let shock_boost = clamp((p_mg / max(1e5, p_ref)) * 3.2 * shock_g, 0.0, 2.8);
               f_spring = f_spring * (1.0 + shock_boost);
-              if (thermo_active_i && impact_v > 3.5) {
+              if (thermo_active_i && impact_v > 8.5) {
                 // Rankine-Hugoniot shock specific internal energy dE = 0.5 * P_H * eta / rho0 -> shock heating!
                 let shock_w = (0.5 * p_mg * eta_shock / rho0_i) * mi * 0.025 * shock_g;
                 heat_power_w = heat_power_w + clamp(shock_w, 0.0, 2.5e5);
@@ -1365,34 +1369,39 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rel_c = pi - params.em_coil_pos_r.xyz;
     let rho_xz = length(rel_c.xz);
     let dy_c = rel_c.y;
-    // Smooth dipole-ring solenoid field magnitude B(r, y) peaking at coil center
+    let mu0_f = 4.0e-7 * PI_F;
+    // Multi-turn industrial smelting induction coil Biot-Savart axial profile B(r, y) (0.5 T @ 1,850 A, R = 2.8 m)
     let d_eff2 = rho_xz * rho_xz + dy_c * dy_c + coil_r * coil_r;
-    let B_peak = (4.0e-7 * PI_F * coil_I * 28.0) / max(0.25, 2.0 * coil_r);
+    let B_peak = (mu0_f * coil_I * 1200.0) / max(0.25, 2.0 * coil_r);
     let r_rat = (coil_r * coil_r) / d_eff2;
     let falloff = r_rat * sqrt(r_rat);
     let B_loc = B_peak * falloff;
     let sigma_i = max(0.0, mat_i.em_shock.x);
     let omega_em = 2.0 * PI_F * max(50.0, params.em_shock_flags.w);
 
-    // Eddy-current Joule heating with skin-depth saturation for high-sigma metals!
+    // Eddy-current Joule heating with skin-depth saturation for high-sigma metals (insulators sigma ~ 0 stay 0 W!)
     if (thermo_active_i && sigma_i > 10.0) {
-      let mu0_f = 4.0e-7 * PI_F;
       let delta_skin = sqrt(2.0 / max(1e-6, omega_em * mu0_f * sigma_i));
       let eff_frac = clamp(delta_skin / max(0.02, ri), 0.06, 1.0);
       // Scale smoothly across real metallic conductivities (sigma ~ 1e6..6e7 S/m) while keeping insulators at 0 W!
       let cond_factor = clamp(log(1.0 + sigma_i * 1e-4) / 8.8, 0.0, 1.4);
       let p_eddy = cond_factor * eff_frac * (B_loc * B_loc) * (omega_em * 1e-3) * Vi * 3.8e6;
-      heat_power_w = heat_power_w + clamp(p_eddy, 0.0, 2.2e5);
+      heat_power_w = heat_power_w + clamp(p_eddy, 0.0, 4.5e5);
     }
 
-    // AC Lenz-law eddy-current levitation thrust + ferromagnetic Kelvin pull (vanishes above Curie T_C!)
+    // Exact Maxwell magnetic-pressure AC Lenz-law eddy levitation + ferromagnetic Kelvin pull below Curie T_C!
     if (sigma_i > 100.0 || abs(mat_i.em_shock.y) > 1e-4) {
       let grad_dir = normalize(rel_c + vec3<f32>(0.0, 0.15, 0.0));
       let grad_B2 = (3.0 * B_loc * B_loc) / max(0.25, sqrt(d_eff2));
-      // Eddy diamagnetic repulsion pushes conductors UP & toward axis saddle above coil
-      let eddy_rep = clamp(log(1.0 + sigma_i * 1e-4) / 8.8, 0.0, 1.2) * (B_loc * B_loc) * Vi * 1.4e4;
-      var f_em = vec3<f32>(-rel_c.x * 0.35, 1.0, -rel_c.z * 0.35) * eddy_rep;
-      // Ferromagnetic Kelvin attraction below Curie temperature T_C!
+      let p_mag = (B_loc * B_loc) / (2.0 * mu0_f);
+      // Size-invariant magnetic-pressure levitation thrust (a_em ~ B^2/(mu0*rho*R) -> stable hover saddle above coil!)
+      let eddy_rep = min(
+        clamp(log(1.0 + sigma_i * 1e-4) / 8.8, 0.0, 1.25) * p_mag * ((3.0 * Vi) / max(0.4, coil_r)) * 1.15,
+        mi * 26.0
+      );
+      let radial_center = vec2<f32>(-rel_c.x, -rel_c.z) * (0.45 / max(0.5, coil_r));
+      var f_em = vec3<f32>(radial_center.x, 1.0, radial_center.y) * eddy_rep;
+      // Ferromagnetic Kelvin attraction below Curie temperature T_C (collapses above T_C!)
       let T_c = mat_i.em_shock.z;
       let chi_raw = mat_i.em_shock.y;
       var chi_eff = chi_raw;
@@ -1400,7 +1409,7 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
         chi_eff = select(chi_raw * 0.002, chi_raw * clamp(1.0 - Ti / T_c, 0.0, 1.0), Ti < T_c);
       }
       if (chi_eff > 1e-4) {
-        let f_kelvin = -grad_dir * clamp(chi_eff, 0.0, 4.0) * grad_B2 * Vi * 6.5e2;
+        let f_kelvin = -grad_dir * min(clamp(chi_eff, 0.0, 2.5) * (grad_B2 / (2.0 * mu0_f)) * Vi * 0.40, mi * 22.0);
         f_em = f_em + f_kelvin;
       }
       f_sum = f_sum + f_em;
@@ -1471,6 +1480,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cc = ss_dir_pos_to_cell_clamped(pi);
   var grad_c = vec3<f32>(0.0);
   var lap_c = 0.0;
+  var f_coh_cap = vec3<f32>(0.0);
   var f_wet = vec3<f32>(0.0);
 
   for (var dz = -1; dz <= 1; dz = dz + 1) {
@@ -1495,12 +1505,23 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
           let q = h - dist;
 
           if (is_fluid_i && reg_j == 1u) {
-            // Color-field gradient & discrete Laplacian -> CSF capillary curvature f_csf = -gamma * kappa * grad_c!
+            // Color-field gradient & discrete Laplacian + exact Newton's-3rd-law Akinci (2013) capillary-regime
+            // fluid-fluid cohesion (scales physically to O(1) Bond number droplets under cap_gain!)
             let gw = spiky_grad_c * q * q;
             grad_c = grad_c + Vj * gw * n;
             lap_c = lap_c + Vj * (45.0 / (PI_F * max(1e-9, h6))) * q;
+
+            let mat_j_f = materials[min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u)];
+            let gamma_ff = 0.5 * (max(0.01, mat_i.phase.z) + max(0.01, mat_j_f.phase.z)) * params.box_max.w * cap_gain;
+            let u_ff = clamp(dist / max(1e-4, h), 0.0, 1.0);
+            let om_ff = max(0.0, 1.0 - u_ff);
+            let u3_ff = u_ff * u_ff * u_ff;
+            let om3_ff = om_ff * om_ff * om_ff;
+            let coh_k_ff = select(2.0 * om3_ff * u3_ff - (1.0 / 64.0), om3_ff * u3_ff, u_ff > 0.5);
+            f_coh_cap = f_coh_cap - n * (gamma_ff * min(mi, mj) * 4400.0 * clamp(coh_k_ff, -0.014, 0.018));
           } else {
-            // Foreign-substrate Young-Dupre wetting adhesion / hydrophobic beading (exact Newton's-3rd-law pair!).
+            // Foreign-substrate Young-Dupre wetting adhesion (cos_theta > 0 -> spreads flat) vs hydrophobic
+            // dewetting (cos_theta < 0 -> curls into high-contact-angle bead!), exact Newton's-3rd-law pair!
             // Skip same-substance crystal-in-own-melt pairs (mat_id_i == mat_id_j), which are already balanced
             // symmetrically against fluid-fluid Akinci cohesion in solve_coupled_forces (same_mat_sf -> wet_w = 1.0).
             let mat_id_i = min(u32(round(lp_i.pmeta.z)), params.mat_count - 1u);
@@ -1512,7 +1533,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let u = clamp(dist / h, 0.0, 1.0);
                 let one_m_u = max(0.0, 1.0 - u);
                 let adh_w = one_m_u * one_m_u * u;
-                f_wet = f_wet - n * (gamma_i * cos_theta * min(mi, mj) * 22.0 * adh_w);
+                f_wet = f_wet - n * (gamma_i * cos_theta * min(mi, mj) * 1050.0 * adh_w);
               } else if (is_solid_i && reg_j == 1u) {
                 let mat_f = materials[mat_id_j];
                 let gamma_f = max(0.01, mat_f.phase.z) * params.box_max.w * cap_gain;
@@ -1520,7 +1541,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let u = clamp(dist / h, 0.0, 1.0);
                 let one_m_u = max(0.0, 1.0 - u);
                 let adh_w = one_m_u * one_m_u * u;
-                f_wet = f_wet - n * (gamma_f * cos_theta * min(mi, mj) * 22.0 * adh_w);
+                f_wet = f_wet - n * (gamma_f * cos_theta * min(mi, mj) * 1050.0 * adh_w);
               }
             }
           }
@@ -1537,7 +1558,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n_surf = grad_c / gn;
     f_csf = n_surf * (-gamma_i * kappa * Vi * 0.42);
   }
-  let f_cap = clamp(f_csf + f_wet, vec3<f32>(-mi * 45.0), vec3<f32>(mi * 45.0));
+  let f_cap = clamp(f_coh_cap + f_csf + f_wet, vec3<f32>(-mi * 125.0), vec3<f32>(mi * 125.0));
   part_wrench[i].force_dt = vec4<f32>(part_wrench[i].force_dt.xyz + f_cap, part_wrench[i].force_dt.w);
 }
 `;
@@ -1588,6 +1609,49 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   let Ti = wp_i.thermo.x;
   let cc = ss_dir_pos_to_cell_clamped(pi);
 
+  // Pass 1: count local reactive contact partners (for packing-invariant surface kinetics)
+  // and surrounding evolved vapor/gas blanket neighbors (Leidenfrost film mass-transfer impedance!)
+  var n_rxn_nbrs = 0u;
+  var n_gas_nbrs = 0u;
+  for (var dz = -1; dz <= 1; dz = dz + 1) {
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+      for (var dx = -1; dx <= 1; dx = dx + 1) {
+        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
+        let rng = ss_dir_cell_member_range(compact_cell);
+        for (var s = rng.x; s < rng.y; s = s + 1u) {
+          let j = ss_dir_member_at(s);
+          if (j == i) { continue; }
+          let wp_j = world_parts[j];
+          let dp = pi - wp_j.pos_r.xyz;
+          let dist2 = dot(dp, dp);
+          let r_sum = ri + wp_j.pos_r.w;
+          if (u32(round(wp_j.thermo.w)) == 3u) {
+            let r_gas = r_sum * 2.1;
+            if (dist2 <= r_gas * r_gas) {
+              n_gas_nbrs = n_gas_nbrs + 1u;
+            }
+          }
+          let r_contact = r_sum * 1.34;
+          if (dist2 > r_contact * r_contact || dist2 < 1e-10) { continue; }
+          let lp_j = local_parts[j];
+          let is_bath_j = (lp_j.pmeta.x < -1.5);
+          let pair_rxn_gain = select(general_rxn_gain, bath_rxn_gain, is_bath_i || is_bath_j);
+          if (pair_rxn_gain <= 0.0001) { continue; }
+          let mj_id = min(u32(round(lp_j.pmeta.z)), params.mat_count - 1u);
+          let rxn = reaction_lut[mi_id * params.mat_count + mj_id];
+          if (rxn.x >= -0.5) {
+            n_rxn_nbrs = n_rxn_nbrs + 1u;
+          }
+        }
+      }
+    }
+  }
+  if (n_rxn_nbrs == 0u) { return; }
+  // Planar-contact-normalized shrinking-core surface rate (caps dense 3D immersion coordination
+  // to a 4-neighbor contact face) damped by real Leidenfrost gas film blanketing!
+  let surface_norm = 1.0 / (max(1.0, 0.25 * f32(n_rxn_nbrs)) * (1.0 + 8.0 * f32(n_gas_nbrs)));
+
   var triggered = false;
   var chosen_mat = -1.0;
   var chosen_dT = 0.0;
@@ -1624,7 +1688,21 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
 
           let arrh = clamp((T_iface - T_act * 0.86) / max(35.0, T_act * 0.18), 0.0, 1.0);
           let rate_k = rxn.w;
-          let p_react = clamp(arrh * rate_k * pair_rxn_gain * params.dt * 22.0, 0.0, 0.92);
+          // Physical Leidenfrost film-boiling & heterogeneous gas-bubble boundary-layer impedance:
+          // when a hot reactant exceeds its liquid partner's boiling point (T > T_boil_liq),
+          // vapor film cushioning throttles liquid-solid mass transfer; gasless condensed redox
+          // (e.g. solid-solid aluminothermic reactions) has t_superheat == 0 and runs unimpeded.
+          let reg_i_rxn = u32(round(wp_i.thermo.w));
+          let reg_j_rxn = u32(round(wp_j.thermo.w));
+          let mat_j_rxn = materials[mj_id];
+          let t_superheat = select(0.0, max(0.0, Ti - mat_j_rxn.thermo.y), reg_j_rxn == 1u)
+            + select(0.0, max(0.0, Tj - mat_i.thermo.y), reg_i_rxn == 1u);
+          let prod_mat_pre = materials[min(u32(round(rxn.x)), params.mat_count - 1u)];
+          let partner_rxn_pre = reaction_lut[mj_id * params.mat_count + mi_id];
+          let partner_tb_pre = select(9999.0, materials[min(u32(round(partner_rxn_pre.x)), params.mat_count - 1u)].thermo.y, partner_rxn_pre.x >= 0.0);
+          let gas_evol_pre = (prod_mat_pre.thermo.y < 600.0) || (partner_tb_pre < 600.0);
+          let liquid_gas_film = select(1.0, 0.22 / (1.0 + 0.16 * t_superheat), gas_evol_pre && (reg_i_rxn == 1u || reg_j_rxn == 1u));
+          let p_react = clamp(arrh * rate_k * pair_rxn_gain * params.dt * 22.0 * surface_norm * liquid_gas_film, 0.0, 0.92);
           if (rxn_hash01(i, j, params.step_index) < p_react) {
             let dist = sqrt(dist2);
             let n = dp / dist;
@@ -2645,7 +2723,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   function resolvedBathChemGain() {
     if (resolvedRxnTable.reactionCount <= 0) return 0.0;
     if (state.waterBathChemical === null) return state.reactionGain;
-    return state.waterBathChemical ? Math.max(1.5, state.reactionGain) : 0.0;
+    return state.waterBathChemical ? (state.reactionGain > 0 ? state.reactionGain : 1.0) : 0.0;
   }
 
   function writeParams(dt) {

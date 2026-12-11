@@ -1178,19 +1178,33 @@ fn vs_beam(@builtin(vertex_index) vid: u32) -> PtVsOut {
     return out;
   }
   let r_vis = max(1.0, ru.env2.w);
-  let theta = (pt.long6d.z / 26658.883) * 6.2831853 + f32(pid % 24u) * 0.2618;
-  // Map exact millimeter 6D coordinates (x, y) into visible beam-pipe cross-section
-  let r = r_vis + clamp(pt.pos6d.x * 22.0, -0.35, 0.35);
+  let is_b2 = (pid & 1u) == 1u;
+  // 6 distinct counter-rotating macro-bunch trains (60 deg spacing) so motion & head-on IP crossings read clearly!
+  let bunch_phase = f32((pid / 2u) % 6u) * 1.04719755;
+  let theta = (pt.long6d.z / 26658.883) * 6.2831853 + bunch_phase;
+  // Map exact millimeter 6D coordinates (x, y) into visible beam-pipe cross-section (+ slight radial separation of Beam 1/2)
+  let b_sep = select(-0.075, 0.075, is_b2);
+  let r = r_vis + b_sep + clamp(pt.pos6d.x * 22.0, -0.35, 0.35);
   let y = clamp(pt.pos6d.z * 22.0, -0.35, 0.35);
-  let wp = vec3<f32>(r * cos(theta), y, r * sin(theta));
-  let clip = ru.vp * vec4<f32>(wp, 1.0);
+  // Real Larmor synchrotron glow: blazing gold-white for LEP GeV/turn radiation, cyan/magenta counter-rotating for LHC protons!
+  let rad_g = clamp(log(1.0 + pt.stats.z * 1e-6) * 0.14, 0.0, 1.0);
+  // Live IP crossing flash at Point 1 (ATLAS) & Point 5 (CMS), strictly gated on BOTH counter-rotating beam partners alive!
+  let opp_idx = min(pid ^ 1u, max(1u, arrayLength(&beam)) - 1u);
+  let both_alive = select(0.0, 1.0, beam[opp_idx].long6d.w > 0.5 && pt.stats.x >= 0.5);
+  let ip_flash = smoothstep(0.95, 0.999, abs(cos(theta))) * both_alive;
+  // Tangential bunch elongation along live beam direction (clockwise Beam 1 vs counter-clockwise Beam 2)
+  let dir_sgn = select(1.0, -1.0, is_b2);
+  let tang = vec3<f32>(-sin(theta) * dir_sgn, 0.0, cos(theta) * dir_sgn);
   let q = quad_offset(corner);
-  let px_sz = 0.014 * clip.w;
+  let streak_m = (0.24 + 0.22 * rad_g) * q.x;
+  let wp = vec3<f32>(r * cos(theta), y, r * sin(theta)) + tang * streak_m;
+  let clip = ru.vp * vec4<f32>(wp, 1.0);
+  let px_sz = (0.020 + 0.018 * ip_flash + 0.012 * rad_g) * clip.w;
   out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
   out.quad_uv = q;
-  // Real Larmor synchrotron glow: gold-white for LEP GeV/turn radiation, cyan-blue for LHC keV/turn protons!
-  let rad_g = clamp(log(1.0 + pt.stats.z * 1e-6) * 0.14, 0.0, 1.0);
-  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.88, 1.0), vec3<f32>(1.0, 0.82, 0.22), rad_g), 0.95);
+  let beam_base = select(vec3<f32>(0.18, 0.92, 1.0), vec3<f32>(1.0, 0.34, 0.88), is_b2);
+  let synch_col = mix(beam_base, vec3<f32>(1.0, 0.84, 0.22), rad_g);
+  out.color = vec4<f32>(mix(synch_col, vec3<f32>(1.0, 0.99, 0.92), ip_flash * 0.88), 0.98);
   return out;
 }
 
@@ -1208,6 +1222,57 @@ fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
   }
   let clip = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
   let q = quad_offset(corner);
+  if (tr.vel_k.z >= 3.0) {
+    // Live GPU Collider Secondaries: [3,4)=Synchrotron Fan, [4,5)=IP Showers/QGP, [5,5.5)=He-II Quench Vapor, [5.5,6)=W Spall
+    let mode = tr.vel_k.z;
+    let life = clamp(tr.pos_t.w, 0.0, 1.0);
+    let vel = vec3<f32>(tr.vel_k.x, tr.vel_k.y, tr.vel_k.w);
+    let v_len = length(vel);
+    let v_dir = vel / max(1e-4, v_len);
+    if (mode >= 5.0 && mode < 5.5) {
+      // Buoyant superfluid He-II quench boil-off vapor cloud
+      let aspect = max(0.35, ru.aspect_pad.x);
+      let r_m = (0.16 + 0.32 * (1.0 - life));
+      let dy_clip = r_m * 1.95;
+      let dx_clip = dy_clip / aspect;
+      out.clip_pos = vec4<f32>(clip.x + q.x * dx_clip, clip.y + q.y * dy_clip, clip.z, clip.w);
+      out.quad_uv = q;
+      let a_he = clamp((mode - 5.0) * 1.55 * life, 0.08, 0.72);
+      out.color = vec4<f32>(0.78, 0.92, 1.0, a_he);
+      return out;
+    }
+    var streak_m = 0.28;
+    var px_s = 0.015;
+    var rgb = vec3<f32>(1.0, 0.88, 0.35);
+    if (mode < 4.0) {
+      // Tangential Larmor/Sands synchrotron radiation photon fan
+      let inten = clamp(mode - 3.0, 0.0, 1.0);
+      streak_m = 0.44 + 0.32 * inten;
+      px_s = 0.014 + 0.008 * inten;
+      rgb = mix(vec3<f32>(1.0, 0.72, 0.14), vec3<f32>(1.0, 0.97, 0.82), inten * life);
+    } else if (mode < 5.0) {
+      // Live IP collision di-jet / QGP radial fireball tracks (smoothly colored by real CoM energy e_scale)
+      let e_sc = clamp(mode - 4.0, 0.0, 1.0);
+      streak_m = 0.24 + 0.22 * e_sc;
+      px_s = 0.016 + 0.012 * e_sc;
+      let jet_col = select(vec3<f32>(0.22, 0.92, 1.0), vec3<f32>(1.0, 0.38, 0.88), vel.y >= 0.0);
+      let qgp_col = mix(vec3<f32>(1.0, 0.52, 0.10), vec3<f32>(1.0, 0.96, 0.68), life);
+      rgb = mix(jet_col, qgp_col, smoothstep(0.55, 0.85, e_sc));
+    } else {
+      // Point-7 incandescent tungsten impact spall sparks
+      let hot = clamp((mode - 5.5) * 2.0, 0.0, 1.0);
+      streak_m = 0.22;
+      px_s = 0.017;
+      rgb = mix(vec3<f32>(1.0, 0.45, 0.12), vec3<f32>(1.0, 0.95, 0.72), hot * life);
+    }
+    let wp = tr.pos_t.xyz + v_dir * (streak_m * q.x);
+    let c2 = ru.vp * vec4<f32>(wp, 1.0);
+    let sz = px_s * c2.w;
+    out.clip_pos = vec4<f32>(c2.x + q.x * sz, c2.y + q.y * sz, c2.z, c2.w);
+    out.quad_uv = q;
+    out.color = vec4<f32>(rgb, clamp(0.35 + 0.65 * life, 0.0, 0.98));
+    return out;
+  }
   if (tr.vel_k.z >= 2.0) {
     // Live buoyant steam / chimney exhaust puff (world-space meter radius tr.vel_k.w, aspect-correct circular billboard!)
     let aspect = max(0.35, ru.aspect_pad.x);
@@ -1220,6 +1285,16 @@ fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
     let puff_a = clamp(tr.vel_k.z - 2.0, 0.0, 0.85);
     let puff_rgb = mix(vec3<f32>(0.34, 0.36, 0.39), vec3<f32>(0.94, 0.96, 0.99), purity);
     out.color = vec4<f32>(puff_rgb, puff_a);
+    return out;
+  }
+  if (tr.vel_k.z >= 1.5 && tr.vel_k.z < 2.0) {
+    // Live GPU Navier-Stokes advected convective fluid tracer (e.g. molten FLiBe thermal/Xe microbubble tracer)
+    let px_f = 0.015 * clip.w;
+    out.clip_pos = vec4<f32>(clip.x + q.x * px_f, clip.y + q.y * px_f, clip.z, clip.w);
+    out.quad_uv = q;
+    let tf = clamp((tr.pos_t.w - 720.0) / 360.0, 0.0, 1.0);
+    let col_f = mix(vec3<f32>(0.42, 0.86, 1.0), vec3<f32>(1.0, 0.72, 0.22), tf);
+    out.color = vec4<f32>(col_f, 0.88);
     return out;
   }
   let px_sz = 0.011 * clip.w;

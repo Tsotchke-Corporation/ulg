@@ -6994,10 +6994,46 @@ export function createSphPhaseDemo(options = {}) {
   demo.reactionDiscovery = discovery;
   // Contact radius for "the two materials are touching". In MLS-MPM two materials transfer momentum
   // through shared grid nodes, so distinct condensed bodies come to rest ~1 grid cell apart (they
-  // never interpenetrate to particle-spacing range). The reaction must use that mechanical contact
-  // scale — a couple of grid cells — or two blocks resting against each other would sit just outside
-  // a tight radius and never react (the bug this fixes). ~2.5 cells spans the contact gap.
-  const reactionContactRadiusM = gridSpacingM * 2.5;
+  // never interpenetrate to particle-spacing range). In multi-resolution Schroeder hierarchies,
+  // gridSpacingM is the fine L0 spacing, which can be smaller than the physical face-to-face
+  // touching distance 0.5*(a_i + a_j) of two differently-resolved bodies; floor by that physical
+  // parcel-touching distance so cross-level bodies react on contact without reacting across a gap.
+  let crossMaterialTouchM = 0;
+  const initialBodyList = Array.isArray(demo.initialBodies)
+    ? demo.initialBodies
+    : (Array.isArray(demo.initialBodies?.bodies) ? demo.initialBodies.bodies : []);
+  if (initialBodyList.length > 1) {
+    const bodyPitches = initialBodyList.map((body) => {
+      const sx = Number(body?.sizeM?.[0]) || 0;
+      const sy = Number(body?.sizeM?.[1]) || 0;
+      const sz = Number(body?.sizeM?.[2]) || 0;
+      const nx = Math.max(1, Number(body?.particlesPerEdge?.[0]) || 1);
+      const ny = Math.max(1, Number(body?.particlesPerEdge?.[1]) || 1);
+      const nz = Math.max(1, Number(body?.particlesPerEdge?.[2]) || 1);
+      const vol = (sx / nx) * (sy / ny) * (sz / nz);
+      return {
+        material: String(body?.material || '').toLowerCase(),
+        pitchM: vol > 0 ? Math.cbrt(vol) : 0
+      };
+    });
+    for (let i = 0; i < bodyPitches.length; i += 1) {
+      for (let j = i + 1; j < bodyPitches.length; j += 1) {
+        if (
+          bodyPitches[i].material
+          && bodyPitches[j].material
+          && bodyPitches[i].material !== bodyPitches[j].material
+          && bodyPitches[i].pitchM > 0
+          && bodyPitches[j].pitchM > 0
+        ) {
+          crossMaterialTouchM = Math.max(
+            crossMaterialTouchM,
+            0.5 * (bodyPitches[i].pitchM + bodyPitches[j].pitchM) * 1.03
+          );
+        }
+      }
+    }
+  }
+  const reactionContactRadiusM = Math.max(gridSpacingM * 2.5, crossMaterialTouchM);
   const reactionTemperatureOf = (p) => cachedParticleEquilibriumFromSpecificEnergy(
     demo.materialProperties[p.material],
     p,

@@ -2541,9 +2541,21 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
   const prewarmScope = seedOptions.prewarmScope && typeof seedOptions.prewarmScope === 'object'
     ? seedOptions.prewarmScope
     : null;
+  const deferReactions = Boolean(prewarmScope?.deferReactions === true && prewarmScope?.includeReactions !== false);
+  const blockingPrewarmScope = deferReactions
+    ? { ...prewarmScope, includeReactions: false, deferReactions: false }
+    : prewarmScope;
   const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device, {
-    prewarmScope
+    prewarmScope: blockingPrewarmScope
   });
+  if (deferReactions) {
+    // Reactions are dynamically activated on contact (dormant at t = 0); compile
+    // reaction pipeline bundles asynchronously in the background so Frame #1 clears
+    // without blocking while keeping pipelines warm before first chemical contact.
+    void prewarmWorkerSchroederLaneComputePipelines(device, {
+      prewarmScope: { ...prewarmScope, includeReactions: true, reactionsOnly: true, deferReactions: false }
+    }).catch(() => {});
+  }
   return {
     schema: ULG_WORKER_SCHROEDER_LANE_SEED_STAGE_SCHEMA,
     status: 'worker-schroeder-lane-seeded',
@@ -6395,6 +6407,11 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       });
     };
     let completedStepCount = 0;
+    const scheduleStartSimTimeS = Number(
+      record.schroederLane?.sphParticleUpload?.time
+      ?? record.schroederLane?.sphParticleState?.time
+      ?? 0
+    );
     let chainBatchScheduleCompleted = false;
     let partialChainBatchRequestedReactionObservation = false;
     let cancelled = false;
@@ -10850,8 +10867,29 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       ambientReferenceDensityKgPerM3: chainAmbientRefDensity
     });
     globalThis.__ulgChainDeepeningStatus = chainDeepeningStatus;
+    const scheduleEndSimTimeS = Number(
+      record.schroederLane?.sphParticleUpload?.time
+      ?? record.schroederLane?.sphParticleState?.time
+      ?? scheduleStartSimTimeS
+    );
+    const actualSimTimeS = Number.isFinite(scheduleEndSimTimeS)
+      ? scheduleEndSimTimeS
+      : null;
+    const actualSimTimeDeltaS = Number.isFinite(scheduleStartSimTimeS)
+      && Number.isFinite(scheduleEndSimTimeS)
+      && scheduleEndSimTimeS >= scheduleStartSimTimeS
+      ? (scheduleEndSimTimeS - scheduleStartSimTimeS)
+      : null;
+    const effectiveDtS = completedStepCount > 0
+      && Number.isFinite(actualSimTimeDeltaS)
+      && actualSimTimeDeltaS > 0
+      ? (actualSimTimeDeltaS / completedStepCount)
+      : null;
     return {
       schema: ULG_WORKER_RESIDENT_SCHEDULE_RESULT_SCHEMA,
+      actualSimTimeS,
+      actualSimTimeDeltaS,
+      effectiveDtS,
       thermalPotential,
       architectureStatus: Object.freeze({
         a2IncrementalSpatial: globalThis.__ulgA2IncrementalSpatialStatus

@@ -214,6 +214,13 @@ test('studio-cold-boot-past-95pct: all 6 MLS-MPM Studio presets clear 95% overla
       r.snap1.stepCount > 0 && r.snap1.simTimeS > 0,
       `${r.id}: expected real GPU physics step progression after clearing 95% overlay (steps=${r.snap1.stepCount}, t=${r.snap1.simTimeS})`
     );
+    if (r.id === 'sodium-water' || r.id === 'mobile-sodium-water') {
+      const avgDtUs = (r.snap1.simTimeS / Math.max(1, r.snap1.stepCount)) * 1e6;
+      assert.ok(
+        avgDtUs >= 100,
+        `${r.id}: honest GPU dt collapsed (avgDt=${avgDtUs.toFixed(2)} us/step < 100 us/step — check B-spline gas-pressure boundary sliver CFL rejection!)`
+      );
+    }
     if (r.snap1.displayOwner === 'worker') {
       assert.ok(
         r.snap1.workerFrameSerial >= 1,

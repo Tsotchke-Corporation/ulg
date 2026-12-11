@@ -85,6 +85,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     rfVoltageMV: Number.isFinite(options.rfVoltageMV) ? options.rfVoltageMV : spObj.vRfMV,
     dipoleQuenchFrac: Number.isFinite(options.dipoleQuenchFrac) ? options.dipoleQuenchFrac : 0.0,
     cryoCoolPowerFrac: Number.isFinite(options.cryoCoolPowerFrac) ? options.cryoCoolPowerFrac : 1.0,
+    collidingMode: options.collidingMode !== false,
     enableApertureLoss: options.enableApertureLoss !== false,
     particleCount: Math.max(512, Math.min(8192, Math.trunc(Number(options.particleCount) || 4096)))
   };
@@ -185,6 +186,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     enableSolid: true,
     enableBeam: true,
     enableMpm: true,
+    tracerCount: 1024,
     solidNodesInit: shellCompiled.nodesInit,
     solidElemsInit: shellCompiled.elemsInit,
     beamParticlesInit: beamInit,
@@ -237,7 +239,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     ambientTempK: 300.0,
     extHeatFluxWM2: 0.0,
     extHeatThickM: 0.025,
-    coolHWM2K: 1500.0,
+    coolHWM2K: 140.0, // Ultra-high vacuum conductive jaw mount cooling (10^-11 mbar beam pipe)
     coolSinkTempK: 310.0,
     spawnRoleMask: 1, // Only role-0 collar ruptures spawn spare debris (role-1 W jaws are live MPM!)
     body0InitProlate: mpmPacked.body0InitProlate,
@@ -347,18 +349,18 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       const q = [0, Math.sin(halfY), 0, Math.cos(halfY)]; // Local Z points along ring tangent!
 
       if (k === 0 || k === 12) {
-        // Multi-Layer ATLAS (k=0) / CMS (k=12) Barrel & Endcap Detector
+        // Multi-Layer ATLAS (k=0) / CMS (k=12) Barrel & Endcap Detector (cutaway-honoring so live IP collision sprays show!)
         const isAtlas = k === 0;
         push(cx, 0, cz, 1.38, 1.38, 1.35, isAtlas ? mBlue : mRed, q, 300, 0, 1, 1.0);
         push(cx, 0, cz, 1.08, 1.08, 1.48, mSteel, q, 300, 0, 1, 1.0);
-        push(cx, 0, cz, 1.48, 1.48, 0.55, isAtlas ? mBrass : mBlue, q, 300, 0, 4);
+        push(cx, 0, cz, 1.48, 1.48, 0.55, isAtlas ? mBrass : mBlue, q, 300, 0, 4, 1.0);
         // Endcap muon wheels flanking IP
         for (const sgn of [-1, 1]) {
           const dPhi = sgn * 0.22;
           const ex = visualR * Math.cos(phi + dPhi);
           const ez = visualR * Math.sin(phi + dPhi);
           const qE = [0, Math.sin(-(phi + dPhi) * 0.5), 0, Math.cos(-(phi + dPhi) * 0.5)];
-          push(ex, 0, ez, 1.24, 1.24, 0.28, mBlack, qE, 300, 0, 4);
+          push(ex, 0, ez, 1.24, 1.24, 0.28, mBlack, qE, 300, 0, 4, 1.0);
         }
       } else if (k === 6) {
         // Point 4: Multi-Cell Superconducting 400 MHz Nb/Brass SRF Accelerating Cavities
@@ -374,14 +376,14 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
         push(cx, -0.44, cz, 0.56, 0.08, 0.58, mSteel, q, Math.max(300, collTempK * 0.6), 0, 0);
         push(cx, -0.78, cz, 0.24, 0.34, 0.38, mConc, q, 295, 0, 0);
       } else if (k % 4 === 2) {
-        // FODO Superconducting Quadrupole Magnet (Amber Goethite Enamel + Steel Flange Rings)
-        push(cx, 0, cz, 0.56, 0.56, 0.55, mAmber, q, coilTempK, 0, 1);
-        push(cx, 0, cz, 0.62, 0.62, 0.24, mSteel, q, coilTempK, 0, 4);
+        // FODO Superconducting Quadrupole Magnet (Amber Goethite Enamel + Steel Flange Rings, cutaway-honoring!)
+        push(cx, 0, cz, 0.56, 0.56, 0.55, mAmber, q, coilTempK, 0, 1, 1.0);
+        push(cx, 0, cz, 0.62, 0.62, 0.24, mSteel, q, coilTempK, 0, 4, 1.0);
         push(cx, -0.78, cz, 0.26, 0.34, 0.32, mConc, q, 295, 0, 0);
       } else {
         // CERN Signature Cobalt-Blue Superconducting Cryo-Dipole Magnet + Steel Interconnect Flanges + Support Plinth
-        push(cx, 0, cz, 0.54, 0.54, 0.68, mBlue, q, coilTempK, 0, 1);
-        push(cx, 0, cz, 0.60, 0.60, 0.22, mSteel, q, coilTempK, 0, 4);
+        push(cx, 0, cz, 0.54, 0.54, 0.68, mBlue, q, coilTempK, 0, 1, 1.0);
+        push(cx, 0, cz, 0.60, 0.60, 0.22, mSteel, q, coilTempK, 0, 4, 1.0);
         push(cx, -0.78, cz, 0.24, 0.34, 0.38, mConc, q, 295, 0, 0);
       }
     }
@@ -450,7 +452,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     const deltaCollimatorJ = Math.max(0, cumCollimatorJ - prevConsumedCollimatorJ);
     const jawAreaM2 = 0.4675; // Exact W collimator jaw face area (0.85 m * 0.55 m)
     const rawFluxWM2 = deltaCollimatorJ / (Math.max(1e-3, dt) * jawAreaM2);
-    const scrapeHeatWM2 = Math.min(4.0e8, rawFluxWM2);
+    const scrapeHeatWM2 = Math.min(2.8e8, rawFluxWM2);
     prevConsumedCollimatorJ += scrapeHeatWM2 * jawAreaM2 * dt;
 
     accOp.setParams({
@@ -459,7 +461,11 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
       quadStrengthM2: quadKFromGradient(params.quadGradientTM),
       vRfMV: params.rfVoltageMV,
       bRelErr,
-      enableApertureLoss: params.enableApertureLoss
+      enableApertureLoss: params.enableApertureLoss,
+      visualRingRadiusM: visualR,
+      collidingMode: params.collidingMode,
+      coilTempK: sc.temps[0] || 1.9,
+      collimatorTempK: Math.max(310, lastTel.collimatorTempK || 310)
     });
     shellOp.setParams({
       pressureRole: 0,
@@ -469,7 +475,7 @@ export function createAcceleratorUnifiedAssembly(device, options = {}) {
     });
     mpmOp.setParams({
       extHeatFluxWM2: scrapeHeatWM2,
-      coolHWM2K: 1500.0,
+      coolHWM2K: 140.0,
       coolSinkTempK: 310.0
     });
 

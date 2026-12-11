@@ -163,6 +163,31 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         ))
       });
       const rxScramTel = await runSteps(rxScramAsm, 18);
+      // Isotope-specific live GPU neutronics A/B: UO2@U-235 vs UO2@U-238, and B4C@B-10 vs B4C@B-11!
+      const rxU235Tel = await runSteps(normalizeWorkshopAssembly({
+        ...byId['fission-reactor-turbine'],
+        parts: byId['fission-reactor-turbine'].parts.map((p) => (
+          p.material === 'UO2' ? { ...p, isotope: 'U-235' } : p
+        ))
+      }), 18);
+      const rxU238Tel = await runSteps(normalizeWorkshopAssembly({
+        ...byId['fission-reactor-turbine'],
+        parts: byId['fission-reactor-turbine'].parts.map((p) => (
+          p.material === 'UO2' ? { ...p, isotope: 'U-238' } : p
+        ))
+      }), 18);
+      const rxB10Tel = await runSteps(normalizeWorkshopAssembly({
+        ...rxScramAsm,
+        parts: rxScramAsm.parts.map((p) => (
+          p.id === 'b4c-rod' ? { ...p, isotope: 'B-10' } : p
+        ))
+      }), 18);
+      const rxB11Tel = await runSteps(normalizeWorkshopAssembly({
+        ...rxScramAsm,
+        parts: rxScramAsm.parts.map((p) => (
+          p.id === 'b4c-rod' ? { ...p, isotope: 'B-11' } : p
+        ))
+      }), 18);
 
       // 4. Fusion Tokamak (Cryo Nb3Sn 4.2 K) + Coil Thermal Quench (45 K > Tc) A/B Proof
       const tokColdTel = await runSteps(byId['fusion-tokamak'], 16);
@@ -776,6 +801,10 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         rxWithdrawnTel,
         rxLongTel,
         rxScramTel,
+        rxU235Tel,
+        rxU238Tel,
+        rxB10Tel,
+        rxB11Tel,
         tokColdTel,
         tokQuenchTel,
         steamTel,
@@ -963,6 +992,14 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     assert.ok(
       gpuProof.rxScramTel.nucFissionPowerW < gpuProof.rxWithdrawnTel.nucFissionPowerW * 0.85,
       `Lowering actual-size B4C control rod must suppress fission power! out=${gpuProof.rxWithdrawnTel.nucFissionPowerW}, in=${gpuProof.rxScramTel.nucFissionPowerW}`
+    );
+    assert.ok(
+      gpuProof.rxU235Tel.nucFissionPowerW > Math.max(1e4, gpuProof.rxU238Tel.nucFissionPowerW * 5.0),
+      `Selecting fissile U-235 vs fertile U-238 must drive real GPU fission power difference! U235=${gpuProof.rxU235Tel.nucFissionPowerW} W, U238=${gpuProof.rxU238Tel.nucFissionPowerW} W`
+    );
+    assert.ok(
+      gpuProof.rxB10Tel.nucFissionPowerW < gpuProof.rxB11Tel.nucFissionPowerW * 0.90,
+      `Selecting B-10 absorber vs transparent B-11 on control rod must suppress GPU fission power! B10=${gpuProof.rxB10Tel.nucFissionPowerW} W, B11=${gpuProof.rxB11Tel.nucFissionPowerW} W`
     );
     assert.ok(
       (gpuProof.rxLongTel.revsX[3] || 0) >= 0.5 && (gpuProof.rxLongTel.bodies[3]?.omega?.[0] || 0) > 0.8,
@@ -1372,6 +1409,47 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     }));
     assert.equal(afterBlurClick.selected, '1', 'Clicking another #parts-list row while an Inspector field is dirty must select it on the FIRST click');
     assert.ok(afterBlurClick.row0Text.includes('Renamed Part 0'), 'Blur-triggered Inspector edit must commit cleanly before switching selection');
+
+    // Verify Gate 1 Isotope Selector workflow when defining a new part AND editing in the Inspector!
+    await page.selectOption('#sel-add-mat', 'UO2');
+    await page.selectOption('#sel-add-isotope', 'U-235');
+    await page.click('#shape-palette button[data-add-shape="Cylinder"]');
+    const addedIsoCheck = await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      const last = asm.parts[asm.parts.length - 1];
+      return {
+        material: last?.material,
+        isotope: last?.isotope,
+        selIsoVal: document.getElementById('sel-part-isotope')?.value,
+        readout: document.getElementById('mat-physics-readout')?.textContent || '',
+        badge: document.querySelector('#parts-list .list-item.selected .badge')?.textContent || ''
+      };
+    });
+    assert.equal(addedIsoCheck.material, 'UO2');
+    assert.equal(addedIsoCheck.isotope, 'U-235');
+    assert.equal(addedIsoCheck.selIsoVal, 'U-235');
+    assert.ok(addedIsoCheck.readout.includes('U-235') && addedIsoCheck.readout.includes('Fissile'), `Readout must show U-235 Fissile closure: ${addedIsoCheck.readout}`);
+    assert.ok(addedIsoCheck.badge.includes('U-235'), `Parts badge must show U-235: ${addedIsoCheck.badge}`);
+    await page.selectOption('#sel-part-isotope', 'U-238');
+    const switchedIsoCheck = await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      const last = asm.parts[asm.parts.length - 1];
+      return {
+        isotope: last?.isotope,
+        readout: document.getElementById('mat-physics-readout')?.textContent || ''
+      };
+    });
+    assert.equal(switchedIsoCheck.isotope, 'U-238');
+    assert.ok(switchedIsoCheck.readout.includes('U-238') && switchedIsoCheck.readout.includes('Fertile'), `Readout must switch to U-238 Fertile: ${switchedIsoCheck.readout}`);
+    await page.selectOption('#sel-part-mat', 'Cu');
+    const clearedIsoCheck = await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      return asm.parts[asm.parts.length - 1]?.isotope ?? null;
+    });
+    assert.equal(clearedIsoCheck, null, 'Switching material to Cu must clear foreign U-238 isotope cleanly');
+    // Reload clean preset for simulation animation & theme checks
+    await page.selectOption('#sel-preset', 'electric-motor-cart');
+    await page.click('#btn-load-preset');
     await page.click('#btn-mode-sim');
     await page.waitForTimeout(250);
     // Test Space hotkey pause -> Step button advance!

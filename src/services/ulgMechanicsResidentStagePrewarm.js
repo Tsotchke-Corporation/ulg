@@ -110,17 +110,18 @@ export function enumerateWorkerSchroederLanePrewarmPipelineDescriptors(prewarmSc
   // specializations. Exact duplicate descriptors are harmless: the shared
   // prewarm primitive coalesces them using the same full identity as the live
   // pipeline cache (cache key + label + entry point + bindings).
-  const includeReactions = prewarmScope?.includeReactions !== false;
+  const reactionsOnly = prewarmScope?.reactionsOnly === true;
+  const includeReactions = reactionsOnly || prewarmScope?.includeReactions !== false;
   const includeChainLevels = prewarmScope?.includeCoarseLevels !== false;
   const mechOptions = resolveScopedMechanicalPrewarmOptions(prewarmScope);
-  const descriptors = [
+  const descriptors = reactionsOnly ? [] : [
     ...enumerateSchroederSpatialMechanicalPrewarmPipelineDescriptors(mechOptions),
     ...enumerateWebGpuStableRadixPrewarmPipelineDescriptors(),
     ...enumerateSphPhaseCarrierOneToFourPrewarmPipelineDescriptors(),
     ...enumerateSphExactPhaseLedgerReconcilePrewarmPipelineDescriptors(),
     ...enumerateSphExactFiniteWallPrewarmPipelineDescriptors()
   ];
-  if (includeChainLevels) {
+  if (!reactionsOnly && includeChainLevels) {
     descriptors.push(
       ...enumerateSchroederChainInventoryPrewarmPipelineDescriptors(),
       ...enumerateSchroederSpatialChainClosurePrewarmPipelineDescriptors()

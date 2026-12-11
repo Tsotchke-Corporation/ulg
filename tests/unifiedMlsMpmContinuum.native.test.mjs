@@ -40,7 +40,11 @@ test('ULG Unified GPU MLS-MPM native Vulkan proof: collision, Pugh fracture, rev
     await page.goto(BASE_URL, { waitUntil: 'load', timeout: 60_000 });
 
     const proof = await page.evaluate(async () => {
-      const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+      let adapter = null;
+      for (let i = 0; i < 10 && !adapter; i += 1) {
+        adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+        if (!adapter) await new Promise((r) => setTimeout(r, 200));
+      }
       if (!adapter) return { status: 'unsupported' };
       const device = await adapter.requestDevice();
       const gpuErrors = [];

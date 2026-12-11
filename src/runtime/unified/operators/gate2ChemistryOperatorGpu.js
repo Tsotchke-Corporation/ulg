@@ -21,6 +21,7 @@
 import {
   UNIFIED_MAT_ROW_WGSL,
   UNIFIED_FLUID_ABI_WGSL,
+  UNIFIED_EM_ABI_WGSL,
   UNIFIED_MPM_ABI_WGSL,
   UNIFIED_SOLID_VOXEL_WGSL,
   GPU_BUFFER_USAGE
@@ -253,6 +254,15 @@ export function compileGate2ReactionTable(materialKeys = [], {
       const prodMatId = met.solidProductFormula && formulaToMatIdx.has(met.solidProductFormula)
         ? formulaToMatIdx.get(met.solidProductFormula)
         : -1;
+      // Heterogeneous solid-surface fuel/carbon oxidation (Field 1969 char lattice-cleavage barrier E_a/R = 14,800 K)
+      // ignites glowing >=950 K fireboxes while keeping warm <=550 K structural graphite bushings non-flammable!
+      const isSolidCharO2 = fl.specId === 1 && (
+        cand.familyId === 'fuel-and-hydrocarbon-combustion'
+        || cand.familyId === 'binary-covalent-synthesis'
+      );
+      const eaKind1 = isSolidCharO2
+        ? Math.max(met.eaOverRK, 14800.0)
+        : met.eaOverRK;
       pushRule({
         kind: 1,
         matA: i,
@@ -260,7 +270,8 @@ export function compileGate2ReactionTable(materialKeys = [], {
         prodMatId,
         equation: cand.equation,
         familyId: cand.familyId,
-        ...met
+        ...met,
+        eaOverRK: eaKind1
       });
     }
   }
@@ -353,10 +364,11 @@ fn cidx_chem(ix: u32, iy: u32, iz: u32, dims: vec4<u32>) -> u32 {
 }
 `;
 
-// Pass 1: Fluid Homogeneous Combustion (Kind 0) & Solid-Voxel / Fluid Interface Chemistry (Kind 1)
+// Pass 1: Fluid Homogeneous Combustion (Kind 0) & Solid-Voxel / Fluid Interface Chemistry + 1st-Law EM Joule Heating (Kind 1)
 // Strictly 6 storage buffers (<= 8 WebGPU min)!
 const GATE2_FLUID_CHEM_WGSL = /* wgsl */ `
 ${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_SOLID_VOXEL_WGSL}
 ${UNIFIED_EOS_AND_CLOSURES_WGSL}
 ${GATE2_CHEM_COMMON_WGSL}
@@ -368,6 +380,7 @@ ${GATE2_CHEM_COMMON_WGSL}
 @group(0) @binding(4) var<storage, read_write> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(5) var<storage, read_write> wrenches: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> stats_accum: array<atomic<u32>>; // 8 u32 (f32 CAS): 0=reacted_kg, 1=heat_j, 2=gas_kg, 3=peak_q_wm3, 4=comb_w
+@group(0) @binding(7) var<storage, read> em_cells: array<UnifiedEmCell>;
 
 @compute @workgroup_size(4, 4, 4)
 fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -378,7 +391,9 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = cidx_chem(gid.x, gid.y, gid.z, grid.dims);
   var fc = fluid_cells[idx];
   if (fc.prim.w < 0.5) { return; }
-  if (cp.counts.w > 0u && idx < arrayLength(&vox) && vox[idx].occ_ids.x > 0.5) { return; }
+  let has_solid_vox = (cp.counts.w & 1u) != 0u;
+  let has_em = (cp.counts.w & 2u) != 0u;
+  if (has_solid_vox && idx < arrayLength(&vox) && vox[idx].occ_ids.x > 0.5) { return; }
 
   let dt = max(1.0e-5, cp.timing.x);
   let dvol = max(1.0e-7, grid.spacing_g.x * grid.spacing_g.y * grid.spacing_g.z);
@@ -402,8 +417,8 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
       let rate = rl.kin.y * exp(-rl.kin.x / max(260.0, t_c));
       if (rate * dt < 1.0e-7) { continue; }
       let fuel_avail = clamp(fc.cons1.y, 0.0, rho * 0.25);
-      // Stoichiometric air/O2 mass ratio (O2 mass ratio / 0.232 air mass frac -> ~3.5 for pure O2-enriched or exact stoich_b_per_a)
-      let afr = max(1.0, rl.kin.z);
+      // Exact stoichiometric air-to-fuel mass ratio (Gate 2 O2 ratio / 0.232 atmospheric O2 mass fraction -> ~15.1 for C8H18 in air!)
+      let afr = max(1.0, rl.kin.z / 0.232);
       let burn_rho = min(fuel_avail * rl.thermo.y, min(fc.cons1.z / afr, fuel_avail * (1.0 - exp(-rate * dt))));
       if (burn_rho > 1.0e-7) {
         let q_sub = burn_rho * rl.thermo.x;
@@ -421,8 +436,8 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Kind 1: Solid-Voxel <-> Fluid Interface Gate 2 Reactions (6 face neighbors in world.solidVoxelBuf)
-  if (cp.counts.w > 0u && arrayLength(&vox) >= grid.dims.w) {
+  // 2. Kind 1: Solid-Voxel <-> Fluid Interface Gate 2 Reactions & 1st-Law Ohmic Joule Boundary Heating (6 face neighbors)
+  if (has_solid_vox && arrayLength(&vox) >= grid.dims.w) {
     let rho_nc = max(0.0, fc.cons1.z);
     let rho_h2o = select(0.0, max(0.0, rho - rho_nc - max(0.0, fc.cons1.w)), eos_mode == 0u);
     let rho_o2 = select(max(0.0, fc.cons1.z) * 0.232, max(0.0, fc.cons1.z) * 0.232, eos_mode == 0u);
@@ -441,8 +456,26 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
       let sy = i32(gid.y) + dirs[f].y;
       let sz = i32(gid.z) + dirs[f].z;
       if (sx < 0 || sy < 0 || sz < 0 || sx >= i32(nx) || sy >= i32(ny) || sz >= i32(nz)) { continue; }
-      let vn = vox[cidx_chem(u32(sx), u32(sy), u32(sz), grid.dims)];
+      let nidx = cidx_chem(u32(sx), u32(sy), u32(sz), grid.dims);
+      let vn = vox[nidx];
       if (vn.occ_ids.x < 0.5 || vn.occ_ids.y < 0.0) { continue; }
+      // 1st-Law Ohmic Joule dissipation at exposed energized resistive solid-fluid boundary (q = |J|^2 / sigma):
+      // Strictly non-superconducting, non-electrolyte electronic conductors (abs(em_prop.z) < 0.5); conserves
+      // total Joule energy by transferring 1/6 of the neighbor solid voxel's Joule heat across the exposed face.
+      if (has_em && nidx < arrayLength(&em_cells) && abs(vn.em_prop.z) < 0.5 && vn.em_prop.x > 1.0e-2) {
+        let j_vec = em_cells[nidx].j_eta.xyz;
+        let j2 = dot(j_vec, j_vec);
+        if (j2 > 1.0e2) {
+          let q_em_face_wm3 = clamp((j2 / max(1.0, vn.em_prop.x)) * (1.0 / 6.0), 0.0, 2.5e6);
+          if (q_em_face_wm3 > 1.0) {
+            d_e_vol += q_em_face_wm3 * dt;
+            let bi_em = u32(round(vn.occ_ids.y));
+            if (bi_em < cp.counts.z) {
+              atomic_add_f32_chem(&wrenches[bi_em * 8u + 6u], -q_em_face_wm3 * dvol);
+            }
+          }
+        }
+      }
       let mat_s = u32(round(vn.occ_ids.w));
       let t_if = max(t_c, vn.vel_t.w);
       for (var ri = 0u; ri < r_count; ri = ri + 1u) {
@@ -482,7 +515,7 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
     fc.cons1.y = clamp(fc.cons1.y + d_fuel, 0.0, fc.cons0.x * 0.25);
     fc.cons1.z = clamp(fc.cons1.z + d_ox, 0.0, max(0.0, fc.cons0.x - fc.cons1.y));
     fc.cons1.w = clamp(fc.cons1.w + d_prod + d_rho_gas, 0.0, max(0.0, fc.cons0.x - fc.cons1.y - fc.cons1.z));
-    fc.aux.w = max(fc.aux.w, q_vol_rate);
+    fc.aux.w = q_vol_rate;
 
     let rho_new = max(0.05, fc.cons0.x);
     let vel = fc.cons0.yzw / rho_new;
@@ -501,6 +534,9 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
       let p_new = clamp(rho_new * r_gas * t_new, 1.0e4, 3.5e7);
       fc.prim = vec4<f32>(p_new, t_new, clamp(fc.cons1.w / rho_new, 0.0, 1.0), 1.0);
     }
+    fluid_cells[idx] = fc;
+  } else if (fc.aux.w != 0.0) {
+    fc.aux.w = 0.0;
     fluid_cells[idx] = fc;
   }
 }
@@ -823,7 +859,8 @@ export function createGate2ChemistryOperator(world, {
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
   const fluidPipe = device.createComputePipeline({
@@ -841,7 +878,8 @@ export function createGate2ChemistryOperator(world, {
       { binding: 3, resource: { buffer: world.solidVoxelBuf } },
       { binding: 4, resource: { buffer: fluidBuf } },
       { binding: 5, resource: { buffer: world.wrenchBuf } },
-      { binding: 6, resource: { buffer: statsBuf } }
+      { binding: 6, resource: { buffer: statsBuf } },
+      { binding: 7, resource: { buffer: world.emBufA } }
     ]
   });
   const bgFluidA = makeFluidBg(world.fluidBufA);
@@ -923,7 +961,7 @@ export function createGate2ChemistryOperator(world, {
     pU32[0] = compiled.ruleCount;
     pU32[1] = w.hasMpm ? w.mpmCapacity : 0;
     pU32[2] = w.solidBodyCount || 0;
-    pU32[3] = w.hasSolidVoxels ? 1 : 0;
+    pU32[3] = (w.hasSolidVoxels ? 1 : 0) | (w.hasEm ? 2 : 0);
     pF32[0] = Math.max(1e-5, Number(dtS) || 1e-3);
     pF32[1] = w.hasMpm ? 1.0 : 0.0;
     pF32[2] = w.hasFluid ? 1.0 : 0.0;

@@ -13,7 +13,9 @@ import * as scene from '../src/visualization/sphPhaseScene.js';
 // eye-depth foreground rejection (zNear=0.05..zFar=500 perspective precision),
 // collapsing redundant identical RGB refraction lookups (2026-11-25),
 // wiring ULG's complex_normal_fresnel_rgb conductor Fresnel in Wave D1 (2026-11-27),
-// and clamping pow(max(0.0, 1.0 - dot), p) against Metal/WGSL negative-base UB (2026-12-08).
+// clamping pow(max(0.0, 1.0 - dot), p) against Metal/WGSL negative-base UB (2026-12-08),
+// and including peak RGB Beer-Lambert chromatic extinction + Kirchhoff thermal
+// emission opacity for spectrally absorbing and incandescent gases (2026-12-10).
 // These are generated-WGSL snapshots, not GPU validation. An intentional shader
 // behavior change must review and update the snapshots.
 const PRE_EXTRACTION_SHADERS = Object.freeze({
@@ -22,12 +24,12 @@ const PRE_EXTRACTION_SHADERS = Object.freeze({
     sha256: '4eec9414f2807388bee643fd5d2f38efbb98d68f308781aee14e077483997e06'
   },
   SPH_RESIDENT_SURFACE_DRAW_OVERLAY_WGSL: {
-    bytes: 41847,
-    sha256: '24e5cf3d5078a25660293dc728042a3aa9be4baab5bdbcaa64542dd1a7345a73'
+    bytes: 44316,
+    sha256: '64deb8a803d49a5a18de2c04744683b96dc699de89543e5d311237623562a936'
   },
   SPH_RESIDENT_SURFACE_DRAW_COMPACT_POSITION_WGSL: {
-    bytes: 47667,
-    sha256: '53b425141a92c4c8f2ae6904170b3199944307be9b0319edb99c96d1c4436aad'
+    bytes: 50136,
+    sha256: '2ac9cea00a64e3af0e4825bbb510671da5d4a679b909817b7bfc408d258b473b'
   }
 });
 
@@ -106,10 +108,10 @@ test('worker isosurface request forwards the existing native optical table and d
 });
 
 test('stationary worker presentation receives appearance changes without streaming optical records', () => {
-  const source = readFileSync(
-    new URL('../src/visualization/sphPhaseScene.js', import.meta.url),
-    'utf8'
-  );
+  const source = [
+    '../src/visualization/sphPhaseScene.js',
+    '../src/visualization/sphSceneSurfaceBatchAndStateRunners.js'
+  ].map((relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8')).join('\n');
   const appearanceStart = source.indexOf('  function workerOffscreenNativeSurfaceAppearance()');
   const appearanceEnd = source.indexOf('  scene.background =', appearanceStart);
   assert.ok(appearanceStart >= 0 && appearanceEnd > appearanceStart);
@@ -119,17 +121,13 @@ test('stationary worker presentation receives appearance changes without streami
   assert.match(appearance, /backgroundColor: sceneBackgroundColorHex/);
   assert.match(appearance, /backgroundClearValue: residentSurfaceDrawBackgroundClearValue\(\)/);
   assert.doesNotMatch(appearance, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
-  const runnerSource = readFileSync(
-    new URL('../src/visualization/sphSceneSurfaceBatchAndStateRunners.js', import.meta.url),
-    'utf8'
-  );
-  const streamStart = runnerSource.indexOf('export function streamPreviewCameraIfLivePreviewOwnsDisplayRecord(');
-  const streamEnd = runnerSource.indexOf('export function animateRecord(', streamStart);
+  const streamStart = source.indexOf('export function streamPreviewCameraIfLivePreviewOwnsDisplayRecord(');
+  const streamEnd = source.indexOf('export function animateRecord(', streamStart);
   assert.ok(streamStart >= 0 && streamEnd > streamStart);
-  const stream = runnerSource.slice(streamStart, streamEnd);
-  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*ctx\.sceneLightingMode, ctx\.sceneBackgroundImageUrl, ctx\.sceneBackgroundColorHex\s*\]\)/);
-  assert.match(stream, /ctx\.lastPostedPreviewViewProjection\s*&& appearanceSignature === ctx\.lastPostedPreviewAppearanceSignature/);
-  assert.match(stream, /ctx\.lastPostedPreviewAppearanceSignature = appearanceSignature/);
-  assert.match(stream, /nativeSurfaceAppearance: ctx\.workerOffscreenNativeSurfaceAppearance\(\)/);
+  const stream = source.slice(streamStart, streamEnd);
+  assert.match(stream, /appearanceSignature = JSON\.stringify\(\[\s*(?:ctx\.)?sceneLightingMode, (?:ctx\.)?sceneBackgroundImageUrl, (?:ctx\.)?sceneBackgroundColorHex\s*\]\)/);
+  assert.match(stream, /(?:ctx\.)?lastPostedPreviewViewProjection\s*&& appearanceSignature === (?:ctx\.)?lastPostedPreviewAppearanceSignature/);
+  assert.match(stream, /(?:ctx\.)?lastPostedPreviewAppearanceSignature = appearanceSignature/);
+  assert.match(stream, /nativeSurfaceAppearance: (?:ctx\.)?workerOffscreenNativeSurfaceAppearance\(\)/);
   assert.doesNotMatch(stream, /opticalGpuTable|(?:records|spectralSamples)\s*:/);
 });

@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23060b15'/%3E%3Ccircle cx='16' cy='18' r='9' fill='%231d6fc2' opacity='0.9'/%3E%3Ccircle cx='16' cy='12' r='5' fill='%23f97316'/%3E%3Ccircle cx='16' cy='11' r='2.4' fill='%23fef3c7'/%3E%3C/svg%3E" />
+  <title>ULG 2.0 — Sodium-Water Reacting Continuum Lab (Zero-Readback WebGPU)</title>
+  <style>
+    :root {
+      --bg: #060b15;
+      --bg-grad: radial-gradient(circle at 75% 15%, #11223d 0%, #060b15 62%);
+      --panel: rgba(13, 21, 37, 0.92);
+      --panel-solid: #0d1525;
+      --panel-alt: #132038;
+      --border: #1e3150;
+      --border-strong: #2d4772;
+      --text: #e8f0fc;
+      --muted: #8ea5c9;
+      --accent: #38bdf8;
+      --accent-hot: #fb923c;
+      --teal: #2dd4bf;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    }
+    :root[data-theme="light"] {
+      --bg: #eef2f7;
+      --bg-grad: radial-gradient(circle at 75% 15%, #ffffff 0%, #e7edf6 70%);
+      --panel: rgba(255, 255, 255, 0.94);
+      --panel-solid: #ffffff;
+      --panel-alt: #f3f6fb;
+      --border: #cfd9e8;
+      --border-strong: #9fb3cf;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-hot: #ea580c;
+      --teal: #0d9488;
+      --ok: #059669;
+      --warn: #b45309;
+      --err: #e11d48;
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.09);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: var(--bg-grad);
+      color: var(--text);
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      max-width: 1680px;
+      margin: 0 auto;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 240px;
+    }
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.98rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+    .brand-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.68rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(251, 146, 60, 0.16);
+      border: 1px solid rgba(251, 146, 60, 0.45);
+      color: var(--accent-hot);
+      font-weight: 600;
+    }
+    .brand-sub {
+      font-size: 0.74rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .ctrl-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 6px;
+      border-radius: 8px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+    }
+    .ctrl-label {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      padding: 0 4px;
+      user-select: none;
+    }
+
+    button, select, a.nav-btn {
+      appearance: none;
+      background: var(--panel-solid);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    button:hover, select:hover, a.nav-btn:hover {
+      border-color: var(--accent);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    button.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #031321;
+    }
+    :root[data-theme="light"] button.active {
+      color: #ffffff;
+    }
+    button.primary {
+      background: linear-gradient(135deg, #0284c7, #0ea5e9);
+      border-color: #38bdf8;
+      color: #041322;
+      font-weight: 700;
+    }
+    :root[data-theme="light"] button.primary {
+      color: #ffffff;
+    }
+    button.hot {
+      background: linear-gradient(135deg, #ea580c, #f97316);
+      border-color: #fb923c;
+      color: #fff7ed;
+    }
+
+    .rate-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 4px;
+    }
+    .rate-wrap input[type="range"] {
+      width: 82px;
+      accent-color: var(--accent-hot);
+      cursor: pointer;
+    }
+    .rate-readout {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      min-width: 34px;
+      color: var(--accent-hot);
+      font-weight: 700;
+    }
+
+    .telemetry-strip {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 6px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    @media (max-width: 1320px) {
+      .telemetry-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      .telemetry-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+
+    .kpi {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .kpi-k {
+      font-size: 0.63rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .kpi-v {
+      margin-top: 2px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .kpi-v.ok { color: var(--ok); }
+    .kpi-v.hot { color: var(--accent-hot); }
+    .kpi-v.cyan { color: var(--accent); }
+    #kpi-elem { font-size: 0.72rem; }
+
+    main.workspace {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 10px 16px 14px;
+    }
+
+    .viewport-card {
+      position: relative;
+      flex: 1 1 540px;
+      min-height: 480px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel-solid);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      display: flex;
+    }
+
+    canvas#sw-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+    canvas#sw-canvas:active {
+      cursor: grabbing;
+    }
+
+    .canvas-overlay-tl {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .hud-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.7rem;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(6, 11, 21, 0.72);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #e8f0fc;
+      backdrop-filter: blur(6px);
+    }
+    :root[data-theme="light"] .hud-chip {
+      background: rgba(255, 255, 255, 0.85);
+      border-color: rgba(2, 132, 199, 0.35);
+      color: #0f172a;
+    }
+
+    .canvas-legend {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .legend-items {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(6, 11, 21, 0.74);
+      border: 1px solid rgba(30, 49, 80, 0.85);
+      font-size: 0.71rem;
+      color: #dce7f9;
+      backdrop-filter: blur(6px);
+    }
+    :root[data-theme="light"] .legend-items {
+      background: rgba(255, 255, 255, 0.88);
+      border-color: var(--border);
+      color: #1e293b;
+    }
+    .swatch-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    .error-banner {
+      position: absolute;
+      inset: 16px;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(6, 11, 21, 0.92);
+      border: 1px solid var(--err);
+      border-radius: 10px;
+      padding: 20px;
+      color: var(--err);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      text-align: center;
+    }
+    .error-banner.visible {
+      display: flex;
+    }
+
+    details.esk-drawer {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    details.esk-drawer summary {
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.82rem;
+      font-weight: 700;
+      background: var(--panel-alt);
+    }
+    details.esk-drawer summary::-webkit-details-marker { display: none; }
+    .drawer-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--accent);
+    }
+    .drawer-body {
+      padding: 12px 14px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .drawer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .drawer-btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .status-badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-solid);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .status-badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.5); }
+    .status-badge.err { color: var(--err); border-color: rgba(251, 113, 133, 0.55); }
+    .status-badge.busy { color: var(--warn); border-color: rgba(251, 191, 36, 0.5); }
+
+    textarea#sw-esk-source {
+      width: 100%;
+      min-height: 220px;
+      resize: vertical;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text);
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.77rem;
+      line-height: 1.48;
+      tab-size: 2;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title">
+          <span>ULG 2.0 — Sodium-Water Reacting Lab</span>
+          <span class="brand-pill">ZERO-READBACK WEBGPU</span>
+        </div>
+        <div class="brand-sub">2 Na(s/l) + 2 H2O(l) -&gt; 2 NaOH(aq) + H2(g) | NIST-JANAF SRD 69 | Eshkol Active-Grid MPM</div>
+      </div>
+
+      <div class="toolbar">
+        <div class="ctrl-group" role="group" aria-label="Particle Count">
+          <span class="ctrl-label">Particles</span>
+          <button type="button" data-cap="10000" class="cap-btn active">10K</button>
+          <button type="button" data-cap="16384" class="cap-btn">16K</button>
+          <button type="button" data-cap="65536" class="cap-btn">65K</button>
+          <button type="button" data-cap="262144" class="cap-btn">262K</button>
+        </div>
+
+        <div class="ctrl-group" role="group" aria-label="Precision">
+          <span class="ctrl-label">Prec</span>
+          <button type="button" data-prec="f32" class="prec-btn active">f32</button>
+          <button type="button" data-prec="sf64" class="prec-btn">sf64</button>
+        </div>
+
+        <div class="ctrl-group" role="group" aria-label="Playback">
+          <button type="button" id="btn-play" class="primary">Pause</button>
+          <button type="button" id="btn-step">Step</button>
+          <button type="button" id="btn-reset">Reset</button>
+        </div>
+
+        <div class="ctrl-group" role="group" aria-label="Reaction Rate">
+          <span class="ctrl-label">Rate</span>
+          <button type="button" data-rate="0" class="rate-preset">0x</button>
+          <button type="button" data-rate="1" class="rate-preset active">1x</button>
+          <button type="button" data-rate="2" class="rate-preset">2x</button>
+          <div class="rate-wrap">
+            <input type="range" id="rng-rate" min="0" max="2" step="0.05" value="1" aria-label="Reaction Rate Multiplier" />
+            <span id="val-rate" class="rate-readout">1.00x</span>
+          </div>
+        </div>
+
+        <button type="button" id="btn-theme">Paper Light</button>
+        <a class="nav-btn" href="../../index.html">Back to Hub</a>
+      </div>
+    </header>
+
+    <section class="telemetry-strip" aria-label="Live Physics Telemetry">
+      <div class="kpi"><div class="kpi-k">Display FPS</div><div class="kpi-v cyan" id="kpi-fps">--</div></div>
+      <div class="kpi"><div class="kpi-k">Sim Hz</div><div class="kpi-v cyan" id="kpi-sim-hz">--</div></div>
+      <div class="kpi"><div class="kpi-k">Realtime</div><div class="kpi-v ok" id="kpi-rt">--</div></div>
+      <div class="kpi"><div class="kpi-k">Sim Time</div><div class="kpi-v" id="kpi-time">0.000 s</div></div>
+      <div class="kpi"><div class="kpi-k">T_max</div><div class="kpi-v hot" id="kpi-tmax">300.0 K</div></div>
+      <div class="kpi"><div class="kpi-k">NaOH</div><div class="kpi-v" id="kpi-naoh">0.000 kg</div></div>
+      <div class="kpi"><div class="kpi-k">H2 Gas</div><div class="kpi-v cyan" id="kpi-h2">0.00 g</div></div>
+      <div class="kpi"><div class="kpi-k">Steam</div><div class="kpi-v" id="kpi-steam">0.000 kg</div></div>
+      <div class="kpi"><div class="kpi-k">Plume Height</div><div class="kpi-v cyan" id="kpi-plume">0.00 m</div></div>
+      <div class="kpi"><div class="kpi-k">|dM|/M0</div><div class="kpi-v ok" id="kpi-dm">0.00e+0</div></div>
+      <div class="kpi"><div class="kpi-k">|dNa|/|dH|/|dO|</div><div class="kpi-v ok" id="kpi-elem">0 / 0 / 0</div></div>
+      <div class="kpi"><div class="kpi-k">Readbacks / Frame</div><div class="kpi-v ok" id="kpi-readback">0 (GPU-direct)</div></div>
+    </section>
+
+    <main class="workspace">
+      <div class="viewport-card">
+        <canvas id="sw-canvas" width="1280" height="680"></canvas>
+        <div class="canvas-overlay-tl">
+          <span class="hud-chip" id="hud-adapter">WebGPU: initializing...</span>
+          <span class="hud-chip" id="hud-mode">10,000p | f32 | 20 substeps</span>
+          <span class="hud-chip" id="hud-buf">Max Buf: -- MiB (&lt; 64 MiB)</span>
+        </div>
+        <div class="canvas-legend">
+          <div class="legend-items">
+            <span class="swatch-item"><span class="swatch" style="background:#d6dce6;"></span>Na (Metallic)</span>
+            <span class="swatch-item"><span class="swatch" style="background:#146bc7;"></span>H2O Basin</span>
+            <span class="swatch-item"><span class="swatch" style="background:#fb7118;"></span>Reaction Front</span>
+            <span class="swatch-item"><span class="swatch" style="background:#eef2f7;"></span>NaOH Caustic</span>
+            <span class="swatch-item"><span class="swatch" style="background:#67e8f9;"></span>H2 / Steam Plume</span>
+          </div>
+          <div class="hud-chip">Drag: Orbit | Scroll: Zoom | Double-click: Reset Camera</div>
+        </div>
+        <div id="sw-error-banner" class="error-banner" role="alert">
+          <div id="sw-error-banner-msg"></div>
+          <button type="button" id="sw-error-dismiss-btn">Dismiss</button>
+        </div>
+      </div>
+
+      <details id="sw-esk-editor-drawer" class="esk-drawer">
+        <summary>
+          <span class="drawer-title">Live Eshkol .esk Physics Law Editor (WASM -&gt; WGSL Hot-Swap)</span>
+          <span id="sw-esk-summary-badge" class="status-badge">Canonical sodium_water_multimat.esk loaded</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="drawer-actions">
+            <div class="drawer-btn-row">
+              <button type="button" id="sw-esk-compile-btn" class="hot">Compile &amp; Hot-Swap GPU</button>
+              <button type="button" id="sw-esk-reset-btn">Reset Canonical .esk</button>
+            </div>
+            <span id="sw-esk-status" class="status-badge">Ready (edit sw-arrhenius-rate / sw-gas-ideal-pressure and compile live)</span>
+          </div>
+          <textarea id="sw-esk-source" spellcheck="false" aria-label="Eshkol Sodium-Water Physics Laws"></textarea>
+        </div>
+      </details>
+    </main>
+  </div>
+
+  <script type="module" src="./sodiumWaterLabApp.js"></script>
+</body>
+</html>

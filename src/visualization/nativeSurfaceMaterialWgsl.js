@@ -709,19 +709,28 @@ fn resident_surface_color(in: VertexOut) -> vec4<f32> {
   var lit = diffuse + specular + env_specular
     + base_color * rim * ambient_visibility_scale
     + emissive;
+  let spectral_min_trans = clamp(
+    min(optical.attenuation_linear.r, min(optical.attenuation_linear.g, optical.attenuation_linear.b)),
+    0.01,
+    1.0
+  );
   if (is_vapor && !blocked) {
     // This proxy is the boundary of an integrated extinction field, not a
     // material interface. Use an isotropic single-scattering source under the
     // admitted scene lights; normal-dependent GGX highlights would turn a
     // cloud into polished droplets even though no such boundary exists.
+    // Chromatically absorbing molecular gases (e.g. halogens F2/Cl2/Br2/I2)
+    // use Lambertian hemisphere normalization (1/pi) so their true transmitted
+    // hue reads accurately against dark backgrounds instead of collapsing 4x.
     let isotropic_phase = 0.07957747155; // 1 / (4 pi)
+    let vapor_phase = select(isotropic_phase, inv_pi, spectral_min_trans < 0.995);
     let hemi_mean_radiance = 0.5 * (hemi_sky + hemi_ground)
       * 0.9 * direct_light_scale;
     let incident_radiance = ambient_irradiance
       + hemi_mean_radiance
       + key_radiance
       + fill_radiance;
-    lit = base_color * incident_radiance * isotropic_phase + emissive;
+    lit = base_color * incident_radiance * vapor_phase + emissive;
   }
   // PBR transmission (MeshPhysicalMaterial model): transmissive dielectrics
   // render near-OPAQUE - transparency lives in the transmitted light, not in
@@ -781,9 +790,44 @@ fn resident_surface_color(in: VertexOut) -> vec4<f32> {
   // line-of-sight chord of a spherical patch. Applying Beer-Lambert to that
   // physical path estimate softens the silhouette without inventing an
   // opacity curve or altering the transported optical depth.
+  // Include peak visible-band Beer-Lambert chromatic extinction (420..700 nm)
+  // across the resolved volume chord so spectrally absorbing gases whose band
+  // lies in blue/violet (e.g. F2, Cl2, Br2, I2) retain physical optical depth
+  // instead of vanishing under 555 nm green-weighted photopic mean, while
+  // colorless gases (attenuation_linear = 1, alpha_vis = 0) stay strictly transparent.
+  var peak_vis_alpha_per_m = 0.0;
+  if (is_vapor && !blocked && spectral_min_trans < 0.995) {
+    let total_spec = spectral_sample_count();
+    let spec_start = u32(max(0.0, round(optical.spectral_offset)));
+    let spec_count = min(u32(max(0.0, round(optical.spectral_count))), 32u);
+    for (var si = 0u; si < 32u; si = si + 1u) {
+      if (si >= spec_count || (spec_start + si) >= total_spec) { break; }
+      let srow0 = spectral_sample_row(spec_start + si, 0u);
+      if (srow0.x >= 420.0 && srow0.x <= 700.0) {
+        peak_vis_alpha_per_m = max(peak_vis_alpha_per_m, max(srow0.w, 0.0));
+      }
+    }
+  }
+  let gas_chord_m = clamp(0.5 * refraction_max_path_m, 0.25, 2.0);
+  let chromatic_vapor_depth = max(-log(spectral_min_trans), peak_vis_alpha_per_m * gas_chord_m);
+  let effective_vapor_depth = max(optical_depth, chromatic_vapor_depth);
   let projected_chord_fraction = clamp(ndotv, 0.0, 1.0);
   let projected_optical_depth = optical_depth * projected_chord_fraction;
+  let projected_effective_depth = effective_vapor_depth * projected_chord_fraction;
   var vapor_alpha = clamp(1.0 - exp(-projected_optical_depth), 0.0, 1.0);
+  vapor_alpha = max(vapor_alpha, clamp(1.0 - exp(-projected_effective_depth), 0.0, 1.0));
+  // Kirchhoff radiative emission: incandescent vapor/plasma plumes above the
+  // Draper point (emissive > 0) emit thermal radiance along their projected
+  // chord instead of being erased by zero cold-gas visible-band absorption.
+  let thermal_emissive_peak = max(emissive.r, max(emissive.g, emissive.b));
+  if (is_vapor && !blocked && thermal_emissive_peak > 0.0) {
+    let thermal_vapor_alpha = clamp(
+      1.0 - exp(-0.85 * projected_chord_fraction * thermal_emissive_peak),
+      0.0,
+      1.0
+    );
+    vapor_alpha = max(vapor_alpha, thermal_vapor_alpha);
+  }
   // Positive optical-state ids are reserved for canonical collective routes.
   // Those routes fail closed when their typed closure is blocked; the legacy
   // red diagnostic remains available only for an ordinary gas surface.

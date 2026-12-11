@@ -694,7 +694,10 @@ fn step_mhd_and_braginskii(
       let ch = min(max(1.0, mp.p0.y), 0.55 * min_dx / dt);
       // Decompose total B into curl-free external toroidal coil field B_tor0 and evolving plasma/helical field B_1
       // (Tanaka 1994 B = B_0 + B_1 splitting) so Dedner GLM & Spitzer induction run cleanly on every torus & box!
+      // Note: grad_psi_raw and lap_b_raw are linear derivatives (NOT total fields containing B_tor0); only axisymmetric
+      // tokamaks (Np == 0) project out toroidal e_phi, whereas 3D helical stellarators (Np > 0) keep full 3D grad/lap!
       let is_torus = mp.p2.x > 0.2;
+      let is_tokamak_torus = is_torus && (mp.p2.w <= 0.5);
       let bp0 = select(b0, scale_b_tor_pol(b0, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
       let bpxp = select(xp.b_psi.xyz, scale_b_tor_pol(xp.b_psi.xyz, cell_center_m(ix + 1u, iy, iz), 0.0, 1.0), is_torus);
       let bpxm = select(xm.b_psi.xyz, scale_b_tor_pol(xm.b_psi.xyz, cell_center_m(ix - 1u, iy, iz), 0.0, 1.0), is_torus);
@@ -710,11 +713,11 @@ fn step_mhd_and_braginskii(
         (yp.b_psi.w - ym.b_psi.w) / (2.0 * dy),
         (zp.b_psi.w - zm.b_psi.w) / (2.0 * dz)
       );
-      let grad_psi = select(grad_psi_raw, scale_b_tor_pol(grad_psi_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
+      let grad_psi = select(grad_psi_raw, scale_b_tor_pol(grad_psi_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_tokamak_torus);
       let lap_b_raw = (bpxp - 2.0 * bp0 + bpxm) / (dx * dx)
                     + (bpyp - 2.0 * bp0 + bpym) / (dy * dy)
                     + (bpzp - 2.0 * bp0 + bpzm) / (dz * dz);
-      let lap_b = select(lap_b_raw, scale_b_tor_pol(lap_b_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_torus);
+      let lap_b = select(lap_b_raw, scale_b_tor_pol(lap_b_raw, cell_center_m(ix, iy, iz), 0.0, 1.0), is_tokamak_torus);
       let lap_psi = (xp.b_psi.w - 2.0 * psi0 + xm.b_psi.w) / (dx * dx)
                   + (yp.b_psi.w - 2.0 * psi0 + ym.b_psi.w) / (dy * dy)
                   + (zp.b_psi.w - 2.0 * psi0 + zm.b_psi.w) / (dz * dz);
@@ -812,7 +815,31 @@ fn step_mhd_and_braginskii(
   eshkol_wg_receipt_flush(lidx, gid.x);
 }
 
-// Smooth trilinear interpolation of live 3D B-field on ActiveGrid3D
+// Exact continuous curl-free Morozov & Solov'ev (1966) l=2 helical Stellarator potential
+// matching stellaratorAssembly.js identically -> zero Cartesian grid-aliasing ripple in RK4 orbits!
+fn eval_helical_phi_m(q: vec3<f32>, r_maj: f32, a_min: f32, kappa_e: f32, np_f: f32, b0_live: f32, pol_scale: f32) -> f32 {
+  let R = max(0.5, length(vec2<f32>(q.x, q.z)));
+  let phi = atan2(q.z, q.x);
+  let dr = R - r_maj;
+  let r2 = dr * dr + q.y * q.y;
+  let k_hel = np_f / max(0.5, r_maj);
+  let omega_hel = 0.5 * np_f;
+  let kappa_mag = 1.48;
+  let bessel_edge = 1.0 + (k_hel * a_min) * (k_hel * a_min) / 3.0;
+  let lam_v = (omega_hel * ((kappa_mag * kappa_mag - 1.0) / (kappa_mag * kappa_mag + 1.0))) / bessel_edge;
+  let lam_eff = min(omega_hel * 0.72, lam_v * clamp(pol_scale / max(1e-4, mp.p4.x), 0.25, 2.2));
+  let c_h = (b0_live * lam_eff) / (2.0 * max(0.5, r_maj));
+  let kr2 = k_hel * k_hel * r2;
+  let bess = 1.0 + kr2 / 12.0 + (kr2 * kr2) / 384.0;
+  let r_env = max(0.3, a_min * kappa_e * 2.20);
+  let rn = sqrt(r2) / r_env;
+  let w = exp(-(rn * rn * rn * rn));
+  let f2 = (dr * dr - q.y * q.y) * sin(np_f * phi) - 2.0 * dr * q.y * cos(np_f * phi);
+  return c_h * w * bess * f2;
+}
+
+// Smooth trilinear interpolation of live 3D B-field on ActiveGrid3D (with exact analytic helical
+// flux-surface reconstruction for Np-period stellarators scaled by live GPU toroidal field B_tor!)
 fn sample_b_trilinear(p: vec3<f32>, b_scale: f32) -> vec3<f32> {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   let rel = (p - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - 0.5;
@@ -839,7 +866,34 @@ fn sample_b_trilinear(p: vec3<f32>, b_scale: f32) -> vec3<f32> {
   let b01 = mix(b001, b101, tx);
   let b11 = mix(b011, b111, tx);
   let b_interp = mix(mix(b00, b10, ty), mix(b01, b11, ty), tz);
-  return scale_b_tor_pol(b_interp, p, b_scale, max(1e-4, mp.p2.z));
+  let b_scaled = scale_b_tor_pol(b_interp, p, b_scale, max(1e-4, mp.p2.z));
+
+  // For twisted Np-period stellarators (Np >= 2), reconstruct the exact curl-free Morozov-Solov'ev
+  // helical field scaled strictly by the live GPU toroidal flux B_tor(p) (so B0=0 / quench -> 0 identically!)
+  let np_f = mp.p2.w;
+  let r_maj = mp.p2.x;
+  if (np_f > 0.5 && r_maj > 0.2) {
+    let q = p - grid_center_m();
+    let R = max(0.5, length(vec2<f32>(q.x, q.z)));
+    let e_phi = vec3<f32>(-q.z / R, 0.0, q.x / R);
+    let b_tor_live = dot(b_scaled, e_phi);
+    if (abs(b_tor_live) < 0.02) {
+      return b_scaled;
+    }
+    let b0_live = b_tor_live * (R / r_maj);
+    let a_min = max(0.1, mp.p2.y);
+    let kappa_e = max(1.0, mp.p4.z);
+    let pol_s = max(1e-4, mp.p2.z);
+    let eps_h = 0.004;
+    let bhx = (eval_helical_phi_m(q + vec3<f32>(eps_h, 0.0, 0.0), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)
+             - eval_helical_phi_m(q - vec3<f32>(eps_h, 0.0, 0.0), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)) / (2.0 * eps_h);
+    let bhy = (eval_helical_phi_m(q + vec3<f32>(0.0, eps_h, 0.0), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)
+             - eval_helical_phi_m(q - vec3<f32>(0.0, eps_h, 0.0), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)) / (2.0 * eps_h);
+    let bhz = (eval_helical_phi_m(q + vec3<f32>(0.0, 0.0, eps_h), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)
+             - eval_helical_phi_m(q - vec3<f32>(0.0, 0.0, eps_h), r_maj, a_min, kappa_e, np_f, b0_live, pol_s)) / (2.0 * eps_h);
+    return e_phi * ((b0_live * r_maj) / R) + vec3<f32>(bhx, bhy, bhz);
+  }
+  return b_scaled;
 }
 
 fn eval_gc_deriv(p: vec3<f32>, v_par: f32, mu_norm: f32, b_scale: f32, h_grad: f32) -> vec4<f32> {
@@ -2330,7 +2384,8 @@ fn em_lorentz_kelvin_and_fusion(
           }
         }
         if (solid_hits > 0u) {
-          let q_each = clamp((p_neut * dvol * 0.25) / f32(solid_hits), 0.0, 2.0e6);
+          // Physical thin-first-wall 14.1 MeV neutron volumetric deposition after Li breeding blanket cooling (~1.8% net wall load)
+          let q_each = clamp((p_neut * dvol * 0.018) / f32(solid_hits), 0.0, 1.6e5);
           for (var d = 0u; d < 6u; d = d + 1u) {
             let sx = i32(gid.x) + nb_dirs[d].x;
             let sy = i32(gid.y) + nb_dirs[d].y;
@@ -2352,6 +2407,80 @@ fn em_lorentz_kelvin_and_fusion(
   }
   workgroupBarrier();
   eshkol_wg_receipt_flush(lidx, gid.x + gid.y * nx + gid.z * nx * ny);
+}
+`;
+
+const VOXEL_EM_TRACER_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+
+struct UnifiedTracer {
+  pos_t: vec4<f32>,
+  vel_k: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<storage, read> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(2) var<storage, read_write> tracers: array<UnifiedTracer>;
+
+fn vt_cidx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+fn sample_em_b_trilinear(p: vec3<f32>) -> vec4<f32> {
+  let rel = (p - grid.origin_dt.xyz) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - 0.5;
+  let nx = i32(grid.dims.x); let ny = i32(grid.dims.y); let nz = i32(grid.dims.z);
+  let x0 = clamp(i32(floor(rel.x)), 0, nx - 1);
+  let y0 = clamp(i32(floor(rel.y)), 0, ny - 1);
+  let z0 = clamp(i32(floor(rel.z)), 0, nz - 1);
+  let x1 = min(nx - 1, x0 + 1); let y1 = min(ny - 1, y0 + 1); let z1 = min(nz - 1, z0 + 1);
+  let fx = clamp(rel.x - f32(x0), 0.0, 1.0);
+  let fy = clamp(rel.y - f32(y0), 0.0, 1.0);
+  let fz = clamp(rel.z - f32(z0), 0.0, 1.0);
+  let b00 = mix(em_cells[vt_cidx(u32(x0), u32(y0), u32(z0))].b_psi.xyz, em_cells[vt_cidx(u32(x1), u32(y0), u32(z0))].b_psi.xyz, fx);
+  let b10 = mix(em_cells[vt_cidx(u32(x0), u32(y1), u32(z0))].b_psi.xyz, em_cells[vt_cidx(u32(x1), u32(y1), u32(z0))].b_psi.xyz, fx);
+  let b01 = mix(em_cells[vt_cidx(u32(x0), u32(y0), u32(z1))].b_psi.xyz, em_cells[vt_cidx(u32(x1), u32(y0), u32(z1))].b_psi.xyz, fx);
+  let b11 = mix(em_cells[vt_cidx(u32(x0), u32(y1), u32(z1))].b_psi.xyz, em_cells[vt_cidx(u32(x1), u32(y1), u32(z1))].b_psi.xyz, fx);
+  let b_vec = mix(mix(b00, b10, fy), mix(b01, b11, fy), fz);
+  let c0 = em_cells[vt_cidx(u32(x0), u32(y0), u32(z0))];
+  let t_i = select(0.0, c0.te_ti.y, c0.te_ti.z > 1.0e18 && c0.te_ti.y > 500.0);
+  return vec4<f32>(b_vec, t_i);
+}
+
+@compute @workgroup_size(64)
+fn em_advect_plasma_tracers(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= arrayLength(&tracers)) { return; }
+  var tr = tracers[i];
+  if (tr.vel_k.z < 0.0) { return; }
+  let dt = clamp(grid.origin_dt.w, 1e-4, 0.05);
+  var p = tr.pos_t.xyz;
+  let samp0 = sample_em_b_trilinear(p);
+  let b0 = samp0.xyz;
+  let b_mag = length(b0);
+  if (b_mag < 0.05 || samp0.w < 500.0) {
+    // Magnetic confinement lost or plasma quenched -> tracer cools & stops (non-latching so re-ignition restores visibility)
+    tr.pos_t.w = samp0.w;
+    tracers[i] = tr;
+    return;
+  }
+  // RK2 midpoint guiding-center field-line advection strictly along live GPU B-field!
+  let v_par = tr.vel_k.x * tr.vel_k.y * clamp(sqrt(samp0.w / 12000.0) * 2.4, 0.4, 4.5);
+  let d1 = (b0 / b_mag) * v_par;
+  let p_mid = p + 0.5 * dt * d1;
+  let samp1 = sample_em_b_trilinear(p_mid);
+  let b1_mag = length(samp1.xyz);
+  let d2 = select(d1, (samp1.xyz / b1_mag) * v_par, b1_mag >= 0.05);
+  let p_next = p + dt * d2;
+  let samp_next = sample_em_b_trilinear(p_next);
+  if (samp_next.w >= 500.0 && length(samp_next.xyz) >= 0.05) {
+    p = p_next;
+  } else {
+    // Magnetic mirror bounce at plasma boundary where B-field lines exit the plasma core
+    tr.vel_k.x = -tr.vel_k.x;
+  }
+  tr.pos_t = vec4<f32>(p, max(samp0.w, samp_next.w));
+  tracers[i] = tr;
 }
 `;
 
@@ -2489,6 +2618,35 @@ function createSolidVoxelEmOperator(world, {
   const bgVp0 = mkVpBg(pRedBuf);
   const bgVp1 = mkVpBg(pBlkBuf);
 
+  const hasPlasmaTracers = Boolean(world.tracerCount > 0);
+  let trPipe = null;
+  let trBg = null;
+  let wgTracers = 0;
+  if (hasPlasmaTracers) {
+    const trMod = device.createShaderModule({ label: `${world.label}-vox-em-tracers`, code: VOXEL_EM_TRACER_WGSL });
+    const trBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    trPipe = device.createComputePipeline({
+      label: `${world.label}-vox-em-advect-tracers`,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [trBgl] }),
+      compute: { module: trMod, entryPoint: 'em_advect_plasma_tracers' }
+    });
+    trBg = device.createBindGroup({
+      layout: trBgl,
+      entries: [
+        { binding: 0, resource: { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: world.emBufA } },
+        { binding: 2, resource: { buffer: world.tracerBuf } }
+      ]
+    });
+    wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
+  }
+
   const state = {
     pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
     vecPotSweeps: Math.max(4, Math.min(32, Math.trunc(vecPotSweeps))),
@@ -2607,6 +2765,11 @@ function createSolidVoxelEmOperator(world, {
       pass.setPipeline(lorentzPipe);
       pass.setBindGroup(0, bgVp0);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      if (hasPlasmaTracers && trPipe && trBg) {
+        pass.setPipeline(trPipe);
+        pass.setBindGroup(0, trBg);
+        pass.dispatchWorkgroups(wgTracers);
+      }
       pass.end();
       return null;
     },

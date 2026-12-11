@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
-const REQUIRED_SERVICE_ASSETS = Object.freeze([
+export const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'desktop.html',
   'dynamics.html',
   'workshop.html',
@@ -19,14 +19,37 @@ const REQUIRED_SERVICE_ASSETS = Object.freeze([
   'life-lab.html',
   'universes.html',
   'ulg-apps/quantum-chip-lab/quantum-chip-lab.html',
+  'ulg-apps/sodium-water-lab/sodium-water-lab.html',
   'plan/background-1.jpeg',
   'plan/background-2.jpg',
   'plan/background-3.jpg',
   'plan/background-4.jpg',
   'service-assets/moonlab/moonlab.js',
   'service-assets/moonlab/moonlab.wasm',
+  'service-assets/eshkol/ulg_mpm_emitter.mjs',
+  'service-assets/eshkol/ulg_mpm_emitter.wasm',
+  'service-assets/eshkol/ulg_sodium_water_emitter.mjs',
+  'service-assets/eshkol/ulg_sodium_water_emitter.wasm',
+  'service-assets/eshkol/sodium_water_f32.wgsl',
+  'service-assets/eshkol/sodium_water_sf64.wgsl',
+  'service-assets/eshkol/sodium_water_multimat.esk',
+  'service-assets/eshkol/vm/eshkol-vm.js',
+  'service-assets/eshkol/vm/eshkol-vm.wasm',
   'service-assets/eshkol/closures/magnetar-closure/magnetar-closure.wasm',
   'workers/moonlab-core-probe.worker.js'
+]);
+
+const NODE_BUILTIN_SPECIFIERS = new Set([
+  'buffer',
+  'crypto',
+  'fs',
+  'module',
+  'os',
+  'path',
+  'perf_hooks',
+  'process',
+  'url',
+  'worker_threads'
 ]);
 
 async function filesUnder(root) {
@@ -53,6 +76,12 @@ function isExternalReference(value) {
 function resolveLocalReference({ outDir, sourceFile, reference, kind, errors }) {
   const clean = withoutQueryOrHash(reference);
   if (!clean || isExternalReference(clean)) return;
+  if (
+    (kind === 'static module reference' || kind === 'dynamic module reference')
+    && NODE_BUILTIN_SPECIFIERS.has(clean)
+  ) {
+    return;
+  }
   if (clean.startsWith('/')) {
     errors.push(`${kind} in ${path.relative(outDir, sourceFile)} is root-absolute: ${reference}`);
     return;
@@ -123,7 +152,7 @@ export async function verifyPagesBuild({
   }
   const files = await filesUnder(resolvedOutDir);
   const htmlFiles = files.filter((file) => file.endsWith('.html'));
-  const javascriptFiles = files.filter((file) => file.endsWith('.js'));
+  const javascriptFiles = files.filter((file) => file.endsWith('.js') || file.endsWith('.mjs'));
   const assetBasenames = files.map((file) => path.basename(file));
   const offscreenWorkers = assetBasenames.filter((name) => /^ulgOffscreenRender\.worker-[\w-]+\.js$/.test(name));
   const mechanicsWorkers = assetBasenames.filter((name) => /^ulgMechanicsResidentStage\.worker-[\w-]+\.js$/.test(name));

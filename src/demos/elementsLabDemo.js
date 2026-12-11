@@ -686,6 +686,21 @@ function hexToRgbArr(hex) {
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 
+function resolveVolumetricFieldTint(rawRgb, fallbackRgb) {
+  if (!Array.isArray(rawRgb) || rawRgb.length < 3) return fallbackRgb;
+  const r = Math.max(0, Math.min(1, Number(rawRgb[0]) || 0));
+  const g = Math.max(0, Math.min(1, Number(rawRgb[1]) || 0));
+  const b = Math.max(0, Math.min(1, Number(rawRgb[2]) || 0));
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (luma >= 0.28) return [r, g, b];
+  const blend = Math.max(0, Math.min(1, luma / 0.28));
+  return [
+    fallbackRgb[0] * (1 - blend) + r * blend,
+    fallbackRgb[1] * (1 - blend) + g * blend,
+    fallbackRgb[2] * (1 - blend) + b * blend
+  ];
+}
+
 function wavelengthNmToRgb(nm) {
   const w = Math.max(380, Math.min(780, Number(nm) || 550));
   let r = 0; let g = 0; let b = 0;
@@ -1138,7 +1153,10 @@ function buildPeriodicTableButtons() {
         const sub = btn.dataset.navSub;
         if (tab === 'nuclear') {
           uiState.nuclearViewMode = sub;
-          if (sub === 'fission') updateNuclearFissionVolume();
+          if (sub === 'fission') {
+            uiState.fissionPlaying = true;
+            updateNuclearFissionVolume();
+          }
         } else if (tab === 'atomic') {
           uiState.atomicViewMode = sub;
         } else if (tab === 'crystal') {
@@ -1150,6 +1168,7 @@ function buildPeriodicTableButtons() {
           initLiveMdForActiveSpecimen(null, sub, { preserveColorMode: false });
         } else if (tab === 'compound') {
           uiState.chemViewMode = sub;
+          if (sub === 'reaction-path') uiState.nebPlaying = true;
           if (sub === 'reactive-md' && !liveReactiveMdSession) {
             initReactiveMdForActiveReaction();
           } else if (sub === 'vibrations' && !currentVibrations) {
@@ -1295,8 +1314,11 @@ function resolveKnownIce9Id(rawId) {
 
 function getActiveIce9Structure() {
   const b = getActiveBundle();
+  const mk = getActiveMaterialKeyForIce9();
+  const ice9DefaultId = mk ? ice9RootNode.listPolymorphsForMaterial(mk)?.defaultStructureId : null;
   return (uiState.ice9CrystalId ? ice9RootNode.getStructure(uiState.ice9CrystalId) : null)
     || (b?.mechanical?.ice9StructureId ? ice9RootNode.getStructure(b.mechanical.ice9StructureId) : null)
+    || (ice9DefaultId ? ice9RootNode.getStructure(ice9DefaultId) : null)
     || (b?.mechanical?.crystalStructure ? ice9RootNode.getStructure(b.mechanical.crystalStructure) : null)
     || ice9RootNode.getStructure('fcc-A1');
 }
@@ -1329,7 +1351,7 @@ function populateIce9SelectorForSpecimen(materialKey) {
   if (!ice9CrystalSelect) return;
   const info = ice9RootNode.listPolymorphsForMaterial(materialKey);
   const activeBundle = getActiveBundle();
-  const autoStructId = activeBundle?.mechanical?.ice9StructureId || activeBundle?.mechanical?.crystalStructure || 'auto';
+  const autoStructId = activeBundle?.mechanical?.ice9StructureId || info?.defaultStructureId || activeBundle?.mechanical?.crystalStructure || 'auto';
   const curVal = resolveKnownIce9Id(uiState.ice9CrystalId) || 'auto';
   ice9CrystalSelect.textContent = '';
 
@@ -2639,7 +2661,7 @@ function initLiveMdForActiveSpecimen(overrideTempK = null, overrideMode = null, 
   }
   if (liveMdSession) {
     liveMdSession.setExperimentMode(modeCode, {
-      shearWallVel: modeKey === 'shear' ? 0.14 : 0.0,
+      shearWallVel: modeKey === 'shear' ? 0.024 : 0.0,
       thermalDeltaT: modeKey === 'thermal' ? Math.max(40, Math.round(uiState.mdTargetTempK * 0.40)) : 0.0
     });
     if (modeKey === 'acoustic') {
@@ -4020,7 +4042,8 @@ function renderViewportSync() {
           yaw: camYaw,
           pitch: camPitch,
           camDist: Math.max(2.1, Math.min(5.0, camDist + 0.15)),
-          tint: em?.opticalSrgb || [0.34, 0.78, 1.0]
+          tint: resolveVolumetricFieldTint(em?.opticalSrgb, [0.34, 0.78, 1.0]),
+          vectorFieldMode: true
         });
       }
     } else if (uiState.crystalViewMode === 'spin-llg' && liveSpinSession) {
@@ -4056,7 +4079,7 @@ function renderViewportSync() {
         yaw: camYaw,
         pitch: camPitch,
         camDist,
-        tint: em?.opticalSrgb || [0.34, 0.88, 0.65],
+        tint: resolveVolumetricFieldTint(em?.opticalSrgb, [0.34, 0.88, 0.65]),
         showFermiIso: bulk.isMetal
       });
     } else if (uiState.crystalViewMode === 'lattice') {
@@ -4138,7 +4161,8 @@ function renderViewportSync() {
       pitch: camPitch,
       camDist: Math.max(1.85, Math.min(6.2, camDist + 0.35)),
       tint: em?.opticalSrgb || [0.65, 0.80, 0.96],
-      pbrOptics
+      pbrOptics,
+      shearWallVel: uiState.mdMode === 'shear' ? 0.024 : 0.0
     });
   } else if (currentTab === 'compound') {
     const cm = uiState.chemViewMode;
@@ -5738,7 +5762,12 @@ async function runElementDerivation(Z, massNumberA = null, {
       uiState.crystalHabitTempK = 300;
     }
     if (requestedCrystalViewMode) uiState.crystalViewMode = requestedCrystalViewMode;
-    if (requestedNuclearViewMode) uiState.nuclearViewMode = requestedNuclearViewMode;
+    if (requestedNuclearViewMode) {
+      uiState.nuclearViewMode = requestedNuclearViewMode;
+      if (requestedNuclearViewMode === 'fission' && requestedFissionBeta2 == null) {
+        uiState.fissionPlaying = true;
+      }
+    }
     if (requestedFissionBeta2 != null && Number.isFinite(Number(requestedFissionBeta2))) {
       uiState.fissionBeta2 = Number(requestedFissionBeta2);
     }
@@ -6219,6 +6248,7 @@ async function runReactionCombiner(aRaw, bRaw) {
   if (!a || !b) return;
   const myGen = ++specimenDerivationGen;
   statusBadge.textContent = `Reacting ${a} + ${b}…`;
+  setHud(`Solving WebGPU CI-NEB Reaction — ${a} + ${b}…`, 'Deriving first-principles GPU RHF electronic structure, CI-NEB transition state, and product thermodynamics…');
   let localNebClouds = [];
   try {
     const rxn = await discoverAndDeriveReactionProductsWebGpu(gpuDevice, [a, b], {
@@ -6315,6 +6345,7 @@ async function runReactionCombiner(aRaw, bRaw) {
     currentNebBarrier = nebRes;
     uiState.nebImageIdx = currentNebBarrier ? currentNebBarrier.saddleImageIndex : 0;
     uiState.chemViewMode = currentReactionPathway ? 'reaction-path' : 'molecule';
+    uiState.nebPlaying = Boolean(currentReactionPathway || currentNebBarrier);
     commitNebImageClouds(localNebClouds);
     localNebClouds = [];
     currentCompoundNuclearVolGpu = buildCompositeNuclearForCompound(primary);
@@ -7355,12 +7386,16 @@ async function boot() {
       preserveOxideFilm: urlState.oxideFilmThicknessNm != null,
       requestedCrystalId: validatedUrlCrystalId,
       requestedFilmNm: urlState.oxideFilmThicknessNm,
+      requestedNuclearViewMode: (urlState.tab === 'nuclear' && urlState.view) ? urlState.view : undefined,
+      requestedFissionBeta2: urlState.fissionBeta2,
       switchToTab: urlState.tab || null
     });
     if (pageUnloading) return;
     if (specimenDerivationGen === bootExpectedGen && specimenCommitGen === bootExpectedCommitGen) {
       if (urlState.tab === 'nuclear' && urlState.view === 'fission') {
+        if (urlState.fissionBeta2 == null) uiState.fissionPlaying = true;
         updateNuclearFissionVolume();
+        renderSimControls();
         redrawCurrentTab();
       } else if (urlState.tab === 'md' && urlState.tempK != null) {
         initLiveMdForActiveSpecimen(urlState.tempK, urlState.view || uiState.mdMode);

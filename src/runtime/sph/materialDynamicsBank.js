@@ -207,6 +207,14 @@ export function resolveDynamicsMaterial(keyOrZ) {
       parsedFormula = null;
     }
   }
+  let stoichFormula = parsedFormula;
+  if (!isElement && !stoichFormula) {
+    try {
+      stoichFormula = describeChemicalFormula(rawSymbol);
+    } catch {
+      stoichFormula = null;
+    }
+  }
   const safeParsedFormula = parsedFormula && (!twoUpper || parsedFormula.elementCount >= 2)
     ? parsedFormula.formula
     : null;
@@ -518,7 +526,9 @@ export function resolveDynamicsMaterial(keyOrZ) {
     0.75
   );
 
-  // For translucent dielectrics like H2O ice/water, derive subtle cool Rayleigh/O-H overtone linear tint when atlas sRGB is pure white
+  // For translucent dielectrics like H2O ice/water, derive subtle cool Rayleigh/O-H overtone linear tint when atlas sRGB is pure white.
+  // Conversely, narrow-gap/semimetallic nonmetals (E_g < 1.8 eV, e.g. sp2 graphite rho=2260) absorb across the visible
+  // spectrum so reflectance is bounded by Fresnel surface reflection R_0 = ((n-1)/(n+1))^2 rather than white diamond albedo!
   let albedoLinear = [...pbr.albedoLinear];
   if (isWideGapDielectric && albedoLinear[0] > 0.88 && albedoLinear[1] > 0.84 && albedoLinear[2] > 0.80) {
     // O-H / Si-O / ionic lattice absorption shifts transmitted tint mildly by IOR (H2O n=1.33 -> cool cyan-blue, SiO2 n=1.55 -> crystal quartz, Al2O3 n=1.77 -> pale sapphire)
@@ -528,6 +538,9 @@ export function resolveDynamicsMaterial(keyOrZ) {
       clamp(0.76 + 0.14 * iorT, 0.55, 0.94),
       clamp(0.92 - 0.06 * iorT, 0.72, 0.96)
     ];
+  } else if (!isMetal && !isWideGapDielectric && Number.isFinite(bandGapEv) && bandGapEv < 1.8 && albedoLinear[0] > 0.85 && albedoLinear[1] > 0.85) {
+    const r0Vis = clamp(((ior - 1.0) / (ior + 1.0)) ** 2, 0.04, 0.18);
+    albedoLinear = [r0Vis * 0.92, r0Vis * 0.96, r0Vis * 1.04];
   }
 
   // 5. Mie–Grüneisen Shock EOS, Elastoplastic Yield & Wetting Angle!
@@ -552,17 +565,56 @@ export function resolveDynamicsMaterial(keyOrZ) {
   // Drucker-Prager internal friction coefficient (higher for brittle silicates/ionic granules, low for ductile metals)
   const druckerPragerMu = clamp(isMetal ? 0.14 : (0.58 - 0.12 * clamp(transmission, 0, 1)), 0.10, 0.72);
   // Young-Dupré solid-water wetting cos(theta_eq) derived continuously from Gate 1-2 electronic
-  // polarity (dielectric constant, surface energy, bond ionicity/H-bonding, metallicity) — zero material-name lists!
+  // bond polarity (heteronuclear electronegativity contrast Δχ, dielectric constant, surface energy, metallicity).
+  // Homonuclear nonmetals (C, S, P, Si: Δχ = 0) and symmetric/nonpolar covalent molecules (CH4, CO2) are hydrophobic (cos θ < 0);
+  // heteronuclear polar oxides/silicates/halides/H-bonding solids (SiO2, Al2O3, H2O, NaCl: Δχ >= 0.65) are hydrophilic (cos θ > 0)!
   const epsStatic = Number.isFinite(emClosure.staticDielectricConstant) ? emClosure.staticDielectricConstant : 1.0;
-  const isPolarDielectric = !isMetal && (hasOxygen || hasHalogen || hasHydroxide || epsStatic >= 8.0);
+  let deltaChi = 0.0;
+  const stoichElems = stoichFormula?.elements || [];
+  if (!isElement && stoichElems.length >= 2) {
+    let minChi = Infinity;
+    let maxChi = -Infinity;
+    const slaterNEff = [0, 1.0, 2.0, 3.0, 3.7, 4.0, 4.2, 4.4];
+    for (const el of stoichElems) {
+      const desc = extractAtomDescriptorsForBulk(el.Z, null);
+      const maxN = Math.max(1, Math.min(7, Number(desc?.maxN) || 2));
+      const zv = Math.max(1, Number(desc?.zv) || 1);
+      const nEff = slaterNEff[maxN] || 4.0;
+      const coreInner = Math.max(0, el.Z - zv - (maxN >= 2 ? (maxN === 2 ? 2 : 8) : 0));
+      const corePrev = maxN === 1 ? 0 : (maxN === 2 ? 2 : 8);
+      const sigmaSlater = coreInner * 1.0 + corePrev * 0.85 + Math.max(0, zv - 1) * (maxN === 1 ? 0.30 : 0.35);
+      const zEff = Math.max(0.7, el.Z - sigmaSlater);
+      const rSlaterA = clamp((0.529177 * nEff * nEff) / Math.max(0.8, zEff * 0.92), 0.35, 2.6);
+      // Exact Allred-Rochow first-principles electronegativity from Slater effective nuclear charge!
+      const chi = clamp(0.359 * (zEff / (rSlaterA * rSlaterA)) + 0.744, 0.7, 4.0);
+      if (chi < minChi) minChi = chi;
+      if (chi > maxChi) maxChi = chi;
+    }
+    if (Number.isFinite(minChi) && Number.isFinite(maxChi)) {
+      deltaChi = Math.max(0, maxChi - minChi);
+    }
+  }
+  const stoichAtoms = stoichElems.reduce((acc, el) => acc + (Number(el.count) || 0), 0);
+  const stoichHasO = Boolean(stoichFormula?.atomCounts?.[8]);
+  const stoichHasHal = Boolean(stoichFormula && [9, 17, 35, 53].some((hz) => stoichFormula.atomCounts?.[hz]));
+  const stoichHasOH = Boolean(stoichFormula?.atomCounts?.[1] && stoichFormula?.atomCounts?.[8] && stoichFormula.elementCount >= 2);
+  const isSymmetricNonpolarGas = Boolean(
+    !isElement && stoichAtoms >= 2 && stoichAtoms <= 5 && boilTempK < 250
+    && !stoichHasOH && !stoichHasHal
+  );
+  const isPolarDielectric = Boolean(
+    !isMetal && !isElement && !isSymmetricNonpolarGas
+    && (stoichHasOH || stoichHasHal || (stoichHasO && deltaChi >= 0.45) || deltaChi >= 0.75)
+  );
   const polarScore = clamp(Math.log10(Math.max(1.0, epsStatic)) / 1.8, 0.0, 1.0);
+  const ionicityScore = clamp(deltaChi / 2.0, 0.0, 1.0);
   const surfEnergyScore = clamp((surfaceTensionNM - 0.025) / 0.65, 0.0, 1.0);
   const contactAngleCos = clamp(
     isMetal
       ? (0.28 + 0.24 * surfEnergyScore)
       : (isPolarDielectric
-        ? (0.48 + 0.36 * polarScore - 0.14 * clamp((ior - 1.33) / 1.5, 0, 1))
-        : (-0.52 + 0.38 * polarScore + 0.20 * surfEnergyScore)),
+        ? (0.46 + 0.26 * polarScore + 0.22 * ionicityScore - 0.10 * clamp((ior - 1.33) / 1.5, 0, 1))
+        : (isElement ? -0.46 : (-0.52 + 0.14 * polarScore))),
     -0.85,
     0.92
   );

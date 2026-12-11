@@ -315,16 +315,18 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
   const plasmaVolM3 = 2 * Math.PI * Math.PI * R0 * a0 * a0 * kappa;
   const vesselAreaM2 = Math.max(40.0, 4.0 * Math.PI * Math.PI * R0 * a0 * 0.5 * (1.0 + kappa));
   const divAreaM2 = Math.max(12.0, 2.4 * Np * a0 * R0 * 0.45);
-  // Universal Taroni-Erba Bohm + Gyro-Bohm base cross-field diffusivity at 10 keV + neoclassical ripple (ZERO per-preset hacks!)
-  const kappaPerpGeom = 1.65 * ((a0 * Math.sqrt(a0)) / bInitRefT) + 4.2 / (a0 * bInitRefT * bInitRefT);
+  // Universal ISS04-consistent Gyro-Bohm + Neoclassical cross-field diffusivity at 10 keV + helical ripple (ZERO per-preset hacks!)
+  const kappaPerpGeom = 0.26 * ((a0 * a0) / Math.pow(bInitRefT, 0.25)) + 0.65 / (a0 * bInitRefT * bInitRefT);
+  // Sharma-Hammett grid-aliasing bound: limit Cartesian parallel diffusivity by helical field-period curvature L_par / dx ~ 1/Np
+  const kappaParResolved = Math.max(1.4, Math.min(4.0, 12.0 / Math.max(3.0, Np)));
   const initBScale = Math.max(1e-4, params.toroidalFieldB0T / bInitRefT);
   const initPolScale = Math.max(1e-4, initBScale * (lamForIota(params.iotaEdge) / lamInit));
   const mhdOp = createUnifiedMhdPlasmaEmOperator(world, {
     chGlmMs: 2200.0,
     cpDampS: 1100.0,
     zEff: 1.35,
-    kappaPar: 18.0,
-    kappaPerp: kappaPerpGeom + 4.0 * Math.max(0.0, params.effectiveRippleEps),
+    kappaPar: kappaParResolved,
+    kappaPerp: kappaPerpGeom + 2.0 * Math.max(0.0, params.effectiveRippleEps),
     bTransportRefT: bInitRefT, // Continuous GPU Bohm/Gyro-Bohm T^(3/2)/B^2 transport (ZERO host B<0.1 branch!)
     bFieldScale: initBScale,
     poloidalFieldScale: initPolScale,
@@ -547,7 +549,7 @@ export function createStellaratorUnifiedAssembly(device, options = {}) {
       fieldPeriods: Np,
       neScale: Math.max(0.05, params.electronDensity1e20 / neInit1e20),
       auxHeatWM3: (params.auxHeatingMW * 1e6) / Math.max(10.0, plasmaVolM3),
-      kappaPerp: kappaPerpGeom + 4.0 * Math.max(0.0, params.effectiveRippleEps)
+      kappaPerp: kappaPerpGeom + 2.0 * Math.max(0.0, params.effectiveRippleEps)
     });
     shellOp.setParams({
       uniformPressurePa: vesselPressPa,

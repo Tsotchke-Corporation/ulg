@@ -447,12 +447,18 @@ async function runAllTests() {
   receipts.nativeOffscreen = nativeStdout;
 
   /* =========================================================================
-   * 5. QUANTUM CHIP LAB + ALL 5 `ulg-apps/` VERTICAL APPLICATIONS
+   * 5. QUANTUM CHIP LAB + ALL 6 `ulg-apps/` VERTICAL APPLICATIONS
    * ========================================================================= */
   const regCheck = verifyRegistryManifestInvariants();
   assert.equal(regCheck.valid, true, `Registry invalid: ${regCheck.errors.join('; ')}`);
-  assert.equal(regCheck.appCount, 5);
-  assert.equal(listAppManifests().length, 5);
+  assert.equal(regCheck.appCount, 6);
+  assert.equal(listAppManifests().length, 6);
+  const swDesc = getAppDescriptor('sodium-water-lab');
+  assert.equal(swDesc.manifest.id, 'sodium-water-lab');
+  assert.equal(swDesc.manifest.htmlEntry, './sodium-water-lab/sodium-water-lab.html');
+  assert.equal(swDesc.manifest.zeroLegacySphImports, true);
+  const swAppInstance = createAppById('sodium-water-lab', { cap: 10000 });
+  assert.equal(swAppInstance.manifest.id, 'sodium-water-lab');
   /* Prototype keys must be rejected via Object.hasOwn */
   assert.throws(() => getAppDescriptor('toString'), RangeError);
   assert.throws(() => getAppDescriptor('constructor'), RangeError);
@@ -1267,6 +1273,514 @@ async function runAllTests() {
     defaultOffGlobalUntouched: true,
     activeBadgeAndReleaseVerified: true,
     concurrentSaveRestoreStackVerified: true,
+  };
+
+  /* =========================================================================
+   * 8. PHASE 10C GITHUB PAGES SUBPATH RESOLUTION AUDIT (STUDIO, QCL, WORKSHOP)
+   * ========================================================================= */
+  const studioAppPath = path.join(WORKTREE_ROOT, 'src', 'visualization', 'ulgSimStudioApp.js');
+  const qclHtmlPath = path.join(WORKTREE_ROOT, 'ulg-apps', 'quantum-chip-lab', 'quantum-chip-lab.html');
+  const studioAppCode = stripCommentsForJs(fs.readFileSync(studioAppPath, 'utf8'));
+  const qclHtmlCode = fs.readFileSync(qclHtmlPath, 'utf8');
+
+  const pagesSubpathChecks = [
+    {
+      label: 'src/visualization/ulgSimStudioApp.js',
+      text: studioAppCode,
+      emitterProd: "new URL('./service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href",
+      vmProd: "new URL('./service-assets/eshkol/vm', document.baseURI).href",
+      emitterDev: "new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href",
+    },
+    {
+      label: 'ulg-apps/quantum-chip-lab/quantum-chip-lab.html',
+      text: qclHtmlCode,
+      emitterProd: "new URL('../../service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href",
+      vmProd: "new URL('../../service-assets/eshkol/vm', document.baseURI).href",
+      emitterDev: "'../../ulg-core/generated/ulg_mpm_emitter.mjs'",
+    },
+    {
+      label: 'src/demos/ulgWorkshopDemo.js',
+      text: workshopDemoCode,
+      emitterProd: "new URL('./service-assets/eshkol/ulg_mpm_emitter.mjs', document.baseURI).href",
+      vmProd: "new URL('./service-assets/eshkol/vm', document.baseURI).href",
+      emitterDev: "new URL('../../ulg-core/generated/ulg_mpm_emitter.mjs', import.meta.url).href",
+    },
+  ];
+  for (const spec of pagesSubpathChecks) {
+    assert.ok(
+      /\bconst\s+isViteProd\s*=\s*Boolean\(\s*import\.meta\.env\s*&&\s*import\.meta\.env\.PROD\s*\)/.test(spec.text),
+      `${spec.label} must declare isViteProd = Boolean(import.meta.env && import.meta.env.PROD)`
+    );
+    assert.ok(spec.text.includes(spec.emitterProd), `${spec.label} must resolve prod emitter via document.baseURI`);
+    assert.ok(spec.text.includes(spec.vmProd), `${spec.label} must resolve prod Eshkol VM via document.baseURI`);
+    assert.ok(spec.text.includes(spec.emitterDev), `${spec.label} must preserve dev emitter fallback`);
+    assert.ok(spec.text.includes("'/eshkol-vm'"), `${spec.label} must preserve dev '/eshkol-vm' fallback`);
+  }
+  assert.ok(studioAppCode.includes("'bottom:72px', 'z-index:9500', 'pointer-events:auto'"), 'Studio toggleBtn must preserve 37a00e02 layout/pointer-events');
+  assert.ok(studioAppCode.includes("'bottom:114px', 'z-index:9500', 'pointer-events:auto', 'user-select:text'"), 'Studio drawer must preserve 37a00e02 layout/pointer-events/user-select');
+  assert.ok(studioAppCode.includes("'max-height:calc(100vh - 140px)'"), 'Studio drawer must preserve 37a00e02 max-height');
+
+  receipts.phase10cPagesSubpathResolution = {
+    filesVerified: pagesSubpathChecks.map((s) => s.label),
+    isViteProdResolvedAll: true,
+    studioDrawerPointerEventsVerified: true,
+  };
+
+  /* =========================================================================
+   * 9. PHASE 10B SODIUM-WATER LAB STATIC / XSS / ADR-0006 & ENGINE UNIT AUDIT
+   * ========================================================================= */
+  const swHtmlPath = path.join(WORKTREE_ROOT, 'ulg-apps', 'sodium-water-lab', 'sodium-water-lab.html');
+  const swAppPath = path.join(WORKTREE_ROOT, 'ulg-apps', 'sodium-water-lab', 'sodiumWaterLabApp.js');
+  const swEnginePath = path.join(WORKTREE_ROOT, 'ulg-core', 'runtime', 'sodiumWaterGpuEngine.js');
+  assert.ok(fs.existsSync(swHtmlPath), 'Missing ulg-apps/sodium-water-lab/sodium-water-lab.html');
+  assert.ok(fs.existsSync(swAppPath), 'Missing ulg-apps/sodium-water-lab/sodiumWaterLabApp.js');
+  assert.ok(fs.existsSync(swEnginePath), 'Missing ulg-core/runtime/sodiumWaterGpuEngine.js');
+
+  const swHtmlText = fs.readFileSync(swHtmlPath, 'utf8');
+  const swAppText = fs.readFileSync(swAppPath, 'utf8');
+  const swEngineText = fs.readFileSync(swEnginePath, 'utf8');
+  const swAppCode = stripCommentsForJs(swAppText);
+  const swEngineCode = stripCommentsForJs(swEngineText);
+
+  const swForbidden = [
+    { name: 'innerHTML', re: /\binnerHTML\b/ },
+    { name: 'outerHTML', re: /\bouterHTML\b/ },
+    { name: 'insertAdjacentHTML', re: /\binsertAdjacentHTML\b/ },
+    { name: 'eval-call', re: /\beval\s*\(/ },
+    { name: 'Function-ctor', re: /\bnew\s+Function\s*\(/ },
+    { name: 'inline-onclick', re: /\bonclick\s*=/i },
+    { name: 'external-cdn', re: /https?:\/\/(?:cdn\.|unpkg\.com|esm\.sh|jsdelivr\.net|cdnjs\.|fonts\.googleapis\.com)/i },
+    { name: 'three-import', re: /\b(?:import|from|require)\b[^\n;]*['"]three(?:\/[^'"]*)?['"]/ },
+    { name: 'src-visualization', re: /src\/visualization\// },
+    { name: 'src-runtime-sph', re: /src\/runtime\/sph\// },
+  ];
+  const swViolations = [];
+  for (const [label, text] of [
+    ['ulg-apps/sodium-water-lab/sodium-water-lab.html', swHtmlText],
+    ['ulg-apps/sodium-water-lab/sodiumWaterLabApp.js', swAppCode],
+    ['ulg-core/runtime/sodiumWaterGpuEngine.js', swEngineCode],
+  ]) {
+    for (const pat of swForbidden) {
+      if (pat.re.test(text)) swViolations.push(`${label}: matched ${pat.name}`);
+    }
+  }
+  assert.equal(
+    swViolations.length,
+    0,
+    `Phase 10B sodium-water-lab XSS/CDN/ADR-0006 audit failed: ${swViolations.join(', ')}`
+  );
+  assert.ok(
+    !/<details\b[^>]*id="sw-esk-editor-drawer"[^>]*\bopen\b/i.test(swHtmlText),
+    '#sw-esk-editor-drawer must be collapsed by default'
+  );
+  assert.ok(
+    /\bconst\s+isViteProd\s*=\s*Boolean\(\s*import\.meta\.env\s*&&\s*import\.meta\.env\.PROD\s*\)/.test(swAppCode),
+    'sodiumWaterLabApp.js must declare isViteProd for GitHub Pages subpath safety'
+  );
+  assert.ok(
+    swAppCode.includes("new URL('../../service-assets/eshkol/ulg_sodium_water_emitter.mjs', document.baseURI).href"),
+    'sodiumWaterLabApp.js must resolve prod sodium-water emitter via document.baseURI'
+  );
+  assert.ok(
+    swAppCode.includes('window.__ULG_SODIUM_WATER_LAB__'),
+    'sodiumWaterLabApp.js must expose read-only window.__ULG_SODIUM_WATER_LAB__ hook'
+  );
+
+  /* Verify vite.pages.config.mjs registers sodiumWaterLab entry cleanly */
+  const vitePagesText = fs.readFileSync(path.join(WORKTREE_ROOT, 'vite.pages.config.mjs'), 'utf8');
+  assert.ok(
+    vitePagesText.includes('./ulg-apps/sodium-water-lab/sodium-water-lab.html'),
+    'vite.pages.config.mjs must include sodium-water-lab.html entry point'
+  );
+
+  /* Verify pure Node ESM engine helpers, flat-water geometry, pre-WASM guards, mock-GPUDevice concurrency & staging */
+  const {
+    SODIUM_WATER_GPU_ENGINE_SCHEMA,
+    SW_CONSTANTS,
+    SW_REQUIRED_MODULES,
+    buildSodiumWaterInitialState,
+    splitSodiumWaterWgslModules,
+    validateEskSourcePreWasm,
+    compileEskWithWasm,
+    createSodiumWaterGpuEngine,
+  } = await import('../ulg-core/runtime/sodiumWaterGpuEngine.js');
+
+  /* 9a. Flat top water layer & exact cap verification across 10K, 16K, 65K, 262K, and prime cap */
+  const flatWaterReceipts = {};
+  for (const testCap of [10000, 16384, 65536, 262144, 10007]) {
+    const init = buildSodiumWaterInitialState(testCap);
+    assert.equal(init.cap, testCap);
+    assert.equal(init.nWater + init.nSodium, testCap, `Exact active cap mismatch for ${testCap}`);
+    assert.equal(init.initialStats.nanCount, 0);
+    assert.ok(init.initialStats.mNa > 0 && init.initialStats.mH2o > 0);
+    assert.equal(init.initialStats.mNaoh, 0);
+    assert.equal(init.initialStats.mH2, 0);
+
+    let maxWaterY = -Infinity;
+    let minWaterY = Infinity;
+    for (let i = 0; i < init.nWater; i += 1) {
+      const x = init.soa[4 * i + 0];
+      const y = init.soa[4 * i + 1];
+      const z = init.soa[4 * i + 2];
+      assert.ok(x >= 0.20 - 1e-5 && x <= 2.80 + 1e-5, `Water x out of slab bounds: ${x}`);
+      assert.ok(z >= 0.20 - 1e-5 && z <= 2.80 + 1e-5, `Water z out of slab bounds: ${z}`);
+      assert.ok(y > 0.18 && y <= 1.00 + 1e-6, `Water y must satisfy (0.18, 1.00], got ${y}`);
+      if (y > maxWaterY) maxWaterY = y;
+      if (y < minWaterY) minWaterY = y;
+    }
+
+    let topLayerCount = 0;
+    let topMinX = Infinity;
+    let topMaxX = -Infinity;
+    let topMinZ = Infinity;
+    let topMaxZ = -Infinity;
+    for (let i = 0; i < init.nWater; i += 1) {
+      const y = init.soa[4 * i + 1];
+      if (Math.abs(y - maxWaterY) < 1e-4) {
+        topLayerCount += 1;
+        const x = init.soa[4 * i + 0];
+        const z = init.soa[4 * i + 2];
+        if (x < topMinX) topMinX = x;
+        if (x > topMaxX) topMaxX = x;
+        if (z < topMinZ) topMinZ = z;
+        if (z > topMaxZ) topMaxZ = z;
+      }
+    }
+    const expectedTopCount = init.waterDims.nx * init.waterDims.nz;
+    assert.equal(
+      topLayerCount,
+      expectedTopCount,
+      `Cap ${testCap}: top water layer must be 100% full (${expectedTopCount}), got ${topLayerCount}`
+    );
+    assert.ok(topMinX < 0.35 && topMaxX > 2.65, `Cap ${testCap}: top water layer must span X basin`);
+    assert.ok(topMinZ < 0.35 && topMaxZ > 2.65, `Cap ${testCap}: top water layer must span Z basin`);
+
+    let minNaY = Infinity;
+    let maxNaY = -Infinity;
+    for (let k = 0; k < init.nSodium; k += 1) {
+      const i = init.nWater + k;
+      const y = init.soa[4 * i + 1];
+      assert.ok(y >= 1.22 - 1e-5 && y <= 1.82 + 1e-5, `Cap ${testCap}: Na y out of [1.22, 1.82]: ${y}`);
+      if (y < minNaY) minNaY = y;
+      if (y > maxNaY) maxNaY = y;
+    }
+    assert.ok(minNaY - maxWaterY >= 0.22, `Cap ${testCap}: air gap must be >= 0.22 m`);
+    flatWaterReceipts[testCap] = {
+      nWater: init.nWater,
+      nSodium: init.nSodium,
+      waterDims: init.waterDims,
+      topLayerCount,
+      maxWaterY: Number(maxWaterY.toFixed(4)),
+      minNaY: Number(minNaY.toFixed(4)),
+    };
+  }
+  const swInit10k = buildSodiumWaterInitialState(10000);
+  assert.ok(swInit10k.nWater > 8000 && swInit10k.nSodium >= 1000);
+
+  /* 9b. Strict pre-WASM input guard rejects adversarial payloads BEFORE invoking WASM ccall */
+  let mockWasmCcallCount = 0;
+  const mockStrictEmitterMod = {
+    ccall() {
+      mockWasmCcallCount += 1;
+      throw new Error('WASM ccall must NEVER be invoked for rejected input');
+    },
+    UTF8ToString() { return ''; },
+    _free() {},
+  };
+  const adversarialEskInputs = [
+    ';'.repeat(SW_CONSTANTS.MAX_ESK_SOURCE_BYTES + 1) + '\n(+ 1 2)',
+    'é'.repeat(32769), // 32769 chars, 65538 UTF-8 bytes > 65536
+    '(define (f x) (+ x 1))\0',
+    '(define (f x) (+ x\x07 1))',
+    '(define (f x) (+ x 1)',
+    '(define (f x) (+ x 1)))',
+    '('.repeat(65) + '1' + ')'.repeat(65),
+    `(define (f x) (let* (${Array.from({ length: 65 }, (_, idx) => `(v${idx} ${idx})`).join(' ')}) v0))`,
+    '(define (f x) "unterminated)',
+  ];
+  for (let i = 0; i < adversarialEskInputs.length; i += 1) {
+    assert.throws(
+      () => compileEskWithWasm(mockStrictEmitterMod, adversarialEskInputs[i], 'f32'),
+      `Adversarial .esk case #${i} must be rejected before WASM ccall`
+    );
+  }
+  assert.equal(mockWasmCcallCount, 0, 'Pre-WASM guard must block all adversarial inputs with 0 ccall invocations');
+
+  /* 9c. Pure-Node mock GPUDevice verification: maxStorageBufferBindingSize, serialized pipelineOpQueue,
+   *     telemetryEpoch across reset(), waitIfInFlight, and safe mapAsync after dispose() */
+  const syntheticValidWgsl = SW_REQUIRED_MODULES.map(
+    (modName) => `// === MODULE: ${modName} ===\n@compute @workgroup_size(64) fn ${modName}() {}\n`
+  ).join('\n');
+
+  function createMockSwGpuDevice({ maxStorageBufferBindingSize = 128 * 1024 * 1024 } = {}) {
+    let activeErrorScopes = 0;
+    let maxConcurrentErrorScopes = 0;
+    let createdBuffers = [];
+    let destroyedBufferCount = 0;
+    let pendingTelemetryMaps = [];
+    let getMappedRangeAfterDestroyCount = 0;
+
+    const dev = {
+      limits: { maxStorageBufferBindingSize, maxTextureDimension2D: 8192 },
+      queue: {
+        writeBuffer() {},
+        submit() {},
+        async onSubmittedWorkDone() {},
+      },
+      pushErrorScope() {
+        activeErrorScopes += 1;
+        if (activeErrorScopes > maxConcurrentErrorScopes) {
+          maxConcurrentErrorScopes = activeErrorScopes;
+        }
+      },
+      async popErrorScope() {
+        await Promise.resolve();
+        activeErrorScopes -= 1;
+        return null;
+      },
+      createShaderModule() {
+        return {
+          async getCompilationInfo() { return { messages: [] }; },
+        };
+      },
+      createComputePipeline({ label }) {
+        return {
+          label,
+          getBindGroupLayout() { return {}; },
+        };
+      },
+      async createComputePipelineAsync({ label }) {
+        await Promise.resolve();
+        return {
+          label,
+          getBindGroupLayout() { return {}; },
+        };
+      },
+      createBindGroup() { return {}; },
+      createCommandEncoder() {
+        return {
+          beginComputePass() {
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              dispatchWorkgroupsIndirect() {},
+              end() {},
+            };
+          },
+          copyBufferToBuffer() {},
+          finish() { return {}; },
+        };
+      },
+      createBuffer({ size, usage, label }) {
+        let destroyed = false;
+        let mapped = false;
+        let mappedData = new ArrayBuffer(size);
+        const buf = {
+          size,
+          usage,
+          label,
+          get destroyed() { return destroyed; },
+          mapAsync() {
+            if (label === 'sw-telemetry-read') {
+              return new Promise((resolve) => {
+                pendingTelemetryMaps.push({
+                  resolveWithTelemetry(tMaxK) {
+                    const f32 = new Float32Array(mappedData);
+                    const u32 = new Uint32Array(mappedData);
+                    f32.fill(0);
+                    f32[0] = 5700.0;
+                    f32[2] = 5500.0;
+                    f32[6] = tMaxK;
+                    u32[12] = 0;
+                    u32[15] = 64;
+                    mapped = !destroyed;
+                    resolve();
+                  },
+                });
+              });
+            }
+            mapped = !destroyed;
+            return Promise.resolve();
+          },
+          getMappedRange() {
+            if (destroyed) {
+              getMappedRangeAfterDestroyCount += 1;
+              throw new Error('getMappedRange called on destroyed GPUBuffer');
+            }
+            if (!mapped) {
+              throw new Error('getMappedRange called on unmapped GPUBuffer');
+            }
+            return mappedData;
+          },
+          unmap() {
+            mapped = false;
+          },
+          destroy() {
+            if (!destroyed) {
+              destroyed = true;
+              mapped = false;
+              destroyedBufferCount += 1;
+            }
+          },
+        };
+        createdBuffers.push(buf);
+        return buf;
+      },
+      inspect() {
+        return {
+          activeErrorScopes,
+          maxConcurrentErrorScopes,
+          createdBuffers: createdBuffers.length,
+          destroyedBufferCount,
+          pendingTelemetryMaps,
+          getMappedRangeAfterDestroyCount,
+        };
+      },
+    };
+    return dev;
+  }
+
+  // L3: maxStorageBufferBindingSize enforcement & zero buffer leaks on failed boot
+  const tinyLimitDev = createMockSwGpuDevice({ maxStorageBufferBindingSize: 1024 });
+  await assert.rejects(
+    () => createSodiumWaterGpuEngine(tinyLimitDev, { cap: 64, wgslSource: syntheticValidWgsl }),
+    /maxStorageBufferBindingSize/i
+  );
+  assert.equal(
+    tinyLimitDev.inspect().createdBuffers,
+    tinyLimitDev.inspect().destroyedBufferCount,
+    'Failed engine creation must destroy all partially allocated buffers'
+  );
+
+  // H1 + M1: serialized error scopes, telemetryEpoch across reset(), waitIfInFlight, safe dispose()
+  const mockDev = createMockSwGpuDevice();
+  const mockEng = await createSodiumWaterGpuEngine(mockDev, {
+    cap: 64,
+    wgslSource: syntheticValidWgsl,
+  });
+  // Concurrent swapWgslSource calls must never interleave pushErrorScope/popErrorScope
+  const [swapA, swapB] = await Promise.all([
+    mockEng.swapWgslSource(syntheticValidWgsl, 'sf64'),
+    mockEng.swapWgslSource(syntheticValidWgsl, 'f32'),
+  ]);
+  assert.equal(swapA.ok, true);
+  assert.equal(swapB.ok, true);
+  assert.equal(mockDev.inspect().maxConcurrentErrorScopes, 1, 'pushErrorScope/popErrorScope must never interleave');
+  assert.equal(mockDev.inspect().activeErrorScopes, 0);
+
+  // M1a: telemetryEpoch ignores stale pre-reset readTelemetry()
+  const staleTelePromise = mockEng.readTelemetry();
+  assert.equal(mockDev.inspect().pendingTelemetryMaps.length, 1);
+  mockEng.reset(); // bumps telemetryEpoch and resets lastTelemetry to t=0 (T_max = 300 K)
+  mockDev.inspect().pendingTelemetryMaps.shift().resolveWithTelemetry(999.5);
+  const staleTeleRes = await staleTelePromise;
+  assert.ok(Math.abs(staleTeleRes.tMax - 300.0) < 1e-2, `Stale pre-reset telemetry must not clobber reset state (got ${staleTeleRes.tMax})`);
+  assert.equal(mockEng.getStats().telemetryReadbacks, 0, 'Discarded pre-reset telemetry must not increment readback count');
+
+  // M1b: waitIfInFlight queues behind in-flight mapAsync and reads fresh post-step telemetry
+  const firstTelePromise = mockEng.readTelemetry();
+  const waitedTelePromise = mockEng.readTelemetry({ waitIfInFlight: true });
+  assert.equal(mockDev.inspect().pendingTelemetryMaps.length, 1);
+  mockDev.inspect().pendingTelemetryMaps.shift().resolveWithTelemetry(512.0);
+  await firstTelePromise;
+  await Promise.resolve();
+  assert.equal(mockDev.inspect().pendingTelemetryMaps.length, 1, 'waitIfInFlight must launch fresh read after prior completes');
+  mockDev.inspect().pendingTelemetryMaps.shift().resolveWithTelemetry(777.25);
+  const waitedTele = await waitedTelePromise;
+  assert.ok(Math.abs(waitedTele.tMax - 777.25) < 1e-2, `waitIfInFlight must return fresh telemetry (got ${waitedTele.tMax})`);
+
+  // M1c: dispose() while mapAsync is pending must NEVER call getMappedRange on destroyed buffer
+  const disposeRacePromise = mockEng.readTelemetry();
+  assert.equal(mockDev.inspect().pendingTelemetryMaps.length, 1);
+  mockEng.dispose();
+  mockDev.inspect().pendingTelemetryMaps.shift().resolveWithTelemetry(888.0);
+  await disposeRacePromise;
+  assert.equal(mockDev.inspect().getMappedRangeAfterDestroyCount, 0, 'readTelemetry must check disposed BEFORE getMappedRange');
+
+  /* 9d. Asset staging, verify-pages-build.mjs, app registry & Hub link checks */
+  const stageDryOut = execFileSync(
+    process.execPath,
+    [path.join(WORKTREE_ROOT, 'scripts', 'stage-service-assets.mjs'), '--dry-run', '--json'],
+    { cwd: WORKTREE_ROOT, encoding: 'utf8' }
+  );
+  const stageSummary = JSON.parse(stageDryOut);
+  const expectedSwStagedFiles = [
+    'ulg_sodium_water_emitter.mjs',
+    'ulg_sodium_water_emitter.wasm',
+    'sodium_water_f32.wgsl',
+    'sodium_water_sf64.wgsl',
+    'sodium_water_multimat.esk',
+  ];
+  for (const fileName of expectedSwStagedFiles) {
+    const match = stageSummary.staged.find(
+      (item) =>
+        String(item.target || '').endsWith(path.join('public', 'service-assets', 'eshkol', fileName)) &&
+        (item.action === 'would-stage' || item.action === 'would-copy')
+    );
+    assert.ok(match, `stage-service-assets.mjs --dry-run must stage ${fileName} into public/service-assets/eshkol/`);
+  }
+
+  const { REQUIRED_SERVICE_ASSETS } = await import('../scripts/verify-pages-build.mjs');
+  for (const reqAsset of [
+    'ulg-apps/sodium-water-lab/sodium-water-lab.html',
+    'service-assets/eshkol/ulg_sodium_water_emitter.mjs',
+    'service-assets/eshkol/ulg_sodium_water_emitter.wasm',
+    'service-assets/eshkol/sodium_water_f32.wgsl',
+    'service-assets/eshkol/sodium_water_sf64.wgsl',
+    'service-assets/eshkol/sodium_water_multimat.esk',
+    'service-assets/eshkol/ulg_mpm_emitter.mjs',
+    'service-assets/eshkol/ulg_mpm_emitter.wasm',
+    'service-assets/eshkol/vm/eshkol-vm.js',
+    'service-assets/eshkol/vm/eshkol-vm.wasm',
+  ]) {
+    assert.ok(
+      REQUIRED_SERVICE_ASSETS.includes(reqAsset),
+      `verify-pages-build.mjs REQUIRED_SERVICE_ASSETS must include ${reqAsset}`
+    );
+  }
+  const verifyPagesCode = fs.readFileSync(path.join(WORKTREE_ROOT, 'scripts', 'verify-pages-build.mjs'), 'utf8');
+  assert.ok(verifyPagesCode.includes(".endsWith('.mjs')"), 'verify-pages-build.mjs must scan .mjs files alongside .js');
+  assert.ok(
+    studioAppCode.includes('./ulg-apps/sodium-water-lab/sodium-water-lab.html'),
+    'src/visualization/ulgSimStudioApp.js must expose Hub discovery link to sodium-water-lab.html'
+  );
+
+  const swEskSrc = fs.readFileSync(
+    path.join(WORKTREE_ROOT, 'ulg-core', 'operators', 'sodium_water_multimat.esk'),
+    'utf8'
+  );
+  const preWasmStats = validateEskSourcePreWasm(swEskSrc);
+  assert.ok(preWasmStats.byteLen > 100 && preWasmStats.byteLen <= SW_CONSTANTS.MAX_ESK_SOURCE_BYTES);
+
+  const { default: createSwEmitterModule } = await import('../ulg-core/generated/ulg_sodium_water_emitter.mjs');
+  const swEmitterMod = await createSwEmitterModule();
+  const swCompiledF32 = compileEskWithWasm(swEmitterMod, swEskSrc, 'f32');
+  const swCompiledSf64 = compileEskWithWasm(swEmitterMod, swEskSrc, 'sf64');
+  const swModsF32 = splitSodiumWaterWgslModules(swCompiledF32.wgsl);
+  const swModsSf64 = splitSodiumWaterWgslModules(swCompiledSf64.wgsl);
+  assert.equal(Object.keys(swModsF32).length, SW_REQUIRED_MODULES.length);
+  assert.equal(Object.keys(swModsSf64).length, SW_REQUIRED_MODULES.length);
+
+  receipts.phase10bSodiumWaterLab = {
+    schema: SODIUM_WATER_GPU_ENGINE_SCHEMA,
+    hygieneAndAdr0006Violations: swViolations.length,
+    flatWaterTiersVerified: flatWaterReceipts,
+    preWasmGuardBlockedCases: adversarialEskInputs.length,
+    preWasmGuardCcallInvocations: mockWasmCcallCount,
+    mockGpuDeviceAudit: {
+      maxStorageLimitRejectedAndCleanedUp: true,
+      maxConcurrentErrorScopes: mockDev.inspect().maxConcurrentErrorScopes,
+      telemetryEpochResetGuarded: true,
+      waitIfInFlightFreshReadVerified: true,
+      getMappedRangeAfterDisposeCalls: mockDev.inspect().getMappedRangeAfterDestroyCount,
+    },
+    stagedSodiumWaterAssetsVerified: expectedSwStagedFiles.length,
+    canonicalEskPreWasmStats: preWasmStats,
+    wasmF32Modules: Object.keys(swModsF32).length,
+    wasmSf64Modules: Object.keys(swModsSf64).length,
+    wasmF32Bytes: swCompiledF32.wgslBytes,
+    wasmSf64Bytes: swCompiledSf64.wgslBytes,
   };
 
   console.log('PASS test_phase4a_view_and_apps');

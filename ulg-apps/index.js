@@ -2,12 +2,13 @@
  * @file index.js
  * @brief Unified Application Vertical Registry (`ulg-apps/`).
  *
- * Registers all 5 cleanly separated vertical applications:
+ * Registers all 6 cleanly separated vertical applications:
  *   1. `quantum-chip-lab` — Quantum Materials & Hardware Co-Design Workbench
  *   2. `workshop`         — Fabrication (forging, quenching, casting, machining)
  *   3. `elements-lab`     — Periodic-Table Microphysics, Dirac-KS & Helmholtz EOS
  *   4. `nuclear-tokamak`  — Fusion Plasma DEC-MHD & 4-Group Neutronics
  *   5. `universes-astro`  — Multi-Scale Orbital & 1 AU + 1 mm `sf64` Astrophysics
+ *   6. `sodium-water-lab` — Zero-Readback WebGPU Multi-Material Reacting Na + H2O Lab
  *
  * Architectural invariant: EVERY vertical app imports ONLY `ulg-core` and
  * `ulg-view` with ZERO imports from `src/runtime/sph/`, `src/visualization/`,
@@ -34,6 +35,47 @@ import {
   UNIVERSES_ASTRO_MANIFEST,
   createUniversesAstroApp,
 } from './universes-astro/index.js';
+import {
+  SW_CONSTANTS,
+  buildSodiumWaterInitialState,
+  createSodiumWaterGpuEngine,
+} from '../ulg-core/runtime/sodiumWaterGpuEngine.js';
+
+export const SODIUM_WATER_LAB_MANIFEST = Object.freeze({
+  id: 'sodium-water-lab',
+  name: 'Sodium-Water Reacting Continuum Lab',
+  version: '2.0.0',
+  htmlEntry: './sodium-water-lab/sodium-water-lab.html',
+  coreDependencies: Object.freeze([
+    'ulg-core/runtime/sodiumWaterGpuEngine.js',
+    'ulg-core/operators/sodium_water_multimat.esk',
+    'ulg-core/generated/ulg_sodium_water_emitter.wasm',
+  ]),
+  viewDependencies: Object.freeze([
+    'ulg-apps/sodium-water-lab/sodiumWaterLabApp.js',
+  ]),
+  capabilities: Object.freeze([
+    'zero-readback-webgpu-mpm',
+    'multi-material-reacting-na-h2o-naoh-h2',
+    'nist-janaf-srd69-thermochemistry',
+    'live-esk-wasm-wgsl-hot-swap',
+    'f32-and-sf64-precision-toggle',
+    'instanced-3d-pbr-spheres-and-corona',
+  ]),
+  zeroLegacySphImports: true,
+});
+
+export function createSodiumWaterLabApp(initialOverrides = {}) {
+  const defaultCap = Number.isSafeInteger(initialOverrides.cap) ? initialOverrides.cap : 10000;
+  return Object.freeze({
+    manifest: SODIUM_WATER_LAB_MANIFEST,
+    constants: SW_CONSTANTS,
+    buildInitialState: (cap = defaultCap, opts = {}) =>
+      buildSodiumWaterInitialState(cap, { ...initialOverrides, ...opts }),
+    createGpuEngine: (device, options = {}) =>
+      createSodiumWaterGpuEngine(device, { cap: defaultCap, ...initialOverrides, ...options }),
+  });
+}
 
 export const ULG_APP_REGISTRY = Object.freeze({
   'quantum-chip-lab': Object.freeze({
@@ -55,6 +97,10 @@ export const ULG_APP_REGISTRY = Object.freeze({
   'universes-astro': Object.freeze({
     manifest: UNIVERSES_ASTRO_MANIFEST,
     create: createUniversesAstroApp,
+  }),
+  'sodium-water-lab': Object.freeze({
+    manifest: SODIUM_WATER_LAB_MANIFEST,
+    create: createSodiumWaterLabApp,
   }),
 });
 
@@ -84,6 +130,7 @@ export function verifyRegistryManifestInvariants() {
     'elements-lab',
     'nuclear-tokamak',
     'universes-astro',
+    'sodium-water-lab',
   ];
   const errors = [];
   for (const reqId of expected) {

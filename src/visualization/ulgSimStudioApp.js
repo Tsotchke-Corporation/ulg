@@ -870,6 +870,17 @@ export function mountUlgSimStudioApp({
   `;
   container.replaceChildren(root);
 
+  const landingLabGrid = root.querySelector('.ulg-landing-lab-grid');
+  if (landingLabGrid) {
+    const swLink = document.createElement('a');
+    swLink.id = 'ulg-empty-sodium-water-link';
+    swLink.className = 'ulg-btn ulg-btn-subtle ulg-landing-span-2';
+    swLink.href = './ulg-apps/sodium-water-lab/sodium-water-lab.html';
+    swLink.style.textDecoration = 'none';
+    swLink.textContent = '🔥 Sodium-Water Reacting Lab · Zero-Readback WebGPU (2 Na + 2 H2O) ↗';
+    landingLabGrid.appendChild(swLink);
+  }
+
   const emptyStateEl = root.querySelector('#ulg-empty-state');
   const emptyOpenBtn = root.querySelector('#ulg-empty-open-btn');
   const loadingOverlayEl = root.querySelector('#ulg-loading-overlay');

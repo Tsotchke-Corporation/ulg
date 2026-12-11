@@ -772,8 +772,9 @@ EshkolWgslStatus eshkol_sw_parse_esk_define(
                 while (sw_lex_peek(&lx) != ')' && sw_lex_peek(&lx) != 0 && !lx.err) {
                     if (ctx.sig_param_count >= SW_ESK_MAX_PARAMS) return EWGSL_ERR_INVALID_ARG;
                     if (sw_lex_next(&lx, tok, sizeof(tok)) != 1 || lx.err) return EWGSL_ERR_INVALID_ARG;
+                    if (strlen(tok) >= sizeof(ctx.sig_params[0])) return EWGSL_ERR_INVALID_ARG;
                     snprintf(ctx.sig_params[ctx.sig_param_count],
-                             sizeof(ctx.sig_params[0]), "%s", tok);
+                             sizeof(ctx.sig_params[0]), "%.63s", tok);
                     ctx.sig_param_count++;
                 }
                 if (lx.err || sw_lex_next(&lx, tok, sizeof(tok)) != 1 || strcmp(tok, ")") != 0) {
@@ -7751,9 +7752,12 @@ EshkolWgslStatus eshkol_emit_sw_c99(const EshkolSwKernelSpec* spec, EshkolWgslBu
         "            if ((flags & 2u) != 0u && C_i > 1.0e-6) {\n"
         "                double Gi = sw_c99_node_conductance(m, C_i, dx, (double)sw->u4[3]), dE = 0.0;\n"
         "                uint32_t nbrs[6]; int nn = 0;\n"
-        "                if (ix > 0u) nbrs[nn++] = ni - 1u; if (ix + 1u < gn) nbrs[nn++] = ni + 1u;\n"
-        "                if (iy > 0u) nbrs[nn++] = ni - gn; if (iy + 1u < gn) nbrs[nn++] = ni + gn;\n"
-        "                if (iz > 0u) nbrs[nn++] = ni - gn*gn; if (iz + 1u < gn) nbrs[nn++] = ni + gn*gn;\n"
+        "                if (ix > 0u) nbrs[nn++] = ni - 1u;\n"
+        "                if (ix + 1u < gn) nbrs[nn++] = ni + 1u;\n"
+        "                if (iy > 0u) nbrs[nn++] = ni - gn;\n"
+        "                if (iy + 1u < gn) nbrs[nn++] = ni + gn;\n"
+        "                if (iz > 0u) nbrs[nn++] = ni - gn*gn;\n"
+        "                if (iz + 1u < gn) nbrs[nn++] = ni + gn*gn;\n"
         "                for (int k = 0; k < nn; ++k) {\n"
         "                    const double* gj_n = grid_a + (size_t)nbrs[k] * 8u;\n"
         "                    if (gj_n[4] > 1.0e-12 && gj_n[5] > 1.0e-6) {\n"
@@ -7770,8 +7774,10 @@ EshkolWgslStatus eshkol_emit_sw_c99(const EshkolSwKernelSpec* spec, EshkolWgslBu
         "            }\n"
         "            if (iy <= 2u && vy < 0.0) { vy = 0.0; vx *= 0.96; vz *= 0.96; }\n"
         "            if (iy >= gn - 3u && vy > 0.0) vy = 0.0;\n"
-        "            if (ix <= 2u && vx < 0.0) vx = 0.0; if (ix >= gn - 3u && vx > 0.0) vx = 0.0;\n"
-        "            if (iz <= 2u && vz < 0.0) vz = 0.0; if (iz >= gn - 3u && vz > 0.0) vz = 0.0;\n"
+        "            if (ix <= 2u && vx < 0.0) vx = 0.0;\n"
+        "            if (ix >= gn - 3u && vx > 0.0) vx = 0.0;\n"
+        "            if (iz <= 2u && vz < 0.0) vz = 0.0;\n"
+        "            if (iz >= gn - 3u && vz > 0.0) vz = 0.0;\n"
         "            double v_cap = fmin(40.0, 0.45 * dx / fmax(dt, 1.0e-5)), spd = sqrt(vx*vx + vy*vy + vz*vz);\n"
         "            if (spd > v_cap) { double sc = v_cap / spd; vx *= sc; vy *= sc; vz *= sc; }\n"
         "            gb[0] = vx; gb[1] = vy; gb[2] = vz; gb[3] = T_i; gb[4] = m; gb[5] = C_i; gb[6] = dT_i; gb[7] = ga[7];\n"

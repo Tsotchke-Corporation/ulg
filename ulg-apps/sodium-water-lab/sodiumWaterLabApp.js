@@ -590,7 +590,16 @@ async function initSodiumWaterLabApp() {
   let adapterName = 'WebGPU GPU';
 
   try {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    let adapter = null;
+    for (let attempt = 0; attempt < 10 && !adapter; attempt += 1) {
+      adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter && attempt >= 4) {
+        adapter = await navigator.gpu.requestAdapter();
+      }
+      if (!adapter) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
     if (!adapter) {
       throw new Error('navigator.gpu.requestAdapter() returned null');
     }

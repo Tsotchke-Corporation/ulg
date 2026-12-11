@@ -302,9 +302,12 @@ static inline int sw_c99_step_substeps(const SwParamsC99* sw, float* p_soa, uint
             if ((flags & 2u) != 0u && C_i > 1.0e-6) {
                 double Gi = sw_c99_node_conductance(m, C_i, dx, (double)sw->u4[3]), dE = 0.0;
                 uint32_t nbrs[6]; int nn = 0;
-                if (ix > 0u) nbrs[nn++] = ni - 1u; if (ix + 1u < gn) nbrs[nn++] = ni + 1u;
-                if (iy > 0u) nbrs[nn++] = ni - gn; if (iy + 1u < gn) nbrs[nn++] = ni + gn;
-                if (iz > 0u) nbrs[nn++] = ni - gn*gn; if (iz + 1u < gn) nbrs[nn++] = ni + gn*gn;
+                if (ix > 0u) nbrs[nn++] = ni - 1u;
+                if (ix + 1u < gn) nbrs[nn++] = ni + 1u;
+                if (iy > 0u) nbrs[nn++] = ni - gn;
+                if (iy + 1u < gn) nbrs[nn++] = ni + gn;
+                if (iz > 0u) nbrs[nn++] = ni - gn*gn;
+                if (iz + 1u < gn) nbrs[nn++] = ni + gn*gn;
                 for (int k = 0; k < nn; ++k) {
                     const double* gj_n = grid_a + (size_t)nbrs[k] * 8u;
                     if (gj_n[4] > 1.0e-12 && gj_n[5] > 1.0e-6) {
@@ -321,8 +324,10 @@ static inline int sw_c99_step_substeps(const SwParamsC99* sw, float* p_soa, uint
             }
             if (iy <= 2u && vy < 0.0) { vy = 0.0; vx *= 0.96; vz *= 0.96; }
             if (iy >= gn - 3u && vy > 0.0) vy = 0.0;
-            if (ix <= 2u && vx < 0.0) vx = 0.0; if (ix >= gn - 3u && vx > 0.0) vx = 0.0;
-            if (iz <= 2u && vz < 0.0) vz = 0.0; if (iz >= gn - 3u && vz > 0.0) vz = 0.0;
+            if (ix <= 2u && vx < 0.0) vx = 0.0;
+            if (ix >= gn - 3u && vx > 0.0) vx = 0.0;
+            if (iz <= 2u && vz < 0.0) vz = 0.0;
+            if (iz >= gn - 3u && vz > 0.0) vz = 0.0;
             double v_cap = fmin(40.0, 0.45 * dx / fmax(dt, 1.0e-5)), spd = sqrt(vx*vx + vy*vy + vz*vz);
             if (spd > v_cap) { double sc = v_cap / spd; vx *= sc; vy *= sc; vz *= sc; }
             gb[0] = vx; gb[1] = vy; gb[2] = vz; gb[3] = T_i; gb[4] = m; gb[5] = C_i; gb[6] = dT_i; gb[7] = ga[7];

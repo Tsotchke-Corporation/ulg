@@ -170,7 +170,9 @@ static void verify_generated_artifacts(const char* gen_dir) {
         "sodium_water_f32.wgsl",
         "sodium_water_sf64.wgsl",
         "sodium_water_metal.metal",
+#ifdef __APPLE__
         "sodium_water_metal.metallib",
+#endif
         "sodium_water_cuda_f32.cu",
         "sodium_water_cuda_f64.cu",
         "sodium_water_vulkan_f32.glsl",

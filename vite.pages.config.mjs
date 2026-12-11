@@ -76,6 +76,37 @@ function excludeUnusedPeerComputeInference() {
   };
 }
 
+function emitCompanionWasmForMjsAssets() {
+  const generatedDir = resolve(pagesRepoRoot, 'ulg-core/generated');
+  return {
+    name: 'ulg-pages-emit-companion-wasm',
+    generateBundle(_options, bundle) {
+      const emittedWasm = new Set();
+      for (const [fileName, item] of Object.entries(bundle)) {
+        if (!fileName.endsWith('.mjs') || item.type !== 'asset') continue;
+        const src = typeof item.source === 'string'
+          ? item.source
+          : Buffer.from(item.source).toString('utf8');
+        for (const match of src.matchAll(/\bnew\s+URL\s*\(\s*(['"`])([^'"`]+\.wasm)\1\s*,\s*import\.meta\.url\s*\)/g)) {
+          const wasmName = match[2];
+          if (wasmName.includes('/') || wasmName.includes('..')) continue;
+          const outPath = `${dirname(fileName)}/${wasmName}`;
+          if (emittedWasm.has(outPath)) continue;
+          const wasmSrcPath = resolve(generatedDir, wasmName);
+          if (existsSync(wasmSrcPath)) {
+            emittedWasm.add(outPath);
+            this.emitFile({
+              type: 'asset',
+              fileName: outPath,
+              source: readFileSync(wasmSrcPath)
+            });
+          }
+        }
+      }
+    }
+  };
+}
+
 export default defineConfig({
   base: './',
   resolve: {
@@ -85,7 +116,7 @@ export default defineConfig({
     },
     dedupe: ['three']
   },
-  plugins: [excludeUnusedPeerComputeInference()],
+  plugins: [excludeUnusedPeerComputeInference(), emitCompanionWasmForMjsAssets()],
   worker: {
     // The supervised workers are module workers, and the ULG runtime reaches
     // code-split SPH modules that cannot be emitted as one IIFE.

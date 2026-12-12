@@ -751,10 +751,16 @@ fn vs_bg(@builtin(vertex_index) vid: u32) -> BgOut {
   return out;
 }
 
+fn bg_unproj(ndc: vec2<f32>, z: f32) -> vec3<f32> {
+  let h = fr.inv_vp * vec4<f32>(ndc, z, 1.0);
+  return h.xyz / max(1.0e-6, abs(h.w)) * select(-1.0, 1.0, h.w >= 0.0);
+}
+
 @fragment
 fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
   let is_light = fr.light_dir.w > 0.5;
-  let t = clamp(in.ndc.y * 0.5 + 0.5, 0.0, 1.0);
+  let rd = normalize(bg_unproj(in.ndc, 1.0) - bg_unproj(in.ndc, 0.0));
+  let t = clamp(rd.y * 0.95 + 0.45, 0.0, 1.0);
   let bot = select(vec3<f32>(0.035, 0.045, 0.065), vec3<f32>(0.86, 0.84, 0.80), is_light);
   let top = select(vec3<f32>(0.085, 0.12, 0.19), vec3<f32>(0.96, 0.95, 0.92), is_light);
   return vec4<f32>(mix(bot, top, t), 1.0);
@@ -1470,6 +1476,83 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let depthTex = null;
   let depthW = 0;
   let depthH = 0;
+  let xrEyeColorTex = null;
+  let xrEyeColorW = 0;
+  let xrEyeColorH = 0;
+  let xrBlitBg = null;
+  const xrBlitSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  const xrBlitMod = device.createShaderModule({
+    label: 'ulg-ws-xr-blit-wgsl',
+    code: /* wgsl */ `
+      struct BlitU { is_srgb: f32, pad0: f32, pad1: f32, pad2: f32 };
+      @group(0) @binding(0) var src_tex: texture_2d<f32>;
+      @group(0) @binding(1) var src_samp: sampler;
+      @group(0) @binding(2) var<uniform> u: BlitU;
+      struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+      @vertex fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+        var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+        var o: VsOut;
+        o.pos = vec4<f32>(pts[vid], 0.0, 1.0);
+        o.uv = vec2<f32>(pts[vid].x * 0.5 + 0.5, 0.5 - pts[vid].y * 0.5);
+        return o;
+      }
+      @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        let c = textureSample(src_tex, src_samp, in.uv);
+        if (u.is_srgb > 0.5) {
+          // Offscreen Workshop render target already encoded gamma (~pow(1/2.2)); decode back to linear for hardware-sRGB XR swapchain!
+          return vec4<f32>(pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), c.a);
+        }
+        return c;
+      }
+    `
+  });
+  const xrBlitBgl = device.createBindGroupLayout({
+    label: 'ulg-ws-xr-blit-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
+    ]
+  });
+  const xrBlitPl = device.createPipelineLayout({ bindGroupLayouts: [xrBlitBgl] });
+  const xrBlitUniformBuf = device.createBuffer({ size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const xrBlitPipeByFormat = new Map();
+  function getXrBlitPipe(targetFmt) {
+    const fmt = targetFmt || format;
+    let pipe = xrBlitPipeByFormat.get(fmt);
+    if (!pipe) {
+      pipe = device.createRenderPipeline({
+        label: `ulg-ws-xr-blit-${fmt}`,
+        layout: xrBlitPl,
+        vertex: { module: xrBlitMod, entryPoint: 'vs_main' },
+        fragment: { module: xrBlitMod, entryPoint: 'fs_main', targets: [{ format: fmt }] },
+        primitive: { topology: 'triangle-list' }
+      });
+      xrBlitPipeByFormat.set(fmt, pipe);
+    }
+    return pipe;
+  }
+  function ensureXrEyeColor(w, h) {
+    if (xrEyeColorTex && xrEyeColorW === w && xrEyeColorH === h) return xrEyeColorTex;
+    try { xrEyeColorTex?.destroy(); } catch {}
+    xrEyeColorW = Math.max(1, w);
+    xrEyeColorH = Math.max(1, h);
+    xrEyeColorTex = device.createTexture({
+      label: 'ulg-ws-xr-eye-color',
+      size: [xrEyeColorW, xrEyeColorH],
+      format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+    });
+    xrBlitBg = device.createBindGroup({
+      layout: xrBlitBgl,
+      entries: [
+        { binding: 0, resource: xrEyeColorTex.createView() },
+        { binding: 1, resource: xrBlitSampler },
+        { binding: 2, resource: { buffer: xrBlitUniformBuf } }
+      ]
+    });
+    return xrEyeColorTex;
+  }
   let disposed = false;
   let cachedSolidKey = null;
   let cachedSolidBg = null;
@@ -1510,12 +1593,36 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   }) {
     if (disposed) return;
     const isXr = Boolean(xrEyeView && xrEyeView.colorView);
-    const targetW = isXr ? Math.max(1, xrEyeView.targetWidth || xrEyeView.viewport?.width || canvas.width || 800) : Math.max(1, canvas.width || 800);
-    const targetH = isXr ? Math.max(1, xrEyeView.targetHeight || xrEyeView.viewport?.height || canvas.height || 600) : Math.max(1, canvas.height || 600);
+    const vpRect = isXr && xrEyeView.viewport ? xrEyeView.viewport : null;
+    const xrTargetFmt = isXr ? (xrEyeView.colorFormat || format) : format;
+    // Render into a dedicated per-eye offscreen texture whenever XR uses a different color format
+    // (e.g. Meta Quest rgba8unorm-srgb vs desktop bgra8unorm) OR a shifted side-by-side viewport!
+    // This fixes fullscreen raymarch/volumetric UV offsets, prevents depth-buffer collisions across eyes,
+    // and guarantees zero format validation errors on every WebXR headset!
+    const useXrOffscreenBlit = Boolean(
+      isXr && (
+        xrTargetFmt !== format
+        || (vpRect && (
+          vpRect.x > 0
+          || vpRect.y > 0
+          || (xrEyeView.targetWidth && vpRect.width !== xrEyeView.targetWidth)
+          || (xrEyeView.targetHeight && vpRect.height !== xrEyeView.targetHeight)
+        ))
+      )
+    );
+    const eyeW = isXr
+      ? Math.max(1, Math.round(vpRect?.width || xrEyeView.targetWidth || canvas.width || 800))
+      : Math.max(1, canvas.width || 800);
+    const eyeH = isXr
+      ? Math.max(1, Math.round(vpRect?.height || xrEyeView.targetHeight || canvas.height || 600))
+      : Math.max(1, canvas.height || 600);
+    const targetW = useXrOffscreenBlit ? eyeW : (isXr ? Math.max(1, xrEyeView.targetWidth || eyeW) : eyeW);
+    const targetH = useXrOffscreenBlit ? eyeH : (isXr ? Math.max(1, xrEyeView.targetHeight || eyeH) : eyeH);
     const dTex = ensureDepth(targetW, targetH);
+    const offColorTex = useXrOffscreenBlit ? ensureXrEyeColor(eyeW, eyeH) : null;
     const camMatrices = isXr && xrEyeView.vp && xrEyeView.invVp && xrEyeView.eye
       ? { eye: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp }
-      : buildCameraViewProj(camera, targetW / targetH);
+      : buildCameraViewProj(camera, eyeW / eyeH);
     const { eye, vp, invVp } = camMatrices;
 
     const activeCompiled = session?.compiled || compiled;
@@ -1632,9 +1739,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     f32[53] = gizmoPos ? gizmoPos[1] : 0;
     f32[54] = gizmoPos ? gizmoPos[2] : 0;
     f32[55] = gizmoPos ? 1.0 : 0.0;
-    f32[56] = camera.target[0] || 0;
-    f32[57] = camera.target[1] || 0;
-    f32[58] = camera.target[2] || 0;
+    f32[56] = isXr ? Math.round(eye[0]) : (camera.target[0] || 0);
+    f32[57] = isXr ? 0 : (camera.target[1] || 0);
+    f32[58] = isXr ? Math.round(eye[2]) : (camera.target[2] || 0);
     f32[59] = Number.isInteger(gizmoHoverAxis) ? gizmoHoverAxis : -1;
     const showTool = Boolean(session && toolIndicator && toolIndicator.code > 0 && Array.isArray(toolIndicator.pos));
     f32[60] = showTool ? toolIndicator.pos[0] : 0;
@@ -1657,17 +1764,18 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       });
     }
 
-    const view = isXr ? xrEyeView.colorView : context.getCurrentTexture().createView();
+    const view = useXrOffscreenBlit
+      ? offColorTex.createView()
+      : (isXr ? xrEyeView.colorView : context.getCurrentTexture().createView());
     const dView = dTex.createView();
     const enc = device.createCommandEncoder({ label: isXr ? 'ulg-ws-xr-render' : 'ulg-ws-render' });
-    const vpRect = isXr && xrEyeView.viewport ? xrEyeView.viewport : null;
     const applyVpRect = (pass) => {
-      if (vpRect) {
+      if (!useXrOffscreenBlit && vpRect) {
         pass.setViewport(vpRect.x, vpRect.y, vpRect.width, vpRect.height, 0, 1);
         pass.setScissorRect(vpRect.x, vpRect.y, vpRect.width, vpRect.height);
       }
     };
-    const colorLoadOp = (isXr && xrEyeView.preserve) ? 'load' : 'clear';
+    const colorLoadOp = (!useXrOffscreenBlit && isXr && xrEyeView.preserve) ? 'load' : 'clear';
     const transparentAr = Boolean(isXr && xrEyeView.transparentBg);
 
     // Render Pass 1: Backdrop + Translation-Invariant Metric Floor + Opaque PBR Solids (populates depth)
@@ -1860,6 +1968,27 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass3.end();
     }
 
+    if (useXrOffscreenBlit && xrBlitBg) {
+      const isSrgb = String(xrTargetFmt).endsWith('-srgb') ? 1.0 : 0.0;
+      device.queue.writeBuffer(xrBlitUniformBuf, 0, new Float32Array([isSrgb, 0, 0, 0]));
+      const blitPass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: xrEyeView.colorView,
+          loadOp: xrEyeView.preserve ? 'load' : 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: transparentAr ? 0 : 1 }
+        }]
+      });
+      if (vpRect) {
+        blitPass.setViewport(vpRect.x, vpRect.y, vpRect.width, vpRect.height, 0, 1);
+        blitPass.setScissorRect(vpRect.x, vpRect.y, vpRect.width, vpRect.height);
+      }
+      blitPass.setPipeline(getXrBlitPipe(xrTargetFmt));
+      blitPass.setBindGroup(0, xrBlitBg);
+      blitPass.draw(3);
+      blitPass.end();
+    }
+
     device.queue.submit([enc.finish()]);
   }
 
@@ -1874,6 +2003,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedMpmSolidBg = null;
     cachedMeltIsoBg = null;
     try { depthTex?.destroy(); } catch {}
+    try { xrEyeColorTex?.destroy(); } catch {}
+    try { xrBlitUniformBuf?.destroy(); } catch {}
     depthTex = null;
     const destroyed = new Set();
     for (const m of [...baseMeshes, ...gearMeshCache.values(), ...customMeshGpuMap.values(), gizmoMesh, reticleMesh]) {

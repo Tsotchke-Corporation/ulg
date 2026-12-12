@@ -41,6 +41,7 @@ struct CameraUniforms {
   sph_geo: vec4<f32>,    // x = sphGeoW (0=inactive), y = sphGeoH, z = sphGeoSphereIdx, w = seaLevelNorm
   surf_pbr: vec4<f32>,   // x = terrainMetallic, y = terrainRoughness, z = oceanIor, w = crustIor (derived by ULG material layer!)
   hot_light: vec4<f32>,  // xyz = live glowing hotspot world pos (lava/crater/laser/rocket/molten core), w = tempK (<= 760 inactive)
+  frustum_xy: vec4<f32>, // x = halfTanX, y = halfTanY, z = centerTanX, w = centerTanY (exact asymmetric WebXR frustum ray lock!)
 };
 
 // Unified Reversed Logarithmic Depth Buffer [0.1 m .. 10^14 m (~668 AU)]!
@@ -189,12 +190,12 @@ fn star_layer(dir: vec3<f32>, scale: f32, thresh: f32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let fov = cam.cam_up.w;
-  let aspect = cam.cam_right.w;
+  let tx = in.ndc.x * cam.frustum_xy.x + cam.frustum_xy.z;
+  let ty = in.ndc.y * cam.frustum_xy.y + cam.frustum_xy.w;
   let dir = normalize(
     cam.cam_fwd.xyz
-    + cam.cam_right.xyz * (in.ndc.x * aspect * fov)
-    + cam.cam_up.xyz * (in.ndc.y * fov)
+    + cam.cam_right.xyz * tx
+    + cam.cam_up.xyz * ty
   );
   let log_span = cam.cam_fwd.w;
   // Subtle Milky Way galactic band visible ONLY when no live parent GPU galaxy skybox is active!
@@ -275,12 +276,12 @@ fn star_layer_s(dir: vec3<f32>, scale: f32, thresh: f32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let fov = cam.cam_up.w;
-  let aspect = cam.cam_right.w;
+  let tx = in.ndc.x * cam.frustum_xy.x + cam.frustum_xy.z;
+  let ty = in.ndc.y * cam.frustum_xy.y + cam.frustum_xy.w;
   let dir = normalize(
     cam.cam_fwd.xyz
-    + cam.cam_right.xyz * (in.ndc.x * aspect * fov)
-    + cam.cam_up.xyz * (in.ndc.y * fov)
+    + cam.cam_right.xyz * tx
+    + cam.cam_up.xyz * ty
   );
   let sky_zen_day = cam.extra0.rgb;
   let opt_depth = clamp(cam.extra0.w, 0.0, 1.0);
@@ -3585,13 +3586,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let alpha_mul = clamp(cam.extra1.x, 0.0, 1.0);
   if (alpha_mul < 0.01) { discard; }
 
-  let fov = cam.cam_up.w;
-  let aspect = cam.cam_right.w;
+  let tx = in.ndc.x * cam.frustum_xy.x + cam.frustum_xy.z;
+  let ty = in.ndc.y * cam.frustum_xy.y + cam.frustum_xy.w;
   let ro = cam.cam_pos.xyz / box_r;
   let rd = normalize(
     cam.cam_fwd.xyz
-    + cam.cam_right.xyz * (in.ndc.x * aspect * fov)
-    + cam.cam_up.xyz * (in.ndc.y * fov)
+    + cam.cam_right.xyz * tx
+    + cam.cam_up.xyz * ty
   );
 
   let inv_rd = 1.0 / (rd + select(vec3<f32>(0.0), vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6)));
@@ -3728,13 +3729,13 @@ fn fs_main(in: VsOut) -> AstroVolOut {
 
   let center_w = cam.extra1.xyz;
   let param_a = cam.extra1.w;
-  let fov = cam.cam_up.w;
-  let aspect = cam.cam_right.w;
+  let tx = in.ndc.x * cam.frustum_xy.x + cam.frustum_xy.z;
+  let ty = in.ndc.y * cam.frustum_xy.y + cam.frustum_xy.w;
   let ro = (cam.cam_pos.xyz - center_w) / box_r;
   let rd = normalize(
     cam.cam_fwd.xyz
-    + cam.cam_right.xyz * (in.ndc.x * aspect * fov)
-    + cam.cam_up.xyz * (in.ndc.y * fov)
+    + cam.cam_right.xyz * tx
+    + cam.cam_up.xyz * ty
   );
 
   // Bounding sphere intersection inside unit cube (radius 1.0) for zero cube-corner seams
@@ -4211,7 +4212,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   col = aces_tonemap(col * 1.12);
-  col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  let target_is_srgb = (u.pad1 > 0.5 && u.pad1 < 1.5) || (u.pad1 > 2.5);
+  if (!target_is_srgb) {
+    col = pow(max(col, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  }
 
   if (u.crt_enabled > 0.5) {
     let scan = 0.82 + 0.18 * sin(in.uv.y * u.resolution.y * 1.65);
@@ -4221,7 +4225,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = mix(col, col * vec3<f32>(0.92, 1.04, 1.02), 0.35);
   }
 
-  return vec4<f32>(col, 1.0);
+  let ar_passthrough = u.pad1 >= 1.5;
+  let out_alpha = select(1.0, clamp(max(col.r, max(col.g, col.b)) * 2.4, 0.0, 1.0), ar_passthrough);
+  return vec4<f32>(col, out_alpha);
 }
 `;
 
@@ -4243,18 +4249,18 @@ export function createUlgUniversesRenderer(device, canvas) {
   let bloomTexB = null;
   let bloomViewB = null;
 
-  // Dedicated 272-byte CameraUniforms buffers (incl. EM Sensor, Host Starlight Spectrum, SPH Geology, Surface PBR, Space-Mesh & Live Planck Hot-Light!)
-  const camBuf = device.createBuffer({ label: 'uv-cam-base', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  // Dedicated 288-byte CameraUniforms buffers (incl. EM Sensor, Host Starlight Spectrum, SPH Geology, Surface PBR, Live Hot-Light & Asymmetric XR Frustum!)
+  const camBuf = device.createBuffer({ label: 'uv-cam-base', size: 288, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const MAX_CLOUD_SLOTS = 8;
   const cloudCamBufs = Array.from({ length: MAX_CLOUD_SLOTS }, (_, idx) => device.createBuffer({
     label: `uv-cam-cloud-${idx}`,
-    size: 272,
+    size: 288,
     usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST
   }));
-  const auxCamBuf = device.createBuffer({ label: 'uv-cam-aux', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const astroVolCamBuf = device.createBuffer({ label: 'uv-cam-astro-vol', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const floraCamBuf = device.createBuffer({ label: 'uv-cam-flora', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
-  const spaceMeshCamBuf = device.createBuffer({ label: 'uv-cam-space-mesh', size: 272, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const auxCamBuf = device.createBuffer({ label: 'uv-cam-aux', size: 288, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const astroVolCamBuf = device.createBuffer({ label: 'uv-cam-astro-vol', size: 288, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const floraCamBuf = device.createBuffer({ label: 'uv-cam-flora', size: 288, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
+  const spaceMeshCamBuf = device.createBuffer({ label: 'uv-cam-space-mesh', size: 288, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const postUniformBuf = device.createBuffer({ label: 'uv-post-uniform', size: 64, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const bloomExtractUniformBuf = device.createBuffer({ label: 'uv-bloom-extract-u', size: 16, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
   const bloomBlurUniformBuf = device.createBuffer({ label: 'uv-bloom-blur-u', size: 16, usage: GPU_BUF.UNIFORM | GPU_BUF.COPY_DST });
@@ -4692,13 +4698,36 @@ export function createUlgUniversesRenderer(device, canvas) {
   let bloomBlurBg = null;
 
   const postMod = mkMod('uv-post', POST_WGSL);
-  const postPipe = device.createRenderPipeline({
-    label: 'uv-post-pipe',
-    layout: 'auto',
-    vertex: { module: postMod, entryPoint: 'vs_main' },
-    fragment: { module: postMod, entryPoint: 'fs_main', targets: [{ format: presentFormat }] },
-    primitive: { topology: 'triangle-list' }
+  const postBgl = device.createBindGroupLayout({
+    label: 'uv-post-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } }
+    ]
   });
+  const postPipelineLayout = device.createPipelineLayout({
+    label: 'uv-post-pl',
+    bindGroupLayouts: [postBgl]
+  });
+  const postPipeByFormat = new Map();
+  function getPostPipe(targetFormat = presentFormat) {
+    const fmt = targetFormat || presentFormat;
+    let pipe = postPipeByFormat.get(fmt);
+    if (!pipe) {
+      pipe = device.createRenderPipeline({
+        label: `uv-post-pipe-${fmt}`,
+        layout: postPipelineLayout,
+        vertex: { module: postMod, entryPoint: 'vs_main' },
+        fragment: { module: postMod, entryPoint: 'fs_main', targets: [{ format: fmt }] },
+        primitive: { topology: 'triangle-list' }
+      });
+      postPipeByFormat.set(fmt, pipe);
+    }
+    return pipe;
+  }
+  const postPipe = getPostPipe(presentFormat);
   let postBg = null;
 
   const cloudBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
@@ -4817,7 +4846,7 @@ export function createUlgUniversesRenderer(device, canvas) {
       ]
     });
     postBg = device.createBindGroup({
-      layout: postPipe.getBindGroupLayout(0),
+      layout: postBgl,
       entries: [
         { binding: 0, resource: { buffer: postUniformBuf } },
         { binding: 1, resource: sceneView },
@@ -4848,7 +4877,7 @@ export function createUlgUniversesRenderer(device, canvas) {
     device.queue.writeBuffer(nuclearVolBuf, 0, volumeData);
   }
 
-  const camData = new Float32Array(68);
+  const camData = new Float32Array(72);
   const postData = new Float32Array(16);
   const sphereStaging = new Float32Array(MAX_SPHERES * 28);
   const diskStaging = new Float32Array(MAX_DISKS * 16);
@@ -4869,6 +4898,17 @@ export function createUlgUniversesRenderer(device, canvas) {
     camData.set(sphGeoVec || [0, 0, -1, -1.5], 56);
     camData.set(surfPbrVec || [0.0, 0.0, 1.333, 1.52], 60);
     camData.set(hotLightVec || [0.0, 0.0, 0.0, 0.0], 64);
+    const fr = camera.frustum;
+    if (fr && Number.isFinite(fr.tanLeft) && Number.isFinite(fr.tanRight) && Number.isFinite(fr.tanBottom) && Number.isFinite(fr.tanTop)) {
+      camData.set([
+        0.5 * (fr.tanRight - fr.tanLeft),
+        0.5 * (fr.tanTop - fr.tanBottom),
+        0.5 * (fr.tanRight + fr.tanLeft),
+        0.5 * (fr.tanTop + fr.tanBottom)
+      ], 68);
+    } else {
+      camData.set([camera.aspect * camera.fovTanHalf, camera.fovTanHalf, 0.0, 0.0], 68);
+    }
     device.queue.writeBuffer(targetBuf, 0, camData);
   }
 
@@ -5198,6 +5238,10 @@ export function createUlgUniversesRenderer(device, canvas) {
       );
     }
 
+    const isNativeXrEye = Boolean(xrEyeTarget && xrEyeTarget.colorView);
+    const targetFmt = xrEyeTarget?.colorFormat || presentFormat;
+    const targetIsSrgb = String(targetFmt).endsWith('-srgb');
+    const arPassthrough = Boolean(xrEyeTarget?.transparentBg);
     const bloomStrength = post.bloomStrength ?? 0.22;
     postData[0] = width;
     postData[1] = height;
@@ -5206,11 +5250,12 @@ export function createUlgUniversesRenderer(device, canvas) {
     postData[4] = post.bhStrength ?? 0;
     postData[5] = post.warpAmount ?? 0;
     postData[6] = post.flashAmount ?? 0;
-    postData[7] = post.crtEnabled ? 1.0 : 0.0;
+    // Automatically disable CRT scanlines/pixelation inside native VR headsets for optical comfort!
+    postData[7] = (!isNativeXrEye && post.crtEnabled) ? 1.0 : 0.0;
     postData[8] = post.pixelSize ?? 3.0;
     postData[9] = post.timeSec ?? 0;
     postData[10] = bloomStrength;
-    postData[11] = 0;
+    postData[11] = (targetIsSrgb ? 1.0 : 0.0) + (arPassthrough ? 2.0 : 0.0);
     postData[12] = emSensorVec[0];
     postData[13] = emSensorVec[1];
     postData[14] = emSensorVec[2];
@@ -5407,10 +5452,11 @@ export function createUlgUniversesRenderer(device, canvas) {
 
     {
       const swapView = xrEyeTarget?.colorView || ctx.getCurrentTexture().createView();
+      const activePostPipe = getPostPipe(targetFmt);
       const postPass = enc.beginRenderPass({
         colorAttachments: [{
           view: swapView,
-          clearValue: { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+          clearValue: { r: 0.0, g: 0.0, b: 0.0, a: arPassthrough ? 0.0 : 1.0 },
           loadOp: xrEyeTarget?.preserve ? 'load' : 'clear',
           storeOp: 'store'
         }]
@@ -5421,7 +5467,7 @@ export function createUlgUniversesRenderer(device, canvas) {
         postPass.setScissorRect(vp.x, vp.y, vp.width, vp.height);
       } else if (stereoSbs) {
         const halfW = Math.max(1, Math.floor(width * 0.5));
-        postPass.setPipeline(postPipe);
+        postPass.setPipeline(activePostPipe);
         postPass.setBindGroup(0, postBg);
         postPass.setViewport(0, 0, halfW, height, 0, 1);
         postPass.draw(3, 1, 0, 0);
@@ -5431,7 +5477,7 @@ export function createUlgUniversesRenderer(device, canvas) {
         device.queue.submit([enc.finish()]);
         return;
       }
-      postPass.setPipeline(postPipe);
+      postPass.setPipeline(activePostPipe);
       postPass.setBindGroup(0, postBg);
       postPass.draw(3, 1, 0, 0);
       postPass.end();
@@ -5457,6 +5503,7 @@ export function createUlgUniversesRenderer(device, canvas) {
   return Object.freeze({
     renderFrame,
     uploadNuclearVolume,
+    format: presentFormat,
     dispose
   });
 }

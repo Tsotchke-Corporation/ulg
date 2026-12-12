@@ -962,3 +962,23 @@ invariants:
       path: "src/runtime/astrophysics/deployedWorkshopMachineRuntime.js"
     forbidden_override:
       pattern: "role:\\s*['\"](battery|motor|engine|reactor)"
+
+  - id: webxr-subimage-uses-view-descriptor
+    kind: authority
+    severity: critical
+    incident: "Meta Quest right-eye-blank incident: reading legacy subImg.imageIndex || 0 ignored XRGPUSubImage.getViewDescriptor() on Quest texture-array layers, rendering both eyes to array layer 0 and leaving the right eye (layer 1) blank."
+    config:
+      name: "resolveXrSubImageViewDescriptor"
+    decision:
+      path: "src/runtime/shared/webxrWebGpuBridge.js"
+
+  - id: universes-asymmetric-frustum-sky-lock
+    kind: authority
+    severity: critical
+    incident: "Meta Quest stereo sky/volume divergence incident: fullscreen raymarch and sky shaders in ulgUniversesRenderer.js ignored asymmetric eye frustum offsets (tanLeft != -tanRight), causing stars, sky, sun halo, and 3D volumes to swim between eyes relative to 3D geometry."
+    config:
+      name: "frustum_xy"
+    decision:
+      path: "src/demos/ulgUniversesRenderer.js"
+    forbidden_override:
+      pattern: "in\\.ndc\\.x \\* aspect \\* fov"

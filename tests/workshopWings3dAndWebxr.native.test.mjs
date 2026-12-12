@@ -430,12 +430,74 @@ test('Workshop Wings3D Modeling (Inset/Bridge/Extrude/Smooth + GPU Mesh-PPF/Voxe
       try { stereoColorTex?.destroy(); } catch {}
       try { stereoDepthTex?.destroy(); } catch {}
 
+      // Also verify Meta Quest 2-layer `texture-array` (`size: [512, 512, 2]`, `rgba8unorm-srgb`, `getViewDescriptor()`)!
+      let questArrayTex = null;
+      window.XRGPUBinding = class MockQuestWsBinding {
+        constructor(session, device) { capturedDevice = device; this.device = device; }
+        getPreferredColorFormat() { return 'rgba8unorm-srgb'; }
+        createProjectionLayer({ colorFormat }) {
+          questArrayTex = this.device.createTexture({
+            label: 'mock-quest-ws-array',
+            size: [512, 512, 2],
+            format: colorFormat || 'rgba8unorm-srgb',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+          });
+          return { colorTexture: questArrayTex, depthStencilTexture: null };
+        }
+        getViewSubImage(layer, view) {
+          const li = view.eye === 'right' ? 1 : 0;
+          return {
+            colorTexture: layer.colorTexture,
+            depthStencilTexture: null,
+            getViewDescriptor: () => ({ dimension: '2d', baseArrayLayer: li, arrayLayerCount: 1 }),
+            viewport: { x: 0, y: 0, width: 512, height: 512 }
+          };
+        }
+      };
+      document.getElementById('btn-workshop-xr')?.click();
+      for (let i = 0; i < 40; i += 1) {
+        if (xrBridge.getState().xrFrameCount >= 4) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const questDiag = xrBridge.getState().lastXrLayerDiag;
+      let questLeftNonZero = 0, questRightNonZero = 0, questDiffBytes = 0;
+      if (capturedDevice && questArrayTex) {
+        const bpr = 512 * 4;
+        const lBytes = bpr * 512;
+        const rb = capturedDevice.createBuffer({ size: lBytes * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = capturedDevice.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: questArrayTex, origin: [0, 0, 0] }, { buffer: rb, offset: 0, bytesPerRow: bpr }, [512, 512, 1]);
+        enc.copyTextureToBuffer({ texture: questArrayTex, origin: [0, 0, 1] }, { buffer: rb, offset: lBytes, bytesPerRow: bpr }, [512, 512, 1]);
+        capturedDevice.queue.submit([enc.finish()]);
+        await rb.mapAsync(GPUMapMode.READ);
+        const px = new Uint8Array(rb.getMappedRange());
+        for (let y = 96; y < 416; y += 2) {
+          for (let x = 64; x < 448; x += 2) {
+            const iL = (y * 512 + x) * 4;
+            const iR = lBytes + iL;
+            if (px[iL] + px[iL + 1] + px[iL + 2] > 18) questLeftNonZero += 1;
+            if (px[iR] + px[iR + 1] + px[iR + 2] > 18) questRightNonZero += 1;
+            if (Math.abs(px[iL] - px[iR]) + Math.abs(px[iL + 1] - px[iR + 1]) + Math.abs(px[iL + 2] - px[iR + 2]) > 8) {
+              questDiffBytes += 1;
+            }
+          }
+        }
+        rb.unmap();
+        rb.destroy();
+      }
+      await xrBridge.exitXr();
+      try { questArrayTex?.destroy(); } catch {}
+
       return {
         liveMode: liveState.mode,
         xrFrameCount: liveState.xrFrameCount,
         leftNonZero,
         rightNonZero,
         diffBytes,
+        questDiag,
+        questLeftNonZero,
+        questRightNonZero,
+        questDiffBytes,
         postExitMode: postExitState.mode
       };
     });
@@ -446,6 +508,11 @@ test('Workshop Wings3D Modeling (Inset/Bridge/Extrude/Smooth + GPU Mesh-PPF/Voxe
       `Both stereo eyes must render live WebGPU geometry (L=${xrProof.leftNonZero}, R=${xrProof.rightNonZero})`);
     assert.ok(xrProof.diffBytes > 250,
       `Left and right stereo eyes must exhibit real asymmetric IPD parallax (diffPixels=${xrProof.diffBytes})`);
+    assert.deepEqual(xrProof.questDiag?.layers, [0, 1], 'Quest Workshop texture-array must render layers [0, 1]');
+    assert.ok(xrProof.questLeftNonZero > 500 && xrProof.questRightNonZero > 500,
+      `Both Quest Workshop array layers must render non-black geometry (L=${xrProof.questLeftNonZero}, R=${xrProof.questRightNonZero})`);
+    assert.ok(xrProof.questDiffBytes > 200,
+      `Quest Workshop array layers 0 and 1 must show real stereo parallax (diff=${xrProof.questDiffBytes})`);
     assert.equal(xrProof.postExitMode, 'flat', 'Exiting WebXR must cleanly restore desktop flat mode');
 
     // 4. Paper Light theme + Mobile 390x844 layout hygiene

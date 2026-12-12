@@ -1,0 +1,1 @@
+import{n as e}from"./schroederSpatialCompositeMechanicsGpu-CikAImwZ.js";export{e as acquireSchroederNativePublication};

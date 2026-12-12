@@ -1,1 +1,0 @@
-import"./src-BpwSzdWj.js";import"./wgsl-CTlvPPgJ.js";import{T as e}from"./sphGridUpdateGpuKernel-lgoCEm6e.js";export{e as runMlsMpmGridUpdateWebGpu};

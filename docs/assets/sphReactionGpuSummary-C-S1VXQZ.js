@@ -1,0 +1,1 @@
+import"./src-oZ0GA3-S.js";import"./wgsl-B6YCoM1U.js";import{u as e}from"./sphReactionGpuSummary-DN12zJXc.js";export{e as createResidentProductMassHandleFromPlacementRead};

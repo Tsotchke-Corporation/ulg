@@ -982,3 +982,12 @@ invariants:
       path: "src/demos/ulgUniversesRenderer.js"
     forbidden_override:
       pattern: "in\\.ndc\\.x \\* aspect \\* fov"
+
+  - id: webxr-spatial-ui-panel-authority
+    kind: authority
+    severity: high
+    incident: "VR usability incident: native WebXR hides the 2D HTML DOM and unlabeled wrist triangles were unusable; both Workshop and Universes must consume ULG's shared WebGPU 3D Spatial Interactive VR Tablet (webxrSpatialUiPanel.js) with ray-clickable labeled buttons, tabs, and live telemetry."
+    config:
+      name: "createSpatialUiPanelController"
+    decision:
+      path: "src/runtime/shared/webxrSpatialUiPanel.js"

@@ -1,5 +1,6 @@
-// Unified First-Class WebXR 6-DOF Controller, Hand-Tracking Pinch, Haptics,
-// Two-Hand Manipulation & Diegetic 3D WebGPU Overlay Controller
+// Unified First-Class WebXR 6-DOF Controller, Head-Relative Locomotion,
+// World-in-Hand 1H/2H Grab, Comfort Snap-Turn, Hand-Tracking Pinch, Haptics,
+// & Diegetic 3D Controller / Hit-Clamped Laser Overlay Controller
 // (`src/runtime/shared/webxrInteractionController.js`).
 //
 // Shared across BOTH ULG 3D Material Workshop (`workshop.html`) and ULG Universes (`universes.html`).
@@ -8,8 +9,12 @@ import { xrQuatRotateVec } from './webxrWebGpuBridge.js';
 
 const PINCH_ON_DIST_M = 0.024;
 const PINCH_OFF_DIST_M = 0.036;
+const SNAP_TURN_ANGLE_RAD = Math.PI / 6; // 30° comfort snap-turn
+const SNAP_TURN_ON_THRESH = 0.62;
+const SNAP_TURN_OFF_THRESH = 0.32;
+const SNAP_TURN_REPEAT_MS = 340;
 
-function qMul(a, b) {
+export function xrQuatMul(a, b) {
   return [
     a[3] * b[0] + b[3] * a[0] + a[1] * b[2] - a[2] * b[1],
     a[3] * b[1] + b[3] * a[1] + a[2] * b[0] - a[0] * b[2],
@@ -18,7 +23,13 @@ function qMul(a, b) {
   ];
 }
 
-function qNorm(q) {
+export function xrQuatInv(q) {
+  const n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+  if (n2 < 1e-10) return [0, 0, 0, 1];
+  return [-q[0] / n2, -q[1] / n2, -q[2] / n2, q[3] / n2];
+}
+
+export function xrQuatNorm(q) {
   const l = Math.hypot(q[0], q[1], q[2], q[3]);
   return l > 1e-8 ? [q[0] / l, q[1] / l, q[2] / l, q[3] / l] : [0, 0, 0, 1];
 }
@@ -27,16 +38,22 @@ function transformPoseToWorld(xrPose, rigOrigin, rigQuat, rigScale) {
   if (!xrPose || !xrPose.transform) return null;
   const p = xrPose.transform.position;
   const o = xrPose.transform.orientation;
-  const qRig = qNorm(rigQuat);
-  const qLoc = qNorm([o.x || 0, o.y || 0, o.z || 0, Number.isFinite(o.w) ? o.w : 1]);
+  const qRig = xrQuatNorm(rigQuat);
+  const qLoc = xrQuatNorm([o.x || 0, o.y || 0, o.z || 0, Number.isFinite(o.w) ? o.w : 1]);
   const s = Math.max(1e-4, Number(rigScale) || 1.0);
-  const off = xrQuatRotateVec(qRig, [p.x * s, p.y * s, p.z * s]);
+  const localPos = [p.x || 0, p.y || 0, p.z || 0];
+  const off = xrQuatRotateVec(qRig, [localPos[0] * s, localPos[1] * s, localPos[2] * s]);
   const pos = [rigOrigin[0] + off[0], rigOrigin[1] + off[1], rigOrigin[2] + off[2]];
-  const quat = qNorm(qMul(qRig, qLoc));
+  const quat = xrQuatNorm(xrQuatMul(qRig, qLoc));
   const dir = xrQuatRotateVec(quat, [0, 0, -1]);
   const right = xrQuatRotateVec(quat, [1, 0, 0]);
   const up = xrQuatRotateVec(quat, [0, 1, 0]);
-  return { pos, quat, dir, right, up };
+  return { pos, localPos, quat, localQuat: qLoc, dir, right, up };
+}
+
+function normalizeFlatXZ(v, fallback = [0, 0, -1]) {
+  const l = Math.hypot(v[0], v[2]);
+  return l > 1e-5 ? [v[0] / l, 0, v[2] / l] : [...fallback];
 }
 
 function emptyHandState(handedness) {
@@ -48,6 +65,7 @@ function emptyHandState(handedness) {
     rayDir: null,
     rayQuat: null,
     gripPos: null,
+    gripLocalPos: null,
     gripQuat: null,
     trigger: 0,
     triggerDown: false,
@@ -73,21 +91,40 @@ function emptyHandState(handedness) {
 
 export function createWebXrInteractionController({
   radialItems = ['Body', 'Face', 'Edge', 'Vert', 'Extrude', 'Inset', 'Smooth', 'Sim'],
-  rayLengthM = 4.0
+  rayLengthM = 4.0,
+  initialTurnMode = 'snap'
 } = {}) {
   const prevState = {
     left: emptyHandState('left'),
     right: emptyHandState('right')
   };
-  let prevTwoHand = null; // { dist, yaw, mid }
+  let prevTwoHand = null; // { dist, yaw, mid, localDist, localYaw, localMid }
+  let prevOneHandGrab = null; // { hand, localPos }
   let radialMenuOpen = false;
   let radialHoverIdx = -1;
+  let turnMode = initialTurnMode === 'smooth' ? 'smooth' : 'snap';
+  let snapTurnLatchedDir = 0;
+  let snapTurnLastMs = 0;
+
   let lastSnapshot = {
+    head: {
+      pos: [0, 1.5, 0],
+      quat: [0, 0, 0, 1],
+      forward: [0, 0, -1],
+      right: [1, 0, 0],
+      up: [0, 1, 0],
+      forwardFlat: [0, 0, -1],
+      rightFlat: [1, 0, 0]
+    },
     left: emptyHandState('left'),
     right: emptyHandState('right'),
     twoHand: { active: false, scaleRatio: 1.0, deltaYaw: 0.0, deltaMid: [0, 0, 0] },
+    worldGrab: { active: false, mode: 'none', deltaRigOrigin: [0, 0, 0], scaleRatio: 1.0, deltaYaw: 0.0 },
+    turnMode,
+    turnDeltaYawRad: 0,
     radialMenuOpen: false,
-    radialHoverIdx: -1
+    radialHoverIdx: -1,
+    radialSelectedItem: null
   };
 
   function pulseHaptic(handedness, intensity = 0.45, durationMs = 24) {
@@ -117,13 +154,15 @@ export function createWebXrInteractionController({
     const gripW = transformPoseToWorld(gripPose, rigOrigin, rigQuat, rigScale);
     if (gripW) {
       next.gripPos = gripW.pos;
+      next.gripLocalPos = gripW.localPos;
       next.gripQuat = gripW.quat;
     } else if (rayW) {
       next.gripPos = [...rayW.pos];
+      next.gripLocalPos = [...rayW.localPos];
       next.gripQuat = [...rayW.quat];
     }
 
-    // Standard XR Gamepad inputs
+    // Standard XR Gamepad inputs (Quest Touch Plus: buttons 0=trigger, 1=grip, 4=A/X, 5=B/Y; axes[2,3]=thumbstick)
     const gp = src.gamepad;
     if (gp) {
       const btns = gp.buttons || [];
@@ -193,52 +232,151 @@ export function createWebXrInteractionController({
   function update(frame, refSpace, xrSession, {
     rigOrigin = [0, 0, 0],
     rigQuat = [0, 0, 0, 1],
-    rigScale = 1.0
+    rigScale = 1.0,
+    headPose = null,
+    dtSec = 1 / 72,
+    nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now())
   } = {}) {
+    const s = Math.max(1e-4, Number(rigScale) || 1.0);
+    const qRig = xrQuatNorm(rigQuat);
+
+    // Track true 6-DOF world headset basis for natural head-relative locomotion & panel spawning!
+    const hW = headPose?.transform ? transformPoseToWorld(headPose, rigOrigin, qRig, s) : null;
+    const head = hW
+      ? {
+        pos: hW.pos,
+        quat: hW.quat,
+        forward: hW.dir,
+        right: hW.right,
+        up: hW.up,
+        forwardFlat: normalizeFlatXZ(hW.dir, xrQuatRotateVec(qRig, [0, 0, -1])),
+        rightFlat: normalizeFlatXZ(hW.right, xrQuatRotateVec(qRig, [1, 0, 0]))
+      }
+      : {
+        pos: [rigOrigin[0], rigOrigin[1] + 1.5 * s, rigOrigin[2]],
+        quat: qRig,
+        forward: xrQuatRotateVec(qRig, [0, 0, -1]),
+        right: xrQuatRotateVec(qRig, [1, 0, 0]),
+        up: [0, 1, 0],
+        forwardFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [0, 0, -1]), [0, 0, -1]),
+        rightFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [1, 0, 0]), [1, 0, 0])
+      };
+
     const left = emptyHandState('left');
     const right = emptyHandState('right');
     const sources = xrSession?.inputSources ? Array.from(xrSession.inputSources) : [];
 
     for (const src of sources) {
       if (src.handedness === 'left') {
-        Object.assign(left, sampleInputSource(src, frame, refSpace, rigOrigin, rigQuat, rigScale, prevState.left));
+        Object.assign(left, sampleInputSource(src, frame, refSpace, rigOrigin, qRig, s, prevState.left));
       } else {
-        Object.assign(right, sampleInputSource(src, frame, refSpace, rigOrigin, rigQuat, rigScale, prevState.right));
+        Object.assign(right, sampleInputSource(src, frame, refSpace, rigOrigin, qRig, s, prevState.right));
       }
     }
 
-    // Toggle diegetic wrist radial menu with left secondary button (Y)
+    // Toggle diegetic menu / VR tablet with left secondary button (Y)
     if (left.secondaryPressed) {
       radialMenuOpen = !radialMenuOpen;
       pulseHaptic('left', 0.35, 18);
     }
 
-    // Two-hand grip/pinch zoom + rotate + pan gesture
+    // Comfort Snap-Turn (30° discrete ticks with hysteresis) or Smooth-Turn on right thumbstick X
+    let turnDeltaYawRad = 0;
+    const rx = right.thumbstick[0];
+    if (turnMode === 'snap') {
+      if (Math.abs(rx) >= SNAP_TURN_ON_THRESH) {
+        const dir = rx > 0 ? 1 : -1;
+        if (snapTurnLatchedDir !== dir || (nowMs - snapTurnLastMs) >= SNAP_TURN_REPEAT_MS) {
+          turnDeltaYawRad = -dir * SNAP_TURN_ANGLE_RAD;
+          snapTurnLatchedDir = dir;
+          snapTurnLastMs = nowMs;
+          pulseHaptic('right', 0.25, 12);
+        }
+      } else if (Math.abs(rx) <= SNAP_TURN_OFF_THRESH) {
+        snapTurnLatchedDir = 0;
+      }
+    } else if (Math.abs(rx) > 0.06) {
+      turnDeltaYawRad = -rx * 1.9 * Math.max(0.002, Math.min(0.1, dtSec));
+    }
+
+    // World-in-Hand 1-Hand & 2-Hand Grab (computed in rig-local physical room coordinates -> ZERO feedback jitter!)
     const twoHand = { active: false, scaleRatio: 1.0, deltaYaw: 0.0, deltaMid: [0, 0, 0] };
-    const lGrip = left.connected && (left.squeezeDown || left.pinchActive) ? (left.pinchPos || left.gripPos) : null;
-    const rGrip = right.connected && (right.squeezeDown || right.pinchActive) ? (right.pinchPos || right.gripPos) : null;
+    const worldGrab = { active: false, mode: 'none', deltaRigOrigin: [0, 0, 0], scaleRatio: 1.0, deltaYaw: 0.0 };
+
+    const lGrabbing = left.connected && (left.squeezeDown || left.pinchActive);
+    const rGrabbing = right.connected && (right.squeezeDown || right.pinchActive);
+    const lGrip = lGrabbing ? (left.pinchPos || left.gripPos) : null;
+    const rGrip = rGrabbing ? (right.pinchPos || right.gripPos) : null;
+    const lLoc = lGrabbing ? left.gripLocalPos : null;
+    const rLoc = rGrabbing ? right.gripLocalPos : null;
+
     if (lGrip && rGrip) {
+      prevOneHandGrab = null;
       const dx = rGrip[0] - lGrip[0];
       const dy = rGrip[1] - lGrip[1];
       const dz = rGrip[2] - lGrip[2];
       const dist = Math.max(0.02, Math.hypot(dx, dy, dz));
       const yaw = Math.atan2(dz, dx);
       const mid = [0.5 * (lGrip[0] + rGrip[0]), 0.5 * (lGrip[1] + rGrip[1]), 0.5 * (lGrip[2] + rGrip[2])];
+
+      const ldx = (rLoc && lLoc) ? (rLoc[0] - lLoc[0]) : dx;
+      const ldy = (rLoc && lLoc) ? (rLoc[1] - lLoc[1]) : dy;
+      const ldz = (rLoc && lLoc) ? (rLoc[2] - lLoc[2]) : dz;
+      const localDist = Math.max(0.02, Math.hypot(ldx, ldy, ldz));
+      const localYaw = Math.atan2(ldz, ldx);
+      const localMid = (rLoc && lLoc)
+        ? [0.5 * (lLoc[0] + rLoc[0]), 0.5 * (lLoc[1] + rLoc[1]), 0.5 * (lLoc[2] + rLoc[2])]
+        : mid;
+
       if (prevTwoHand) {
-        let dYaw = yaw - prevTwoHand.yaw;
+        let dYaw = localYaw - prevTwoHand.localYaw;
         if (dYaw > Math.PI) dYaw -= Math.PI * 2;
         if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        const scaleRatio = Math.max(0.5, Math.min(2.0, localDist / Math.max(0.02, prevTwoHand.localDist)));
         twoHand.active = true;
-        twoHand.scaleRatio = Math.max(0.5, Math.min(2.0, dist / Math.max(0.02, prevTwoHand.dist)));
+        twoHand.scaleRatio = scaleRatio;
         twoHand.deltaYaw = dYaw;
         twoHand.deltaMid = [mid[0] - prevTwoHand.mid[0], mid[1] - prevTwoHand.mid[1], mid[2] - prevTwoHand.mid[2]];
+
+        const dLocMid = [
+          (localMid[0] - prevTwoHand.localMid[0]) * s,
+          (localMid[1] - prevTwoHand.localMid[1]) * s,
+          (localMid[2] - prevTwoHand.localMid[2]) * s
+        ];
+        const wOff = xrQuatRotateVec(qRig, dLocMid);
+        worldGrab.active = true;
+        worldGrab.mode = 'two-hand';
+        worldGrab.deltaRigOrigin = [-wOff[0], -wOff[1], -wOff[2]];
+        worldGrab.scaleRatio = scaleRatio;
+        worldGrab.deltaYaw = dYaw;
       }
-      prevTwoHand = { dist, yaw, mid };
+      prevTwoHand = { dist, yaw, mid, localDist, localYaw, localMid };
     } else {
       prevTwoHand = null;
+      // 1-Hand World-in-Hand Grab (squeeze either left or right grip on open space!)
+      const activeHand = (left.connected && left.squeezeDown && left.gripLocalPos)
+        ? 'left'
+        : ((right.connected && right.squeezeDown && right.gripLocalPos) ? 'right' : null);
+      if (activeHand) {
+        const curLoc = activeHand === 'left' ? left.gripLocalPos : right.gripLocalPos;
+        if (prevOneHandGrab && prevOneHandGrab.hand === activeHand) {
+          const dLoc = [
+            (curLoc[0] - prevOneHandGrab.localPos[0]) * s,
+            (curLoc[1] - prevOneHandGrab.localPos[1]) * s,
+            (curLoc[2] - prevOneHandGrab.localPos[2]) * s
+          ];
+          const wOff = xrQuatRotateVec(qRig, dLoc);
+          worldGrab.active = true;
+          worldGrab.mode = 'one-hand';
+          worldGrab.deltaRigOrigin = [-wOff[0], -wOff[1], -wOff[2]];
+        }
+        prevOneHandGrab = { hand: activeHand, localPos: [...curLoc] };
+      } else {
+        prevOneHandGrab = null;
+      }
     }
 
-    // Check right ray hover against diegetic left-wrist radial menu when open
+    // Legacy wrist-hover calculation kept strictly for compatibility when caller uses legacy radial wheel
     radialHoverIdx = -1;
     if (radialMenuOpen && left.gripPos && left.gripQuat && right.rayOrigin && right.rayDir) {
       const mCenter = left.gripPos;
@@ -247,7 +385,7 @@ export function createWebXrInteractionController({
       if (Math.abs(denom) > 1e-4) {
         const diff = [mCenter[0] - right.rayOrigin[0], mCenter[1] - right.rayOrigin[1], mCenter[2] - right.rayOrigin[2]];
         const t = (diff[0] * mNorm[0] + diff[1] * mNorm[1] + diff[2] * mNorm[2]) / denom;
-        if (t > 0.02 && t < 2.0) {
+        if (t > 0.02 && t < 2.0 * s) {
           const hit = [
             right.rayOrigin[0] + right.rayDir[0] * t - mCenter[0],
             right.rayOrigin[1] + right.rayDir[1] * t - mCenter[1],
@@ -258,7 +396,7 @@ export function createWebXrInteractionController({
           const lx = hit[0] * uA[0] + hit[1] * uA[1] + hit[2] * uA[2];
           const ly = hit[0] * vA[0] + hit[1] * vA[1] + hit[2] * vA[2];
           const r = Math.hypot(lx, ly);
-          if (r > 0.03 * rigScale && r < 0.22 * rigScale) {
+          if (r > 0.03 * s && r < 0.22 * s) {
             let ang = Math.atan2(ly, lx);
             if (ang < 0) ang += Math.PI * 2;
             radialHoverIdx = Math.floor((ang / (Math.PI * 2)) * radialItems.length) % radialItems.length;
@@ -270,9 +408,14 @@ export function createWebXrInteractionController({
     prevState.left = left;
     prevState.right = right;
     lastSnapshot = {
+      head,
+      rigQuat: qRig,
       left,
       right,
       twoHand,
+      worldGrab,
+      turnMode,
+      turnDeltaYawRad,
       radialMenuOpen,
       radialHoverIdx,
       radialSelectedItem: (radialHoverIdx >= 0 && right.triggerPressed) ? radialItems[radialHoverIdx] : null
@@ -282,9 +425,17 @@ export function createWebXrInteractionController({
 
   /**
    * Build 3D world-space colored overlay geometry (`lines` & `tris`, 7 floats/vert: xyz + rgba)
-   * for controller laser rays, grip crosshairs, hand-tracking joint skeletons, and the diegetic radial wheel!
+   * for stylized Quest-style controller shells, hit-clamped laser pointers, 3D cursor rings,
+   * and hand-tracking joint skeletons!
    */
-  function buildXrOverlayGeometry({ rigScale = 1.0 } = {}) {
+  function buildXrOverlayGeometry({
+    rigScale = 1.0,
+    leftHitDist = null,
+    rightHitDist = null,
+    rightHitPos = null,
+    rightHitNormal = null,
+    hideRadialWheel = false
+  } = {}) {
     const lines = [];
     const tris = [];
     const s = Math.max(1e-4, Number(rigScale) || 1.0);
@@ -299,34 +450,79 @@ export function createWebXrInteractionController({
         c[0], c[1], c[2], r, g, bl, al
       );
     };
+    const pushRing = (center, uAxis, vAxis, rad, segs, col) => {
+      for (let k = 0; k < segs; k += 1) {
+        const a0 = (k / segs) * Math.PI * 2;
+        const a1 = ((k + 1) / segs) * Math.PI * 2;
+        const p0 = [
+          center[0] + uAxis[0] * Math.cos(a0) * rad + vAxis[0] * Math.sin(a0) * rad,
+          center[1] + uAxis[1] * Math.cos(a0) * rad + vAxis[1] * Math.sin(a0) * rad,
+          center[2] + uAxis[2] * Math.cos(a0) * rad + vAxis[2] * Math.sin(a0) * rad
+        ];
+        const p1 = [
+          center[0] + uAxis[0] * Math.cos(a1) * rad + vAxis[0] * Math.sin(a1) * rad,
+          center[1] + uAxis[1] * Math.cos(a1) * rad + vAxis[1] * Math.sin(a1) * rad,
+          center[2] + uAxis[2] * Math.cos(a1) * rad + vAxis[2] * Math.sin(a1) * rad
+        ];
+        pushLine(p0, p1, col[0], col[1], col[2], col[3]);
+      }
+    };
 
     for (const h of [lastSnapshot.left, lastSnapshot.right]) {
       if (!h.connected) continue;
       const isLeft = h.handedness === 'left';
-      const rayCol = h.triggerDown
-        ? [1.0, 0.72, 0.14, 0.98]
-        : (isLeft ? [0.24, 0.88, 1.0, 0.85] : [0.32, 0.96, 0.72, 0.85]);
+      const activeCol = h.triggerDown
+        ? [1.0, 0.78, 0.18, 0.98]
+        : (h.squeezeDown
+          ? [0.22, 0.92, 1.0, 0.95]
+          : (isLeft ? [0.34, 0.82, 0.98, 0.88] : [0.28, 0.96, 0.72, 0.92]));
 
+      // Hit-clamped laser pointer (stops cleanly at the VR panel, gear, or planet!)
       if (h.rayOrigin && h.rayDir) {
-        const len = rayLengthM * s;
+        const customHit = isLeft ? leftHitDist : rightHitDist;
+        const maxLen = isLeft ? Math.min(rayLengthM * 0.45, 1.6) * s : rayLengthM * s;
+        const len = Number.isFinite(customHit) && customHit > 0.01 ? Math.min(maxLen, customHit) : maxLen;
         const end = [
           h.rayOrigin[0] + h.rayDir[0] * len,
           h.rayOrigin[1] + h.rayDir[1] * len,
           h.rayOrigin[2] + h.rayDir[2] * len
         ];
-        pushLine(h.rayOrigin, end, rayCol[0], rayCol[1], rayCol[2], rayCol[3]);
+        pushLine(h.rayOrigin, end, activeCol[0], activeCol[1], activeCol[2], activeCol[3]);
       }
 
-      if (h.gripPos && h.gripQuat) {
-        const axLen = 0.055 * s;
-        const rx = xrQuatRotateVec(h.gripQuat, [axLen, 0, 0]);
-        const ry = xrQuatRotateVec(h.gripQuat, [0, axLen, 0]);
-        const rz = xrQuatRotateVec(h.gripQuat, [0, 0, -axLen]);
-        pushLine(h.gripPos, [h.gripPos[0] + rx[0], h.gripPos[1] + rx[1], h.gripPos[2] + rx[2]], 1.0, 0.3, 0.3, 0.9);
-        pushLine(h.gripPos, [h.gripPos[0] + ry[0], h.gripPos[1] + ry[1], h.gripPos[2] + ry[2]], 0.3, 1.0, 0.5, 0.9);
-        pushLine(h.gripPos, [h.gripPos[0] + rz[0], h.gripPos[1] + rz[1], h.gripPos[2] + rz[2]], 0.3, 0.7, 1.0, 0.9);
+      // Compact stylized 3D Touch Plus holographic controller grip + top thumbstick ring
+      if (h.gripPos && h.gripQuat && !h.isHand) {
+        const c = h.gripPos;
+        const q = h.gripQuat;
+        const xfm = (lx, ly, lz) => {
+          const r = xrQuatRotateVec(q, [lx * s, ly * s, lz * s]);
+          return [c[0] + r[0], c[1] + r[1], c[2] + r[2]];
+        };
+        const shellCol = [activeCol[0] * 0.45, activeCol[1] * 0.55, activeCol[2] * 0.65, 0.42];
+        const edgeCol = [activeCol[0], activeCol[1], activeCol[2], 0.90];
+        const tip = xfm(0, 0.008, -0.044);
+        const tl = xfm(-0.014, 0.012, -0.010);
+        const tr = xfm(0.014, 0.012, -0.010);
+        const bl = xfm(-0.010, -0.032, 0.026);
+        const br = xfm(0.010, -0.032, 0.026);
+        const back = xfm(0, 0.005, 0.028);
+        pushTri(tip, tl, tr, shellCol[0], shellCol[1], shellCol[2], shellCol[3]);
+        pushTri(tl, bl, back, shellCol[0], shellCol[1], shellCol[2], shellCol[3]);
+        pushTri(tr, back, br, shellCol[0], shellCol[1], shellCol[2], shellCol[3]);
+        pushTri(tl, tr, back, activeCol[0] * 0.78, activeCol[1] * 0.78, activeCol[2] * 0.78, 0.55);
+        pushLine(tip, tl, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        pushLine(tip, tr, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        pushLine(tl, tr, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        pushLine(tl, bl, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        pushLine(tr, br, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        pushLine(bl, br, edgeCol[0], edgeCol[1], edgeCol[2], edgeCol[3]);
+        const discC = xfm(0, 0.015, -0.008);
+        const uA = xrQuatRotateVec(q, [1, 0, 0]);
+        const vA = xrQuatRotateVec(q, [0, 0, -1]);
+        pushRing(discC, uA, vA, 0.015 * s, 10, edgeCol);
       }
 
+      // Hand-tracking joint skeleton + pinch ring
       if (h.handJoints.length > 0) {
         const wrist = h.handJoints.find((j) => j.name === 'wrist');
         for (const j of h.handJoints) {
@@ -339,8 +535,32 @@ export function createWebXrInteractionController({
       }
     }
 
-    // Diegetic 3D wrist radial tool wheel
-    if (radialMenuOpen && lastSnapshot.left.gripPos && lastSnapshot.left.gripQuat) {
+    // Crisp 3D glowing cursor reticle at right-hand ray hit point!
+    if (Array.isArray(rightHitPos) && rightHitPos.length >= 3) {
+      const n = Array.isArray(rightHitNormal) && rightHitNormal.length >= 3
+        ? rightHitNormal
+        : (lastSnapshot.right.rayDir ? [-lastSnapshot.right.rayDir[0], -lastSnapshot.right.rayDir[1], -lastSnapshot.right.rayDir[2]] : [0, 0, 1]);
+      const upRef = Math.abs(n[1]) > 0.92 ? [1, 0, 0] : [0, 1, 0];
+      const uRaw = [
+        upRef[1] * n[2] - upRef[2] * n[1],
+        upRef[2] * n[0] - upRef[0] * n[2],
+        upRef[0] * n[1] - upRef[1] * n[0]
+      ];
+      const uLen = Math.hypot(uRaw[0], uRaw[1], uRaw[2]) || 1;
+      const uA = [uRaw[0] / uLen, uRaw[1] / uLen, uRaw[2] / uLen];
+      const vA = [
+        n[1] * uA[2] - n[2] * uA[1],
+        n[2] * uA[0] - n[0] * uA[2],
+        n[0] * uA[1] - n[1] * uA[0]
+      ];
+      const retCol = lastSnapshot.right.triggerDown ? [1.0, 0.82, 0.16, 0.98] : [0.98, 0.96, 0.45, 0.95];
+      const hitDist = Number.isFinite(rightHitDist) ? rightHitDist : 1.0 * s;
+      const rad = Math.max(0.012 * s, Math.min(0.065 * s, hitDist * 0.018));
+      pushRing(rightHitPos, uA, vA, rad, 14, retCol);
+    }
+
+    // Optional legacy wrist wheel (hidden automatically when the labeled 3D Spatial VR Tablet is active!)
+    if (!hideRadialWheel && radialMenuOpen && lastSnapshot.left.gripPos && lastSnapshot.left.gripQuat) {
       const c = lastSnapshot.left.gripPos;
       const uA = xrQuatRotateVec(lastSnapshot.left.gripQuat, [1, 0, 0]);
       const vA = xrQuatRotateVec(lastSnapshot.left.gripQuat, [0, 0, -1]);
@@ -374,6 +594,8 @@ export function createWebXrInteractionController({
     buildXrOverlayGeometry,
     getSnapshot: () => lastSnapshot,
     setRadialMenuOpen: (v) => { radialMenuOpen = Boolean(v); },
-    isRadialMenuOpen: () => radialMenuOpen
+    isRadialMenuOpen: () => radialMenuOpen,
+    getTurnMode: () => turnMode,
+    setTurnMode: (m) => { turnMode = m === 'smooth' ? 'smooth' : 'snap'; snapTurnLatchedDir = 0; }
   };
 }

@@ -543,7 +543,7 @@ export async function mountUlgDynamicsDemo() {
     return null;
   };
   let worldGen = 0;
-  let rafStepPending = false;
+  let rafInFlightFrames = 0;
   let rafStepToken = 0;
   let manualStepDepth = 0;
   let lastSolverChipKey = '';
@@ -1326,7 +1326,7 @@ export async function mountUlgDynamicsDemo() {
 
   function rebuildWorld() {
     worldGen += 1;
-    rafStepPending = false;
+    rafInFlightFrames = 0;
     rafStepToken += 1;
     if (session) {
       session.dispose();
@@ -2043,7 +2043,7 @@ export async function mountUlgDynamicsDemo() {
   }
 
   let telTick = 0;
-  async function stepOneFrame(dtFrame, forceTel = false) {
+  async function stepOneFrame(dtFrame, forceTel = false, allowAsyncTel = true) {
     if (!session || disposed) return;
     const gen = worldGen;
     const activeSession = session;
@@ -2058,15 +2058,19 @@ export async function mountUlgDynamicsDemo() {
     }
 
     telTick += 1;
-    const readTel = forceTel || (telTick % 6 === 0);
-    const heavySwarm = activeSession.particleCount > 18_000;
+    const readTel = forceTel || (allowAsyncTel && (telTick % 6 === 0));
+    const heavySwarm = activeSession.particleCount > 10_000;
     const tel = await activeSession.step({
       dt: heavySwarm ? 1 / 180 : 1 / 240,
       substeps: heavySwarm ? 3 : 4,
-      readTelemetry: readTel
+      readTelemetry: readTel,
+      asyncTelemetry: !forceTel && allowAsyncTel,
+      onTelemetry: !forceTel && allowAsyncTel
+        ? (t) => { if (!disposed && gen === worldGen) updateTelemetryUi(t); }
+        : null
     });
     if (disposed || gen !== worldGen) return;
-    if (readTel) updateTelemetryUi(tel);
+    if (forceTel) updateTelemetryUi(tel);
 
     resizeCanvas();
     renderer.render({
@@ -2086,15 +2090,17 @@ export async function mountUlgDynamicsDemo() {
     rafId = requestAnimationFrame(loop);
     const dt = Math.min(0.05, Math.max(0.004, (now - lastFrameStamp) * 0.001));
     lastFrameStamp = now;
-    if (!params.paused && session && !rafStepPending && manualStepDepth === 0) {
-      rafStepPending = true;
-      const myToken = ++rafStepToken;
+    // Bounded double-buffered GPU flight (<= 2 frames in flight) overlaps CPU
+    // encoding with GPU execution while preventing unbounded queue backlog.
+    if (!params.paused && session && rafInFlightFrames < 2 && manualStepDepth === 0) {
+      rafInFlightFrames += 1;
+      const myEpoch = rafStepToken;
       const gen = worldGen;
       stepOneFrame(dt, false)
         .then(() => (disposed || gen !== worldGen ? null : device.queue.onSubmittedWorkDone()))
         .catch(() => {})
         .finally(() => {
-          if (rafStepToken === myToken) rafStepPending = false;
+          if (rafStepToken === myEpoch) rafInFlightFrames = Math.max(0, rafInFlightFrames - 1);
         });
     } else if (session && params.paused) {
       resizeCanvas();
@@ -2177,7 +2183,7 @@ export async function mountUlgDynamicsDemo() {
       manualStepDepth += 1;
       try {
         for (let i = 0; i < n; i += 1) {
-          await stepOneFrame(1 / 60, i === n - 1);
+          await stepOneFrame(1 / 60, i === n - 1, false);
         }
         return session?.getTelemetry() || null;
       } finally {
@@ -2203,7 +2209,7 @@ export async function mountUlgDynamicsDemo() {
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      rafStepPending = false;
+      rafInFlightFrames = 0;
       rafStepToken += 1;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resizeCanvas);

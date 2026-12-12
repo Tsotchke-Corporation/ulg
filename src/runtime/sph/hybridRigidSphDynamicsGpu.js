@@ -731,6 +731,7 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let cc = ss_dir_pos_to_cell_clamped(pi);
+  let dir_view = ss_dir_load_fast_view();
 
   var sigma = 0.0;
   var w_liq_vol = 0.0;
@@ -740,11 +741,11 @@ fn sph_density_pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var dz = -1; dz <= 1; dz = dz + 1) {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
         for (var s = rng.x; s < rng.y; s = s + 1u) {
-          let j = ss_dir_member_at(s);
+          let j = ss_dir_member_at_fast(dir_view, s);
           let wp_j = world_parts[j];
           let reg_j = u32(round(wp_j.thermo.w));
           if (reg_j == 3u) { continue; } // Vapor does not pressurize liquid hydrostatic density!
@@ -896,15 +897,16 @@ fn solve_coupled_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let dir_ok = ss_dir_is_valid();
   let cc = select(vec3<i32>(0), ss_dir_pos_to_cell_clamped(pi), dir_ok);
+  let dir_view = ss_dir_load_fast_view();
   for (var dz = -1; dz <= 1 && dir_ok; dz = dz + 1) {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
 
         for (var s = rng.x; s < rng.y; s = s + 1u) {
-          let j = ss_dir_member_at(s);
+          let j = ss_dir_member_at_fast(dir_view, s);
           if (j == i) { continue; }
 
           let wp_j = world_parts[j];
@@ -1478,6 +1480,7 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (!ss_dir_is_valid()) { return; }
   let cc = ss_dir_pos_to_cell_clamped(pi);
+  let dir_view = ss_dir_load_fast_view();
   var grad_c = vec3<f32>(0.0);
   var lap_c = 0.0;
   var f_coh_cap = vec3<f32>(0.0);
@@ -1486,11 +1489,11 @@ fn solve_capillary_wetting(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var dz = -1; dz <= 1; dz = dz + 1) {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
         for (var s = rng.x; s < rng.y; s = s + 1u) {
-          let j = ss_dir_member_at(s);
+          let j = ss_dir_member_at_fast(dir_view, s);
           if (j == i) { continue; }
           let wp_j = world_parts[j];
           let reg_j = u32(round(wp_j.thermo.w));
@@ -1608,6 +1611,7 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ri = wp_i.pos_r.w;
   let Ti = wp_i.thermo.x;
   let cc = ss_dir_pos_to_cell_clamped(pi);
+  let dir_view = ss_dir_load_fast_view();
 
   // Pass 1: count local reactive contact partners (for packing-invariant surface kinetics)
   // and surrounding evolved vapor/gas blanket neighbors (Leidenfrost film mass-transfer impedance!)
@@ -1616,11 +1620,11 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var dz = -1; dz <= 1; dz = dz + 1) {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
       for (var dx = -1; dx <= 1; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
         for (var s = rng.x; s < rng.y; s = s + 1u) {
-          let j = ss_dir_member_at(s);
+          let j = ss_dir_member_at_fast(dir_view, s);
           if (j == i) { continue; }
           let wp_j = world_parts[j];
           let dp = pi - wp_j.pos_r.xyz;
@@ -1660,11 +1664,11 @@ fn evaluate_chemical_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var dz = -1; dz <= 1 && !triggered; dz = dz + 1) {
     for (var dy = -1; dy <= 1 && !triggered; dy = dy + 1) {
       for (var dx = -1; dx <= 1 && !triggered; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
         for (var s = rng.x; s < rng.y; s = s + 1u) {
-          let j = ss_dir_member_at(s);
+          let j = ss_dir_member_at_fast(dir_view, s);
           if (j == i) { continue; }
           let lp_j = local_parts[j];
           let is_bath_j = (lp_j.pmeta.x < -1.5);
@@ -2393,7 +2397,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const sphDensPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-sph-dens-sse1.v1',
+    cacheKey: 'ulg-hybrid-sph-dens-sse1.v2',
     label: `${label}-sph-dens`,
     code: SPH_DENSITY_WGSL,
     entryPoint: 'sph_density_pressure',
@@ -2409,7 +2413,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const forcePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-coupled-forces-sse1.v1',
+    cacheKey: 'ulg-hybrid-coupled-forces-sse1.v2',
     label: `${label}-coupled-forces`,
     code: COUPLED_FORCES_BODY_WGSL,
     entryPoint: 'solve_coupled_forces',
@@ -2426,7 +2430,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const capPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-capillary-wetting-sse1.v1',
+    cacheKey: 'ulg-hybrid-capillary-wetting-sse1.v2',
     label: `${label}-capillary-wetting`,
     code: CAPILLARY_WETTING_WGSL,
     entryPoint: 'solve_capillary_wetting',
@@ -2442,7 +2446,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   });
 
   const rxnPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-hybrid-chem-rxn-sse1.v1',
+    cacheKey: 'ulg-hybrid-chem-rxn-sse1.v2',
     label: `${label}-chem-rxn`,
     code: CHEMICAL_REACTIONS_WGSL,
     entryPoint: 'evaluate_chemical_reactions',
@@ -2695,6 +2699,7 @@ export function createHybridRigidSphSessionWebGpu(device, {
   let simTime = 0;
   let disposed = false;
   let telMapInFlight = false;
+  let telReadPromise = null;
   let lastTelemetry = Object.freeze({
     schema: ULG_HYBRID_RIGID_SPH_SCHEMA,
     stepIndex: 0,
@@ -2854,13 +2859,20 @@ export function createHybridRigidSphSessionWebGpu(device, {
   async function step({
     dt = 1 / 240,
     substeps = 4,
-    readTelemetry = false
+    readTelemetry = false,
+    asyncTelemetry = false,
+    onTelemetry = null
   } = {}) {
     if (disposed || particleCount === 0) return lastTelemetry;
     const nSub = Math.max(1, Math.min(24, Math.trunc(substeps)));
     const dtSafe = Math.max(1e-4, Math.min(0.012, Number(dt) || (1 / 240)));
     writeParams(dtSafe);
 
+    if (readTelemetry && !asyncTelemetry && telReadPromise) {
+      await telReadPromise.catch(() => {});
+      if (disposed) return lastTelemetry;
+    }
+    const doTel = readTelemetry && !telMapInFlight && telReadBuf.mapState === 'unmapped';
     const enc = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
     const pass = enc.beginComputePass({ label: `${label}-pass` });
 
@@ -2924,19 +2936,23 @@ export function createHybridRigidSphSessionWebGpu(device, {
       simTime += dtSafe;
     }
 
-    // Final rigid scatter + telemetry reduction so render buffers match committed poses zero-copy!
+    // Final rigid scatter so render buffers match committed poses zero-copy;
+    // run telemetry reduction ONLY when a readback is actually scheduled!
     pass.setBindGroup(0, bgClearScatter);
     pass.setPipeline(clearPipe.pipeline);
     pass.dispatchWorkgroups(1);
     pass.setPipeline(scatterPipe.pipeline);
     pass.dispatchWorkgroups(wgPart);
 
-    pass.setBindGroup(0, bgTel);
-    pass.setPipeline(telPipe.pipeline);
-    pass.dispatchWorkgroups(1);
+    if (doTel) {
+      pass.setBindGroup(0, bgTel);
+      pass.setPipeline(telPipe.pipeline);
+      pass.dispatchWorkgroups(1);
+    }
     pass.end();
 
-    const doTel = readTelemetry && !telMapInFlight && telReadBuf.mapState === 'unmapped';
+    const snapStepIndex = stepIndex;
+    const snapSimTime = simTime;
     if (doTel) {
       telMapInFlight = true;
       enc.copyBufferToBuffer(telBuf, 0, telReadBuf, 0, 64);
@@ -2944,14 +2960,13 @@ export function createHybridRigidSphSessionWebGpu(device, {
     device.queue.submit([enc.finish()]);
 
     if (doTel) {
-      try {
-        await telReadBuf.mapAsync(GPU_BUF.MAP_READ);
+      const readPromise = telReadBuf.mapAsync(GPU_BUF.MAP_READ).then(() => {
         if (!disposed) {
           const f = new Float32Array(telReadBuf.getMappedRange(0, 64));
           lastTelemetry = Object.freeze({
             schema: ULG_HYBRID_RIGID_SPH_SCHEMA,
-            stepIndex,
-            simTime,
+            stepIndex: snapStepIndex,
+            simTime: snapSimTime,
             bodyCount,
             intactBodyCount: Math.round(f[2]),
             particleCount,
@@ -2972,12 +2987,20 @@ export function createHybridRigidSphSessionWebGpu(device, {
             accuracyTier: ULG_ACCURACY_TIERS.TIER_2_REPRESENTATIVE_EFFECTIVE,
             scientificValidation: false
           });
+          if (typeof onTelemetry === 'function') {
+            try { onTelemetry(lastTelemetry); } catch {}
+          }
         }
         try { telReadBuf.unmap(); } catch {}
-      } catch (err) {
-        if (!disposed && err?.name !== 'AbortError') throw err;
-      } finally {
+      }).catch((err) => {
+        if (!asyncTelemetry && !disposed && err?.name !== 'AbortError') throw err;
+      }).finally(() => {
         telMapInFlight = false;
+        if (telReadPromise === readPromise) telReadPromise = null;
+      });
+      telReadPromise = readPromise;
+      if (!asyncTelemetry) {
+        await readPromise;
       }
     }
     return lastTelemetry;

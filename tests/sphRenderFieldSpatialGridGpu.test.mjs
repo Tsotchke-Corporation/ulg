@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import {
+  ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SCHEMA,
+  ULG_SPH_GPU_PARTICLE_BUFFER_SCHEMA
+} from '../ulg-gpu-abi/src/index.js';
+import './helpers/sphCpuTestMirrors.js';
+import {
   planSphRenderFieldSpatialGrid,
   sphRenderFieldSpatialParticleBinWgsl,
   sphRenderFieldSpatialEventBinWgsl,
@@ -12,6 +17,10 @@ import {
 import {
   buildSphRenderFieldSurfaceTable,
   buildSphRenderFieldWebGpu,
+  extractSphRenderRowsCpu,
+  sphRenderFieldMotionWgsl,
+  sphRenderFieldWgsl,
+  sphRenderRowsWgsl,
   SPH_GPU_RENDER_ROW_FLOATS,
   SPH_GPU_REACTION_PRODUCT_EVENT_FLOATS
 } from '../src/runtime/sph/sphRenderGpuKernel.js';
@@ -160,6 +169,72 @@ test('buildSphRenderFieldWebGpu with preferSpatialGrid encodes brick binning, mu
   result.destroyRenderFieldBuffers();
 });
 
+test('spatial brick binning, spatial gather, and dense render field share sph_vapor_suspended_condensate_fraction and preserve gas volumeRatioJ', () => {
+  for (const [label, code] of [
+    ['spatial-particle-bin', sphRenderFieldSpatialParticleBinWgsl],
+    ['spatial-gather', sphRenderFieldSpatialGatherWgsl],
+    ['spatial-gather-motion', sphRenderFieldSpatialGatherMotionWgsl],
+    ['dense-field', sphRenderFieldWgsl],
+    ['dense-field-motion', sphRenderFieldMotionWgsl]
+  ]) {
+    assert.match(
+      code,
+      /fn sph_vapor_suspended_condensate_fraction\(/,
+      `${label} must include shared sph_vapor_suspended_condensate_fraction helper`
+    );
+    assert.match(
+      code,
+      /sph_vapor_suspended_condensate_fraction\(/,
+      `${label} must call sph_vapor_suspended_condensate_fraction identically`
+    );
+  }
+  assert.match(
+    sphRenderFieldSpatialGatherWgsl,
+    /render_row2\(companion_index\)\.x/,
+    'spatial gather must read companion rest density from row2.x'
+  );
+  assert.match(
+    sphRenderFieldWgsl,
+    /render_row2\(companion_index\)\.x/,
+    'dense gather must read companion rest density from row2.x'
+  );
+  assert.match(
+    sphRenderRowsWgsl,
+    /u32\(thermo0\.y \+ 0\.5\) != 3u/,
+    'max_support_radius_m must preserve gas physical effective_volume_ratio_j'
+  );
+  // CPU/GPU contract: capping visual proxy radius on expanding gas preserves volumeRatioJ (row3.z).
+  const particleCount = 1;
+  const state = new Float32Array([0.07, 0.10, 0.07, 0.011, 0, 0.4, 0, 2.7e6]);
+  const thermo = new Float32Array([1, 3, 408, 0.6, 0, 0, 1, 0, 0.004, 1, 1, 0]);
+  const mechanics = new Float32Array(32);
+  const s = Math.cbrt(2.5);
+  mechanics.set([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 0, 0, 0, 2.5, 0.011 / 0.6], 0);
+  mechanics[28] = 101325;
+  const extracted = extractSphRenderRowsCpu({
+    sphParticleState: {
+      schema: ULG_SPH_GPU_PARTICLE_BUFFER_SCHEMA,
+      particleCount,
+      stateStrideFloats: 8,
+      thermoStrideFloats: 12,
+      smoothingLengthM: 0.00347,
+      state,
+      thermo
+    },
+    mlsMpmParticleState: {
+      schema: ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SCHEMA,
+      particleCount,
+      mechanicsStrideFloats: 32,
+      mechanics
+    }
+  });
+  assert.ok(extracted.renderRows[13] <= 0.00347 * 0.5 + 1e-7, 'gas visual proxy radius remains capped');
+  assert.ok(
+    Math.abs(extracted.renderRows[14] - 2.5) < 1e-6,
+    `expected physical gas volumeRatioJ=2.5 preserved across visual proxy cap, got ${extracted.renderRows[14]}`
+  );
+});
+
 test('native Vulkan spatial-brick render field matches dense gather across bulk, smear, motion, dispersed optics, product events, and tail resolutions', async (t) => {
   if (process.env.ULG_RUN_NATIVE_WEBGPU_RENDER_SPATIAL !== '1') {
     t.skip('set ULG_RUN_NATIVE_WEBGPU_RENDER_SPATIAL=1 to run native Vulkan parity proof');
@@ -169,13 +244,12 @@ test('native Vulkan spatial-brick render field matches dense gather across bulk,
   const baseUrl = process.env.ULG_WEBGPU_RADIX_COUNT_BASE_URL || 'https://127.0.0.1:5173/';
   const browser = await chromium.launch({
     executablePath: '/usr/bin/google-chrome',
-    headless: false,
+    headless: true,
     args: [
       '--use-angle=vulkan',
       '--enable-features=Vulkan,UseSkiaRenderer',
       '--enable-unsafe-webgpu',
-      '--ignore-gpu-blocklist',
-      '--ozone-platform=wayland'
+      '--ignore-gpu-blocklist'
     ]
   });
   try {

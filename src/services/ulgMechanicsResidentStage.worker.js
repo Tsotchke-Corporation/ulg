@@ -2553,7 +2553,8 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
     ? { ...prewarmScope, includeReactions: false, deferReactions: false }
     : prewarmScope;
   const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device, {
-    prewarmScope: blockingPrewarmScope
+    prewarmScope: blockingPrewarmScope,
+    maxConcurrency: 6
   });
   if (deferReactions) {
     // Reactions are dynamically activated on contact (dormant at t = 0).

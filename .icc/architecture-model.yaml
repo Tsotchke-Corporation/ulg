@@ -750,6 +750,51 @@ invariants:
     decision:
       path: "src/visualization/sphPhaseDemoMount.js"
 
+  - id: studio-worker-lane-skip-discarded-main-initial-refresh
+    kind: authority
+    severity: critical
+    incident: "Dec 11 MLS-MPM Studio 95% freeze incident: worker-owned Studio sessions ran a 7-13 s main-thread marching-cubes initial-visual-refresh on GPU Device #1 and waited for startupGate only to discard it while workerLaneOwnsStudioDisplay suppressed mainNativeVisualReady, stalling every Desktop boot at 95% before Worker Schedule #1 even began."
+    config:
+      name: "skipInitialMainThreadVisualRefreshForWorkerLane"
+    decision:
+      path: "src/visualization/sphPhaseDemoMount.js"
+
+  - id: studio-paused-bootstrap-dynamic-reaction-parity
+    kind: authority
+    severity: critical
+    incident: "Dec 11 MLS-MPM Studio UI Play-crash & 95% latch incident: paused Studio launches ran studioPausedBootstrapGeneration with hardcoded stepCount: 1 (drifting motionEnvelope.maxFutureSubsteps against Play's authoritative cadence on sodium-water/cesium-fluorine) and latched studioPausedBootstrapGeneration before confirming schedule admission."
+    config:
+      name: "isAuthoritativeDynamicReactionLaneActive"
+    decision:
+      path: "src/visualization/sphPhaseDemoMount.js"
+
+  - id: studio-terminal-worker-failure-never-stalls-95pct
+    kind: authority
+    severity: critical
+    incident: "Dec 11 MLS-MPM Studio infinite 95% deadlock incident: getTelemetrySnapshot ignored terminal worker offscreen failures and unsettled resident step errors, leaving blocked=false forever at 95% without triggering single-device fallback or surfacing the failure."
+    config:
+      name: "terminalWorkerOffscreenError"
+    decision:
+      path: "src/visualization/sphPhaseDemoMount.js"
+
+  - id: sph-vapor-wilson-condensate-brick-parity
+    kind: authority
+    severity: critical
+    incident: "Dec 11 iron-ice-quench missing steam incident: wilson_expansion_condensate was added only to gather_bricks while compute_particle_brick_bounds and dense sphRenderFieldWgsl omitted it (culling 100% of vf==1 rising steam), max_gas_radius_m crushed row3.z (effective_volume_ratio_j), and rising detached boiling vapor lacked Morton-Taylor-Turner plume expansion in the shared sph_vapor_suspended_condensate_fraction helper."
+    config:
+      name: "sph_vapor_suspended_condensate_fraction"
+    decision:
+      path: "src/runtime/sph/sphRenderFieldSpatialGridGpu.js"
+
+  - id: toychest-ppf-fused-accum-clear-and-hoisted-ss-dir
+    kind: authority
+    severity: high
+    incident: "Dec 11 Toychest FPS regression incident (14-19 FPS on 512 bodies): redundant per-iteration ppf_clear_accum barriers (36 barriers/frame), unhoisted ss_dir_lookup_cell header loads inside 27-cell loops, un-fused SSE1 scan_add+emit_sse1 barriers, and synchronous telemetry/onSubmittedWorkDone stalls halved live Toychest FPS."
+    config:
+      name: "ss_dir_load_fast_view"
+    decision:
+      path: "src/runtime/sph/hybridRigidSphDynamicsGpu.js"
+
   - id: workshop-ppf-analytic-smooth-wheel-floor
     kind: authority
     severity: critical

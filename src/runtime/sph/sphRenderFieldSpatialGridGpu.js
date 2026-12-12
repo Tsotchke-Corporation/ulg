@@ -614,19 +614,40 @@ fn compute_particle_brick_bounds(
       && (params.particle_count % 4u) == 0u
     ) {
       let phase_stride = params.particle_count / 4u;
-      let companion_index = (particle_index % phase_stride) + phase_stride;
+      let lineage_index = particle_index % phase_stride;
+      let companion_index = lineage_index + phase_stride;
       if (companion_index < arrayLength(&dispersed_medium_optics_rows)) {
         let companion = dispersed_medium_optics_rows[companion_index];
         let row2 = render_row2(particle_index);
+        let row3 = render_row3(particle_index);
         let row4_wet = render_row4(particle_index);
-        let suspended = clamp(1.0 - row2.y - row4_wet.x, 0.0, 1.0);
+        let comp_row0 = render_row0(companion_index);
+        let solid_row0 = render_row0(lineage_index);
+        let use_liquid_donor = comp_row0.w > 0.0;
+        let donor_pos = select(solid_row0.xyz, comp_row0.xyz, use_liquid_donor);
+        let donor_mass_kg = select(solid_row0.w, comp_row0.w, use_liquid_donor);
+        let donor_radius_m = select(
+          render_row3(lineage_index).y,
+          render_row3(companion_index).y,
+          use_liquid_donor
+        );
+        let suspended = sph_vapor_suspended_condensate_fraction(
+          row0.xyz,
+          row2.y,
+          row4_wet.x,
+          row1.z,
+          row3.z,
+          row3.y,
+          donor_pos,
+          donor_mass_kg,
+          donor_radius_m
+        );
         if (
           suspended > 0.0
           && sph_dispersed_medium_optics_row_is_ready(companion)
           && companion.optical_state_id > 0.0
           && companion.optical_state_id == s3.y
         ) {
-          let row3 = render_row3(particle_index);
           let p = vec3<f32>(
             clamp(params.field_padding + (row0.x / ref_edge) * span, 0.001, 0.999),
             clamp(params.field_padding + (row0.y / ref_edge) * span, 0.001, 0.999),
@@ -1186,6 +1207,7 @@ struct BrickCtrl {
 var<workgroup> wg_ctrl: BrickCtrl;
 var<workgroup> wg_p_pos_str: array<vec4<f32>, 64>;
 var<workgroup> wg_p_sup_temp_vel: array<vec4<f32>, 64>;
+var<workgroup> wg_p_world: array<vec3<f32>, 64>;
 var<workgroup> wg_p_vel_z: array<f32, 64>;
 var<workgroup> wg_smear_votes: array<u32, 64>;
 var<workgroup> wg_any_smear: u32;
@@ -1297,12 +1319,17 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
     particle_radius_scale > 0.0
   );
 
+  let cell_world_m = (cell - vec3<f32>(params.field_padding)) * (ref_edge / max(span, 1.0e-9));
   var density = 0.0;
   var palette = vec3<f32>(0.0, 0.0, 0.0);
   var temperature_weighted = 0.0;
   var temperature_weight = 0.0;
   var velocity_weighted = vec3<f32>(0.0, 0.0, 0.0);
   var velocity_sq_weighted = 0.0;
+  var rel_pos_weighted = vec3<f32>(0.0, 0.0, 0.0);
+  var rel_pos_cross_v_weighted = vec3<f32>(0.0, 0.0, 0.0);
+  var rel_pos_outer_diag = vec3<f32>(0.0, 0.0, 0.0);
+  var rel_pos_outer_off = vec3<f32>(0.0, 0.0, 0.0);
   var dispersed_scattering_optical_depth = 0.0;
   var dispersed_absorption_optical_depth = 0.0;
   var dispersed_scattering_asymmetry = RenderFieldSignedF32ScaleAccumulator(
@@ -1378,25 +1405,31 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
           && (params.particle_count % 4u) == 0u
         ) {
           let phase_stride = params.particle_count / 4u;
-          let companion_index = (particle_index % phase_stride) + phase_stride;
+          let lineage_index = particle_index % phase_stride;
+          let companion_index = lineage_index + phase_stride;
           if (companion_index < arrayLength(&dispersed_medium_optics_rows)) {
             let companion = dispersed_medium_optics_rows[companion_index];
             let row4_wet = render_row4(particle_index);
-            let equilibrium_condensate = clamp(1.0 - row2.y - row4_wet.x, 0.0, 1.0);
-            // Adiabatic isentropic expansion (Wilson condensation) of saturated
-            // condensable vapor into lower-pressure headspace (volume ratio J > 1):
-            // wet-vapor Zeuner isentrope (gamma_wet ~ 1.135) nucleates suspended
-            // micron-scale mist droplets even in adiabatic vacuum without altering
-            // rest-density (J <= 1.02) dry vapor or non-condensable permanent gases.
-            let expansion_j = max(row3.z, 1.0);
-            let wilson_expansion_condensate = select(
-              0.0,
-              clamp(0.28 * (1.0 - pow(expansion_j, -0.135)), 0.0, 0.25),
-              expansion_j > 1.02 && row1.z > 1.0
+            let comp_row0 = render_row0(companion_index);
+            let solid_row0 = render_row0(lineage_index);
+            let use_liquid_donor = comp_row0.w > 0.0;
+            let donor_pos = select(solid_row0.xyz, comp_row0.xyz, use_liquid_donor);
+            let donor_mass_kg = select(solid_row0.w, comp_row0.w, use_liquid_donor);
+            let donor_radius_m = select(
+              render_row3(lineage_index).y,
+              render_row3(companion_index).y,
+              use_liquid_donor
             );
-            let suspended_condensate_fraction = max(
-              equilibrium_condensate,
-              wilson_expansion_condensate
+            let suspended_condensate_fraction = sph_vapor_suspended_condensate_fraction(
+              row0.xyz,
+              row2.y,
+              row4_wet.x,
+              row1.z,
+              row3.z,
+              row3.y,
+              donor_pos,
+              donor_mass_kg,
+              donor_radius_m
             );
             if (
               suspended_condensate_fraction > 0.0
@@ -1415,7 +1448,8 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
               let wz = max(0.0, 1.0 - abs(f32(z) - dispersed_particle.z * f32(resolution)) / support_cells) / support_cells;
               let cell_weight = wx * wy * wz;
               if (cell_weight > 0.0) {
-                let companion_rho = select(1000.0, render_row1(companion_index).w, render_row1(companion_index).w > 100.0);
+                let companion_rho_raw = render_row2(companion_index).x;
+                let companion_rho = select(1000.0, companion_rho_raw, companion_rho_raw > 100.0);
                 let mist_mass_kg = row0.w * suspended_condensate_fraction;
                 let mist_scattering_m2 = (0.75 * 3.8 * mist_mass_kg) / (companion_rho * 0.45e-6);
                 let scattering_optical_depth = render_field_balanced_optical_product(
@@ -1505,6 +1539,7 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
         let p_sup = max(metaball_support_norm(p_str, subtract), 1.0e-6);
         wg_p_pos_str[tid] = vec4<f32>(p_pos, p_str);
         wg_p_sup_temp_vel[tid] = vec4<f32>(p_sup, row1.z, row4.y, row4.z);
+        wg_p_world[tid] = row0.xyz;
         wg_p_vel_z[tid] = row4.w;
       }
       workgroupBarrier();
@@ -1523,8 +1558,17 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
             temperature_weighted = temperature_weighted + stv.y * value;
             temperature_weight = temperature_weight + value;
             let vel = vec3<f32>(stv.z, stv.w, vz);
+            let rel_pos_m = wg_p_world[k] - cell_world_m;
             velocity_weighted = velocity_weighted + vel * value;
             velocity_sq_weighted = velocity_sq_weighted + dot(vel, vel) * value;
+            rel_pos_weighted = rel_pos_weighted + rel_pos_m * value;
+            rel_pos_cross_v_weighted = rel_pos_cross_v_weighted + cross(rel_pos_m, vel) * value;
+            rel_pos_outer_diag = rel_pos_outer_diag + (rel_pos_m * rel_pos_m) * value;
+            rel_pos_outer_off = rel_pos_outer_off + vec3<f32>(
+              rel_pos_m.x * rel_pos_m.y,
+              rel_pos_m.x * rel_pos_m.z,
+              rel_pos_m.y * rel_pos_m.z
+            ) * value;
           }
         }
       }
@@ -1572,8 +1616,17 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
         temperature_weighted = temperature_weighted + row1.z * value;
         temperature_weight = temperature_weight + value;
         let particle_velocity = row4.yzw;
+        let rel_pos_m = row0.xyz - cell_world_m;
         velocity_weighted = velocity_weighted + particle_velocity * value;
         velocity_sq_weighted = velocity_sq_weighted + dot(particle_velocity, particle_velocity) * value;
+        rel_pos_weighted = rel_pos_weighted + rel_pos_m * value;
+        rel_pos_cross_v_weighted = rel_pos_cross_v_weighted + cross(rel_pos_m, particle_velocity) * value;
+        rel_pos_outer_diag = rel_pos_outer_diag + (rel_pos_m * rel_pos_m) * value;
+        rel_pos_outer_off = rel_pos_outer_off + vec3<f32>(
+          rel_pos_m.x * rel_pos_m.y,
+          rel_pos_m.x * rel_pos_m.z,
+          rel_pos_m.y * rel_pos_m.z
+        ) * value;
       }
     }
   }
@@ -1582,12 +1635,24 @@ ${motionField ? `  if (in_bounds) {
     render_motion_field[out_index] = vec4<f32>(velocity_weighted, temperature_weight);
   }
 ` : ''}
-  // Splash-shard smear correction (workgroup-uniform fast path).
+  // Frame-indifferent splash-shard smear correction (projects out rigid rotation J*omega = L, matching dense gather).
   var smear_sq = 0.0;
   var needs_smear = false;
   if (in_bounds && temperature_weight > 0.0 && params.render_smear_dt_s > 0.0) {
-    let mean_velocity = velocity_weighted / temperature_weight;
-    let dispersion_sq_ms = max(0.0, velocity_sq_weighted / temperature_weight - dot(mean_velocity, mean_velocity));
+    let inv_w = 1.0 / temperature_weight;
+    let mean_velocity = velocity_weighted * inv_w;
+    let raw_dispersion_sq = max(0.0, velocity_sq_weighted * inv_w - dot(mean_velocity, mean_velocity));
+    let mean_r = rel_pos_weighted * inv_w;
+    let ang_mom = rel_pos_cross_v_weighted * inv_w - cross(mean_r, mean_velocity);
+    let cxx = max(0.0, rel_pos_outer_diag.x * inv_w - mean_r.x * mean_r.x);
+    let cyy = max(0.0, rel_pos_outer_diag.y * inv_w - mean_r.y * mean_r.y);
+    let czz = max(0.0, rel_pos_outer_diag.z * inv_w - mean_r.z * mean_r.z);
+    let cxy = rel_pos_outer_off.x * inv_w - mean_r.x * mean_r.y;
+    let cxz = rel_pos_outer_off.y * inv_w - mean_r.x * mean_r.z;
+    let cyz = rel_pos_outer_off.z * inv_w - mean_r.y * mean_r.z;
+    let trace_c = cxx + cyy + czz;
+    let rigid_rot_sq = sph_rigid_rotation_energy_sq(trace_c, cxx, cyy, czz, cxy, cxz, cyz, ang_mom);
+    let dispersion_sq_ms = max(0.0, raw_dispersion_sq - rigid_rot_sq);
     let smear_norm = sqrt(dispersion_sq_ms) * params.render_smear_dt_s * span / ref_edge;
     smear_sq = smear_norm * smear_norm;
     needs_smear = smear_sq > 1.0e-10;
@@ -2042,14 +2107,14 @@ export function encodeSphRenderFieldSpatialGridPasses({
   ];
 
   const countParticlePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-sph-render-field-spatial-v1-count-particles',
+    cacheKey: 'ulg-sph-render-field-spatial-v2-count-particles',
     label: 'ulg-sph-render-field-spatial-count-particles',
     code: sphRenderFieldSpatialParticleBinWgsl,
     entryPoint: 'count_particle_bricks',
     bindings: particleBinBindings
   });
   const scatterParticlePipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-sph-render-field-spatial-v1-scatter-particles',
+    cacheKey: 'ulg-sph-render-field-spatial-v2-scatter-particles',
     label: 'ulg-sph-render-field-spatial-scatter-particles',
     code: sphRenderFieldSpatialParticleBinWgsl,
     entryPoint: 'scatter_particle_bricks',
@@ -2082,8 +2147,8 @@ export function encodeSphRenderFieldSpatialGridPasses({
     : null;
   const gatherPipe = createCachedExplicitComputePipeline(device, {
     cacheKey: motionFieldResource
-      ? 'ulg-sph-render-field-spatial-v1-gather-motion'
-      : 'ulg-sph-render-field-spatial-v1-gather',
+      ? 'ulg-sph-render-field-spatial-v4-gather-motion'
+      : 'ulg-sph-render-field-spatial-v4-gather',
     label: 'ulg-sph-render-field-spatial-gather',
     code: motionFieldResource
       ? sphRenderFieldSpatialGatherMotionWgsl

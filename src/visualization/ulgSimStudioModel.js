@@ -1192,12 +1192,25 @@ export function deriveSimulationLoadingStatus(telemetry = null, {
 
   if (!telemetry.workerVisualReady && !telemetry.mainNativeVisualReady) {
     const sub = Math.min(95, 72 + Math.min(23, (elapsedMs / 650)));
+    const elapsedSuffix = elapsedMs >= 3000 ? ` (${Math.floor(elapsedMs / 1000)}s)` : '';
+    const progressStatus = String(telemetry.residentStepsProgressStatus || '').trim();
+    const stageStatus = String(telemetry.workerResidentStageStatus || '').trim();
+    let detail = 'Preparing marching-cubes isosurface pipelines and presenting first visual frame.';
+    if (/seed/i.test(progressStatus) || /seed/i.test(stageStatus)) {
+      detail = `Compiling resident WebGPU physics shaders on worker GPU${elapsedSuffix}.`;
+    } else if (/schedule|step/i.test(progressStatus) || /schedule|step/i.test(stageStatus)) {
+      detail = `Executing initial GPU physics schedule and compiling render pipelines${elapsedSuffix}.`;
+    } else if (/isosurface|present/i.test(progressStatus) || /isosurface|present/i.test(stageStatus)) {
+      detail = `Building first WebGPU isosurface and volumetric frame${elapsedSuffix}.`;
+    } else if (elapsedSuffix) {
+      detail = `Preparing marching-cubes isosurface pipelines and presenting first visual frame${elapsedSuffix}.`;
+    }
     return {
       ready: false,
       blocked: false,
       percent: clampPct(sub),
       phase: 'Compiling WebGPU shaders & rendering first visual frame…',
-      detail: 'Preparing marching-cubes isosurface pipelines and presenting first visual frame.'
+      detail
     };
   }
 

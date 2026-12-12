@@ -1614,6 +1614,8 @@ function renderVolumeStateForParticle({
     effectiveRadiusGrowthRatio = SPH_RENDER_ROW_MAX_RADIUS_GROWTH_RATIO;
   }
   const supportRadiusCapM = finiteNumber(maxSupportRadiusM, 0);
+  const gasRadiusCapM = finiteNumber(maxGasRadiusM, 0);
+  const gasPhase = Math.round(finiteNumber(phaseId, GPU_PHASE_IDS.unknown)) === GPU_PHASE_IDS.gas;
   if (supportRadiusCapM > 0 && particleRadiusM > supportRadiusCapM) {
     radiusCapApplied = true;
     radiusCapReason = radiusCapReason
@@ -1621,15 +1623,13 @@ function renderVolumeStateForParticle({
       : 'max-support-radius';
     particleRadiusM = supportRadiusCapM;
     currentVolumeM3 = particleVolumeM3FromRadius(supportRadiusCapM);
-    effectiveVolumeRatioJ = restVolumeM3 > 0
-      ? Math.max(currentVolumeM3 / restVolumeM3, 1e-9)
-      : effectiveVolumeRatioJ;
+    if (!gasPhase && restVolumeM3 > 0) {
+      effectiveVolumeRatioJ = Math.max(currentVolumeM3 / restVolumeM3, 1e-9);
+    }
     effectiveRadiusGrowthRatio = restParticleRadiusM > 0
       ? particleRadiusM / restParticleRadiusM
       : 0;
   }
-  const gasRadiusCapM = finiteNumber(maxGasRadiusM, 0);
-  const gasPhase = Math.round(finiteNumber(phaseId, GPU_PHASE_IDS.unknown)) === GPU_PHASE_IDS.gas;
   if (gasPhase && gasRadiusCapM > 0 && particleRadiusM > gasRadiusCapM) {
     radiusCapApplied = true;
     radiusCapReason = radiusCapReason
@@ -1637,9 +1637,6 @@ function renderVolumeStateForParticle({
       : 'gas-phase-visual-radius-proxy';
     particleRadiusM = gasRadiusCapM;
     currentVolumeM3 = particleVolumeM3FromRadius(gasRadiusCapM);
-    effectiveVolumeRatioJ = restVolumeM3 > 0
-      ? Math.max(currentVolumeM3 / restVolumeM3, 1e-9)
-      : effectiveVolumeRatioJ;
     effectiveRadiusGrowthRatio = restParticleRadiusM > 0
       ? particleRadiusM / restParticleRadiusM
       : 0;
@@ -8654,8 +8651,8 @@ export async function buildSphRenderFieldWebGpu({
           cacheStatus
         } = createCachedExplicitComputePipeline(device, {
           cacheKey: retainMotionFieldBuffer
-            ? 'ulg-sph-render-field-v5-disjoint-bulk-dispersed-optics-motion-v0'
-            : 'ulg-sph-render-field-v5-disjoint-bulk-dispersed-optics',
+            ? 'ulg-sph-render-field-v6-disjoint-bulk-dispersed-optics-motion-v0'
+            : 'ulg-sph-render-field-v6-disjoint-bulk-dispersed-optics',
           label: 'ulg-sph-render-field',
           code: retainMotionFieldBuffer ? sphRenderFieldMotionWgsl : sphRenderFieldWgsl,
           entryPoint: 'main',

@@ -212,13 +212,11 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
     const seedSolverBudgetProfile = Number.isFinite(seedCleanupPassBudget) && seedCleanupPassBudget > 0
       ? (seedCleanupPassBudget <= 16 ? 'studio' : (seedCleanupPassBudget <= 512 ? 'interactive' : 'batch'))
       : 'studio';
-    const seedIncludeReactions = Boolean(
-      requestedDynamicReactionRoutingAllowed
-      || residentStepOptions?.enableChemicalReactions === true
-      || residentStepOptions?.reactions?.enabled === true
+    const reactionCountFromTable = Number(residentStepOptions?.reactionTable?.reactionCount ?? residentStepOptions?.reactions?.reactionCount ?? residentStepOptions?.reactionCount ?? 0);
+    const hasConfiguredReactions = (Number.isFinite(reactionCountFromTable) && reactionCountFromTable > 0)
       || (Array.isArray(residentStepOptions?.reactionRules) && residentStepOptions.reactionRules.length > 0)
-      || (Array.isArray(residentStepOptions?.reactions?.rules) && residentStepOptions.reactions.rules.length > 0)
-    );
+      || (Array.isArray(residentStepOptions?.reactions?.rules) && residentStepOptions.reactions.rules.length > 0);
+    const seedIncludeReactions = Boolean(requestedDynamicReactionRoutingAllowed || hasConfiguredReactions);
     const seedIncludeCoarseLevels = Boolean(
       workerHierarchyConfig.enableTwoLevelMechanics === true
       || workerHierarchyConfig.enableLevelChainMechanics === true
@@ -234,7 +232,7 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
       deferReactions: Boolean(seedIncludeReactions && requestedDynamicReactionRoutingAllowed),
       includeCoarseLevels: seedIncludeCoarseLevels,
       includeChainLevels: workerHierarchyConfig.enableLevelChainMechanics === true,
-      directoryAbiVersions: [1, 2]
+      directoryAbiVersions: [2]
     };
     markResidentStepsProgress('resident-steps-worker-lane-seed-submitted', {
       laneId,

@@ -146,7 +146,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   if (params.max_support_radius_m > 0.0 && particle_radius_m > params.max_support_radius_m) {
     particle_radius_m = params.max_support_radius_m;
     current_volume_m3 = volume_from_radius_m(params.max_support_radius_m);
-    if (rest_volume_m3 > 0.0) {
+    if (rest_volume_m3 > 0.0 && u32(thermo0.y + 0.5) != 3u) {
       effective_volume_ratio_j = max(current_volume_m3 / rest_volume_m3, 1.0e-9);
     }
   }
@@ -157,9 +157,8 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   ) {
     particle_radius_m = params.max_gas_radius_m;
     current_volume_m3 = volume_from_radius_m(params.max_gas_radius_m);
-    if (rest_volume_m3 > 0.0) {
-      effective_volume_ratio_j = max(current_volume_m3 / rest_volume_m3, 1.0e-9);
-    }
+    // Preserve physical effective_volume_ratio_j (row3.z) for gas carriers so
+    // visual-proxy radius capping never erases volumetric expansion (J > 1).
   }
   let render_row_base = particle_index * RENDER_ROW_VEC4_STRIDE;
   // Spare product slots (zero mass) must never match a render surface or
@@ -932,11 +931,32 @@ ${motionField ? '    render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
         && (params.particle_count % 4u) == 0u
       ) {
         let phase_stride = params.particle_count / 4u;
-        let companion_index = (particle_index % phase_stride) + phase_stride;
+        let lineage_index = particle_index % phase_stride;
+        let companion_index = lineage_index + phase_stride;
         if (companion_index < arrayLength(&dispersed_medium_optics_rows)) {
           let companion = dispersed_medium_optics_rows[companion_index];
           let row4_wet = render_row4(particle_index);
-          let suspended_condensate_fraction = clamp(1.0 - row2.y - row4_wet.x, 0.0, 1.0);
+          let comp_row0 = render_row0(companion_index);
+          let solid_row0 = render_row0(lineage_index);
+          let use_liquid_donor = comp_row0.w > 0.0;
+          let donor_pos = select(solid_row0.xyz, comp_row0.xyz, use_liquid_donor);
+          let donor_mass_kg = select(solid_row0.w, comp_row0.w, use_liquid_donor);
+          let donor_radius_m = select(
+            render_row3(lineage_index).y,
+            render_row3(companion_index).y,
+            use_liquid_donor
+          );
+          let suspended_condensate_fraction = sph_vapor_suspended_condensate_fraction(
+            row0.xyz,
+            row2.y,
+            row4_wet.x,
+            row1.z,
+            row3.z,
+            row3.y,
+            donor_pos,
+            donor_mass_kg,
+            donor_radius_m
+          );
           if (
             suspended_condensate_fraction > 0.0
             && sph_dispersed_medium_optics_row_is_ready(companion)
@@ -956,7 +976,8 @@ ${motionField ? '    render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
             if (cell_weight > 0.0) {
               // Nucleated sub-micron condensate fog droplets suspended in wet vapor
               // at the Lorenz-Mie first interference maximum (r_32 = 0.45 um, Q_sca = 3.8, g = 0.72).
-              let companion_rho = select(1000.0, render_row1(companion_index).w, render_row1(companion_index).w > 100.0);
+              let companion_rho_raw = render_row2(companion_index).x;
+              let companion_rho = select(1000.0, companion_rho_raw, companion_rho_raw > 100.0);
               let mist_mass_kg = row0.w * suspended_condensate_fraction;
               let mist_scattering_m2 = (0.75 * 3.8 * mist_mass_kg) / (companion_rho * 0.45e-6);
               let inverse_cell_edge_per_m = min(
@@ -1105,32 +1126,7 @@ ${motionField ? `  // Snapshot the matching, pre-smear particle moments. Product
     let cxz = rel_pos_outer_off.y * inv_w - mean_r.x * mean_r.z;
     let cyz = rel_pos_outer_off.z * inv_w - mean_r.y * mean_r.z;
     let trace_c = cxx + cyy + czz;
-    var rigid_rot_sq = 0.0;
-    if (trace_c > 1.0e-12 && dot(ang_mom, ang_mom) > 1.0e-24) {
-      let reg = max(trace_c * 1.0e-6, 1.0e-12);
-      let j00 = cyy + czz + reg;
-      let j11 = cxx + czz + reg;
-      let j22 = cxx + cyy + reg;
-      let j01 = -cxy;
-      let j02 = -cxz;
-      let j12 = -cyz;
-      let c00 = j11 * j22 - j12 * j12;
-      let c01 = j02 * j12 - j01 * j22;
-      let c02 = j01 * j12 - j02 * j11;
-      let c11 = j00 * j22 - j02 * j02;
-      let c12 = j01 * j02 - j00 * j12;
-      let c22 = j00 * j11 - j01 * j01;
-      let det = j00 * c00 + j01 * c01 + j02 * c02;
-      if (abs(det) > 1.0e-24) {
-        let inv_det = 1.0 / det;
-        let omega = vec3<f32>(
-          (c00 * ang_mom.x + c01 * ang_mom.y + c02 * ang_mom.z) * inv_det,
-          (c01 * ang_mom.x + c11 * ang_mom.y + c12 * ang_mom.z) * inv_det,
-          (c02 * ang_mom.x + c12 * ang_mom.y + c22 * ang_mom.z) * inv_det
-        );
-        rigid_rot_sq = max(0.0, dot(omega, ang_mom));
-      }
-    }
+    let rigid_rot_sq = sph_rigid_rotation_energy_sq(trace_c, cxx, cyy, czz, cxy, cxz, cyz, ang_mom);
     let dispersion_sq_ms = max(0.0, raw_dispersion_sq - rigid_rot_sq);
     let smear_norm = sqrt(dispersion_sq_ms) * params.render_smear_dt_s * span / ref_edge;
     let smear_sq = smear_norm * smear_norm;

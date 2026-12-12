@@ -1199,8 +1199,9 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   // First-Class Shared WebXR + WebGPU Tabletop Bridge & Controller/Hand Interaction
+  // Standing local-floor eyes (~1.6 m) land at world [0, 0.78, 1.45] — Quest 3's ideal 1.45 m focal plane!
   const xrRig = {
-    origin: [0, -0.45, 1.35],
+    origin: [0, -0.82, 1.45],
     yaw: 0,
     scale: 1.0
   };
@@ -1212,7 +1213,6 @@ export async function mountUlgWorkshopDemo() {
   let xrGrabDrag = null;
 
   const xrBridge = createWebXrWebGpuBridge(device, {
-    colorFormat: renderer.format,
     onStateChange: (st) => {
       if (!btnWorkshopXr) return;
       btnWorkshopXr.classList.toggle('active', st.active);
@@ -1230,10 +1230,20 @@ export async function mountUlgWorkshopDemo() {
       xrRig.scale = Math.max(0.25, Math.min(4.0, xrRig.scale / Math.max(0.5, Math.min(2.0, snap.twoHand.scaleRatio))));
       xrRig.yaw += snap.twoHand.deltaYaw;
     }
-    // Left thumbstick smoothly orbits/moves tabletop rig
+    // Left thumbstick moves rig along current yaw heading; right thumbstick orbits yaw & height!
     if (Math.abs(snap.left.thumbstick[0]) > 0.05 || Math.abs(snap.left.thumbstick[1]) > 0.05) {
-      xrRig.origin[0] += snap.left.thumbstick[0] * 0.025 * xrRig.scale;
-      xrRig.origin[2] += snap.left.thumbstick[1] * 0.025 * xrRig.scale;
+      const cy = Math.cos(xrRig.yaw);
+      const sy = Math.sin(xrRig.yaw);
+      const lx = snap.left.thumbstick[0] * 0.025 * xrRig.scale;
+      const lz = snap.left.thumbstick[1] * 0.025 * xrRig.scale;
+      xrRig.origin[0] += lx * cy + lz * sy;
+      xrRig.origin[2] += -lx * sy + lz * cy;
+    }
+    if (Math.abs(snap.right.thumbstick[0]) > 0.06) {
+      xrRig.yaw -= snap.right.thumbstick[0] * 0.035;
+    }
+    if (Math.abs(snap.right.thumbstick[1]) > 0.08) {
+      xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] - snap.right.thumbstick[1] * 0.02 * xrRig.scale));
     }
     // Diegetic wrist radial menu selection
     if (snap.radialSelectedItem) {
@@ -1328,9 +1338,11 @@ export async function mountUlgWorkshopDemo() {
 
   function onWorkshopXrFrame(_time, eyeViews, _pose, frame, refSpace, xrSession) {
     if (disposed || deviceLost) return;
+    const floorFixY = (eyeViews?.[0]?.refSpaceType === 'local' || eyeViews?.[0]?.refSpaceType === 'viewer') ? 1.55 : 0.0;
+    const effRigOrigin = [xrRig.origin[0], xrRig.origin[1] + floorFixY, xrRig.origin[2]];
     const rigQuat = [0, Math.sin(xrRig.yaw * 0.5), 0, Math.cos(xrRig.yaw * 0.5)];
     const snap = xrController.update(frame, refSpace, xrSession, {
-      rigOrigin: xrRig.origin,
+      rigOrigin: effRigOrigin,
       rigQuat,
       rigScale: xrRig.scale
     });
@@ -1348,7 +1360,7 @@ export async function mountUlgWorkshopDemo() {
     for (let i = 0; i < eyeViews.length; i += 1) {
       const ev = eyeViews[i];
       const composed = composeXrRigEyeTransform({
-        rigOrigin: xrRig.origin,
+        rigOrigin: effRigOrigin,
         rigQuat,
         rigScale: xrRig.scale,
         xrEyeView: ev,

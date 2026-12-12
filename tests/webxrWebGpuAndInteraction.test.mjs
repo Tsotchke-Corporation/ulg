@@ -11,7 +11,8 @@ import {
   composeXrRigEyeTransform,
   createWebXrWebGpuBridge,
   extractAsymmetricFrustumFromXrProjection,
-  mulMat4
+  mulMat4,
+  resolveXrSubImageViewDescriptor
 } from '../src/runtime/shared/webxrWebGpuBridge.js';
 
 import { createWebXrInteractionController } from '../src/runtime/shared/webxrInteractionController.js';
@@ -281,5 +282,138 @@ test('createWebXrWebGpuBridge sets single-atlas preserve=true on eye 2 and trans
   } finally {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
     globalThis.XRGPUBinding = prevBinding;
+  }
+});
+
+test('Meta Quest texture-array XRGPUSubImage: getViewDescriptor() selects array layers 0 and 1 with preserve=false and srgb format', async () => {
+  // 1. Unit-verify resolveXrSubImageViewDescriptor across all 4 W3C / browser shapes
+  const qLeft = resolveXrSubImageViewDescriptor({
+    colorTexture: { depthOrArrayLayers: 2, format: 'rgba8unorm-srgb' },
+    getViewDescriptor: () => ({ dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1, format: 'rgba8unorm-srgb' })
+  }, 0);
+  const qRight = resolveXrSubImageViewDescriptor({
+    colorTexture: { depthOrArrayLayers: 2, format: 'rgba8unorm-srgb' },
+    getViewDescriptor: () => ({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1, format: 'rgba8unorm-srgb' })
+  }, 1);
+  assert.equal(qLeft.baseArrayLayer, 0);
+  assert.equal(qRight.baseArrayLayer, 1);
+  assert.equal(qRight.colorViewDesc.dimension, '2d');
+  assert.equal(qRight.colorViewDesc.baseArrayLayer, 1);
+  assert.equal(qRight.depthViewDesc.baseArrayLayer, 1);
+  assert.equal('format' in qRight.depthViewDesc, false, 'depthViewDesc must omit color format so depth24plus views never fail');
+
+  // Fallback when subImg lacks getViewDescriptor and imageIndex is undefined (exact Quest regression case!)
+  const bareRight = resolveXrSubImageViewDescriptor({
+    colorTexture: { depthOrArrayLayers: 2, format: 'rgba8unorm' }
+  }, 1);
+  assert.equal(bareRight.baseArrayLayer, 1, 'Multi-layer texture-array without imageIndex must target layer 1 for right eye');
+
+  // 2. End-to-end createWebXrWebGpuBridge with Meta Quest 2-layer texture-array layout
+  const prevNav = globalThis.navigator;
+  const prevBinding = globalThis.XRGPUBinding;
+  let capturedEyes = null;
+  let rafCb = null;
+  const createdDescs = [];
+  const arrayTex = {
+    width: 1440,
+    height: 1584,
+    depthOrArrayLayers: 2,
+    format: 'rgba8unorm-srgb',
+    createView: (d) => { createdDescs.push(d); return { id: `layer-${d.baseArrayLayer}` }; }
+  };
+  const mockSession = {
+    inputSources: [],
+    updateRenderState: async () => {},
+    requestReferenceSpace: async () => ({ id: 'local-floor' }),
+    addEventListener: () => {},
+    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
+    end: async () => {}
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' },
+      xr: {
+        isSessionSupported: async (m) => m === 'immersive-vr',
+        requestSession: async () => mockSession
+      }
+    }
+  });
+  globalThis.XRGPUBinding = class MockQuestXrGpuBinding {
+    getPreferredColorFormat() { return 'rgba8unorm-srgb'; }
+    createProjectionLayer() { return { id: 'quest-array-layer' }; }
+    getViewSubImage(_layer, view) {
+      const layerIdx = view.eye === 'right' ? 1 : 0;
+      return {
+        colorTexture: arrayTex,
+        depthStencilTexture: null,
+        getViewDescriptor: () => ({ dimension: '2d', baseArrayLayer: layerIdx, arrayLayerCount: 1 }),
+        viewport: { x: 0, y: 0, width: 1440, height: 1584 }
+      };
+    }
+  };
+
+  try {
+    const bridge = createWebXrWebGpuBridge({}, { preferredMode: 'immersive-vr' });
+    await bridge.enterXr((_t, eyeViews) => { capturedEyes = eyeViews; });
+    assert.equal(bridge.getState().mode, 'webxr-native');
+    assert.equal(bridge.getState().backend, 'xrgpu');
+    rafCb(13.8, {
+      getViewerPose: () => ({
+        views: [
+          { eye: 'left', projectionMatrix: makeOpenGlAsymmetricProj(-1, 0.9, -1, 1, 0.05, 100), transform: { position: { x: -0.032, y: 1.5, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } },
+          { eye: 'right', projectionMatrix: makeOpenGlAsymmetricProj(-0.9, 1, -1, 1, 0.05, 100), transform: { position: { x: 0.032, y: 1.5, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } }
+        ]
+      })
+    });
+    assert.equal(capturedEyes.length, 2);
+    assert.equal(capturedEyes[0].baseArrayLayer, 0);
+    assert.equal(capturedEyes[1].baseArrayLayer, 1, 'Right eye MUST render to array layer 1 on Meta Quest!');
+    assert.equal(capturedEyes[0].preserve, false);
+    assert.equal(capturedEyes[1].preserve, false, 'Independent texture-array layer 1 MUST clear (preserve=false)');
+    assert.equal(capturedEyes[1].colorFormat, 'rgba8unorm-srgb');
+    assert.equal(capturedEyes[0].refSpaceType, 'local-floor');
+    assert.equal(bridge.getState().refSpaceType, 'local-floor');
+    assert.equal(createdDescs[0].baseArrayLayer, 0);
+    assert.equal(createdDescs[1].baseArrayLayer, 1);
+    assert.equal(createdDescs[1].dimension, '2d');
+    await bridge.exitXr();
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+    globalThis.XRGPUBinding = prevBinding;
+  }
+});
+
+test('Asymmetric WebXR frustum_xy sky/volume ray reconstruction matches exact composeXrRigEyeTransform VP projection', () => {
+  const projL = makeOpenGlAsymmetricProj(-1.14, 0.82, -0.92, 1.04, 0.1, 500);
+  const yaw = 0.55;
+  const eye = composeXrRigEyeTransform({
+    rigOrigin: [3.2, 1.1, -4.5],
+    rigQuat: [0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5)],
+    rigScale: 1.0,
+    xrEyeView: {
+      projectionMatrix: projL,
+      transform: { position: { x: -0.032, y: 1.6, z: 0.1 }, orientation: { x: 0.12, y: -0.22, z: 0.08, w: 0.964 } }
+    },
+    reversedZ: true,
+    nearOverride: 0.25
+  });
+  const f = eye.frustum;
+  const halfTanX = 0.5 * (f.tanRight - f.tanLeft);
+  const halfTanY = 0.5 * (f.tanTop - f.tanBottom);
+  const centerTanX = 0.5 * (f.tanRight + f.tanLeft);
+  const centerTanY = 0.5 * (f.tanTop + f.tanBottom);
+
+  for (const [nx, ny] of [[-0.85, -0.6], [0, 0], [0.75, 0.9], [-0.3, 0.45]]) {
+    const tx = nx * halfTanX + centerTanX;
+    const ty = ny * halfTanY + centerTanY;
+    const dx = eye.forward[0] + eye.right[0] * tx + eye.up[0] * ty;
+    const dy = eye.forward[1] + eye.right[1] * tx + eye.up[1] * ty;
+    const dz = eye.forward[2] + eye.right[2] * tx + eye.up[2] * ty;
+    const pt = [eye.eye[0] + dx * 50, eye.eye[1] + dy * 50, eye.eye[2] + dz * 50];
+    const [px, py] = projectPt(eye.vp, pt);
+    assert.ok(Math.abs(px - nx) < 1e-4 && Math.abs(py - ny) < 1e-4,
+      `Asymmetric ray at NDC (${nx},${ny}) reprojected to (${px.toFixed(5)},${py.toFixed(5)})`);
   }
 });

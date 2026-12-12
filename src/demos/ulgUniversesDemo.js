@@ -932,11 +932,39 @@ export async function mountUlgUniversesDemo() {
 
   const kardashev = createKardashevProgressionState();
   const xrController = createWebXrInteractionController({
-    radialItems: ['Laser', 'Tractor', 'Missile', 'Rover', 'Drone', 'Workshop', 'Lobby', 'Orbit'],
-    rayLengthM: 12.0
+    radialItems: ['Land/Orbit', 'Scale +', 'Scale -', 'Vehicle', 'Tractor', 'Missile', 'Cockpit', 'Laser'],
+    rayLengthM: 14.0
   });
   let xrActiveOverlayLines = null;
   let xrLastHeadAvatar = null;
+  let lastXrFrameMs = 0;
+  let xrTargetedBody = null;
+
+  function quatFromYaw(yawRad) {
+    const h = (Number(yawRad) || 0) * 0.5;
+    return [0, Math.sin(h), 0, Math.cos(h)];
+  }
+
+  function yawFacingDir(dx, dz) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dz) || Math.hypot(dx, dz) < 1e-6) return 0;
+    return Math.atan2(-dx, -dz);
+  }
+
+  function appendXrTargetReticleLines(outArr, pos, radius = 0.6) {
+    const r = Math.max(0.18, Number(radius) || 0.6);
+    const segs = 12;
+    const col = [0.22, 0.98, 0.78, 0.95];
+    for (let i = 0; i < segs; i += 1) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      outArr.push(
+        pos[0] + Math.cos(a0) * r, pos[1], pos[2] + Math.sin(a0) * r, ...col,
+        pos[0] + Math.cos(a1) * r, pos[1], pos[2] + Math.sin(a1) * r, ...col,
+        pos[0] + Math.cos(a0) * r, pos[1] + Math.sin(a0) * r, pos[2], ...col,
+        pos[0] + Math.cos(a1) * r, pos[1] + Math.sin(a1) * r, pos[2], ...col
+      );
+    }
+  }
 
   const xrBridge = createWebXrWebGpuBridge(device, {
     onStateChange: (st) => {
@@ -4591,31 +4619,75 @@ export async function mountUlgUniversesDemo() {
   function onUniversesXrFrame(_t, eyeViews, pose, frame, refSpace, xrSession) {
     if (disposed) return;
     const nowMs = performance.now();
-    // Compose controller & hand-tracking poses in active Space or Surface rig coordinates
+    const dtSec = lastXrFrameMs > 0
+      ? Math.max(1 / 180, Math.min(1 / 20, (nowMs - lastXrFrameMs) * 0.001))
+      : (1 / 72);
+    lastXrFrameMs = nowMs;
+
+    // Compose controller, hand-tracking & headset rig pose with real heading orientation (rigQuat)!
+    const floorOffsetY = (eyeViews?.[0]?.refSpaceType === 'local' || eyeViews?.[0]?.refSpaceType === 'viewer') ? 0.0 : 1.5;
     let rigOrigin = [0, 0, 0];
     let rigQuat = [0, 0, 0, 1];
     let rigScale = 1.0;
     if (physics.surfaceActive && physics.surfaceSession) {
       const sp = physics.surfaceSession.getCameraPose();
-      rigOrigin = [sp.eye[0], Math.max(0.5, sp.eye[1] - 1.5), sp.eye[2]];
+      rigOrigin = [sp.eye[0], sp.eye[1] - floorOffsetY, sp.eye[2]];
+      rigQuat = quatFromYaw(yawFacingDir(sp.target[0] - sp.eye[0], sp.target[2] - sp.eye[2]));
       rigScale = 1.0;
     } else if (ufoFlight.mode === 'ufo') {
       const up = ufoFlight.getSpaceCameraPose({ cockpit: true });
-      rigOrigin = [...up.eye];
+      rigOrigin = [up.eye[0], up.eye[1] - floorOffsetY, up.eye[2]];
+      rigQuat = quatFromYaw(yawFacingDir(up.target[0] - up.eye[0], up.target[2] - up.eye[2]));
       rigScale = 1.0;
     } else {
-      const cp = Math.cos(camState.pitch), sp = Math.sin(camState.pitch);
+      // Keep Space VR elevation near eye-level so planets/galaxies spawn dead-center in front of the headset!
+      const xrPitch = Math.max(-0.42, Math.min(0.42, camState.pitch)) * 0.28;
+      const cp = Math.cos(xrPitch), sp = Math.sin(xrPitch);
       const cy = Math.cos(camState.yaw), sy = Math.sin(camState.yaw);
-      rigOrigin = [
+      rigScale = Math.max(0.35, camState.dist * 0.14);
+      const baseEye = [
         camTarget[0] + camState.dist * cp * sy,
-        camTarget[1] + camState.dist * sp - 1.5,
+        camTarget[1] + camState.dist * sp,
         camTarget[2] + camState.dist * cp * cy
       ];
-      rigScale = Math.max(0.35, camState.dist * 0.14);
+      rigOrigin = [baseEye[0], baseEye[1] - floorOffsetY * rigScale, baseEye[2]];
+      rigQuat = quatFromYaw(yawFacingDir(camTarget[0] - baseEye[0], camTarget[2] - baseEye[2]));
     }
 
     const snap = xrController.update(frame, refSpace, xrSession, { rigOrigin, rigQuat, rigScale });
-    xrActiveOverlayLines = xrController.buildXrOverlayGeometry({ rigScale })?.lines || null;
+    const baseOverlayLines = xrController.buildXrOverlayGeometry({ rigScale })?.lines || null;
+
+    // VR Right-Controller Laser Ray Picking in Space (L0-L5): highlight targeted planet/star/galaxy!
+    xrTargetedBody = null;
+    if (!physics.surfaceActive && snap.right.rayOrigin && snap.right.rayDir) {
+      const ro = snap.right.rayOrigin;
+      const rd = snap.right.rayDir;
+      const targets = physics.getTargetsForLevel(currentLevel, lastWorldScaleInfo) || [];
+      let bestScore = Infinity;
+      for (const t of targets) {
+        if (!Array.isArray(t?.pos) || t.pos.length < 3) continue;
+        const vx = t.pos[0] - ro[0], vy = t.pos[1] - ro[1], vz = t.pos[2] - ro[2];
+        const proj = vx * rd[0] + vy * rd[1] + vz * rd[2];
+        if (proj <= 0.1) continue;
+        const perp = Math.hypot(vx - rd[0] * proj, vy - rd[1] * proj, vz - rd[2] * proj);
+        const pickR = Math.max(0.45 * rigScale, (Number(t.radius) || 0.35) * 2.4, proj * 0.09);
+        if (perp <= pickR && perp / pickR < bestScore) {
+          bestScore = perp / pickR;
+          xrTargetedBody = t;
+        }
+      }
+    }
+
+    if (xrTargetedBody && baseOverlayLines) {
+      const extra = [];
+      appendXrTargetReticleLines(extra, xrTargetedBody.pos, Math.max(0.32 * rigScale, (Number(xrTargetedBody.radius) || 0.3) * 1.45));
+      const merged = new Float32Array(baseOverlayLines.length + extra.length);
+      merged.set(baseOverlayLines, 0);
+      merged.set(extra, baseOverlayLines.length);
+      xrActiveOverlayLines = merged;
+    } else {
+      xrActiveOverlayLines = baseOverlayLines;
+    }
 
     if (pose?.transform?.position) {
       xrLastHeadAvatar = {
@@ -4651,33 +4723,78 @@ export async function mountUlgUniversesDemo() {
         physics.setSurfaceTractorBeam(spaceTractorOn);
         xrController.pulseHaptic('right', 0.45, 20);
       }
+      if (snap.right.secondaryPressed) {
+        exitSurfaceViewUi();
+        xrController.pulseHaptic('right', 0.45, 25);
+      }
     } else {
       if (Math.abs(snap.right.thumbstick[0]) > 0.05 || Math.abs(snap.right.thumbstick[1]) > 0.05) {
-        camState.yaw += snap.right.thumbstick[0] * 0.04;
-        camState.pitch = Math.max(-1.42, Math.min(1.42, camState.pitch - snap.right.thumbstick[1] * 0.03));
+        camState.yaw -= snap.right.thumbstick[0] * 0.04;
+        camState.pitch = Math.max(-0.42, Math.min(0.42, camState.pitch - snap.right.thumbstick[1] * 0.03));
       }
       if (Math.abs(snap.left.thumbstick[1]) > 0.08) {
         log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.left.thumbstick[1] * 0.08));
       }
       if (snap.right.triggerPressed) setFiringState(true);
       else if (snap.right.triggerReleased) setFiringState(false);
+      // Right Grip or A focuses ray-picked cosmic body; B or A on a planet lands directly in VR!
+      if ((snap.right.squeezePressed || snap.right.primaryPressed) && xrTargetedBody) {
+        if (Number.isInteger(xrTargetedBody.bodyIndex)) {
+          physics.setFocusedSolarBody(xrTargetedBody.bodyIndex);
+          if (snap.right.primaryPressed && xrTargetedBody.bodyIndex > 0) {
+            void enterSurfaceViewUi({ bodyIndex: xrTargetedBody.bodyIndex });
+          } else {
+            const spec = getFocusedSolarBodySpec();
+            if (spec) flyToLog10Span(idealBodyFramingLog10Span(spec));
+          }
+        } else if (Array.isArray(xrTargetedBody.pos)) {
+          camTarget = [...xrTargetedBody.pos];
+        }
+        xrController.pulseHaptic('right', 0.5, 24);
+      } else if (snap.right.secondaryPressed && (currentLevel === 2 || currentLevel === 4)) {
+        const cat = physics.getActiveSystemCatalog();
+        const landIdx = (physics.focusedSolarBodyIndex > 0 && !cat[physics.focusedSolarBodyIndex]?.isStar)
+          ? physics.focusedSolarBodyIndex
+          : physics.getDefaultPlanetIndex(cat);
+        void enterSurfaceViewUi({ bodyIndex: landIdx });
+        xrController.pulseHaptic('right', 0.5, 25);
+      }
     }
 
     if (snap.radialSelectedItem) {
       xrController.pulseHaptic('right', 0.5, 22);
       const act = snap.radialSelectedItem;
-      if (act === 'Workshop') openWorkshopFromUniverses();
-      else if (act === 'Lobby') mpUi?.toggle?.();
-      else if (act === 'Tractor') { spaceTractorOn = !spaceTractorOn; physics.setSurfaceTractorBeam(spaceTractorOn); }
-      else if (act === 'Missile') {
+      if (act === 'Land/Orbit') {
+        if (physics.surfaceActive) exitSurfaceViewUi();
+        else {
+          const cat = physics.getActiveSystemCatalog();
+          const landIdx = (physics.focusedSolarBodyIndex > 0 && !cat[physics.focusedSolarBodyIndex]?.isStar)
+            ? physics.focusedSolarBodyIndex
+            : physics.getDefaultPlanetIndex(cat);
+          void enterSurfaceViewUi({ bodyIndex: landIdx });
+        }
+      } else if (act === 'Scale +') {
+        void jumpToLevel(Math.max(0, currentLevel - 1), false);
+      } else if (act === 'Scale -') {
+        void jumpToLevel(Math.min(7, currentLevel + 1), false);
+      } else if (act === 'Vehicle' && physics.surfaceActive) {
+        cycleSurfaceVehicle();
+      } else if (act === 'Cockpit') {
+        toggleCockpitView();
+      } else if (act === 'Tractor') {
+        spaceTractorOn = !spaceTractorOn;
+        physics.setSurfaceTractorBeam(spaceTractorOn);
+      } else if (act === 'Missile') {
         if (physics.surfaceActive) physics.launchSurfaceMissile({});
         else launchSpaceMissile();
-      } else if (act === 'Orbit' && physics.surfaceActive) exitSurfaceViewUi();
+      } else if (act === 'Laser') {
+        spaceWeaponMode = 'laser';
+        physics.setSurfaceWeaponConfig({ mode: 'laser' });
+      }
     }
 
-    // Advance active physics step & deployed Workshop machines once per XR frame before stereo eye render
-    const dtSec = 1 / 60;
-    if (running) {
+    // Single-flight 90/120 Hz Quest-safe physics stepping: never stack overlapping async GPU steps!
+    if (running && !physics.busy) {
       const effTs = ufoMultiplayer.timescaleLocked ? 1.0 : timeScale;
       void physics.stepActiveRegimes(currentLevel, log10ViewSpanM, effTs);
       if (physics.surfaceActive && physics.surfaceSession && deployedMachines.count > 0) {
@@ -9026,12 +9143,13 @@ export async function mountUlgUniversesDemo() {
       let viewProj;
       let fovTanHalf = Math.tan(fovRad * 0.5);
       let effAspect = aspect;
+      let camFrustum = null;
 
       if (xrEyeView && xrEyeView.projectionMatrix && xrEyeView.transform) {
         // Exact native WebXR asymmetric frustum + 6-DOF headset pose in Infinite Reversed-Z!
         const xrFrust = extractAsymmetricFrustumFromXrProjection(xrEyeView.projectionMatrix);
         const composed = composeXrRigEyeTransform({
-          rigOrigin: xrEyeView.rigOrigin || [pose.eye[0], Math.max(0.5, pose.eye[1] - 1.5), pose.eye[2]],
+          rigOrigin: xrEyeView.rigOrigin || [pose.eye[0], pose.eye[1] - 1.5, pose.eye[2]],
           rigQuat: xrEyeView.rigQuat || [0, 0, 0, 1],
           rigScale: xrEyeView.rigScale || 1.0,
           xrEyeView,
@@ -9043,7 +9161,8 @@ export async function mountUlgUniversesDemo() {
         camUp = composed.up;
         camFwd = composed.forward;
         viewProj = composed.vp;
-        fovTanHalf = Math.tan(Math.max(0.2, xrFrust.fovYRad) * 0.5);
+        camFrustum = composed.frustum;
+        fovTanHalf = Math.max(0.1, 0.5 * (xrFrust.tanTop - xrFrust.tanBottom));
         effAspect = xrFrust.aspect;
       } else {
         const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.25, 2400.0);
@@ -9063,6 +9182,7 @@ export async function mountUlgUniversesDemo() {
         fwd: camFwd,
         aspect: effAspect,
         fovTanHalf,
+        frustum: camFrustum,
         timeSec: nowMs * 0.001,
         level: 4,
         log10SpanM: 2.0
@@ -9072,7 +9192,7 @@ export async function mountUlgUniversesDemo() {
         solarEngine: physics.solarEngine,
         catalog: catSurf,
         focusIdx: physics.planetaryBodyIndex,
-        cameraPos: pose.eye,
+        cameraPos: camEye,
         craftPosM: pose.focusPos,
         navRadiusM: s.env.tinyPlanetCurvatureRadiusM,
         env: s.env,
@@ -9382,6 +9502,7 @@ export async function mountUlgUniversesDemo() {
     let viewProj;
     let spaceFovTanHalf = Math.tan(fovRad * 0.5);
     let spaceAspect = aspect;
+    let spaceFrustum = null;
 
     if (xrEyeView && xrEyeView.projectionMatrix && xrEyeView.transform) {
       const xrFrust = extractAsymmetricFrustumFromXrProjection(xrEyeView.projectionMatrix);
@@ -9398,7 +9519,8 @@ export async function mountUlgUniversesDemo() {
       spaceUp = composed.up;
       spaceFwd = composed.forward;
       viewProj = composed.vp;
-      spaceFovTanHalf = Math.tan(Math.max(0.2, xrFrust.fovYRad) * 0.5);
+      spaceFrustum = composed.frustum;
+      spaceFovTanHalf = Math.max(0.1, 0.5 * (xrFrust.tanTop - xrFrust.tanBottom));
       spaceAspect = xrFrust.aspect;
     } else {
       const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.05, 520.0);
@@ -9414,6 +9536,7 @@ export async function mountUlgUniversesDemo() {
       fwd: spaceFwd,
       aspect: spaceAspect,
       fovTanHalf: spaceFovTanHalf,
+      frustum: spaceFrustum,
       timeSec: nowMs * 0.001,
       level: currentLevel,
       log10SpanM: log10ViewSpanM
@@ -9434,27 +9557,29 @@ export async function mountUlgUniversesDemo() {
     }
     scenePayload.emSensor = emSensorState;
     if (!xrEyeView && xrBridge.isStereoPreview) {
-      // True Stereoscopic Side-by-Side VR Preview with real ±0.5 * IPD eye parallax!
+      // True parallel off-axis Stereoscopic Side-by-Side VR Preview (zero toe-in vertical parallax!)
       const halfW = Math.max(1, Math.floor(canvas.width * 0.5));
-      const halfIpd = Math.max(0.08, camState.dist * 0.022);
-      const projSbs = mat4PerspectiveWebGpu(fovRad, Math.max(0.25, halfW / Math.max(1, canvas.height)), 0.05, 520.0);
-      const renderStereoEye = (eyeSign, vpX, vpW, preserve) => {
-        const ePos = [
-          eye[0] + look.right[0] * (eyeSign * halfIpd),
-          eye[1] + look.right[1] * (eyeSign * halfIpd),
-          eye[2] + look.right[2] * (eyeSign * halfIpd)
-        ];
-        const eLook = mat4LookAt(ePos, camTarget, [0, 1, 0]);
-        const eCam = { ...camera, pos: ePos, right: eLook.right, up: eLook.up, fwd: eLook.fwd, viewProj: mat4Mul(projSbs, eLook.mat) };
+      const eyePair = buildStereoSbsEyePair({
+        eye,
+        right: look.right,
+        up: look.up,
+        forward: look.fwd,
+        fovYRad: fovRad,
+        aspect: Math.max(0.25, halfW / Math.max(1, canvas.height)),
+        ipdM: Math.max(0.16, camState.dist * 0.044),
+        near: 0.05,
+        reversedZ: true
+      });
+      for (let ei = 0; ei < 2; ei += 1) {
+        const vpX = ei === 0 ? 0 : halfW;
+        const vpW = ei === 0 ? halfW : (canvas.width - halfW);
         renderer.renderFrame({
           ...scenePayload,
-          camera: eCam,
+          camera: { ...camera, pos: eyePair[ei].eye, right: eyePair[ei].right, up: eyePair[ei].up, fwd: eyePair[ei].forward, viewProj: eyePair[ei].vp },
           stereoSbs: false,
-          xrEyeTarget: { viewport: { x: vpX, y: 0, width: vpW, height: canvas.height }, preserve }
+          xrEyeTarget: { viewport: { x: vpX, y: 0, width: vpW, height: canvas.height }, preserve: ei > 0 }
         });
-      };
-      renderStereoEye(-1, 0, halfW, false);
-      renderStereoEye(1, halfW, canvas.width - halfW, true);
+      }
     } else {
       scenePayload.stereoSbs = false;
       scenePayload.xrEyeTarget = xrEyeView;

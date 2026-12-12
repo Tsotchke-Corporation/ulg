@@ -201,7 +201,8 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
     // Close Tab B cleanly before running Tab A WebXR stereo proof
     await pageB.close();
 
-    // 4. First-Class Native WebXR + WebGPU (`XRGPUBinding` Reversed-Z Asymmetric Stereo) on `universes.html`!
+    // 4. First-Class Native Meta Quest WebXR + WebGPU (`XRGPUBinding` 2-Layer `texture-array` + `getViewDescriptor()`
+    //    + `rgba8unorm-srgb` format + Reversed-Z Asymmetric Stereo on BOTH Mars Surface AND Space Orbit!)
     const xrUvProof = await pageA.evaluate(async () => {
       const demo = window.__ulgUniversesDemo;
       const xrBridge = demo.getXrBridge();
@@ -222,38 +223,47 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
       }
 
       let capturedDevice = null;
-      let stereoColorTex = null;
-      let stereoDepthTex = null;
+      let stereoArrayColorTex = null;
+      let stereoArrayDepthTex = null;
       let frameIdx = 0;
 
-      window.XRGPUBinding = class MockUvXRGPUBinding {
+      // Exact Meta Quest Browser XRGPUBinding layout:
+      //   - 2-layer 2D texture-array (depthOrArrayLayers = 2, layer 0 = left eye, layer 1 = right eye)
+      //   - getPreferredColorFormat() = 'rgba8unorm-srgb' (differs from desktop bgra8unorm!)
+      //   - getViewDescriptor() returns { dimension: '2d', baseArrayLayer: 0|1, arrayLayerCount: 1 }
+      //   - NO legacy `imageIndex` property! Identical (0, 0, 512, 512) viewport for both eyes!
+      window.XRGPUBinding = class MockQuestUvXRGPUBinding {
         constructor(session, device) {
           capturedDevice = device;
           this.device = device;
         }
+        getPreferredColorFormat() { return 'rgba8unorm-srgb'; }
         createProjectionLayer({ colorFormat, depthStencilFormat }) {
-          stereoColorTex = this.device.createTexture({
-            label: 'mock-uv-xr-atlas',
-            size: [1024, 512, 1],
-            format: colorFormat || 'bgra8unorm',
+          stereoArrayColorTex = this.device.createTexture({
+            label: 'mock-quest-uv-xr-array',
+            size: [512, 512, 2],
+            format: colorFormat || 'rgba8unorm-srgb',
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
           });
-          stereoDepthTex = this.device.createTexture({
-            label: 'mock-uv-xr-depth',
-            size: [1024, 512, 1],
+          stereoArrayDepthTex = this.device.createTexture({
+            label: 'mock-quest-uv-xr-depth-array',
+            size: [512, 512, 2],
             format: depthStencilFormat || 'depth24plus',
             usage: GPUTextureUsage.RENDER_ATTACHMENT
           });
-          return { colorTexture: stereoColorTex, depthStencilTexture: stereoDepthTex };
+          return { colorTexture: stereoArrayColorTex, depthStencilTexture: stereoArrayDepthTex };
         }
         getViewSubImage(layer, view) {
+          const layerIdx = view.eye === 'right' ? 1 : 0;
           return {
             colorTexture: layer.colorTexture,
             depthStencilTexture: layer.depthStencilTexture,
-            imageIndex: 0,
-            viewport: view.eye === 'left'
-              ? { x: 0, y: 0, width: 512, height: 512 }
-              : { x: 512, y: 0, width: 512, height: 512 }
+            getViewDescriptor: () => ({
+              dimension: '2d',
+              baseArrayLayer: layerIdx,
+              arrayLayerCount: 1
+            }),
+            viewport: { x: 0, y: 0, width: 512, height: 512 }
           };
         }
       };
@@ -265,7 +275,7 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
         gripSpace: { id: 'r-grip' },
         targetRaySpace: { id: 'r-ray' },
         gamepad: {
-          axes: [0, 0, 0.4, -0.35],
+          axes: [0, 0, 0.35, -0.25],
           buttons: [
             { pressed: false, value: 0 },
             { pressed: false, value: 0 },
@@ -304,19 +314,19 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
                         {
                           eye: 'left',
                           projectionMatrix: leftProj,
-                          transform: { position: { x: -0.032, y: 1.6, z: 0 }, orientation: { x: -0.15, y: 0, z: 0, w: 0.988 } }
+                          transform: { position: { x: -0.032, y: 1.5, z: 0 }, orientation: { x: -0.08, y: 0, z: 0, w: 0.996 } }
                         },
                         {
                           eye: 'right',
                           projectionMatrix: rightProj,
-                          transform: { position: { x: 0.032, y: 1.6, z: 0 }, orientation: { x: -0.15, y: 0, z: 0, w: 0.988 } }
+                          transform: { position: { x: 0.032, y: 1.5, z: 0 }, orientation: { x: -0.08, y: 0, z: 0, w: 0.996 } }
                         }
                       ]
                     }),
                     getPose: () => ({
                       transform: {
                         position: { x: 0.25, y: 1.35, z: -0.45 },
-                        orientation: { x: -0.1, y: 0, z: 0, w: 0.995 }
+                        orientation: { x: -0.08, y: 0, z: 0, w: 0.996 }
                       }
                     })
                   };
@@ -332,31 +342,26 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
         }
       });
 
-      document.getElementById('uv-xr-btn')?.click();
-      for (let i = 0; i < 40; i += 1) {
-        if (xrBridge.getState().xrFrameCount >= 5) break;
-        await new Promise((r) => setTimeout(r, 30));
-      }
-      const liveState = xrBridge.getState();
-
-      let leftNonZero = 0;
-      let rightNonZero = 0;
-      let diffPixels = 0;
-      if (capturedDevice && stereoColorTex) {
-        const bytesPerRow = 1024 * 4;
+      async function readTwoArrayLayers() {
+        const bytesPerRow = 512 * 4;
+        const layerBytes = bytesPerRow * 512;
         const readBuf = capturedDevice.createBuffer({
-          size: bytesPerRow * 512,
+          size: layerBytes * 2,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
         });
         const enc = capturedDevice.createCommandEncoder();
-        enc.copyTextureToBuffer({ texture: stereoColorTex }, { buffer: readBuf, bytesPerRow }, [1024, 512, 1]);
+        enc.copyTextureToBuffer({ texture: stereoArrayColorTex, origin: [0, 0, 0] }, { buffer: readBuf, offset: 0, bytesPerRow }, [512, 512, 1]);
+        enc.copyTextureToBuffer({ texture: stereoArrayColorTex, origin: [0, 0, 1] }, { buffer: readBuf, offset: layerBytes, bytesPerRow }, [512, 512, 1]);
         capturedDevice.queue.submit([enc.finish()]);
         await readBuf.mapAsync(GPUMapMode.READ);
         const px = new Uint8Array(readBuf.getMappedRange());
-        for (let y = 96; y < 416; y += 2) {
+        let leftNonZero = 0;
+        let rightNonZero = 0;
+        let diffPixels = 0;
+        for (let y = 64; y < 448; y += 2) {
           for (let x = 64; x < 448; x += 2) {
-            const iL = (y * 1024 + x) * 4;
-            const iR = (y * 1024 + (x + 512)) * 4;
+            const iL = (y * 512 + x) * 4;
+            const iR = layerBytes + iL;
             if (px[iL] + px[iL + 1] + px[iL + 2] > 18) leftNonZero += 1;
             if (px[iR] + px[iR + 1] + px[iR + 2] > 18) rightNonZero += 1;
             if (Math.abs(px[iL] - px[iR]) + Math.abs(px[iL + 1] - px[iR + 1]) + Math.abs(px[iL + 2] - px[iR + 2]) > 8) {
@@ -366,28 +371,55 @@ test('Universes Workshop Bridge Deployment, 2-Tab PeerCompute Multiplayer + Warp
         }
         readBuf.unmap();
         readBuf.destroy();
+        return { leftNonZero, rightNonZero, diffPixels };
       }
+
+      document.getElementById('uv-xr-btn')?.click();
+      for (let i = 0; i < 40; i += 1) {
+        if (xrBridge.getState().xrFrameCount >= 4) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const surfMetrics = await readTwoArrayLayers();
+      const liveState = xrBridge.getState();
+
+      // Now return to Space Orbit (L4 planet view) while STILL IN VR to prove BOTH eyes render Space mode too!
+      demo.returnToOrbit();
+      const targetFrames = xrBridge.getState().xrFrameCount + 4;
+      for (let i = 0; i < 40; i += 1) {
+        if (xrBridge.getState().xrFrameCount >= targetFrames) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const spaceMetrics = await readTwoArrayLayers();
 
       await xrBridge.exitXr();
       const postExit = xrBridge.getState();
-      try { stereoColorTex?.destroy(); } catch {}
-      try { stereoDepthTex?.destroy(); } catch {}
+      try { stereoArrayColorTex?.destroy(); } catch {}
+      try { stereoArrayDepthTex?.destroy(); } catch {}
       return {
         liveMode: liveState.mode,
         xrFrameCount: liveState.xrFrameCount,
-        leftNonZero,
-        rightNonZero,
-        diffPixels,
+        layerDiag: liveState.lastXrLayerDiag,
+        surfMetrics,
+        spaceMetrics,
+        leftNonZero: surfMetrics.leftNonZero,
+        rightNonZero: surfMetrics.rightNonZero,
+        diffPixels: surfMetrics.diffPixels,
         postExitMode: postExit.mode
       };
     });
 
     assert.equal(xrUvProof.liveMode, 'webxr-native', `Expected native WebXR mode on universes.html (got ${xrUvProof.liveMode})`);
-    assert.ok(xrUvProof.xrFrameCount >= 5, `Expected >= 5 native WebXR frames on universes.html (got ${xrUvProof.xrFrameCount})`);
-    assert.ok(xrUvProof.leftNonZero > 500 && xrUvProof.rightNonZero > 500,
-      `Both Universes stereo eyes must render non-black Mars scene (L=${xrUvProof.leftNonZero}, R=${xrUvProof.rightNonZero})`);
-    assert.ok(xrUvProof.diffPixels > 200,
-      `Universes left and right stereo eyes must exhibit real asymmetric Reversed-Z parallax (diff=${xrUvProof.diffPixels})`);
+    assert.ok(xrUvProof.xrFrameCount >= 4, `Expected >= 4 native WebXR frames on universes.html (got ${xrUvProof.xrFrameCount})`);
+    assert.deepEqual(xrUvProof.layerDiag?.layers, [0, 1], `Quest texture-array MUST render layers [0, 1] (got ${JSON.stringify(xrUvProof.layerDiag)})`);
+    assert.deepEqual(xrUvProof.layerDiag?.preserves, [false, false], 'Texture-array layers 0 and 1 must both clear cleanly');
+    assert.ok(xrUvProof.surfMetrics.leftNonZero > 500 && xrUvProof.surfMetrics.rightNonZero > 500,
+      `Both Quest Mars surface array layers must render non-black pixels (L=${xrUvProof.surfMetrics.leftNonZero}, R=${xrUvProof.surfMetrics.rightNonZero})`);
+    assert.ok(xrUvProof.surfMetrics.diffPixels > 200,
+      `Quest Mars left and right array layers must exhibit real stereo parallax (diff=${xrUvProof.surfMetrics.diffPixels})`);
+    assert.ok(xrUvProof.spaceMetrics.leftNonZero > 250 && xrUvProof.spaceMetrics.rightNonZero > 250,
+      `Both Quest SPACE orbit array layers must render non-black pixels (L=${xrUvProof.spaceMetrics.leftNonZero}, R=${xrUvProof.spaceMetrics.rightNonZero})`);
+    assert.ok(xrUvProof.spaceMetrics.diffPixels > 100,
+      `Quest SPACE orbit left and right array layers must exhibit real stereo parallax (diff=${xrUvProof.spaceMetrics.diffPixels})`);
     assert.equal(xrUvProof.postExitMode, 'flat', 'Exiting WebXR must cleanly restore desktop mode');
 
     assert.equal(pageErrorsA.length, 0, `Tab A page errors: ${pageErrorsA.join('; ')}`);

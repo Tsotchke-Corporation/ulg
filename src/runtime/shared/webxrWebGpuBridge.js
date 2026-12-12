@@ -309,7 +309,353 @@ export function buildStereoSbsEyePair({
   return [makeEye(-1, 'left'), makeEye(1, 'right')];
 }
 
-// ---- WebXR Capability Probe & Native XRGPUBinding Session Bridge ----
+// ---- WebXR Capability Probe, Exact XRGPUSubImage Layer Resolver & Native Session Bridge ----
+
+/**
+ * Resolve the exact per-eye WebGPU texture view descriptor & array layer index from an
+ * `XRGPUSubImage` across all W3C WebXR-WebGPU runtimes:
+ *   1. Official W3C & Meta Quest Browser: `subImg.getViewDescriptor()` (returns `baseArrayLayer` 0/1)
+ *   2. Early Chromium/Babylon draft: `subImg.textureViewDescriptor`
+ *   3. Explicit numeric properties: `textureArrayIndex` / `sliceIndex` / `imageIndex`
+ *   4. Multi-layer fallback: `viewIndex` when `colorTexture.depthOrArrayLayers > 1`
+ *
+ * Always guarantees `dimension: '2d'` and `arrayLayerCount: 1` for both color and depth views
+ * (omitting `format` on depth so a color-typed `getViewDescriptor()` never invalidates depth).
+ */
+export function resolveXrSubImageViewDescriptor(subImg, viewIndex = 0) {
+  let rawDesc = null;
+  if (subImg && typeof subImg.getViewDescriptor === 'function') {
+    try {
+      const d = subImg.getViewDescriptor();
+      if (d && typeof d === 'object') rawDesc = d;
+    } catch {}
+  }
+  if (!rawDesc && subImg?.textureViewDescriptor && typeof subImg.textureViewDescriptor === 'object') {
+    rawDesc = subImg.textureViewDescriptor;
+  }
+  const texLayers = Math.max(1, Number(subImg?.colorTexture?.depthOrArrayLayers) || 1);
+  let baseArrayLayer = 0;
+  if (rawDesc && Number.isInteger(rawDesc.baseArrayLayer) && rawDesc.baseArrayLayer >= 0) {
+    baseArrayLayer = rawDesc.baseArrayLayer;
+  } else if (Number.isInteger(subImg?.textureArrayIndex) && subImg.textureArrayIndex >= 0) {
+    baseArrayLayer = subImg.textureArrayIndex;
+  } else if (Number.isInteger(subImg?.sliceIndex) && subImg.sliceIndex >= 0) {
+    baseArrayLayer = subImg.sliceIndex;
+  } else if (Number.isInteger(subImg?.imageIndex) && subImg.imageIndex >= 0) {
+    baseArrayLayer = subImg.imageIndex;
+  } else if (Number.isInteger(subImg?.viewIndex) && subImg.viewIndex >= 0) {
+    baseArrayLayer = subImg.viewIndex;
+  } else if (texLayers > 1) {
+    baseArrayLayer = Math.min(Math.max(0, viewIndex), texLayers - 1);
+  }
+
+  const baseMipLevel = rawDesc && Number.isInteger(rawDesc.baseMipLevel) ? rawDesc.baseMipLevel : 0;
+  const mipLevelCount = rawDesc && Number.isInteger(rawDesc.mipLevelCount) ? rawDesc.mipLevelCount : 1;
+
+  const colorViewDesc = {
+    ...(rawDesc || {}),
+    dimension: '2d',
+    baseArrayLayer,
+    arrayLayerCount: 1,
+    baseMipLevel,
+    mipLevelCount
+  };
+  const depthViewDesc = {
+    dimension: '2d',
+    baseArrayLayer,
+    arrayLayerCount: 1,
+    baseMipLevel,
+    mipLevelCount
+  };
+  return { colorViewDesc, depthViewDesc, baseArrayLayer, texLayers };
+}
+
+/**
+ * Create a lightweight WebGL2 fullscreen-quad blitter used ONLY when a browser supports
+ * native WebXR (`navigator.xr`) without `XRGPUBinding` (e.g., Apple Vision Pro Safari or
+ * non-WebGPU-XR headsets), transferring the WebGPU stereo frame directly into `XRWebGLLayer`.
+ */
+function createWebGpuToXrWebGlBlitter(device, gl, width, height, { transparentBg = false } = {}) {
+  const gpuFormat = navigator.gpu?.getPreferredCanvasFormat ? navigator.gpu.getPreferredCanvasFormat() : 'bgra8unorm';
+  const texUsage = typeof GPUTextureUsage !== 'undefined'
+    ? (GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC)
+    : 0x11;
+  const bufUsage = typeof GPUBufferUsage !== 'undefined'
+    ? (GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ)
+    : 0x09;
+
+  // Probe once whether this browser supports zero-copy `gl.texImage2D(..., webgpuCanvas)`
+  // (works natively on macOS/Metal & D3D12; Linux Chromium ANGLE-Vulkan returns [0,0,0,0],
+  // in which case we seamlessly use non-blocking double-buffered `rgba8unorm` staged transfers!).
+  let gpuCanvas = null;
+  let gpuCtx = null;
+  let transferMode = 'staged-rgba';
+  if (typeof document !== 'undefined') {
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 4;
+    probeCanvas.height = 4;
+    const probeCtx = probeCanvas.getContext('webgpu');
+    if (probeCtx) {
+      try {
+        probeCtx.configure({ device, format: gpuFormat, usage: texUsage, alphaMode: 'opaque' });
+        const pTex = probeCtx.getCurrentTexture();
+        const pEnc = device.createCommandEncoder({ label: 'xr-blit-probe' });
+        const pPass = pEnc.beginRenderPass({
+          colorAttachments: [{ view: pTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.2, g: 0.85, b: 0.4, a: 1.0 } }]
+        });
+        pPass.end();
+        device.queue.submit([pEnc.finish()]);
+        const pGlTex = gl.createTexture();
+        const pFbo = gl.createFramebuffer();
+        gl.bindTexture(gl.TEXTURE_2D, pGlTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, probeCanvas);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pGlTex, 0);
+        const px = new Uint8Array(4);
+        gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(pFbo);
+        gl.deleteTexture(pGlTex);
+        if (px[1] > 120 && px[3] > 200) {
+          transferMode = 'direct-canvas';
+          gpuCanvas = probeCanvas;
+          gpuCtx = probeCtx;
+        } else {
+          probeCtx.unconfigure?.();
+        }
+      } catch {
+        try { probeCtx.unconfigure?.(); } catch {}
+      }
+    }
+  }
+
+  let curW = Math.max(1, Math.round(width));
+  let curH = Math.max(1, Math.round(height));
+  const activeFormat = transferMode === 'direct-canvas' ? gpuFormat : 'rgba8unorm';
+
+  if (transferMode === 'direct-canvas' && gpuCanvas && gpuCtx) {
+    gpuCanvas.width = curW;
+    gpuCanvas.height = curH;
+    gpuCanvas.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.001;pointer-events:none;z-index:-1;';
+    document.body?.appendChild(gpuCanvas);
+    gpuCtx.configure({
+      device,
+      format: gpuFormat,
+      usage: texUsage,
+      alphaMode: transparentBg ? 'premultiplied' : 'opaque'
+    });
+  }
+
+  // Non-blocking double-buffered ping-pong `rgba8unorm` texture + MAP_READ buffers for `staged-rgba` mode
+  let stagedTex = null;
+  let stagedSlots = [];
+  let stagedSlotIdx = 0;
+  let stagedBytesPerRow = 0;
+  let latestPixels = null;
+  let latestW = 0;
+  let latestH = 0;
+  let latestRowPixels = 0;
+  let uploadedFrames = 0;
+  let disposed = false;
+
+  const destroyStaged = () => {
+    try { stagedTex?.destroy(); } catch {}
+    stagedTex = null;
+    for (const s of stagedSlots) {
+      try { s.buf?.destroy(); } catch {}
+    }
+    stagedSlots = [];
+  };
+
+  const ensureStaged = (w, h) => {
+    if (stagedTex && curW === w && curH === h && stagedSlots.length === 2) return;
+    destroyStaged();
+    curW = w;
+    curH = h;
+    stagedBytesPerRow = Math.ceil((w * 4) / 256) * 256;
+    stagedTex = device.createTexture({
+      label: 'xr-webgl-blit-rgba',
+      size: [w, h],
+      format: 'rgba8unorm',
+      usage: texUsage
+    });
+    const byteSize = stagedBytesPerRow * h;
+    stagedSlots = [0, 1].map((idx) => ({
+      buf: device.createBuffer({ label: `xr-webgl-readback-${idx}`, size: byteSize, usage: bufUsage }),
+      w,
+      h,
+      bytesPerRow: stagedBytesPerRow,
+      inFlight: false
+    }));
+  };
+  if (transferMode === 'staged-rgba') {
+    ensureStaged(curW, curH);
+  }
+
+  const vsSrc = `#version 300 es
+    out vec2 vUv;
+    void main() {
+      vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID & 2) * 2 - 1));
+      vUv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+      gl_Position = vec4(p, 0.0, 1.0);
+    }`;
+  const fsSrc = `#version 300 es
+    precision mediump float;
+    uniform sampler2D uTex;
+    in vec2 vUv;
+    out vec4 outColor;
+    void main() { outColor = texture(uTex, vUv); }`;
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    return sh;
+  };
+  const prog = gl.createProgram();
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  const vsLog = gl.getShaderParameter(vs, gl.COMPILE_STATUS) ? '' : gl.getShaderInfoLog(vs);
+  const fsLog = gl.getShaderParameter(fs, gl.COMPILE_STATUS) ? '' : gl.getShaderInfoLog(fs);
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  const linkOk = Boolean(gl.getProgramParameter(prog, gl.LINK_STATUS));
+  const linkLog = linkOk ? '' : gl.getProgramInfoLog(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  const uTexLoc = gl.getUniformLocation(prog, 'uTex');
+  const vao = gl.createVertexArray();
+  let lastGlErr = 0;
+  let blitCount = 0;
+
+  const glTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, glTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  return {
+    gpuCanvas,
+    gpuCtx,
+    gpuFormat: activeFormat,
+    transferMode,
+    beginFrame(w, h) {
+      const nw = Math.max(1, Math.round(w));
+      const nh = Math.max(1, Math.round(h));
+      if (transferMode === 'direct-canvas' && gpuCanvas && gpuCtx) {
+        if (gpuCanvas.width !== nw || gpuCanvas.height !== nh) {
+          gpuCanvas.width = nw;
+          gpuCanvas.height = nh;
+        }
+        curW = nw;
+        curH = nh;
+        const targetTex = gpuCtx.getCurrentTexture();
+        return { targetTex, targetView: targetTex.createView(), colorFormat: activeFormat };
+      }
+      ensureStaged(nw, nh);
+      return { targetTex: stagedTex, targetView: stagedTex.createView(), colorFormat: activeFormat };
+    },
+    blitToFramebuffer(framebuffer, fbWidth, fbHeight) {
+      if (disposed) return;
+      if (transferMode === 'staged-rgba' && stagedTex && stagedSlots.length === 2) {
+        // Kick off non-blocking GPU -> CPU copy for the frame just submitted (pipelined across 2 ping-pong buffers)
+        const slot = stagedSlots[stagedSlotIdx];
+        if (slot && !slot.inFlight) {
+          stagedSlotIdx = (stagedSlotIdx + 1) & 1;
+          slot.inFlight = true;
+          const enc = device.createCommandEncoder({ label: 'xr-webgl-stage-copy' });
+          enc.copyTextureToBuffer(
+            { texture: stagedTex },
+            { buffer: slot.buf, bytesPerRow: slot.bytesPerRow, rowsPerImage: slot.h },
+            [slot.w, slot.h, 1]
+          );
+          device.queue.submit([enc.finish()]);
+          const capturedBuf = slot.buf;
+          const cw = slot.w;
+          const ch = slot.h;
+          const cBpr = slot.bytesPerRow;
+          capturedBuf.mapAsync(typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1).then(() => {
+            if (disposed || slot.buf !== capturedBuf) {
+              try { capturedBuf.unmap(); } catch {}
+              slot.inFlight = false;
+              return;
+            }
+            const mapped = new Uint8Array(capturedBuf.getMappedRange());
+            if (!latestPixels || latestPixels.byteLength !== mapped.byteLength) {
+              latestPixels = new Uint8Array(mapped.byteLength);
+            }
+            latestPixels.set(mapped);
+            latestW = cw;
+            latestH = ch;
+            latestRowPixels = cBpr >> 2;
+            uploadedFrames += 1;
+            capturedBuf.unmap();
+            slot.inFlight = false;
+          }).catch(() => {
+            slot.inFlight = false;
+          });
+        }
+      }
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, fbWidth, fbHeight);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+      gl.colorMask(true, true, true, true);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      if (transferMode === 'direct-canvas' && gpuCanvas) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gpuCanvas);
+        uploadedFrames += 1;
+      } else if (latestPixels && latestW > 0 && latestH > 0) {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, latestRowPixels);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, latestW, latestH, 0, gl.RGBA, gl.UNSIGNED_BYTE, latestPixels);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      } else {
+        gl.flush();
+        blitCount += 1;
+        lastGlErr = gl.getError();
+        return;
+      }
+      gl.useProgram(prog);
+      if (uTexLoc) gl.uniform1i(uTexLoc, 0);
+      gl.bindVertexArray(vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+      gl.flush();
+      blitCount += 1;
+      lastGlErr = gl.getError();
+    },
+    getDiag() {
+      return {
+        transferMode,
+        linkOk,
+        vsLog,
+        fsLog,
+        linkLog,
+        lastGlErr,
+        blitCount,
+        uploadedFrames,
+        gpuW: curW,
+        gpuH: curH
+      };
+    },
+    dispose() {
+      disposed = true;
+      destroyStaged();
+      latestPixels = null;
+      try { gl.deleteVertexArray(vao); } catch {}
+      try { gl.deleteTexture(glTex); } catch {}
+      try { gl.deleteProgram(prog); } catch {}
+      try { gpuCtx?.unconfigure?.(); } catch {}
+      try { gpuCanvas?.remove?.(); } catch {}
+    }
+  };
+}
 
 export async function probeWebXrWebGpuSupport() {
   const hasXr = typeof navigator !== 'undefined' && Boolean(navigator.xr);
@@ -329,29 +675,39 @@ export async function probeWebXrWebGpuSupport() {
     }
   }
   return {
+    probed: true,
     hasNavigatorXr: hasXr,
     hasXrGpuBinding: hasGpuBinding,
     immersiveVrSupported: immersiveVr,
     immersiveArSupported: immersiveAr,
-    nativeWebGpuXrReady: Boolean(hasXr && hasGpuBinding && (immersiveVr || immersiveAr))
+    nativeWebGpuXrReady: Boolean(hasXr && hasGpuBinding && (immersiveVr || immersiveAr)),
+    nativeWebGlBridgeReady: Boolean(hasXr && !hasGpuBinding && (immersiveVr || immersiveAr))
   };
 }
 
 export function createWebXrWebGpuBridge(device, { onStateChange = null, preferredMode = 'auto', colorFormat = null } = {}) {
   let xrSession = null;
   let xrRefSpace = null;
+  let xrRefSpaceType = null;
   let xrBinding = null;
   let xrLayer = null;
+  let xrBlitter = null;
+  let xrGlCanvas = null;
+  let xrGlCtx = null;
   let activeSessionMode = null; // 'immersive-vr' | 'immersive-ar'
+  let activeBackend = null;     // 'xrgpu' | 'xrwebgl-blit' | null
   let stereoPreviewActive = false;
   let statusText = 'Desktop 3D';
   let xrFrameCount = 0;
+  let lastXrLayerDiag = null;
   let capabilities = {
+    probed: false,
     hasNavigatorXr: typeof navigator !== 'undefined' && Boolean(navigator.xr),
     hasXrGpuBinding: typeof globalThis.XRGPUBinding === 'function',
     immersiveVrSupported: false,
     immersiveArSupported: false,
-    nativeWebGpuXrReady: false
+    nativeWebGpuXrReady: false,
+    nativeWebGlBridgeReady: false
   };
 
   const emitState = () => {
@@ -364,129 +720,312 @@ export function createWebXrWebGpuBridge(device, { onStateChange = null, preferre
     capabilities = caps;
     emitState();
   });
+  if (typeof navigator !== 'undefined' && navigator.xr && typeof navigator.xr.addEventListener === 'function') {
+    try {
+      navigator.xr.addEventListener('devicechange', () => {
+        void probeWebXrWebGpuSupport().then((caps) => { capabilities = caps; emitState(); });
+      });
+    } catch {}
+  }
+
+  function cleanupXrResources() {
+    if (xrBlitter) {
+      try { xrBlitter.dispose(); } catch {}
+      xrBlitter = null;
+    }
+    xrGlCtx = null;
+    xrGlCanvas = null;
+    xrSession = null;
+    xrRefSpace = null;
+    xrRefSpaceType = null;
+    xrBinding = null;
+    xrLayer = null;
+    activeSessionMode = null;
+    activeBackend = null;
+    xrFrameCount = 0;
+    lastXrLayerDiag = null;
+  }
 
   function getState() {
     return {
       ...capabilities,
       active: Boolean(xrSession) || stereoPreviewActive,
       mode: xrSession ? (activeSessionMode === 'immersive-ar' ? 'webxr-ar' : 'webxr-native') : (stereoPreviewActive ? 'stereo-sbs' : 'flat'),
+      backend: activeBackend,
       sessionMode: activeSessionMode,
+      refSpaceType: xrRefSpaceType,
       xrFrameCount,
+      lastXrLayerDiag,
+      blitDiag: xrBlitter?.getDiag?.() || null,
       statusText
     };
   }
 
+  async function requestBestReferenceSpace(session) {
+    for (const kind of ['local-floor', 'local', 'viewer']) {
+      try {
+        const space = await session.requestReferenceSpace(kind);
+        if (space) return { space, kind };
+      } catch {
+        // try next fallback space
+      }
+    }
+    return null;
+  }
+
   async function enterXr(onXrFrame, { sessionMode = null } = {}) {
-    const caps = await probeWebXrWebGpuSupport();
-    capabilities = caps;
+    // Re-check dynamic globals synchronously WITHOUT awaiting (awaiting before requestSession
+    // expires user activation on Vision Pro Safari & Meta Quest Browser!).
+    const hasXr = typeof navigator !== 'undefined' && Boolean(navigator.xr);
+    const hasGpuBinding = typeof globalThis.XRGPUBinding === 'function';
+    const hasWebGlLayer = typeof globalThis.XRWebGLLayer === 'function';
 
     const desired = sessionMode || preferredMode;
     let chosenMode = null;
-    if (desired === 'immersive-ar' && caps.immersiveArSupported) chosenMode = 'immersive-ar';
-    else if (desired === 'immersive-vr' && caps.immersiveVrSupported) chosenMode = 'immersive-vr';
-    else if (caps.immersiveVrSupported) chosenMode = 'immersive-vr';
-    else if (caps.immersiveArSupported) chosenMode = 'immersive-ar';
-
-    if (caps.hasNavigatorXr && caps.hasXrGpuBinding && chosenMode && typeof onXrFrame === 'function') {
-      try {
-        xrSession = await navigator.xr.requestSession(chosenMode, {
-          requiredFeatures: ['local-floor'],
-          optionalFeatures: ['webgpu', 'hand-tracking', 'bounded-floor']
-        });
-        activeSessionMode = chosenMode;
-        xrBinding = new globalThis.XRGPUBinding(xrSession, device);
-        const fmt = colorFormat || (typeof navigator !== 'undefined' && navigator.gpu?.getPreferredCanvasFormat
-          ? navigator.gpu.getPreferredCanvasFormat()
-          : 'bgra8unorm');
-        xrLayer = xrBinding.createProjectionLayer({
-          colorFormat: fmt,
-          depthStencilFormat: 'depth24plus'
-        });
-        await xrSession.updateRenderState({ layers: [xrLayer] });
-        try {
-          xrRefSpace = await xrSession.requestReferenceSpace('local-floor');
-        } catch {
-          xrRefSpace = await xrSession.requestReferenceSpace('local');
-        }
-        statusText = chosenMode === 'immersive-ar' ? 'WebXR AR Live' : 'WebXR VR Live';
-        stereoPreviewActive = false;
-        xrFrameCount = 0;
-
-        xrSession.addEventListener('end', () => {
-          xrSession = null;
-          xrRefSpace = null;
-          xrBinding = null;
-          xrLayer = null;
-          activeSessionMode = null;
-          statusText = 'Desktop 3D';
-          emitState();
-        });
-
-        const tickXr = (time, frame) => {
-          if (!xrSession) return;
-          const pose = frame.getViewerPose(xrRefSpace);
-          if (pose && xrBinding && xrLayer) {
-            xrFrameCount += 1;
-            const eyeViews = [];
-            let prevColorTex = null;
-            let prevImgIdx = -1;
-            for (let i = 0; i < pose.views.length; i += 1) {
-              const view = pose.views[i];
-              const subImg = xrBinding.getViewSubImage(xrLayer, view);
-              const imgIdx = subImg.imageIndex || 0;
-              const sharedAtlas = i > 0 && subImg.colorTexture === prevColorTex && imgIdx === prevImgIdx;
-              prevColorTex = subImg.colorTexture;
-              prevImgIdx = imgIdx;
-              const targetWidth = subImg.colorTexture?.width || subImg.viewport?.width || 1024;
-              const targetHeight = subImg.colorTexture?.height || subImg.viewport?.height || 1024;
-              eyeViews.push({
-                eyeIndex: i,
-                eye: view.eye,
-                projectionMatrix: view.projectionMatrix,
-                transform: view.transform,
-                colorView: subImg.colorTexture.createView({
-                  baseArrayLayer: imgIdx,
-                  arrayLayerCount: 1
-                }),
-                depthView: subImg.depthStencilTexture
-                  ? subImg.depthStencilTexture.createView({
-                    baseArrayLayer: imgIdx,
-                    arrayLayerCount: 1
-                  })
-                  : null,
-                viewport: subImg.viewport,
-                targetWidth,
-                targetHeight,
-                preserve: sharedAtlas,
-                transparentBg: chosenMode === 'immersive-ar'
-              });
-            }
-            onXrFrame(time, eyeViews, pose, frame, xrRefSpace, xrSession);
-          }
-          if (xrSession) xrSession.requestAnimationFrame(tickXr);
-        };
-        xrSession.requestAnimationFrame(tickXr);
-        emitState();
-        return getState();
-      } catch (err) {
-        xrSession = null;
-        xrRefSpace = null;
-        xrBinding = null;
-        xrLayer = null;
-        activeSessionMode = null;
-        statusText = `Stereo VR (${String(err?.message || 'XRGPUBinding fallback').slice(0, 36)})`;
-        stereoPreviewActive = true;
-        emitState();
-        return getState();
+    if (hasXr) {
+      if (desired === 'immersive-ar') {
+        chosenMode = (!capabilities.probed || !capabilities.hasNavigatorXr || capabilities.immersiveArSupported)
+          ? 'immersive-ar'
+          : 'immersive-vr';
+      } else if (desired === 'immersive-vr') {
+        chosenMode = 'immersive-vr';
+      } else {
+        chosenMode = (capabilities.probed && capabilities.hasNavigatorXr && !capabilities.immersiveVrSupported && capabilities.immersiveArSupported)
+          ? 'immersive-ar'
+          : 'immersive-vr';
       }
     }
 
-    // Toggle clean Side-by-Side Stereo VR Preview when native XRGPUBinding isn't active
+    let lastXrErr = null;
+    if (hasXr && chosenMode && typeof onXrFrame === 'function') {
+      // Path A: Native Zero-Copy WebXR + WebGPU (`XRGPUBinding`, e.g., Meta Quest Browser / Chromium WebXR-WebGPU)
+      if (hasGpuBinding) {
+        try {
+          let session = null;
+          try {
+            session = await navigator.xr.requestSession(chosenMode, {
+              requiredFeatures: ['webgpu'],
+              optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
+            });
+          } catch {
+            // Fallback for runtimes/emulators where 'webgpu' is implicit or in optionalFeatures
+            session = await navigator.xr.requestSession(chosenMode, {
+              optionalFeatures: ['webgpu', 'local-floor', 'bounded-floor', 'hand-tracking', 'layers']
+            });
+          }
+          xrSession = session;
+          activeSessionMode = chosenMode;
+          activeBackend = 'xrgpu';
+          xrBinding = new globalThis.XRGPUBinding(xrSession, device);
+
+          const bindingPreferredFmt = typeof xrBinding.getPreferredColorFormat === 'function'
+            ? xrBinding.getPreferredColorFormat()
+            : (typeof xrBinding.preferredColorFormat === 'string' ? xrBinding.preferredColorFormat : null);
+          const fmt = colorFormat
+            || bindingPreferredFmt
+            || (typeof navigator !== 'undefined' && navigator.gpu?.getPreferredCanvasFormat
+              ? navigator.gpu.getPreferredCanvasFormat()
+              : 'bgra8unorm');
+
+          xrLayer = xrBinding.createProjectionLayer({
+            colorFormat: fmt,
+            depthStencilFormat: 'depth24plus'
+          });
+          await xrSession.updateRenderState({ layers: [xrLayer] });
+          const refRes = await requestBestReferenceSpace(xrSession);
+          if (!refRes?.space) throw new Error('No supported XRReferenceSpace');
+          xrRefSpace = refRes.space;
+          xrRefSpaceType = refRes.kind;
+
+          statusText = chosenMode === 'immersive-ar' ? 'WebXR AR Live' : 'WebXR VR Live';
+          stereoPreviewActive = false;
+          xrFrameCount = 0;
+          lastXrLayerDiag = null;
+
+          xrSession.addEventListener('end', () => {
+            cleanupXrResources();
+            statusText = 'Desktop 3D';
+            emitState();
+          });
+
+          const tickXrGpu = (time, frame) => {
+            if (!xrSession) return;
+            const pose = frame.getViewerPose(xrRefSpace);
+            if (pose && xrBinding && xrLayer) {
+              xrFrameCount += 1;
+              const eyeViews = [];
+              let prevEyeMeta = null;
+              for (let i = 0; i < pose.views.length; i += 1) {
+                const view = pose.views[i];
+                const subImg = xrBinding.getViewSubImage(xrLayer, view);
+                const { colorViewDesc, depthViewDesc, baseArrayLayer, texLayers } = resolveXrSubImageViewDescriptor(subImg, i);
+                const targetWidth = subImg.colorTexture?.width || subImg.viewport?.width || 1024;
+                const targetHeight = subImg.colorTexture?.height || subImg.viewport?.height || 1024;
+                const vp = subImg.viewport || { x: 0, y: 0, width: targetWidth, height: targetHeight };
+
+                // Only preserve previous contents when Eye 1 writes into the EXACT same array layer
+                // as Eye 0 (single-atlas side-by-side). On Quest texture-array (layer 0 vs layer 1),
+                // each eye has its own independent layer so preserve MUST be false!
+                const sharedAtlas = Boolean(
+                  prevEyeMeta
+                  && baseArrayLayer === prevEyeMeta.baseArrayLayer
+                  && (
+                    subImg.colorTexture === prevEyeMeta.colorTexture
+                    || (vp.x || 0) !== (prevEyeMeta.vpX || 0)
+                    || (vp.y || 0) !== (prevEyeMeta.vpY || 0)
+                  )
+                );
+                prevEyeMeta = {
+                  colorTexture: subImg.colorTexture,
+                  baseArrayLayer,
+                  vpX: vp.x || 0,
+                  vpY: vp.y || 0
+                };
+
+                const actualFmt = subImg.colorTexture?.format || fmt;
+                eyeViews.push({
+                  eyeIndex: i,
+                  eye: view.eye,
+                  projectionMatrix: view.projectionMatrix,
+                  transform: view.transform,
+                  colorView: subImg.colorTexture.createView(colorViewDesc),
+                  depthView: subImg.depthStencilTexture
+                    ? subImg.depthStencilTexture.createView(depthViewDesc)
+                    : null,
+                  colorFormat: actualFmt,
+                  baseArrayLayer,
+                  texLayers,
+                  viewport: vp,
+                  targetWidth,
+                  targetHeight,
+                  preserve: sharedAtlas,
+                  transparentBg: chosenMode === 'immersive-ar',
+                  refSpaceType: xrRefSpaceType
+                });
+              }
+              if (xrFrameCount === 1 && eyeViews.length > 0) {
+                lastXrLayerDiag = {
+                  views: eyeViews.length,
+                  layers: eyeViews.map((e) => e.baseArrayLayer),
+                  texLayers: eyeViews[0].texLayers,
+                  format: eyeViews[0].colorFormat,
+                  viewports: eyeViews.map((e) => ({ x: e.viewport.x, y: e.viewport.y, w: e.viewport.width, h: e.viewport.height })),
+                  preserves: eyeViews.map((e) => e.preserve)
+                };
+              }
+              onXrFrame(time, eyeViews, pose, frame, xrRefSpace, xrSession);
+            }
+            if (xrSession) xrSession.requestAnimationFrame(tickXrGpu);
+          };
+          xrSession.requestAnimationFrame(tickXrGpu);
+          emitState();
+          return getState();
+        } catch (err) {
+          lastXrErr = err;
+          cleanupXrResources();
+          // Fall through cleanly to Path B (`XRWebGLLayer` stereo blit) before giving up on headset VR!
+        }
+      }
+
+      // Path B: Native Headset WebXR via WebGPU -> XRWebGLLayer Stereo Blit (Apple Vision Pro / non-XRGPUBinding headsets!)
+      if (hasWebGlLayer && typeof document !== 'undefined') {
+        try {
+          const session = await navigator.xr.requestSession(chosenMode, {
+            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+          });
+          xrGlCanvas = document.createElement('canvas');
+          xrGlCanvas.width = 1600;
+          xrGlCanvas.height = 800;
+          xrGlCtx = xrGlCanvas.getContext('webgl2', {
+            xrCompatible: true,
+            alpha: chosenMode === 'immersive-ar',
+            antialias: false,
+            depth: false,
+            preserveDrawingBuffer: true
+          });
+          if (!xrGlCtx) throw new Error('WebGL2 xrCompatible unavailable');
+          if (typeof xrGlCtx.makeXRCompatible === 'function') {
+            await xrGlCtx.makeXRCompatible();
+          }
+          xrLayer = new globalThis.XRWebGLLayer(session, xrGlCtx, { alpha: chosenMode === 'immersive-ar' });
+          await session.updateRenderState({ baseLayer: xrLayer });
+          const refRes = await requestBestReferenceSpace(session);
+          if (!refRes?.space) throw new Error('No supported XRReferenceSpace');
+          xrRefSpace = refRes.space;
+          xrRefSpaceType = refRes.kind;
+
+          xrBlitter = createWebGpuToXrWebGlBlitter(device, xrGlCtx, xrLayer.framebufferWidth, xrLayer.framebufferHeight, {
+            transparentBg: chosenMode === 'immersive-ar'
+          });
+          if (!xrBlitter) throw new Error('WebGPU offscreen blitter unavailable');
+
+          xrSession = session;
+          activeSessionMode = chosenMode;
+          activeBackend = 'xrwebgl-blit';
+          statusText = chosenMode === 'immersive-ar' ? 'WebXR AR (WebGL Blit)' : 'WebXR VR (WebGL Blit)';
+          stereoPreviewActive = false;
+          xrFrameCount = 0;
+
+          xrSession.addEventListener('end', () => {
+            cleanupXrResources();
+            statusText = 'Desktop 3D';
+            emitState();
+          });
+
+          const tickXrBlit = (time, frame) => {
+            if (!xrSession || !xrBlitter || !xrLayer) return;
+            const pose = frame.getViewerPose(xrRefSpace);
+            if (pose) {
+              xrFrameCount += 1;
+              const fbW = xrLayer.framebufferWidth || 2048;
+              const fbH = xrLayer.framebufferHeight || 1024;
+              const { targetView, colorFormat: blitFmt } = xrBlitter.beginFrame(fbW, fbH);
+              const eyeViews = [];
+              for (let i = 0; i < pose.views.length; i += 1) {
+                const view = pose.views[i];
+                const vp = xrLayer.getViewport(view) || { x: i * Math.floor(fbW / 2), y: 0, width: Math.floor(fbW / 2), height: fbH };
+                eyeViews.push({
+                  eyeIndex: i,
+                  eye: view.eye,
+                  projectionMatrix: view.projectionMatrix,
+                  transform: view.transform,
+                  colorView: targetView,
+                  depthView: null,
+                  colorFormat: blitFmt,
+                  baseArrayLayer: 0,
+                  texLayers: 1,
+                  viewport: vp,
+                  targetWidth: fbW,
+                  targetHeight: fbH,
+                  preserve: i > 0,
+                  transparentBg: chosenMode === 'immersive-ar',
+                  refSpaceType: xrRefSpaceType
+                });
+              }
+              onXrFrame(time, eyeViews, pose, frame, xrRefSpace, xrSession);
+              xrBlitter.blitToFramebuffer(xrLayer.framebuffer, fbW, fbH);
+            }
+            if (xrSession) xrSession.requestAnimationFrame(tickXrBlit);
+          };
+          xrSession.requestAnimationFrame(tickXrBlit);
+          emitState();
+          return getState();
+        } catch (err) {
+          lastXrErr = err;
+          cleanupXrResources();
+        }
+      }
+    }
+
+    // Refresh async capability probe in the background for next toggle
+    if (hasXr && !capabilities.probed) {
+      void probeWebXrWebGpuSupport().then((caps) => { capabilities = caps; emitState(); });
+    }
+
+    // Toggle clean Side-by-Side Stereo VR Preview when no headset runtime is available
     stereoPreviewActive = !stereoPreviewActive;
     statusText = stereoPreviewActive
-      ? (caps.hasNavigatorXr && !caps.hasXrGpuBinding
-        ? 'Stereo SBS VR (enable WebXR WebGPU flag for native headset)'
-        : 'Stereo SBS VR Preview')
+      ? (lastXrErr ? `Stereo SBS (${String(lastXrErr?.message || 'no headset').slice(0, 32)})` : 'Stereo SBS VR Preview')
       : 'Desktop 3D';
     emitState();
     return getState();
@@ -494,13 +1033,10 @@ export function createWebXrWebGpuBridge(device, { onStateChange = null, preferre
 
   async function exitXr() {
     stereoPreviewActive = false;
-    if (xrSession) {
-      try { await xrSession.end(); } catch {}
-      xrSession = null;
-      xrRefSpace = null;
-      xrBinding = null;
-      xrLayer = null;
-      activeSessionMode = null;
+    const sess = xrSession;
+    cleanupXrResources();
+    if (sess) {
+      try { await sess.end(); } catch {}
     }
     statusText = 'Desktop 3D';
     emitState();

@@ -304,6 +304,81 @@
       .muted { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; line-height: 1.35; overflow-wrap: anywhere; }
       .json-io-box { display: flex; flex-direction: column; gap: 5px; }
 
+      /* Wings3D Floating Toolbar, Right-Click Context Menu, Modal Numeric HUD & Embedded Deploy Banner */
+      .wings-toolbar {
+        position: absolute; left: 8px; right: 8px; bottom: max(10px, env(safe-area-inset-bottom));
+        display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.90); border: 1px solid var(--border);
+        border-radius: 8px; padding: 5px 7px; z-index: 22; backdrop-filter: blur(6px);
+      }
+      html[data-ulg-theme="paper-light"] .wings-toolbar,
+      html[data-ulg-theme="paper"] .wings-toolbar,
+      html[data-ulg-theme-mode="light"] .wings-toolbar {
+        background: rgba(255, 254, 250, 0.94);
+      }
+      .wings-toolbar .btn { padding: 3px 6px; font-size: 10px; min-height: 24px; }
+      .wings-toolbar select { width: auto; max-width: 112px; padding: 2px 5px; font-size: 10px; height: 24px; }
+      .wings-toolbar .wings-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+      .wings-sel-status {
+        margin-left: auto; font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
+      }
+      .wings-ctx-menu {
+        position: absolute; min-width: 185px; max-width: 235px; max-height: 390px; overflow-y: auto;
+        background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 4px; z-index: 42; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        display: flex; flex-direction: column; gap: 2px;
+      }
+      .wings-ctx-hdr {
+        font-size: 9.5px; font-weight: 800; color: var(--accent); text-transform: uppercase;
+        letter-spacing: 0.05em; padding: 4px 7px 2px; border-bottom: 1px solid var(--border);
+      }
+      .wings-ctx-sep { height: 1px; background: var(--border); margin: 2px 0; }
+      .wings-ctx-item {
+        width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
+        color: var(--text); border-radius: 5px; padding: 4px 7px; font-size: 11px; cursor: pointer;
+        font-family: inherit;
+      }
+      .wings-ctx-item:hover, .wings-ctx-item:focus-visible {
+        background: rgba(86, 240, 184, 0.16); border-color: var(--accent); outline: none;
+      }
+      html[data-ulg-theme="paper-light"] .wings-ctx-item:hover,
+      html[data-ulg-theme="paper"] .wings-ctx-item:hover,
+      html[data-ulg-theme-mode="light"] .wings-ctx-item:hover {
+        background: rgba(12, 122, 87, 0.14);
+      }
+      .wings-ctx-subwrap { display: flex; flex-direction: column; }
+      .wings-ctx-submenu {
+        display: none; flex-direction: column; gap: 2px; margin: 2px 0 3px 10px;
+        padding-left: 6px; border-left: 2px solid var(--border);
+      }
+      .wings-ctx-subwrap.open > .wings-ctx-submenu { display: flex; }
+      .wings-modal-hud {
+        position: absolute; left: 50%; top: 44px; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 5px 10px; z-index: 36; font-family: ui-monospace, monospace; font-size: 11px;
+        color: var(--text); max-width: 92%;
+      }
+      html[data-ulg-theme="paper-light"] .wings-modal-hud,
+      html[data-ulg-theme="paper"] .wings-modal-hud,
+      html[data-ulg-theme-mode="light"] .wings-modal-hud {
+        background: rgba(255, 254, 250, 0.96);
+      }
+      .wings-modal-label { font-weight: 800; color: var(--accent); }
+      .wings-modal-val { font-weight: 700; color: var(--cyan); }
+      .wings-modal-num { width: 82px !important; padding: 2px 5px !important; font-size: 11px !important; }
+      .wings-modal-hint { font-size: 9.5px; color: var(--muted); }
+      .wings-mini-btn { padding: 2px 7px; font-size: 10px; min-height: 22px; }
+      .embedded-deploy-bar {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      }
+      .embedded-planet-chip {
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--cyan);
+        background: rgba(86, 194, 255, 0.14); border: 1px solid var(--cyan);
+        border-radius: 5px; padding: 3px 7px;
+      }
+
       #card-eshkol-live-law { min-width: 0; max-width: 100%; overflow: hidden; }
       #card-eshkol-live-law > summary {
         cursor: pointer; list-style: none;
@@ -404,7 +479,7 @@
         .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-CUcOepjh.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-CzPjB7N_.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -423,6 +498,11 @@
           <button id="btn-sim-play" class="btn primary hidden" type="button" aria-pressed="true">Pause</button>
           <button id="btn-sim-step" class="btn hidden" type="button">Step</button>
           <button id="btn-sim-reset" class="btn hidden" type="button">Reset</button>
+          <div id="embedded-deploy-bar" class="embedded-deploy-bar hidden">
+            <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
+            <button id="btn-deploy-to-world" class="btn primary" type="button">🚀 Deploy to World</button>
+          </div>
+          <button id="btn-workshop-xr" class="btn cyan" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
           <button id="btn-theme-toggle" class="btn" type="button" aria-pressed="false">Theme</button>
           <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
         </div>
@@ -525,6 +605,29 @@
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
             <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
             <div id="hud-fps" class="hud-chip">READY</div>
+          </div>
+          <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Wings3D Modeling Toolbar">
+            <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body Mode (B)">Body</button>
+            <button class="btn" type="button" data-wings-mode="face" aria-pressed="false" title="Face Mode (F)">Face</button>
+            <button class="btn" type="button" data-wings-mode="edge" aria-pressed="false" title="Edge Mode (E)">Edge</button>
+            <button class="btn" type="button" data-wings-mode="vertex" aria-pressed="false" title="Vertex Mode (V)">Vert</button>
+            <span class="wings-sep"></span>
+            <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
+            <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
+            <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
+            <span class="wings-sep"></span>
+            <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
+            <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
+            <button id="btn-wings-tweak" class="btn" type="button" aria-pressed="false" title="Tweak Direct Drag (T)">Tweak</button>
+            <button id="btn-wings-actions" class="btn cyan" type="button" title="Wings3D Context Commands (RMB)">Actions ▾</button>
+            <button id="btn-wings-convert" class="btn" type="button" title="Convert Selected Part to Editable Wings3D Mesh">To Mesh</button>
+            <span class="wings-sep"></span>
+            <select id="sel-wings-prim" aria-label="Wings3D Mesh Primitive"></select>
+            <button id="btn-add-wings-prim" class="btn primary" type="button">+ Mesh</button>
+            <span class="wings-sep"></span>
+            <button id="btn-wings-undo" class="btn" type="button" title="Undo (Ctrl+Z)">↶</button>
+            <button id="btn-wings-redo" class="btn" type="button" title="Redo (Ctrl+Y)">↷</button>
+            <span id="wings-sel-status" class="wings-sel-status">Body · RMB menu</span>
           </div>
           <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
         </main>

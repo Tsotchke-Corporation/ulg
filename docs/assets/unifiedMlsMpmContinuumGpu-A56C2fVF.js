@@ -1,4 +1,4 @@
-import{Fg as e,Pg as t,Rg as n}from"./src-oZ0GA3-S.js";import{n as r,o as i,t as a}from"./responseFunctionGpu-BG4xluoJ.js";import{i as o,n as s,r as c}from"./lawAdapterContract-3I2lF5-B.js";import{t as l}from"./lawDagEpochScheduler-Dx_6zPyO.js";import{t as u}from"./gpuHandles-9YCRwjwG.js";import{G as d,J as f,P as p,W as m,gt as h,n as g,p as _}from"./canonicalMaterialLookup-C5XCFfeE.js";import{n as v,r as y}from"./ulgEngineeringMaterialResolver-Na4iuLRq.js";import{i as b}from"./schroederSpatialDirectoryGpu-egjUhwR-.js";import{i as x,t as S}from"./webgpuCompat-Cd24itW3.js";import{n as C}from"./canonicalMpmEngine-BfWn_BtA.js";var w=`ulg.unified.abi.v1`,T=`
+import{Fg as e,Pg as t,Rg as n}from"./src-oZ0GA3-S.js";import{n as r,o as i,t as a}from"./responseFunctionGpu-BG4xluoJ.js";import{i as o,n as s,r as c}from"./lawAdapterContract-3I2lF5-B.js";import{t as l}from"./lawDagEpochScheduler-Dx_6zPyO.js";import{t as u}from"./gpuHandles-9YCRwjwG.js";import{G as d,J as f,P as p,W as m,gt as h,n as g,p as _}from"./canonicalMaterialLookup-C5XCFfeE.js";import{n as v,r as y}from"./ulgEngineeringMaterialResolver-Na4iuLRq.js";import{i as b}from"./schroederSpatialDirectoryGpu-egjUhwR-.js";import{n as x}from"./canonicalMpmEngine-BfWn_BtA.js";var S=`ulg.unified.abi.v1`,C=`
 struct UnifiedMatRow {
   mech: vec4<f32>,    // x = rho0 (kg/m^3), y = K (Pa), z = G (Pa), w = yield_sigma (Pa)
   thermo: vec4<f32>,  // x = T_melt (K), y = T_boil (K), z = cp (J/kg/K), w = k_th (W/m/K)
@@ -9,7 +9,7 @@ struct UnifiedMatRow {
   pbr0: vec4<f32>,    // xyz = albedo_linear, w = metallic
   pbr1: vec4<f32>,    // xyz = f0_rgb, w = roughness
 };
-`,E=`
+`,w=`
 struct UnifiedSolidNode {
   rest_m: vec4<f32>,  // xyz = rest position (m), w = inv_mass (1/kg; 0 = Dirichlet pinned)
   disp_t: vec4<f32>,  // xyz = displacement u (m), w = nodal temperature (K)
@@ -24,7 +24,7 @@ struct UnifiedShellElem {
   geom1: vec4<f32>,     // x = rest_dihedral2 (rad), y = T_ref (K), z = rest_mass (kg), w = intact_01 (1=intact, 0=breached)
   state: vec4<f32>,     // x = von_mises (Pa), y = eq_plast_strain, z = damage_01, w = elem_temp (K)
 };
-`,D=`
+`,T=`
 struct UnifiedFluidCell {
   cons0: vec4<f32>, // x = rho (kg/m^3), y = mom_x (kg/m^2/s), z = mom_y, w = mom_z
   cons1: vec4<f32>, // x = E_tot (J/m^3), y = rho_s0 (vapor/gas), z = rho_s1 (fuel/O2), w = rho_s2 (CO2/H2)
@@ -38,20 +38,20 @@ struct ActiveGridHeader {
   spacing_g: vec4<f32>,// xyz = dx, dy, dz (m), w = gravity_y (m/s^2)
   mode_p: vec4<f32>,   // x = eos_mode (0=IAPWS_H2O, 1=IDEAL_GAS_CHEM, 2=FLIBE_MELT), y = p_ambient (Pa), z = t_ambient (K), w = sim_time (s)
 };
-`,O=`
+`,E=`
 struct UnifiedEmCell {
   b_psi: vec4<f32>, // xyz = B (Tesla), w = Dedner GLM psi (T*m/s)
   j_eta: vec4<f32>, // xyz = J (A/m^2), w = Spitzer resistivity eta (Ohm*m)
   te_ti: vec4<f32>, // x = T_e (eV), y = T_i (eV), z = n_e (m^-3), w = n_impurity (m^-3)
 };
-`,k=`
+`,D=`
 struct UnifiedNeutronCell {
   phi_p: vec4<f32>, // x = phi_1 fast (m^-2 s^-1), y = phi_2 thermal (m^-2 s^-1), z = q_fiss (W/m^3), w = k_inf_local
   prec0: vec4<f32>, // Keepin delayed precursor groups 1..4 (m^-3)
   prec1: vec4<f32>, // x = C5, y = C6, z = N_I135 (m^-3), w = N_Xe135 (m^-3)
   comp: vec4<f32>,  // x = N_fissile (m^-3), y = N_fertile (m^-3), z = N_poison (m^-3), w = control_rod_frac (0..1)
 };
-`,A=`
+`,O=`
 // Canonical 6D relativistic accelerator coordinates in strict SI:
 //   pos6d = (x [m], px [rad], y [m], py [rad])
 //   long6d = (z [m], delta = dP/P0, s_ring [m], alive [1/0])
@@ -61,12 +61,12 @@ struct UnifiedBeamParticle {
   long6d: vec4<f32>,
   stats: vec4<f32>,
 };
-`,j=`
+`,k=`
 struct UnifiedTracer {
   pos_t: vec4<f32>,  // xyz = position (m), w = temperature (K) or energy (keV)
   vel_k: vec4<f32>,  // xyz = velocity (m/s), w = species/kind tag
 };
-`,M=`
+`,A=`
 struct UnifiedMpmParticle {
   pos_m: vec4<f32>,  // xyz = world position (m), w = mass_kg (<= 0 means inactive spare slot)
   vel_v0: vec4<f32>, // xyz = velocity (m/s), w = rest volume V0 (m^3)
@@ -94,14 +94,14 @@ struct UnifiedMpmBond {
   ij_flags: vec4<u32>,  // x = idx_a, y = idx_b, z = flags (bit0=intact, bit1=diagonal), w = (deg_a & 0xffff) | ((deg_b & 0xffff) << 16)
   rest: vec4<f32>,      // x = rest_len_m, y = area_eff_m2, z = plastic_stretch_m, w = damage_01
 };
-`,N=`
+`,j=`
 struct UnifiedMpmHeader {
   active_count: atomic<u32>,
   capacity: u32,
   spawned_count: atomic<u32>,
   pad: u32,
 };
-`,ee=`
+`,M=`
 struct UnifiedSolidVoxel {
   occ_ids: vec4<f32>,  // x = solid_frac (0/1), y = body_idx (-1 open), z = sub_idx (-1 open), w = mat_idx
   vel_t: vec4<f32>,    // xyz = solid vel v(x) (m/s), w = solid temp (K)
@@ -110,15 +110,15 @@ struct UnifiedSolidVoxel {
   coil_sb: vec4<f32>,  // xyz = world coil loop current density J_coil (A/m^2), w = seebeck_v_k (V/K)
   surf_n: vec4<f32>,   // xyz = world outward solid surface normal, w = valid (1/0)
 };
-`,P=Object.freeze({MAP_READ:1,MAP_WRITE:2,COPY_SRC:4,COPY_DST:8,INDEX:16,VERTEX:32,UNIFORM:64,STORAGE:128,INDIRECT:256}),te=`ulg.unified.material-closure-bank.v1`,F=1e-28,ne=602214076e15,I=1602176634e-22,L=1602176634e-28,R=y().rSteamJKgK,z=647.096,re=22064e3,ie=1-re/(322*R*z),ae=v(`FLiBe`),B=Object.freeze({tmK:ae.meltTempK,tbK:ae.boilTempK,cpJKgK:ae.cpJKgK,dhFusJKg:ae.latentHeatFusionJKg,kThWMK:ae.thermalCondWMK,rhoSolid:ae.rhoSolid});function oe(e){let t=Math.max(273.16,Math.min(z,Number(e)||373.15)),n=Math.max(0,1-t/z),r=Math.sqrt(n),i=n*n,a=i*n,o=i*i,s=a*a,c=-7.85951783*n+1.84408259*n*r-11.7866497*a+22.6807411*a*r-15.9618719*o+1.80122502*s*n*r,l=-7.85951783+2.766123885*r-35.3599491*i+79.38259385*i*r-63.8474876*a+13.50918765*s*r,u=z/t*c,d=re*Math.exp(u);return[d,-(d/t)*(u+l)]}function se(e){return oe(e)[0]}function V(e){let t=Math.max(611.657,Math.min(re,Number(e)||101325));if(t>=22063999)return z;let n=Math.max(273.16,Math.min(z-1e-4,46.13+3816.44/Math.max(5.5,23.1964-Math.log(t))));for(let e=0;e<4;e+=1){let[e,r]=oe(n);r>.001&&(n=Math.max(273.16,Math.min(z,n-(e-t)/r)))}return n}function H(e){let t=Math.max(273.16,Math.min(z-.5,Number(e)||373.15))/z;return 2257e3*Math.max(1e-4,(1-t)/(1-373.15/z))**.38}function U(e){let t=Math.max(273.16,Math.min(z,Number(e)||373.15)),n=Math.max(0,Math.min(1,(t-273.15)/(z-273.15))),r=n*n;return Math.max(322,Math.min(1e3,1e3*(1-.02*n-.25*r-.408*r*r)))}function W(e){let t=Math.max(273.16,Math.min(z,Number(e)||373.15));return 1-ie*Math.max(0,Math.min(1,(t-273.15)/(z-273.15)))**3.5}function G(e){let t=Math.max(273.16,Math.min(z,Number(e)||373.15)),n=U(t),r=se(t);return Math.min(n,r/(W(t)*R*t))}function ce(e,t=0){let n=Math.max(273.16,Math.min(z,Number(e)||373.15)),r=U(n),i=G(n),a=Math.max(0,Math.min(1,Number(t)||0)),o=(1-a)/r+a/i,[s,c]=oe(n);return 4186*Math.max(0,n-273.15)+Math.max(0,n*c-s)*Math.max(0,o-.001)}var K=`
+`,N=Object.freeze({MAP_READ:1,MAP_WRITE:2,COPY_SRC:4,COPY_DST:8,INDEX:16,VERTEX:32,UNIFORM:64,STORAGE:128,INDIRECT:256}),P=`ulg.unified.material-closure-bank.v1`,ee=1e-28,te=602214076e15,F=1602176634e-22,ne=1602176634e-28,I=y().rSteamJKgK,L=647.096,R=22064e3,re=1-R/(322*I*L),ie=v(`FLiBe`),ae=Object.freeze({tmK:ie.meltTempK,tbK:ie.boilTempK,cpJKgK:ie.cpJKgK,dhFusJKg:ie.latentHeatFusionJKg,kThWMK:ie.thermalCondWMK,rhoSolid:ie.rhoSolid});function z(e){let t=Math.max(273.16,Math.min(L,Number(e)||373.15)),n=Math.max(0,1-t/L),r=Math.sqrt(n),i=n*n,a=i*n,o=i*i,s=a*a,c=-7.85951783*n+1.84408259*n*r-11.7866497*a+22.6807411*a*r-15.9618719*o+1.80122502*s*n*r,l=-7.85951783+2.766123885*r-35.3599491*i+79.38259385*i*r-63.8474876*a+13.50918765*s*r,u=L/t*c,d=R*Math.exp(u);return[d,-(d/t)*(u+l)]}function oe(e){return z(e)[0]}function se(e){let t=Math.max(611.657,Math.min(R,Number(e)||101325));if(t>=22063999)return L;let n=Math.max(273.16,Math.min(L-1e-4,46.13+3816.44/Math.max(5.5,23.1964-Math.log(t))));for(let e=0;e<4;e+=1){let[e,r]=z(n);r>.001&&(n=Math.max(273.16,Math.min(L,n-(e-t)/r)))}return n}function ce(e){let t=Math.max(273.16,Math.min(L-.5,Number(e)||373.15))/L;return 2257e3*Math.max(1e-4,(1-t)/(1-373.15/L))**.38}function B(e){let t=Math.max(273.16,Math.min(L,Number(e)||373.15)),n=Math.max(0,Math.min(1,(t-273.15)/(L-273.15))),r=n*n;return Math.max(322,Math.min(1e3,1e3*(1-.02*n-.25*r-.408*r*r)))}function V(e){let t=Math.max(273.16,Math.min(L,Number(e)||373.15));return 1-re*Math.max(0,Math.min(1,(t-273.15)/(L-273.15)))**3.5}function le(e){let t=Math.max(273.16,Math.min(L,Number(e)||373.15)),n=B(t),r=oe(t);return Math.min(n,r/(V(t)*I*t))}function ue(e,t=0){let n=Math.max(273.16,Math.min(L,Number(e)||373.15)),r=B(n),i=le(n),a=Math.max(0,Math.min(1,Number(t)||0)),o=(1-a)/r+a/i,[s,c]=z(n);return 4186*Math.max(0,n-273.15)+Math.max(0,n*c-s)*Math.max(0,o-.001)}var de=`
 const R_GAS_UNIV: f32 = 8.314462618;
-const R_H2O_VAP: f32 = ${R.toFixed(3)};
-const T_CRIT_H2O: f32 = ${z.toFixed(3)};
-const P_CRIT_H2O: f32 = ${re.toExponential(4)};
-const Z_COEFF_H2O: f32 = ${ie.toFixed(7)};
-const FLIBE_CP_DERIVED: f32 = ${B.cpJKgK.toFixed(1)};
-const FLIBE_TM_DERIVED: f32 = ${B.tmK.toFixed(1)};
-const FLIBE_DHF_DERIVED: f32 = ${B.dhFusJKg.toFixed(1)};
+const R_H2O_VAP: f32 = ${I.toFixed(3)};
+const T_CRIT_H2O: f32 = ${L.toFixed(3)};
+const P_CRIT_H2O: f32 = ${R.toExponential(4)};
+const Z_COEFF_H2O: f32 = ${re.toFixed(7)};
+const FLIBE_CP_DERIVED: f32 = ${ae.cpJKgK.toFixed(1)};
+const FLIBE_TM_DERIVED: f32 = ${ae.tmK.toFixed(1)};
+const FLIBE_DHF_DERIVED: f32 = ${ae.dhFusJKg.toFixed(1)};
 const RHO_VAP_TRIPLE_H2O: f32 = 0.0048517;
 const SIGMA_SB: f32 = 5.670374419e-8;
 const MU0_SI: f32 = 1.25663706212e-6;
@@ -479,19 +479,19 @@ fn bosch_hale_dhe3_m3s(t_kev_in: f32) -> f32 {
   let sv_cm3 = 5.51036e-10 * theta * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
   return max(0.0, sv_cm3 * 1.0e-6);
 }
-`,le=Object.freeze([{id:`Fe97Ni3`,engId:`Fe97Ni3`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Cu`,engId:`Cu`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.78,sigF2:0,sigS12:.04,nuFiss:0},{id:`316LN`,engId:`Fe70Cr19Ni11`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.1,sigF2:0,sigS12:.05,nuFiss:0},{id:`W`,engId:`W`,baseSymbol:`W`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.05,sigF1:0,sigA2:18.3,sigF2:0,sigS12:.02,nuFiss:0},{id:`Nb3Sn`,engId:`Nb3Sn`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:3e9,sigA1:.01,sigF1:0,sigA2:1.15,sigF2:0,sigS12:.03,nuFiss:0},{id:`NbTi`,engId:`NbTi`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:28e8,sigA1:.01,sigF1:0,sigA2:3.6,sigF2:0,sigS12:.03,nuFiss:0},{id:`Nb`,engId:`Nb`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:1e8,sigA1:.01,sigF1:0,sigA2:1.15,sigF2:0,sigS12:.03,nuFiss:0},{id:`Zr2.5Nb`,engId:`Zr97_5Nb2_5`,baseSymbol:`Zr`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.185,sigF2:0,sigS12:.03,nuFiss:0},{id:`UO2`,engId:`UO2`,baseSymbol:`U`,fissileIsotope:Object.freeze({z:92,a:235}),provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.42,sigF1:.055,sigA2:16.3,sigF2:11.7,sigS12:.02,nuFiss:2.43},{id:`C_graphite`,engId:`C_graphite`,baseSymbol:`C`,provenance:`ulg-gate1-2-engineering+endf-b-viii`,Jc0:0,sigA1:1e-4,sigF1:0,sigA2:.0035,sigF2:0,sigS12:.72,nuFiss:0},{id:`B4C`,engId:`B4C`,baseSymbol:`B`,provenance:`ulg-gate1-2-slack-engineering+endf-b-viii`,Jc0:0,sigA1:1.2,sigF1:0,sigA2:760,sigF2:0,sigS12:.1,nuFiss:0},{id:`HastelloyN`,engId:`Ni71Mo16Cr7Fe5`,baseSymbol:`Ni`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.015,sigF1:0,sigA2:4.4,sigF2:0,sigS12:.04,nuFiss:0},{id:`FLiBe`,engId:`FLiBe`,baseSymbol:`Li`,baseCompound:`LiF`,isMoltenSalt:!0,fissileIsotope:Object.freeze({z:92,a:233}),provenance:`ulg-gate1-2-schroder-van-laar-flibe+endf-b-viii`,Jc0:0,sigA1:.002,sigF1:0,sigA2:.045,sigF2:0,sigS12:1.45,nuFiss:2.49},{id:`H2O`,engId:`H2O`,baseSymbol:`H`,baseCompound:`H2O`,isLiquidSolvent:!0,provenance:`ulg-gate2-solvent+iapws-97+endf-b-viii`,Jc0:0,sigA1:.001,sigF1:0,sigA2:.664,sigF2:0,sigS12:18,nuFiss:0},{id:`REBCO`,engId:`REBCO`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-cuprate-hubbard-engineering+endf-b-viii`,Jc0:6e9,sigA1:.01,sigF1:0,sigA2:3.2,sigF2:0,sigS12:.04,nuFiss:0},{id:`Concrete`,engId:`Concrete`,baseSymbol:`Si`,baseCompound:`SiO2`,provenance:`ulg-gate1-2-slack-engineering+endf-b-viii`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.16,sigF2:0,sigS12:.4,nuFiss:0},{id:`Cr2O3_enamel`,engId:`Cr2O3_enamel`,baseSymbol:`Cr`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.1,sigF2:0,sigS12:.05,nuFiss:0},{id:`Fe3O4`,engId:`Fe3O4`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Cu70Zn30`,engId:`Cu70Zn30`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-hume-rothery-brass-engineering`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3,sigF2:0,sigS12:.04,nuFiss:0},{id:`Fe2O3_enamel`,engId:`Fe2O3_enamel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`CoAl2O4_enamel`,engId:`CoAl2O4_enamel`,baseSymbol:`Co`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.02,sigF1:0,sigA2:37,sigF2:0,sigS12:.04,nuFiss:0},{id:`FeOOH_enamel`,engId:`FeOOH_enamel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Firebrick`,engId:`Firebrick`,baseSymbol:`Si`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-ceramic`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.18,sigF2:0,sigS12:.35,nuFiss:0},{id:`Ballast`,engId:`Ballast`,baseSymbol:`Si`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-granite`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.16,sigF2:0,sigS12:.4,nuFiss:0},{id:`CreosoteOak`,engId:`CreosoteOak`,baseSymbol:`C`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-timber`,Jc0:0,sigA1:.001,sigF1:0,sigA2:.25,sigF2:0,sigS12:.8,nuFiss:0},{id:`SerpentiniteSteel`,engId:`SerpentiniteSteel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-composite`,Jc0:0,sigA1:.008,sigF1:0,sigA2:1.85,sigF2:0,sigS12:.45,nuFiss:0},{id:`TungstenFilament`,engId:`TungstenFilament`,baseSymbol:`W`,provenance:`ulg-gate1-2-friedel-mott-optics-lamp`,Jc0:0,sigA1:.05,sigF1:0,sigA2:18.3,sigF2:0,sigS12:.02,nuFiss:0}]),q=Object.freeze(Object.fromEntries(le.map((e,t)=>[e.id,t]))),J=null;function Y(e){let t=Math.max(20,Math.trunc(e)),n=Math.round(t*.41),r=-1;for(let e=Math.max(8,Math.round(t*.35));e<=Math.min(t-8,Math.round(t*.48));e+=1){let i=h(e,t)?.bindingEnergyMeV||0;i>r&&(r=i,n=e)}return{z:n,a:t,bindingEnergyMeV:r}}function ue(e,t){let n=Math.trunc(e),r=Math.trunc(t),i=h(n,r),a=r+1,o=Math.round(.595*a),s=Math.max(20,a-o-2),c=Y(o),l=Y(s),u=Math.max(0,c.z+l.z-n),d=c.bindingEnergyMeV+l.bindingEnergyMeV-(i?.bindingEnergyMeV||0)+u*.7823-u*1.15+8.5;return Number.isFinite(d)&&d>120?Number(d.toFixed(2)):200}function de(){if(J)return J;let e=le.length,t=new Float32Array(e*32),n=[],r=_(`h2o`,298.15),i=g(`H2O`)?.phases?.find(e=>e?.name===`liquid`)||null,a=Math.max(1e-5,-(U(303.15)-U(293.15))/(10*Math.max(100,U(298.15)))/3);for(let o=0;o<e;o+=1){let e=le[o],s=v(e.engId),c=s,l=e.isLiquidSolvent?r?.densityKgM3||997:s.rhoSolid,u=e.isLiquidSolvent?s.bulkModulusPa*.38:s.bulkModulusPa,d=e.isLiquidSolvent?0:s.shearModulusPa,f=e.isLiquidSolvent?0:s.yieldMPa*1e6,p=e.isLiquidSolvent?r?.tMeltK||273.15:s.meltTempK,m=e.isLiquidSolvent?r?.tBoilK||373.15:s.boilTempK,h=e.isLiquidSolvent?r?.cpJPerKgK||4186:s.cpJKgK,g=e.isLiquidSolvent?Number(i?.thermalConductivityWPerMK)||.598:s.thermalCondWMK,_=s.latentHeatFusionJKg,y=e.isLiquidSolvent?r?.latentHeatVapJPerKg||2256e3:s.latentHeatVapJKg||5e6,b=e.isLiquidSolvent?a:s.thermalExpK1||11e-6,x=s.molarMassKgMol,S=s.electricalConductivitySPerM,C=s.tc0K||0,w=s.bc2T||0,T=e.Jc0||0,E=l/Math.max(1e-4,x)*ne,D=e.fissileIsotope?ue(e.fissileIsotope.z,e.fissileIsotope.a):0,O=o*32;t[O+0]=l,t[O+1]=u,t[O+2]=d,t[O+3]=f,t[O+4]=p,t[O+5]=m,t[O+6]=h,t[O+7]=g,t[O+8]=_,t[O+9]=y,t[O+10]=b,t[O+11]=x,t[O+12]=S,t[O+13]=C,t[O+14]=w,t[O+15]=T,t[O+16]=e.sigA1*F,t[O+17]=e.sigF1*F,t[O+18]=e.sigA2*F,t[O+19]=e.sigF2*F,t[O+20]=e.sigS12*F,t[O+21]=e.nuFiss,t[O+22]=D*I,t[O+23]=E;let k=c?.albedoLinear||[.55,.55,.58],A=c?.f0Rgb||[.56,.57,.58];t[O+24]=k[0],t[O+25]=k[1],t[O+26]=k[2],t[O+27]=Number.isFinite(c?.metallic)?c.metallic:.85,t[O+28]=A[0],t[O+29]=A[1],t[O+30]=A[2],t[O+31]=Number.isFinite(c?.roughness)?c.roughness:.32,n.push(Object.freeze({index:o,...e,rho0:l,K:u,G:d,yieldPa:f,Tm:p,Tb:m,cp:h,kTh:g,dhFus:_,dhVap:y,alphaTh:b,molarMass:x,sigmaE:S,TcSc:C,Bc2:w,Jc0:T,eFissMeV:D,nAtom0:E,albedoLinear:Object.freeze([...k]),f0Rgb:Object.freeze([...A]),metallic:t[O+27],roughness:t[O+31],scientificValidation:!1}))}return J=Object.freeze({schema:te,count:e,ids:q,rows:Object.freeze(n),packed:t,evToJ:L,scientificValidation:!1}),J}function fe(e){let t=de();if(typeof e==`number`)return t.rows[e]||t.rows[0];let n=t.ids[e];return Number.isInteger(n)?t.rows[n]:t.rows[0]}var pe=`ulg.unified.eshkol-chebyshev-closures.v1`,me=8,he=me*Uint32Array.BYTES_PER_ELEMENT,ge=Object.freeze({IAPWS_T_DEW:0,IAPWS_LN_FLAT:1,IAPWS_T_SAT:2,IAPWS_T_DOME_2D:3,BOSCH_HALE_DT:4,BOSCH_HALE_DDN:5,BOSCH_HALE_DDP:6,BOSCH_HALE_DHE3:7}),_e=.0048517,ve=322,X=273.16,ye=611.657,be=.005,xe=1e-4,Se=Math.log(_e),Ce=Math.log(ve),we=-1e-4,Te=Math.sqrt(1-X/z)+xe,Ee=Math.log(ye),De=Math.log(re),Oe=Math.log(be),ke=Math.log(1.005),Z=.2,Q=100,Ae=.5,je=190,Me=Math.log(Z)-xe,Ne=Math.log(Q)+xe,Pe=Math.log(Ae)-xe,Fe=Math.log(je)+xe;function Ie(e){let t=Math.max(260,Math.min(z,Number(e))),n=Math.max(0,1-t/z),r=Math.sqrt(n),i=n*n,a=i*n,o=i*i,s=a*a,c=-7.85951783*n+1.84408259*n*r-11.7866497*a+22.6807411*a*r-15.9618719*o+1.80122502*s*n*r,l=-7.85951783+2.766123885*r-35.3599491*i+79.38259385*i*r-63.8474876*a+13.50918765*s*r,u=z/t*c,d=re*Math.exp(u);return[d,-(d/t)*(u+l)]}function Le(e){if(e>=ve)return z;if(e<=_e)return X;let t=X,n=z;for(let r=0;r<60;r+=1){let r=.5*(t+n);G(r)<e?t=r:n=r}return .5*(t+n)}function Re(e,t){let[n,r]=Ie(t),i=Math.max(1/U(t),1/Math.max(e,_e));return 4186*(t-273.15)+Math.max(0,t*r-n)*Math.max(0,i-.001)}function ze(e){let t=Math.max(.05,Number(e)),n=34.3827,r=t*(.0151361+t*(.00460643-t*10675e-8)),i=1+t*(.0751886+t*(.0135+t*1366e-8)),a=t/Math.max(1e-4,1-r/i),o=Math.cbrt(n*n/(4*a));return Math.max(1e-45,1.17302e-9*a*Math.sqrt(o/(1124656*t*t*t))*Math.exp(-3*o)*1e-6)}function Be(e){let t=Math.max(.05,Number(e)),n=31.397,r=t/Math.max(1e-4,1-t*.00585778/(1+t*(.00768222-t*2964e-9))),i=Math.cbrt(n*n/(4*r));return Math.max(1e-45,54336e-16*r*Math.sqrt(i/(937814*t*t*t))*Math.exp(-3*i)*1e-6)}function Ve(e){let t=Math.max(.05,Number(e)),n=31.397,r=t/Math.max(1e-4,1-t*.00341267/(1+t*(.00199167+t*10506e-9))),i=Math.cbrt(n*n/(4*r));return Math.max(1e-45,565718e-17*r*Math.sqrt(i/(937814*t*t*t))*Math.exp(-3*i)*1e-6)}function He(e){let t=Math.max(.1,Number(e)),n=68.7508,r=t*(.00641918-t*19108e-9),i=1+t*(-.00202896+t*135776e-9),a=t/Math.max(1e-4,1-r/Math.max(.1,i)),o=Math.cbrt(n*n/(4*a));return Math.max(1e-45,551036e-15*a*Math.sqrt(o/(1124572*t*t*t))*Math.exp(-3*o)*1e-6)}var Ue=null;function We(){if(Ue)return Ue;let e=f({id:`ulg.unified.iapws-h2o-t-dew-vs-ln-rho`,inputs:[{name:`lnRho`,unit:`ln(kg/m^3)`}],output:{name:`tDewK`,unit:`K`},stateContract:{reads:[`fluid-rho-h2o`],writes:[`eos-t-dew`]},conservationInvariants:[`monotonicity-dt-drho-positive`,`critical-endpoint-exact`],envelope:{ranges:{lnRho:[Se,Ce]},temperatureRangeK:[X,z],densityRangeKgM3:[_e,ve],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-t-dew ln-rho) (invert-rho-vap (exp ln-rho)))`,evaluate:({lnRho:e})=>Le(Math.exp(e))}),t=f({id:`ulg.unified.iapws-h2o-ln-flat-vs-sqrt-tau`,inputs:[{name:`sTau`,unit:`1`}],output:{name:`lnFlat`,unit:`ln(Pa)`},stateContract:{reads:[`eos-temperature-k`],writes:[`eos-latent-pressure-slope`]},conservationInvariants:[`clausius-clapeyron-positivity`],envelope:{ranges:{sTau:[we,Te]},temperatureRangeK:[X,z],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-ln-flat s-tau) (let ((T (* T_crit (- 1.0 (* s-tau s-tau))))) (log (- (* T (dp-sat-dt T)) (p-sat T)))))`,evaluate:({sTau:e})=>{let t=z*(1-e*e),[n,r]=Ie(t);return Math.log(Math.max(.001,t*r-n))}}),n=f({id:`ulg.unified.iapws-h2o-tsat-vs-ln-p`,inputs:[{name:`lnP`,unit:`ln(Pa)`}],output:{name:`tSatK`,unit:`K`},stateContract:{reads:[`fluid-pressure-pa`],writes:[`eos-t-sat`]},conservationInvariants:[`monotonicity-dt-dp-positive`],envelope:{ranges:{lnP:[Ee,De]},temperatureRangeK:[X,z],pressureRangePa:[ye,re],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-t-sat ln-p) (invert-p-sat (exp ln-p)))`,evaluate:({lnP:e})=>V(Math.exp(e))}),o=f({id:`ulg.unified.iapws-h2o-2phase-tdome-2d`,inputs:[{name:`lnRho`,unit:`ln(kg/m^3)`},{name:`wEnergy`,unit:`1`}],output:{name:`tDomeK`,unit:`K`},stateContract:{reads:[`fluid-rho-h2o`,`fluid-internal-energy`],writes:[`eos-two-phase-temperature-seed`]},conservationInvariants:[`first-law-internal-energy-monotonicity`],envelope:{ranges:{lnRho:[Se,Ce],wEnergy:[Oe,ke]},temperatureRangeK:[X,z],densityRangeKgM3:[_e,ve],phase:`two-phase-dome`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron-2d-inverse`,eshkolBody:`(define (iapws-t-dome-2d ln-rho w-e) (invert-two-phase-e (exp ln-rho) (- (exp w-e) 0.005)))`,evaluate:({lnRho:e,wEnergy:t})=>{let n=Math.exp(e),r=Math.max(0,Math.min(1,Math.exp(t)-be)),i=Le(n);if(i<=273.1601)return X;let a=Re(n,X),o=a+r*(Re(n,i)-a),s=X,c=i;for(let e=0;e<55;e+=1){let e=.5*(s+c);Re(n,e)<o?s=e:c=e}return .5*(s+c)}}),s=(e,t,n,r,i,a,o)=>f({id:e,inputs:[{name:`lnTkeV`,unit:`ln(keV)`}],output:{name:`lnSigmaV`,unit:`ln(m^3/s)`},stateContract:{reads:[`plasma-ti-kev`],writes:[`fusion-reactivity-m3s`]},conservationInvariants:[`positive-reactivity`,`gamow-peak-smoothness`],envelope:{ranges:{lnTkeV:[r,i]},temperatureRangeK:[t*11604500,n*11604500],phase:`fusion-plasma`},fallbackPolicy:m.ASYNC,sourceMethod:`bosch-hale-1992-table-iv`,eshkolBody:o,evaluate:({lnTkeV:e})=>Math.log(a(Math.exp(e)))}),c=s(`ulg.unified.bosch-hale-ln-sv-dt`,Z,Q,Me,Ne,ze,`(define (bosch-hale-ln-sv-dt ln-t) (log (bosch-hale-dt (exp ln-t))))`),l=s(`ulg.unified.bosch-hale-ln-sv-ddn`,Z,Q,Me,Ne,Be,`(define (bosch-hale-ln-sv-ddn ln-t) (log (bosch-hale-ddn (exp ln-t))))`),u=s(`ulg.unified.bosch-hale-ln-sv-ddp`,Z,Q,Me,Ne,Ve,`(define (bosch-hale-ln-sv-ddp ln-t) (log (bosch-hale-ddp (exp ln-t))))`),p=s(`ulg.unified.bosch-hale-ln-sv-dhe3`,Ae,je,Pe,Fe,He,`(define (bosch-hale-ln-sv-dhe3 ln-t) (log (bosch-hale-dhe3 (exp ln-t))))`),h=[d(e,{degrees:[14],relativeTolerance:1e-4,composition:{H2O:1}}),d(t,{degrees:[10],relativeTolerance:2e-4,composition:{H2O:1}}),d(n,{degrees:[14],relativeTolerance:2e-4,composition:{H2O:1}}),d(o,{degrees:[5,5],relativeTolerance:.03,composition:{H2O:1}}),d(c,{degrees:[14],relativeTolerance:1e-4,composition:{D:.5,T:.5}}),d(l,{degrees:[12],relativeTolerance:1e-4,composition:{D:1}}),d(u,{degrees:[12],relativeTolerance:1e-4,composition:{D:1}}),d(p,{degrees:[14],relativeTolerance:1e-4,composition:{D:.5,He3:.5}})],g=r(h.map(e=>e.responseFunction)),_=i(h.map(e=>`${e.lawId}:${e.sourceHash}:${e.invalidationKey}`).join(`|`),`unified-eshkol-closures`);return Ue=Object.freeze({schema:pe,gpuTableSchema:a,generation:1,slots:ge,laws:Object.freeze(h),packed:g,sourceFingerprint:_,domains:Object.freeze({iapwsRhoH2oKgM3:Object.freeze([_e,ve]),iapwsTempK:Object.freeze([X,z]),iapwsPressurePa:Object.freeze([ye,re]),boschHaleDtKeV:Object.freeze([Z,Q]),boschHaleDhe3KeV:Object.freeze([Ae,je])}),errorBudgets:Object.freeze(h.map(e=>Object.freeze({lawId:e.lawId,surrogateRelativeBound:e.errorBudget.surrogateRelativeBound,gpuF32RoundingBound:e.errorBudget.gpuF32RoundingBound,invalidationKey:e.invalidationKey}))),scientificValidation:!1,fullPhysicsValidation:!1}),Ue}function Ge(e,{enabled:t=!0,schema:n=pe}={}){let r=e||[];return Object.freeze({schema:n,enabled:!!t,hits:Number(r[0]??0),domainExitLow:Number(r[1]??0),domainExitHigh:Number(r[2]??0),analyticBypass:Number(r[3]??0),nonFiniteInput:Number(r[4]??0),fallbackDebtCount:Number(r[5]??0),maxNormalizedOvershoot:Number(r[6]??0)/1e6,generation:Number(r[7]??0)})}function Ke({tableName:e=`eshkol_rf_table`,receiptName:t=`eshkol_receipt`}={}){let[n,r]=Ie(X),i=Math.max(0,X*r-n);return`
+`,fe=Object.freeze([{id:`Fe97Ni3`,engId:`Fe97Ni3`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Cu`,engId:`Cu`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.78,sigF2:0,sigS12:.04,nuFiss:0},{id:`316LN`,engId:`Fe70Cr19Ni11`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.1,sigF2:0,sigS12:.05,nuFiss:0},{id:`W`,engId:`W`,baseSymbol:`W`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.05,sigF1:0,sigA2:18.3,sigF2:0,sigS12:.02,nuFiss:0},{id:`Nb3Sn`,engId:`Nb3Sn`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:3e9,sigA1:.01,sigF1:0,sigA2:1.15,sigF2:0,sigS12:.03,nuFiss:0},{id:`NbTi`,engId:`NbTi`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:28e8,sigA1:.01,sigF1:0,sigA2:3.6,sigF2:0,sigS12:.03,nuFiss:0},{id:`Nb`,engId:`Nb`,baseSymbol:`Nb`,provenance:`ulg-gate1-2-friedel-mott-mcmillan-whh+endf-b-viii`,Jc0:1e8,sigA1:.01,sigF1:0,sigA2:1.15,sigF2:0,sigS12:.03,nuFiss:0},{id:`Zr2.5Nb`,engId:`Zr97_5Nb2_5`,baseSymbol:`Zr`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.185,sigF2:0,sigS12:.03,nuFiss:0},{id:`UO2`,engId:`UO2`,baseSymbol:`U`,fissileIsotope:Object.freeze({z:92,a:235}),provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.42,sigF1:.055,sigA2:16.3,sigF2:11.7,sigS12:.02,nuFiss:2.43},{id:`C_graphite`,engId:`C_graphite`,baseSymbol:`C`,provenance:`ulg-gate1-2-engineering+endf-b-viii`,Jc0:0,sigA1:1e-4,sigF1:0,sigA2:.0035,sigF2:0,sigS12:.72,nuFiss:0},{id:`B4C`,engId:`B4C`,baseSymbol:`B`,provenance:`ulg-gate1-2-slack-engineering+endf-b-viii`,Jc0:0,sigA1:1.2,sigF1:0,sigA2:760,sigF2:0,sigS12:.1,nuFiss:0},{id:`HastelloyN`,engId:`Ni71Mo16Cr7Fe5`,baseSymbol:`Ni`,provenance:`ulg-gate1-2-friedel-mott-engineering+endf-b-viii`,Jc0:0,sigA1:.015,sigF1:0,sigA2:4.4,sigF2:0,sigS12:.04,nuFiss:0},{id:`FLiBe`,engId:`FLiBe`,baseSymbol:`Li`,baseCompound:`LiF`,isMoltenSalt:!0,fissileIsotope:Object.freeze({z:92,a:233}),provenance:`ulg-gate1-2-schroder-van-laar-flibe+endf-b-viii`,Jc0:0,sigA1:.002,sigF1:0,sigA2:.045,sigF2:0,sigS12:1.45,nuFiss:2.49},{id:`H2O`,engId:`H2O`,baseSymbol:`H`,baseCompound:`H2O`,isLiquidSolvent:!0,provenance:`ulg-gate2-solvent+iapws-97+endf-b-viii`,Jc0:0,sigA1:.001,sigF1:0,sigA2:.664,sigF2:0,sigS12:18,nuFiss:0},{id:`REBCO`,engId:`REBCO`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-cuprate-hubbard-engineering+endf-b-viii`,Jc0:6e9,sigA1:.01,sigF1:0,sigA2:3.2,sigF2:0,sigS12:.04,nuFiss:0},{id:`Concrete`,engId:`Concrete`,baseSymbol:`Si`,baseCompound:`SiO2`,provenance:`ulg-gate1-2-slack-engineering+endf-b-viii`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.16,sigF2:0,sigS12:.4,nuFiss:0},{id:`Cr2O3_enamel`,engId:`Cr2O3_enamel`,baseSymbol:`Cr`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3.1,sigF2:0,sigS12:.05,nuFiss:0},{id:`Fe3O4`,engId:`Fe3O4`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Cu70Zn30`,engId:`Cu70Zn30`,baseSymbol:`Cu`,provenance:`ulg-gate1-2-hume-rothery-brass-engineering`,Jc0:0,sigA1:.01,sigF1:0,sigA2:3,sigF2:0,sigS12:.04,nuFiss:0},{id:`Fe2O3_enamel`,engId:`Fe2O3_enamel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`CoAl2O4_enamel`,engId:`CoAl2O4_enamel`,baseSymbol:`Co`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.02,sigF1:0,sigA2:37,sigF2:0,sigS12:.04,nuFiss:0},{id:`FeOOH_enamel`,engId:`FeOOH_enamel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-oxide`,Jc0:0,sigA1:.008,sigF1:0,sigA2:2.56,sigF2:0,sigS12:.05,nuFiss:0},{id:`Firebrick`,engId:`Firebrick`,baseSymbol:`Si`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-ceramic`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.18,sigF2:0,sigS12:.35,nuFiss:0},{id:`Ballast`,engId:`Ballast`,baseSymbol:`Si`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-granite`,Jc0:0,sigA1:.005,sigF1:0,sigA2:.16,sigF2:0,sigS12:.4,nuFiss:0},{id:`CreosoteOak`,engId:`CreosoteOak`,baseSymbol:`C`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-timber`,Jc0:0,sigA1:.001,sigF1:0,sigA2:.25,sigF2:0,sigS12:.8,nuFiss:0},{id:`SerpentiniteSteel`,engId:`SerpentiniteSteel`,baseSymbol:`Fe`,provenance:`ulg-gate1-2-cie1931-kubelka-munk-composite`,Jc0:0,sigA1:.008,sigF1:0,sigA2:1.85,sigF2:0,sigS12:.45,nuFiss:0},{id:`TungstenFilament`,engId:`TungstenFilament`,baseSymbol:`W`,provenance:`ulg-gate1-2-friedel-mott-optics-lamp`,Jc0:0,sigA1:.05,sigF1:0,sigA2:18.3,sigF2:0,sigS12:.02,nuFiss:0}]),H=Object.freeze(Object.fromEntries(fe.map((e,t)=>[e.id,t]))),pe=null;function U(e){let t=Math.max(20,Math.trunc(e)),n=Math.round(t*.41),r=-1;for(let e=Math.max(8,Math.round(t*.35));e<=Math.min(t-8,Math.round(t*.48));e+=1){let i=h(e,t)?.bindingEnergyMeV||0;i>r&&(r=i,n=e)}return{z:n,a:t,bindingEnergyMeV:r}}function W(e,t){let n=Math.trunc(e),r=Math.trunc(t),i=h(n,r),a=r+1,o=Math.round(.595*a),s=Math.max(20,a-o-2),c=U(o),l=U(s),u=Math.max(0,c.z+l.z-n),d=c.bindingEnergyMeV+l.bindingEnergyMeV-(i?.bindingEnergyMeV||0)+u*.7823-u*1.15+8.5;return Number.isFinite(d)&&d>120?Number(d.toFixed(2)):200}function me(){if(pe)return pe;let e=fe.length,t=new Float32Array(e*32),n=[],r=_(`h2o`,298.15),i=g(`H2O`)?.phases?.find(e=>e?.name===`liquid`)||null,a=Math.max(1e-5,-(B(303.15)-B(293.15))/(10*Math.max(100,B(298.15)))/3);for(let o=0;o<e;o+=1){let e=fe[o],s=v(e.engId),c=s,l=e.isLiquidSolvent?r?.densityKgM3||997:s.rhoSolid,u=e.isLiquidSolvent?s.bulkModulusPa*.38:s.bulkModulusPa,d=e.isLiquidSolvent?0:s.shearModulusPa,f=e.isLiquidSolvent?0:s.yieldMPa*1e6,p=e.isLiquidSolvent?r?.tMeltK||273.15:s.meltTempK,m=e.isLiquidSolvent?r?.tBoilK||373.15:s.boilTempK,h=e.isLiquidSolvent?r?.cpJPerKgK||4186:s.cpJKgK,g=e.isLiquidSolvent?Number(i?.thermalConductivityWPerMK)||.598:s.thermalCondWMK,_=s.latentHeatFusionJKg,y=e.isLiquidSolvent?r?.latentHeatVapJPerKg||2256e3:s.latentHeatVapJKg||5e6,b=e.isLiquidSolvent?a:s.thermalExpK1||11e-6,x=s.molarMassKgMol,S=s.electricalConductivitySPerM,C=s.tc0K||0,w=s.bc2T||0,T=e.Jc0||0,E=l/Math.max(1e-4,x)*te,D=e.fissileIsotope?W(e.fissileIsotope.z,e.fissileIsotope.a):0,O=o*32;t[O+0]=l,t[O+1]=u,t[O+2]=d,t[O+3]=f,t[O+4]=p,t[O+5]=m,t[O+6]=h,t[O+7]=g,t[O+8]=_,t[O+9]=y,t[O+10]=b,t[O+11]=x,t[O+12]=S,t[O+13]=C,t[O+14]=w,t[O+15]=T,t[O+16]=e.sigA1*ee,t[O+17]=e.sigF1*ee,t[O+18]=e.sigA2*ee,t[O+19]=e.sigF2*ee,t[O+20]=e.sigS12*ee,t[O+21]=e.nuFiss,t[O+22]=D*F,t[O+23]=E;let k=c?.albedoLinear||[.55,.55,.58],A=c?.f0Rgb||[.56,.57,.58];t[O+24]=k[0],t[O+25]=k[1],t[O+26]=k[2],t[O+27]=Number.isFinite(c?.metallic)?c.metallic:.85,t[O+28]=A[0],t[O+29]=A[1],t[O+30]=A[2],t[O+31]=Number.isFinite(c?.roughness)?c.roughness:.32,n.push(Object.freeze({index:o,...e,rho0:l,K:u,G:d,yieldPa:f,Tm:p,Tb:m,cp:h,kTh:g,dhFus:_,dhVap:y,alphaTh:b,molarMass:x,sigmaE:S,TcSc:C,Bc2:w,Jc0:T,eFissMeV:D,nAtom0:E,albedoLinear:Object.freeze([...k]),f0Rgb:Object.freeze([...A]),metallic:t[O+27],roughness:t[O+31],scientificValidation:!1}))}return pe=Object.freeze({schema:P,count:e,ids:H,rows:Object.freeze(n),packed:t,evToJ:ne,scientificValidation:!1}),pe}function he(e){let t=me();if(typeof e==`number`)return t.rows[e]||t.rows[0];let n=t.ids[e];return Number.isInteger(n)?t.rows[n]:t.rows[0]}var ge=`ulg.unified.eshkol-chebyshev-closures.v1`,G=8,K=G*Uint32Array.BYTES_PER_ELEMENT,q=Object.freeze({IAPWS_T_DEW:0,IAPWS_LN_FLAT:1,IAPWS_T_SAT:2,IAPWS_T_DOME_2D:3,BOSCH_HALE_DT:4,BOSCH_HALE_DDN:5,BOSCH_HALE_DDP:6,BOSCH_HALE_DHE3:7}),_e=.0048517,ve=322,J=273.16,ye=611.657,be=.005,xe=1e-4,Se=Math.log(_e),Ce=Math.log(ve),we=-1e-4,Te=Math.sqrt(1-J/L)+xe,Ee=Math.log(ye),De=Math.log(R),Oe=Math.log(be),ke=Math.log(1.005),Y=.2,X=100,Ae=.5,je=190,Me=Math.log(Y)-xe,Ne=Math.log(X)+xe,Pe=Math.log(Ae)-xe,Fe=Math.log(je)+xe;function Ie(e){let t=Math.max(260,Math.min(L,Number(e))),n=Math.max(0,1-t/L),r=Math.sqrt(n),i=n*n,a=i*n,o=i*i,s=a*a,c=-7.85951783*n+1.84408259*n*r-11.7866497*a+22.6807411*a*r-15.9618719*o+1.80122502*s*n*r,l=-7.85951783+2.766123885*r-35.3599491*i+79.38259385*i*r-63.8474876*a+13.50918765*s*r,u=L/t*c,d=R*Math.exp(u);return[d,-(d/t)*(u+l)]}function Le(e){if(e>=ve)return L;if(e<=_e)return J;let t=J,n=L;for(let r=0;r<60;r+=1){let r=.5*(t+n);le(r)<e?t=r:n=r}return .5*(t+n)}function Re(e,t){let[n,r]=Ie(t),i=Math.max(1/B(t),1/Math.max(e,_e));return 4186*(t-273.15)+Math.max(0,t*r-n)*Math.max(0,i-.001)}function ze(e){let t=Math.max(.05,Number(e)),n=34.3827,r=t*(.0151361+t*(.00460643-t*10675e-8)),i=1+t*(.0751886+t*(.0135+t*1366e-8)),a=t/Math.max(1e-4,1-r/i),o=Math.cbrt(n*n/(4*a));return Math.max(1e-45,1.17302e-9*a*Math.sqrt(o/(1124656*t*t*t))*Math.exp(-3*o)*1e-6)}function Be(e){let t=Math.max(.05,Number(e)),n=31.397,r=t/Math.max(1e-4,1-t*.00585778/(1+t*(.00768222-t*2964e-9))),i=Math.cbrt(n*n/(4*r));return Math.max(1e-45,54336e-16*r*Math.sqrt(i/(937814*t*t*t))*Math.exp(-3*i)*1e-6)}function Ve(e){let t=Math.max(.05,Number(e)),n=31.397,r=t/Math.max(1e-4,1-t*.00341267/(1+t*(.00199167+t*10506e-9))),i=Math.cbrt(n*n/(4*r));return Math.max(1e-45,565718e-17*r*Math.sqrt(i/(937814*t*t*t))*Math.exp(-3*i)*1e-6)}function He(e){let t=Math.max(.1,Number(e)),n=68.7508,r=t*(.00641918-t*19108e-9),i=1+t*(-.00202896+t*135776e-9),a=t/Math.max(1e-4,1-r/Math.max(.1,i)),o=Math.cbrt(n*n/(4*a));return Math.max(1e-45,551036e-15*a*Math.sqrt(o/(1124572*t*t*t))*Math.exp(-3*o)*1e-6)}var Ue=null;function We(){if(Ue)return Ue;let e=f({id:`ulg.unified.iapws-h2o-t-dew-vs-ln-rho`,inputs:[{name:`lnRho`,unit:`ln(kg/m^3)`}],output:{name:`tDewK`,unit:`K`},stateContract:{reads:[`fluid-rho-h2o`],writes:[`eos-t-dew`]},conservationInvariants:[`monotonicity-dt-drho-positive`,`critical-endpoint-exact`],envelope:{ranges:{lnRho:[Se,Ce]},temperatureRangeK:[J,L],densityRangeKgM3:[_e,ve],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-t-dew ln-rho) (invert-rho-vap (exp ln-rho)))`,evaluate:({lnRho:e})=>Le(Math.exp(e))}),t=f({id:`ulg.unified.iapws-h2o-ln-flat-vs-sqrt-tau`,inputs:[{name:`sTau`,unit:`1`}],output:{name:`lnFlat`,unit:`ln(Pa)`},stateContract:{reads:[`eos-temperature-k`],writes:[`eos-latent-pressure-slope`]},conservationInvariants:[`clausius-clapeyron-positivity`],envelope:{ranges:{sTau:[we,Te]},temperatureRangeK:[J,L],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-ln-flat s-tau) (let ((T (* T_crit (- 1.0 (* s-tau s-tau))))) (log (- (* T (dp-sat-dt T)) (p-sat T)))))`,evaluate:({sTau:e})=>{let t=L*(1-e*e),[n,r]=Ie(t);return Math.log(Math.max(.001,t*r-n))}}),n=f({id:`ulg.unified.iapws-h2o-tsat-vs-ln-p`,inputs:[{name:`lnP`,unit:`ln(Pa)`}],output:{name:`tSatK`,unit:`K`},stateContract:{reads:[`fluid-pressure-pa`],writes:[`eos-t-sat`]},conservationInvariants:[`monotonicity-dt-dp-positive`],envelope:{ranges:{lnP:[Ee,De]},temperatureRangeK:[J,L],pressureRangePa:[ye,R],phase:`two-phase-saturation`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron`,eshkolBody:`(define (iapws-t-sat ln-p) (invert-p-sat (exp ln-p)))`,evaluate:({lnP:e})=>se(Math.exp(e))}),o=f({id:`ulg.unified.iapws-h2o-2phase-tdome-2d`,inputs:[{name:`lnRho`,unit:`ln(kg/m^3)`},{name:`wEnergy`,unit:`1`}],output:{name:`tDomeK`,unit:`K`},stateContract:{reads:[`fluid-rho-h2o`,`fluid-internal-energy`],writes:[`eos-two-phase-temperature-seed`]},conservationInvariants:[`first-law-internal-energy-monotonicity`],envelope:{ranges:{lnRho:[Se,Ce],wEnergy:[Oe,ke]},temperatureRangeK:[J,L],densityRangeKgM3:[_e,ve],phase:`two-phase-dome`},fallbackPolicy:m.ASYNC,sourceMethod:`iapws-97-wagner-clausius-clapeyron-2d-inverse`,eshkolBody:`(define (iapws-t-dome-2d ln-rho w-e) (invert-two-phase-e (exp ln-rho) (- (exp w-e) 0.005)))`,evaluate:({lnRho:e,wEnergy:t})=>{let n=Math.exp(e),r=Math.max(0,Math.min(1,Math.exp(t)-be)),i=Le(n);if(i<=273.1601)return J;let a=Re(n,J),o=a+r*(Re(n,i)-a),s=J,c=i;for(let e=0;e<55;e+=1){let e=.5*(s+c);Re(n,e)<o?s=e:c=e}return .5*(s+c)}}),s=(e,t,n,r,i,a,o)=>f({id:e,inputs:[{name:`lnTkeV`,unit:`ln(keV)`}],output:{name:`lnSigmaV`,unit:`ln(m^3/s)`},stateContract:{reads:[`plasma-ti-kev`],writes:[`fusion-reactivity-m3s`]},conservationInvariants:[`positive-reactivity`,`gamow-peak-smoothness`],envelope:{ranges:{lnTkeV:[r,i]},temperatureRangeK:[t*11604500,n*11604500],phase:`fusion-plasma`},fallbackPolicy:m.ASYNC,sourceMethod:`bosch-hale-1992-table-iv`,eshkolBody:o,evaluate:({lnTkeV:e})=>Math.log(a(Math.exp(e)))}),c=s(`ulg.unified.bosch-hale-ln-sv-dt`,Y,X,Me,Ne,ze,`(define (bosch-hale-ln-sv-dt ln-t) (log (bosch-hale-dt (exp ln-t))))`),l=s(`ulg.unified.bosch-hale-ln-sv-ddn`,Y,X,Me,Ne,Be,`(define (bosch-hale-ln-sv-ddn ln-t) (log (bosch-hale-ddn (exp ln-t))))`),u=s(`ulg.unified.bosch-hale-ln-sv-ddp`,Y,X,Me,Ne,Ve,`(define (bosch-hale-ln-sv-ddp ln-t) (log (bosch-hale-ddp (exp ln-t))))`),p=s(`ulg.unified.bosch-hale-ln-sv-dhe3`,Ae,je,Pe,Fe,He,`(define (bosch-hale-ln-sv-dhe3 ln-t) (log (bosch-hale-dhe3 (exp ln-t))))`),h=[d(e,{degrees:[14],relativeTolerance:1e-4,composition:{H2O:1}}),d(t,{degrees:[10],relativeTolerance:2e-4,composition:{H2O:1}}),d(n,{degrees:[14],relativeTolerance:2e-4,composition:{H2O:1}}),d(o,{degrees:[5,5],relativeTolerance:.03,composition:{H2O:1}}),d(c,{degrees:[14],relativeTolerance:1e-4,composition:{D:.5,T:.5}}),d(l,{degrees:[12],relativeTolerance:1e-4,composition:{D:1}}),d(u,{degrees:[12],relativeTolerance:1e-4,composition:{D:1}}),d(p,{degrees:[14],relativeTolerance:1e-4,composition:{D:.5,He3:.5}})],g=r(h.map(e=>e.responseFunction)),_=i(h.map(e=>`${e.lawId}:${e.sourceHash}:${e.invalidationKey}`).join(`|`),`unified-eshkol-closures`);return Ue=Object.freeze({schema:ge,gpuTableSchema:a,generation:1,slots:q,laws:Object.freeze(h),packed:g,sourceFingerprint:_,domains:Object.freeze({iapwsRhoH2oKgM3:Object.freeze([_e,ve]),iapwsTempK:Object.freeze([J,L]),iapwsPressurePa:Object.freeze([ye,R]),boschHaleDtKeV:Object.freeze([Y,X]),boschHaleDhe3KeV:Object.freeze([Ae,je])}),errorBudgets:Object.freeze(h.map(e=>Object.freeze({lawId:e.lawId,surrogateRelativeBound:e.errorBudget.surrogateRelativeBound,gpuF32RoundingBound:e.errorBudget.gpuF32RoundingBound,invalidationKey:e.invalidationKey}))),scientificValidation:!1,fullPhysicsValidation:!1}),Ue}function Ge(e,{enabled:t=!0,schema:n=ge}={}){let r=e||[];return Object.freeze({schema:n,enabled:!!t,hits:Number(r[0]??0),domainExitLow:Number(r[1]??0),domainExitHigh:Number(r[2]??0),analyticBypass:Number(r[3]??0),nonFiniteInput:Number(r[4]??0),fallbackDebtCount:Number(r[5]??0),maxNormalizedOvershoot:Number(r[6]??0)/1e6,generation:Number(r[7]??0)})}function Ke({tableName:e=`eshkol_rf_table`,receiptName:t=`eshkol_receipt`}={}){let[n,r]=Ie(J),i=Math.max(0,J*r-n);return`
 fn rf_finite(x: f32) -> bool { return abs(x) <= 3.4028234e38; }
 fn rf_index(x: f32) -> bool { return x >= 0.0 && x < 16777216.0 && floor(x) == x; }
 
 const ESHKOL_CLOSURE_GEN: u32 = 1u;
-const ESHKOL_SLOT_IAPWS_T_DEW: u32 = ${ge.IAPWS_T_DEW}u;
-const ESHKOL_SLOT_IAPWS_LN_FLAT: u32 = ${ge.IAPWS_LN_FLAT}u;
-const ESHKOL_SLOT_IAPWS_T_SAT: u32 = ${ge.IAPWS_T_SAT}u;
-const ESHKOL_SLOT_IAPWS_T_DOME_2D: u32 = ${ge.IAPWS_T_DOME_2D}u;
-const ESHKOL_SLOT_BOSCH_DT: u32 = ${ge.BOSCH_HALE_DT}u;
-const ESHKOL_SLOT_BOSCH_DDN: u32 = ${ge.BOSCH_HALE_DDN}u;
-const ESHKOL_SLOT_BOSCH_DDP: u32 = ${ge.BOSCH_HALE_DDP}u;
-const ESHKOL_SLOT_BOSCH_DHE3: u32 = ${ge.BOSCH_HALE_DHE3}u;
+const ESHKOL_SLOT_IAPWS_T_DEW: u32 = ${q.IAPWS_T_DEW}u;
+const ESHKOL_SLOT_IAPWS_LN_FLAT: u32 = ${q.IAPWS_LN_FLAT}u;
+const ESHKOL_SLOT_IAPWS_T_SAT: u32 = ${q.IAPWS_T_SAT}u;
+const ESHKOL_SLOT_IAPWS_T_DOME_2D: u32 = ${q.IAPWS_T_DOME_2D}u;
+const ESHKOL_SLOT_BOSCH_DT: u32 = ${q.BOSCH_HALE_DT}u;
+const ESHKOL_SLOT_BOSCH_DDN: u32 = ${q.BOSCH_HALE_DDN}u;
+const ESHKOL_SLOT_BOSCH_DDP: u32 = ${q.BOSCH_HALE_DDP}u;
+const ESHKOL_SLOT_BOSCH_DHE3: u32 = ${q.BOSCH_HALE_DHE3}u;
 const ESHKOL_SRAM_CAP: u32 = 320u;
 const ESHKOL_FLAT_TRIPLE_PA: f32 = ${i.toFixed(4)};
 
@@ -1000,11 +1000,11 @@ fn eshkol_bosch_hale_dt_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, Esh
     return bosch_hale_dt_m3s(t_kev_in);
   }
   if (!rf_finite(t_kev_in)) {
-    eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+    eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
     return 0.0;
   }
-  if (t_kev_in < ${Z} || t_kev_in > ${Q}) {
-    eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+  if (t_kev_in < ${Y} || t_kev_in > ${X}) {
+    eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
     return bosch_hale_dt_m3s(t_kev_in);
   }
   let r = eshkol_sram_eval_1d(ESHKOL_SLOT_BOSCH_DT, log(t_kev_in));
@@ -1015,7 +1015,7 @@ fn eshkol_bosch_hale_dt_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, Esh
       return sv;
     }
   }
-  eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+  eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
   return bosch_hale_dt_m3s(t_kev_in);
 }
 
@@ -1025,11 +1025,11 @@ fn eshkol_bosch_hale_dd_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, Esh
     return bosch_hale_dd_m3s(t_kev_in);
   }
   if (!rf_finite(t_kev_in)) {
-    eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+    eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
     return vec2<f32>(0.0);
   }
-  if (t_kev_in < ${Z} || t_kev_in > ${Q}) {
-    eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+  if (t_kev_in < ${Y} || t_kev_in > ${X}) {
+    eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
     return bosch_hale_dd_m3s(t_kev_in);
   }
   let ln_t = log(t_kev_in);
@@ -1043,7 +1043,7 @@ fn eshkol_bosch_hale_dd_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, Esh
       return vec2<f32>(sv1, sv2);
     }
   }
-  eshkol_record_exit(rec, t_kev_in, ${Z}, ${Q});
+  eshkol_record_exit(rec, t_kev_in, ${Y}, ${X});
   return bosch_hale_dd_m3s(t_kev_in);
 }
 
@@ -1071,9 +1071,9 @@ fn eshkol_bosch_hale_dhe3_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, E
   eshkol_record_exit(rec, t_kev_in, ${Ae}, ${je});
   return bosch_hale_dhe3_m3s(t_kev_in);
 }
-`}var qe=`ulg.unified.spatial-world.v1`;function Je(r,{label:i=`ulg-unified-world`,gridDims:a=[24,16,16],domainMinM:s=[-3,0,-2],domainMaxM:c=[3,4,2],eosMode:l=0,ambientPressurePa:u=101325,ambientTempK:d=300,gravityY:f=-9.81,enableFluid:m=!1,enableSolid:h=!1,enableEm:g=!1,enableNeutrons:_=!1,enableBeam:v=!1,enableMpm:y=!1,enableFftN:x=0,solidNodesInit:S=null,solidElemsInit:C=null,fluidCellsInit:T=null,emCellsInit:E=null,neutronCellsInit:D=null,beamParticlesInit:O=null,mpmParticlesInit:k=null,mpmMetaInit:A=null,mpmGeomInit:j=null,mpmBondsInit:M=null,mpmBondCount:N=null,mpmCapacity:ee=0,mpmGridDims:te=null,mpmMeltGridDims:F=null,mpmDomainMinM:ne=null,mpmDomainMaxM:I=null,customMaterialPacked:L=null,customMaterialBank:R=null,enableSolidVoxels:z=!1,solidBodyCount:re=0,tracerCount:ie=0}={}){if(!r||typeof r.createBuffer!=`function`)throw TypeError(`createSpatialWorldGpu requires a live WebGPU GPUDevice`);let ae=Math.max(2,Math.trunc(Number(a[0])||16)),B=Math.max(2,Math.trunc(Number(a[1])||16)),oe=Math.max(2,Math.trunc(Number(a[2])||16)),se=ae*B*oe,V=[Number(s[0])||0,Number(s[1])||0,Number(s[2])||0],H=[Number(c[0])||1,Number(c[1])||1,Number(c[2])||1],U=Math.max(1e-4,(H[0]-V[0])/ae),W=Math.max(1e-4,(H[1]-V[1])/B),G=Math.max(1e-4,(H[2]-V[2])/oe),ce=Number(r.limits?.maxStorageBufferBindingSize)||128*1024*1024,K=(e,t,n=0)=>{let a=Math.min(ce,Math.max(64,Math.ceil(t/16)*16));return r.createBuffer({label:`${i}-${e}`,size:a,usage:P.STORAGE|P.COPY_DST|P.COPY_SRC|n})},le=L?null:de(),q=R||le,J=L||le.packed,Y=K(`materials`,J.byteLength);r.queue.writeBuffer(Y,0,J);let ue=We(),fe=K(`eshkol-closures`,ue.packed.data.byteLength);r.queue.writeBuffer(fe,0,ue.packed.data);let pe=Math.max(1e-4,Math.min(U,W,G)),me=e({chartId:0,globalBaseLevel:0,localMinLevel:-2,localMaxLevel:4,referenceSpacingM:pe,localBaseSpacingM:pe,originInParentUnits:V,label:`${i}-ss-chart`}),he=n(t({referenceSpacingM:pe,charts:[me]})),ge=K(`ss-scale-chart`,he.byteLength);r.queue.writeBuffer(ge,0,he);let _e=[],ve=r.createBuffer({label:`${i}-grid-header`,size:64,usage:P.UNIFORM|P.COPY_DST}),X=new ArrayBuffer(64),ye=(e,t,n={})=>{let i=new Uint32Array(X,0,4),a=new Float32Array(X,16,12);i[0]=ae,i[1]=B,i[2]=oe,i[3]=se,a[0]=V[0],a[1]=V[1],a[2]=V[2],a[3]=Math.max(1e-9,Number(e)||.001),a[4]=U,a[5]=W,a[6]=G,a[7]=Number.isFinite(n.gravityY)?n.gravityY:f,a[8]=Number.isFinite(n.eosMode)?n.eosMode:l,a[9]=Number.isFinite(n.ambientPressurePa)?n.ambientPressurePa:u,a[10]=Number.isFinite(n.ambientTempK)?n.ambientTempK:d,a[11]=Number(t)||0,r.queue.writeBuffer(ve,0,X)};ye(.001,0);let be=!!(m||T),xe=be?se*64:64,Se=K(`fluid-a`,xe),Ce=K(`fluid-b`,xe),we=K(`fsi-cell-coupling`,be?se*16:64);T&&(r.queue.writeBuffer(Se,0,T),r.queue.writeBuffer(Ce,0,T));let Te=S?Math.floor(S.byteLength/64):0,Ee=C?Math.floor(C.byteLength/80):0,De=!!(h||Te>0&&Ee>0),Oe=K(`solid-nodes`,Math.max(64,Te*64),P.VERTEX),ke=K(`solid-elems`,Math.max(80,Ee*80)),Z=K(`solid-adj-elems`,Math.max(16,Ee*16));if(S&&Te>0&&r.queue.writeBuffer(Oe,0,S),C&&Ee>0){r.queue.writeBuffer(ke,0,C);let e=C instanceof ArrayBuffer?new Uint32Array(C):new Uint32Array(C.buffer,C.byteOffset,Math.floor(C.byteLength/4)),t=new Map;for(let n=0;n<Ee;n+=1){let r=n*20,i=e[r+0],a=e[r+1],o=e[r+2],s=[[i,a],[a,o],[o,i]];for(let e=0;e<3;e+=1){let r=s[e][0],i=s[e][1],a=r<i?`${r}:${i}`:`${i}:${r}`,o=t.get(a);o||(o=[],t.set(a,o)),o.push(n)}}let n=new Uint32Array(Math.max(1,Ee)*4);n.fill(4294967295);for(let r=0;r<Ee;r+=1){let i=r*20,a=e[i+0],o=e[i+1],s=e[i+2],c=[[a,o],[o,s],[s,a]];for(let e=0;e<3;e+=1){let i=c[e][0],a=c[e][1],o=i<a?`${i}:${a}`:`${a}:${i}`,s=t.get(o);if(s){for(let t=0;t<s.length;t+=1)if(s[t]!==r){n[r*4+e]=s[t]>>>0;break}}}n[r*4+3]=0}r.queue.writeBuffer(Z,0,n)}let Q=!!(g||E),Ae=Q?se*48:48,je=K(`em-a`,Ae),Me=K(`em-b`,Ae);E&&(r.queue.writeBuffer(je,0,E),r.queue.writeBuffer(Me,0,E));let Ne=!!(_||D),Pe=Ne?se*64:64,Fe=K(`neutrons-a`,Pe),Ie=K(`neutrons-b`,Pe);D&&(r.queue.writeBuffer(Fe,0,D),r.queue.writeBuffer(Ie,0,D));let Le=O?Math.floor(O.byteLength/48):0,Re=!!(v||Le>0),ze=K(`beam-6d`,Math.max(48,Le*48));O&&Le>0&&r.queue.writeBuffer(ze,0,O);let Be=Math.max(0,Math.trunc(Number(ie)||0)),Ve=K(`tracers`,Math.max(32,Be*32)),He=Math.max(1,Math.floor(ce/128)),Ue=k?Math.floor(k.byteLength/128):0,Ge=Math.min(He,Math.max(Ue,Math.max(0,Math.trunc(Number(ee)||0)))),Ke=Math.min(Ge,Ue),Je=!!((y||Ke>0)&&Ge>0),Ye=Math.max(4,Math.trunc(Number(te?.[0])||Math.max(12,ae))),Xe=Math.max(4,Math.trunc(Number(te?.[1])||Math.max(12,B))),Ze=Math.max(4,Math.trunc(Number(te?.[2])||Math.max(12,oe))),$=Ye*Xe*Ze;if(Je&&$*32>ce)throw RangeError(`SpatialWorld MPM grid (${Ye}x${Xe}x${Ze}) exceeds maxStorageBufferBindingSize (${ce})`);let Qe=[Number.isFinite(ne?.[0])?ne[0]:V[0],Number.isFinite(ne?.[1])?ne[1]:V[1],Number.isFinite(ne?.[2])?ne[2]:V[2]],$e=[Number.isFinite(I?.[0])?I[0]:H[0],Number.isFinite(I?.[1])?I[1]:H[1],Number.isFinite(I?.[2])?I[2]:H[2]],et=Math.max(.001,($e[0]-Qe[0])/Math.max(1,Ye-1)),tt=Math.max(.001,($e[1]-Qe[1])/Math.max(1,Xe-1)),nt=Math.max(.001,($e[2]-Qe[2])/Math.max(1,Ze-1)),rt=Math.max(8,Math.min(48,Math.trunc(Number(F?.[0])||48))),it=Math.max(8,Math.min(48,Math.trunc(Number(F?.[1])||48))),at=Math.max(8,Math.min(48,Math.trunc(Number(F?.[2])||48))),ot=rt*it*at,st=Math.max(.001,($e[0]-Qe[0])/rt),ct=Math.max(.001,($e[1]-Qe[1])/it),lt=Math.max(.001,($e[2]-Qe[2])/at),ut=N!=null&&Number.isFinite(Number(N))?Math.max(0,Math.trunc(Number(N))):M?Math.floor(M.byteLength/32):0,dt=Math.max(1,Math.floor(ce/32)),ft=Je?Math.min(dt,Math.max(0,ut)):0,pt=K(`mpm-particles`,Je?Ge*128:128),mt=K(`mpm-meta`,Je?Ge*16:16),ht=K(`mpm-geom`,Je?Ge*32:32),gt=K(`mpm-bonds`,ft>0?ft*32:32),_t=K(`mpm-xpbd-accum`,Je?Ge*32:32),vt=K(`mpm-melt-field`,Je?ot*16:16),yt=K(`mpm-grid`,Je?$*32:32),bt=K(`mpm-header`,16),xt=K(`mpm-spawn-state`,Math.max(16,Math.max(1,Ee)*4));if(Je){let e=new Uint32Array([Ke>>>0,Ge>>>0,0,0]);if(r.queue.writeBuffer(bt,0,e),k&&Ke>0){let e=Math.min(k.byteLength,Ke*128),t=ArrayBuffer.isView(k)?new Uint8Array(k.buffer,k.byteOffset,e):new Uint8Array(k,0,e);r.queue.writeBuffer(pt,0,t)}if(A&&Ke>0){let e=Math.min(A.byteLength,Ke*16),t=ArrayBuffer.isView(A)?new Uint8Array(A.buffer,A.byteOffset,e):new Uint8Array(A,0,e);r.queue.writeBuffer(mt,0,t)}if(j&&Ke>0){let e=Math.min(j.byteLength,Ke*32),t=ArrayBuffer.isView(j)?new Uint8Array(j.buffer,j.byteOffset,e):new Uint8Array(j,0,e);r.queue.writeBuffer(ht,0,t)}else if(k&&Ke>0){let e=k instanceof Float32Array?k:new Float32Array(ArrayBuffer.isView(k)?k.buffer:k,ArrayBuffer.isView(k)?k.byteOffset:0,Ke*32),t=new Float32Array(Ke*8);for(let n=0;n<Ke;n+=1){let r=Math.max(1e-7,e[n*32+7]||1e-4),i=Math.max(.015,.5*Math.cbrt(r)),a=n*8;t[a+0]=i,t[a+1]=i,t[a+2]=i,t[a+3]=0,t[a+4]=1,t[a+5]=0,t[a+6]=0,t[a+7]=0}r.queue.writeBuffer(ht,0,t)}if(M&&ft>0){let e=Math.min(M.byteLength,ft*32),t=ArrayBuffer.isView(M)?new Uint8Array(M.buffer,M.byteOffset,e):new Uint8Array(M,0,e);r.queue.writeBuffer(gt,0,t)}}let St=!!z,Ct=Math.max(0,Math.trunc(Number(re)||0)),wt=K(`solid-voxels`,St?se*96:96),Tt=K(`body-wrenches`,Math.max(1,Ct)*32),Et=K(`em-potentials`,Q&&St?se*16:64),Dt=r.createBuffer({label:`${i}-plasma-exhaust`,size:16,usage:P.UNIFORM|P.COPY_DST});r.queue.writeBuffer(Dt,0,new Float32Array(4));let Ot=x&&!(x&x-1)&&x>=4?p(r,x,{label:`${i}-fft3d`}):null,kt=0,At=0,jt=0,Mt=0,Nt=0,Pt=!1,Ft=[Y,fe,ge,ve,Se,Ce,we,Oe,ke,Z,je,Me,Fe,Ie,ze,Ve,pt,mt,ht,gt,_t,vt,yt,bt,xt,wt,Tt,Et,Dt];function It(e={}){let t=b(r,{label:`${i}-${e.label||`dir`}`,chart:me,domainMinM:e.domainMinM||V,domainMaxM:e.domainMaxM||H,cellSizeM:e.cellSizeM||pe,...e});return _e.push(t),t}function Lt(a,o){if(Pt||!Array.isArray(a)||!Array.isArray(o))return;V[0]=Number(a[0])||0,V[1]=Number(a[1])||0,V[2]=Number(a[2])||0,H[0]=Number(o[0])||V[0]+ae*U,H[1]=Number(o[1])||V[1]+B*W,H[2]=Number(o[2])||V[2]+oe*G;let s=t({referenceSpacingM:pe,charts:[e({chartId:0,globalBaseLevel:0,localMinLevel:-2,localMaxLevel:4,referenceSpacingM:pe,localBaseSpacingM:pe,originInParentUnits:V,label:`${i}-ss-chart`})]});r.queue.writeBuffer(ge,0,n(s)),ye(.001,Mt)}return{schema:qe,abiSchema:w,spatialAuthority:o.CANONICAL_SS_EPOCH,scaleChart:me,get scaleChartBuf(){return ge},createSpatialDirectory:It,recenterGridOrigin:Lt,derivedViews:Object.freeze({eulerianLeafGrid:`active-grid-leaf-tile`,mpmMechanicsField:`mpm-bspline-field`,spatialDirectoryAbi:`peercompute.ulg.schroeder-spatial-epoch.v1`}),device:r,label:i,grid:Object.freeze({nx:ae,ny:B,nz:oe,cellCount:se,get domainMinM(){return V},get domainMaxM(){return H},dx:U,dy:W,dz:G,cellVolumeM3:U*W*G}),eosMode:l,ambientPressurePa:u,ambientTempK:d,gravityY:f,materialBank:q,eshkolClosureBank:ue,hasFluid:be,hasSolid:De,hasEm:Q,hasNeutrons:Ne,hasBeam:Re,hasMpm:Je,hasSolidVoxels:St,solidBodyCount:Ct,solidNodeCount:Te,solidElemCount:Ee,beamParticleCount:Le,mpmInitCount:Ke,mpmCapacity:Je?Ge:0,mpmBondCount:ft,mpmGrid:Object.freeze({nx:Ye,ny:Xe,nz:Ze,nodeCount:$,domainMinM:Object.freeze([...Qe]),domainMaxM:Object.freeze([...$e]),dx:et,dy:tt,dz:nt}),mpmMeltGrid:Object.freeze({nx:rt,ny:it,nz:at,voxelCount:ot,domainMinM:Object.freeze([...Qe]),domainMaxM:Object.freeze([...$e]),dx:st,dy:ct,dz:lt}),tracerCount:Be,fftWorkspace:Ot,get materialBuf(){return Y},get eshkolTableBuf(){return fe},get gridHeaderBuf(){return ve},get fluidReadBuf(){return kt===0?Se:Ce},get fluidWriteBuf(){return kt===0?Ce:Se},get fluidBufA(){return Se},get fluidBufB(){return Ce},get fluidPing(){return kt},swapFluidBuffers(){kt=1-kt},get fsiCellCouplingBuf(){return we},get solidNodesBuf(){return Oe},get solidElemsBuf(){return ke},get solidAdjElemsBuf(){return Z},get emReadBuf(){return At===0?je:Me},get emWriteBuf(){return At===0?Me:je},get emBufA(){return je},get emBufB(){return Me},get emPing(){return At},swapEmBuffers(){At=1-At},get neutronReadBuf(){return jt===0?Fe:Ie},get neutronWriteBuf(){return jt===0?Ie:Fe},get neutronBufA(){return Fe},get neutronBufB(){return Ie},get neutronPing(){return jt},swapNeutronBuffers(){jt=1-jt},get beamBuf(){return ze},get tracerBuf(){return Ve},get mpmParticlesBuf(){return pt},get mpmMetaBuf(){return mt},get mpmGeomBuf(){return ht},get mpmBondsBuf(){return gt},get mpmXpbdAccumBuf(){return _t},get mpmMeltFieldBuf(){return vt},get mpmGridBuf(){return yt},get mpmHeaderBuf(){return bt},get mpmSpawnStateBuf(){return xt},get solidVoxelBuf(){return wt},get wrenchBuf(){return Tt},get emPotBuf(){return Et},get plasmaExhaustBuf(){return Dt},get simTimeS(){return Mt},get stepIndex(){return Nt},advanceClock(e){Mt+=Math.max(0,Number(e)||0),Nt+=1},resetClock(){Mt=0,Nt=0,kt=0,At=0,jt=0},writeGridHeader:ye,dispose(){if(!Pt){Pt=!0;for(let e of _e)try{e.dispose()}catch{}_e.length=0;try{Ot?.dispose?.()}catch{}for(let e of Ft)try{e.destroy()}catch{}}}}}var Ye=`ulg.unified.executing-law-graph.v1`;function Xe(e,{label:t=`ulg-law-graph`}={}){if(!e||e.spatialAuthority!==o.CANONICAL_SS_EPOCH)throw TypeError(`createUnifiedLawGraph requires a valid SpatialWorld with CANONICAL_SS_EPOCH authority`);let n=new Map,r=[],i=!1,a=null,u=0,d=0;function f(e){return Object.freeze({id:e.id,lawNodeId:e.lawNodeId||`law:${e.id}`,orderConstraint:Array.isArray(e.after)&&e.after.length>0?`after:${e.after[e.after.length-1]}`:`root:ss-epoch`,adapterMode:e.adapterMode||s.CELL_LOCAL,spatialAuthority:e.spatialAuthority,reads:Object.freeze(Array.isArray(e.reads)?[...e.reads]:[`ss-epoch-state`]),writes:Object.freeze(Array.isArray(e.writes)?[...e.writes]:[`op-out:${e.id}`]),accumulates:Object.freeze(Array.isArray(e.accumulates)?[...e.accumulates]:[]),pairedVolumeState:e.pairedVolumeState??`not-applicable`,conservedQuantities:Object.freeze(Array.isArray(e.conservedQuantities)?[...e.conservedQuantities]:[`mass`,`momentum`,`energy`]),validityDomain:e.validityDomain||Object.freeze({schroederChartAnchored:!0}),fallbackPolicy:e.fallbackPolicy||c.DORMANT_SKIP})}function p(e){if(!e||typeof e.id!=`string`||typeof e.encodeStep!=`function`)throw TypeError("Law operator must expose string `id` and `encodeStep(encoder, world, dtS, opts)`");if(e.spatialAuthority!==o.CANONICAL_SS_EPOCH)throw Error(`UnifiedLawGraph rejected operator "${e.id}": spatialAuthority must be CANONICAL_SS_EPOCH, got "${e.spatialAuthority}"`);if(n.has(e.id))throw Error(`Duplicate operator id "${e.id}" in UnifiedLawGraph`);return n.set(e.id,e),i=!0,e}function m(){if(!i)return r;let e=new Map,o=new Map;for(let t of n.keys())e.set(t,0),o.set(t,[]);for(let[t,r]of n.entries()){let i=Array.isArray(r.after)?r.after:[];for(let r of i)n.has(r)&&(o.get(r).push(t),e.set(t,e.get(t)+1))}let s=[];for(let[t,n]of e.entries())n===0&&s.push(t);let c=[];for(;s.length>0;){let t=s.shift();c.push(t);for(let n of o.get(t)){let t=e.get(n)-1;e.set(n,t),t===0&&s.push(n)}}if(c.length!==n.size)throw Error(`Cyclic dependency detected in UnifiedLawGraph "${t}"`);r=c;let d=c.map(e=>f(n.get(e)));return a=l({epochId:t,epochGeneration:Math.max(1,u+1),stages:d,requiredStageOrder:c,requireCanonicalSsAuthority:!0,requireExtendedMetadata:!0}),i=!1,r}async function h(r,{readTelemetry:i=!1,operatorParams:a={}}={}){let o=Math.max(1e-7,Number(r)||.001),s=m(),c=[],l=[];for(let t of s){let r=n.get(t);typeof r.isActive!=`function`||r.isActive(e)?c.push(r):l.push(t)}e.writeGridHeader(o,e.simTimeS);for(let t of c)typeof t.prepareStep==`function`&&t.prepareStep(e,o,a[t.id]||{});let f=e.device.createCommandEncoder({label:`${t}-step-${e.stepIndex}`}),p=[];for(let t of c){let n=t.encodeStep(f,e,o,{readTelemetry:i,...a[t.id]||{}});n&&p.push({id:t.id,promiseOrFn:n})}e.device.queue.submit([f.finish()]),d+=1,e.advanceClock(o),u+=1;let h={};if(i&&p.length>0)await Promise.all(p.map(async({id:e,promiseOrFn:t})=>{h[e]=typeof t==`function`?await t():await t}));else for(let e of c)typeof e.getTelemetry==`function`&&(h[e.id]=e.getTelemetry());return{schema:Ye,executedOnGpu:!0,simTimeS:e.simTimeS,stepIndex:e.stepIndex,dtS:o,activeOperators:c.map(e=>e.id),dormantOperators:l,totalSubmits:d,totalStepsExecuted:u,telemetry:h}}function g(){for(let e of n.values())try{e.dispose?.()}catch{}n.clear()}return Object.freeze({schema:Ye,spatialAuthority:o.CANONICAL_SS_EPOCH,label:t,registerOperator:p,getTopologicalOrder:()=>[...m()],getEpochScheduler:()=>(m(),a),executeStep:h,getStats:()=>({operatorCount:n.size,totalStepsExecuted:u,totalSubmits:d,spatialAuthority:o.CANONICAL_SS_EPOCH,epochSchedulerSchema:a?.schema||null}),dispose:g})}var Ze=`ulg2.eshkol-facilities-operators.v2`,$={MAP_READ:1,COPY_SRC:4,COPY_DST:8,UNIFORM:64,STORAGE:128};function Qe(e,t){if(typeof e!=`string`||!e.length)throw TypeError(`[${t}] Eshkol-emitted wgslSource required`);if(/@workgroup_size\s*\(\s*1\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)/.test(e))throw Error(`[${t}] Forbidden single-thread workgroup kernel detected`)}async function $e(e,t,n,r,i){let a=e.createCommandEncoder();a.copyBufferToBuffer(t.ulg_gpu_arena_get(n),0,t.ulg_gpu_arena_get(r),0,i),e.queue.submit([a.finish()]);let o=t.ulg_gpu_arena_get(r);await o.mapAsync(GPUMapMode.READ);let s=new Float32Array(o.getMappedRange().slice(0));return o.unmap(),s}function et(e,{nCells:t=256,dx:n=1/256,gamma:r=1.4,bcMode:i=0,rhoFloor:a=1e-6,pFloor:o=1e-6,wgslSource:s}={}){if(!e)throw TypeError(`[ulg2-fvm-hllc] GPUDevice required`);Qe(s,`ulg2-fvm-hllc`);let c=u(e),l=[],d=$.STORAGE|$.COPY_SRC|$.COPY_DST,f=$.UNIFORM|$.COPY_DST,p=(e,t,n)=>{let r=c.ulg_gpu_arena_alloc(e,t,n);return l.push(r),r},m=Math.max(1,Math.ceil(t/64)),h=c.ulg_gpu_pipeline_compile(s,`fvm_hllc_muscl_step`),g=c.ulg_gpu_pipeline_compile(s,`fvm_conserved_reduce_pass1`),_=c.ulg_gpu_pipeline_compile(s,`fvm_conserved_reduce_pass2`),v=p(48,f,`fvm-params`),y=p(t*16,d,`fvm-uA`),b=p(t*16,d,`fvm-uB`),x=p(m*16,d,`fvm-partials`),S=p(t*16,$.MAP_READ|$.COPY_DST,`fvm-u-read`),C=p(16,$.MAP_READ|$.COPY_DST,`fvm-m-read`),w=c.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[2,b]]),T=c.ulg_gpu_bind_group_create(h,[[0,v],[1,b],[2,y]]),E=c.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,x]]),D=c.ulg_gpu_bind_group_create(g,[[0,v],[1,b],[3,x]]),O=c.ulg_gpu_bind_group_create(_,[[0,v],[3,x]]),k=0;function A(e){let s=new ArrayBuffer(48),c=new Uint32Array(s),l=new Float32Array(s);return c[0]=t>>>0,c[1]=m>>>0,c[2]=i>>>0,c[3]=0,l[4]=e,l[5]=n,l[6]=r,l[7]=a,l[8]=o,new Uint8Array(s)}function j(e){k=0,c.ulg_gpu_arena_write(y,e)}async function M({dt:n=.001,steps:r=1,readState:i=!0}={}){c.ulg_gpu_arena_write(v,A(n));let a=[];for(let e=0;e<r;e++)a.push([h,k===0?w:T,m,1,1]),k=1-k;a.push([g,k===0?E:D,m,1,1]),a.push([_,O,1,1,1]);let o=c.ulg_gpu_encoder_begin(`fvm-hllc-step`);c.ulg_gpu_dispatch_pass(o,a,`fvm-hllc-pass`),c.ulg_gpu_submit(o);let s=await $e(e,c,x,C,16),l=i?await $e(e,c,k===0?y:b,S,t*16):null;return{totalMass:s[0],totalMomentum:s[1],totalEnergy:s[2],minPressure:s[3],state:l,hasWorkgroupSize1:!1}}return{schema:Ze,operatorId:`fvm-hllc-muscl`,nCells:t,uploadState:j,step:M,destroy(){c.ulg_gpu_destroy_owned(l)}}}var tt=Object.freeze({D:[1.8,1.35,1.05,.85,.55,.35],sigT:[.16,.22,.28,.34,.45,.62],nuSigF:[.012,.008,.015,.032,.075,.195],chi:[.58,.32,.08,.02,0,0],beta:[215e-6,.001424,.001274,.002568,748e-6,273e-6],lambda:[.0124,.0305,.111,.301,1.14,3.01],invV:[5e-10,2e-9,1e-8,5e-8,2e-7,45e-7]});function nt(e=tt){let t=new Float32Array(78);for(let n=0;n<6;n++)t[n*4+0]=e.D[n],t[n*4+1]=e.sigT[n],t[n*4+2]=e.nuSigF[n],t[n*4+3]=e.chi[n],t[24+n*6+n]=e.sigT[n]*.55,n+1<6&&(t[24+n*6+(n+1)]=e.sigT[n]*.38),t[60+n]=e.beta[n],t[66+n]=e.lambda[n],t[72+n]=e.invV[n];return t}function rt(e,{nCells:t=64,dx:n=5,bcMode:r=0,xs:i=tt,wgslSource:a}={}){if(!e)throw TypeError(`[ulg2-nuc-6g] GPUDevice required`);Qe(a,`ulg2-nuc-6g`);let o=u(e),s=[],c=$.STORAGE|$.COPY_SRC|$.COPY_DST,l=$.UNIFORM|$.COPY_DST,d=(e,t,n)=>{let r=o.ulg_gpu_arena_alloc(e,t,n);return s.push(r),r},f=Math.max(1,Math.ceil(t/64)),p=o.ulg_gpu_pipeline_compile(a,`neutronics_init_outer_state`),m=o.ulg_gpu_pipeline_compile(a,`neutronics_6group_sn_step`),h=o.ulg_gpu_pipeline_compile(a,`neutronics_update_outer_state`),g=o.ulg_gpu_pipeline_compile(a,`neutronics_fission_reduce_pass1`),_=o.ulg_gpu_pipeline_compile(a,`neutronics_fission_reduce_pass2`),v=d(32,l,`nuc6-params`),y=d(320,c,`nuc6-xs`),b=d(t*6*4,c,`nuc6-phiA`),x=d(t*6*4,c,`nuc6-phiB`),S=d(t*6*4,c,`nuc6-prec`),C=d(t*4,c,`nuc6-fiss`),w=d((f+1)*16,c,`nuc6-part`),T=d(16,$.MAP_READ|$.COPY_DST,`nuc6-m-read`),E=new Float32Array(80);E.set(nt(i)),o.ulg_gpu_arena_write(y,E);let D=i.beta.reduce((e,t)=>e+t,0),O=o.ulg_gpu_bind_group_create(p,[[0,v],[1,y],[2,b],[5,C],[6,w]]),k=o.ulg_gpu_bind_group_create(p,[[0,v],[1,y],[2,x],[5,C],[6,w]]),A=o.ulg_gpu_bind_group_create(m,[[0,v],[1,y],[2,b],[3,x],[4,S],[5,C],[6,w]]),j=o.ulg_gpu_bind_group_create(m,[[0,v],[1,y],[2,x],[3,b],[4,S],[5,C],[6,w]]),M=o.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[3,b],[4,S],[5,C],[6,w]]),N=o.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[3,x],[4,S],[5,C],[6,w]]),ee=o.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,b],[4,S],[5,C],[6,w]]),P=o.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,x],[4,S],[5,C],[6,w]]),te=o.ulg_gpu_bind_group_create(_,[[0,v],[6,w]]),F=0;function ne({dt:e=.01,kEff:i=1,transientMode:a=0}={}){let o=new ArrayBuffer(32),s=new Uint32Array(o),c=new Float32Array(o);return s[0]=t>>>0,s[1]=f>>>0,s[2]=r>>>0,s[3]=a>>>0,c[4]=n,c[5]=e,c[6]=i,c[7]=D,new Uint8Array(o)}function I({phiInit:e,precursorsInit:n=null}={}){F=0,o.ulg_gpu_arena_write(b,e),o.ulg_gpu_arena_write(S,n||new Float32Array(t*6))}async function L({sweeps:t=12,outerIters:n=null,innerSweeps:r=null,dt:i=.01,kEff:a=1,transientMode:s=0}={}){o.ulg_gpu_arena_write(v,ne({dt:i,kEff:a,transientMode:s}));let c=[];if(c.push([p,F===0?O:k,f,1,1]),s===0){let e=Math.max(1,r??Math.min(4,Math.max(1,t))),i=Math.max(1,n??Math.max(1,Math.floor(t/e)));for(let t=0;t<i;t++){for(let t=0;t<e;t++)c.push([m,F===0?A:j,f,1,1]),F=1-F;c.push([g,F===0?ee:P,f,1,1]),c.push([_,te,1,1,1]),c.push([h,F===0?M:N,f,1,1])}}else{let e=Math.max(1,t);for(let t=0;t<e;t++)c.push([m,F===0?A:j,f,1,1]),F=1-F;c.push([h,F===0?M:N,f,1,1]),c.push([g,F===0?ee:P,f,1,1]),c.push([_,te,1,1,1])}let l=o.ulg_gpu_encoder_begin(`nuc-6g-step`);o.ulg_gpu_dispatch_pass(l,c,`nuc-6g-pass`),o.ulg_gpu_submit(l);let u=await $e(e,o,w,T,16);return{totalFissionRate:u[0],kEff:u[1],totalFlux:u[2],totalPrecursors:u[3],hasWorkgroupSize1:!1}}return{schema:Ze,operatorId:`neutronics-6group-sn`,nCells:t,uploadState:I,step:L,destroy(){o.ulg_gpu_destroy_owned(s)}}}function it(e,{nCells:t=64,wgslSource:n}={}){if(!e)throw TypeError(`[ulg2-chem-ros2] GPUDevice required`);Qe(n,`ulg2-chem-ros2`);let r=u(e),i=[],a=$.STORAGE|$.COPY_SRC|$.COPY_DST,o=$.UNIFORM|$.COPY_DST,s=(e,t,n)=>{let a=r.ulg_gpu_arena_alloc(e,t,n);return i.push(a),a},c=Math.max(1,Math.ceil(t/64)),l=r.ulg_gpu_pipeline_compile(n,`chem_rosenbrock2_step`),d=s(80,o,`chem-params`),f=s(t*16,a,`chem-spec0`),p=s(t*16,a,`chem-spec1`),m=s(t*16,a,`chem-elem`),h=s(t*16,$.MAP_READ|$.COPY_DST,`chem-s0-read`),g=s(t*16,$.MAP_READ|$.COPY_DST,`chem-s1-read`),_=s(t*16,$.MAP_READ|$.COPY_DST,`chem-el-read`),v=r.ulg_gpu_bind_group_create(l,[[0,d],[1,f],[2,p],[3,m]]);function y(e,t){r.ulg_gpu_arena_write(f,e),r.ulg_gpu_arena_write(p,t)}async function b({dt:n=.05,nSubsteps:i=50,tempK:a=1400,r0:o=[1e8,.5,15e3,1e-4],r1:s=[5e9,0,12e3,.002],r2:u=[2e7,.5,16e3,.25]}={}){let y=new ArrayBuffer(80),b=new Uint32Array(y),x=new Float32Array(y);b[0]=t>>>0,b[1]=i>>>0,x[4]=n,x[5]=a,x.set(o,8),x.set(s,12),x.set(u,16),r.ulg_gpu_arena_write(d,new Uint8Array(y));let S=r.ulg_gpu_encoder_begin(`chem-ros2-step`);return r.ulg_gpu_dispatch_pass(S,[[l,v,c,1,1]],`chem-ros2-pass`),r.ulg_gpu_submit(S),{spec0:await $e(e,r,f,h,t*16),spec1:await $e(e,r,p,g,t*16),elements:await $e(e,r,m,_,t*16),hasWorkgroupSize1:!1}}return{schema:Ze,operatorId:`chem-rosenbrock2`,nCells:t,uploadSpecies:y,step:b,destroy(){r.ulg_gpu_destroy_owned(i)}}}function at(e,{nParticles:t=256,wgslSource:n}={}){if(!e)throw TypeError(`[ulg2-accel-vb] GPUDevice required`);Qe(n,`ulg2-accel-vb`);let r=u(e),i=[],a=$.STORAGE|$.COPY_SRC|$.COPY_DST,o=$.UNIFORM|$.COPY_DST,s=(e,t,n)=>{let a=r.ulg_gpu_arena_alloc(e,t,n);return i.push(a),a},c=Math.max(1,Math.ceil(t/64)),l=r.ulg_gpu_pipeline_compile(n,`accel_vay_boris_step`),d=r.ulg_gpu_pipeline_compile(n,`accel_beam_reduce_pass1`),f=r.ulg_gpu_pipeline_compile(n,`accel_beam_reduce_pass2`),p=s(64,o,`accel-params`),m=s(t*16,a,`accel-pos`),h=s(t*16,a,`accel-ugam`),g=s(c*16,a,`accel-part`),_=s(t*16,$.MAP_READ|$.COPY_DST,`accel-u-read`),v=s(16,$.MAP_READ|$.COPY_DST,`accel-m-read`),y=r.ulg_gpu_bind_group_create(l,[[0,p],[1,m],[2,h]]),b=r.ulg_gpu_bind_group_create(d,[[0,p],[1,m],[2,h],[3,g]]),x=r.ulg_gpu_bind_group_create(f,[[0,p],[3,g]]);function S(e,t){r.ulg_gpu_arena_write(m,e),r.ulg_gpu_arena_write(h,t)}async function C({dt:n=1e-8,nSubsteps:i=200,pusherMode:a=0,eField:o=[0,0,0],bField:s=[0,0,8.33],cLight:u=299792458}={}){if(!(Number.isFinite(u)&&u>0))throw RangeError(`[ulg2-accel-vb] cLight must be finite and > 0`);let m=new ArrayBuffer(64),S=new Uint32Array(m),C=new Float32Array(m);S[0]=t>>>0,S[1]=c>>>0,S[2]=a>>>0,S[3]=i>>>0,C[4]=n,C[5]=u,C[6]=1/(u*u),C[7]=0,C[8]=o[0],C[9]=o[1],C[10]=o[2],C[11]=0,C[12]=s[0],C[13]=s[1],C[14]=s[2],C[15]=0,r.ulg_gpu_arena_write(p,new Uint8Array(m));let w=r.ulg_gpu_encoder_begin(`accel-vb-step`);r.ulg_gpu_dispatch_pass(w,[[l,y,c,1,1],[d,b,c,1,1],[f,x,1,1,1]],`accel-vb-pass`),r.ulg_gpu_submit(w);let T=await $e(e,r,g,v,16),E=await $e(e,r,h,_,t*16),D=Math.max(1,T[3]),O=1/(u*u),k=0;for(let e=0;e<t;e++){let t=E[4*e+0],n=E[4*e+1],r=E[4*e+2],i=(t*t+n*n+r*r)*O;k+=i/(1+Math.sqrt(1+i))}return{meanGamma:T[0]/D,meanGammaMinus1:k/Math.max(1,t),meanR2:T[1]/D,meanUMag:T[2]/D,uGamma:E,hasWorkgroupSize1:!1}}return{schema:Ze,operatorId:`accel-vay-boris`,nParticles:t,uploadBeam:S,step:C,destroy(){r.ulg_gpu_destroy_owned(i)}}}var ot=`ulg2.helmholtz-phase-eos.v2`,st=Object.freeze({R_g:461.52,c_v:1400,T_ref:300,a0:907,a1:-150,b0:9e-4,b1:-15e-5,w_mix:22e3,p_cav_min:2500,p_cav_onset:5e4,k_floor:1e5}),ct={MAP_READ:1,COPY_SRC:4,COPY_DST:8,UNIFORM:64,STORAGE:128};function lt({V:e,T:t,X:n=.25},r=st){let i=Number(e),a=Number(t),o=Number(n);if(!Number.isFinite(i)||!Number.isFinite(a)||!Number.isFinite(o))return{F:NaN,P_raw:NaN,P_reg:NaN,S:NaN,e_int:NaN,mu_X:NaN,dPdV_raw:NaN,dPdV_reg:NaN,dPdT:NaN,dSdV:NaN,maxwellErr:NaN,vOnset:NaN,cavitating:!1,K_reg:NaN,c2_reg:NaN};let s={...st,...r},c=Math.min(.999999999,Math.max(1e-9,o)),l=s.a0+s.a1*c,u=Math.max(1e-9,s.b0+s.b1*c),d=u*1.0002,f=Math.max(i,d),p=Math.max(a,1),m=e=>s.R_g*p/(e-u)-l/(e*e),h=e=>-(s.R_g*p)/((e-u)*(e-u))+2*l/(e*e*e),g=-s.R_g*p*Math.log(f-u)-l/f-s.c_v*p*Math.log(p/s.T_ref)+s.R_g*p*(c*Math.log(c)+(1-c)*Math.log(1-c))+s.w_mix*c*(1-c),_=s.R_g*Math.log(f-u)+s.c_v*(Math.log(p/s.T_ref)+1)-s.R_g*(c*Math.log(c)+(1-c)*Math.log(1-c)),v=g+p*_,y=s.R_g*p*s.b1/(f-u)-s.a1/f+s.R_g*p*Math.log(c/(1-c))+s.w_mix*(1-2*c),b=s.R_g/(f-u),x=s.R_g/(f-u),S=Math.abs(b-x),C=3*u,w=1/0,T=!1;if(l>0&&(-C*h(C)<=s.k_floor||m(C)<=s.p_cav_onset))if(!(-d*h(d)>s.k_floor&&m(d)>s.p_cav_onset))w=d,T=!0;else{let e=d,t=C;for(let n=0;n<52;n++){let n=.5*(e+t);-n*h(n)>s.k_floor&&m(n)>s.p_cav_onset?e=n:t=n}w=e}let E=m(f),D=h(f),O=T||f>w;if(O){let e=m(w),t=Math.max(-h(w),s.k_floor/w),n=Math.min(s.p_cav_min,e-Math.max(1,.05*Math.abs(e))),r=Math.max(e-n,1),i=Math.max(f-w,0),a=1+t/r*i;E=n+r/a,D=-t/(a*a)}let k=-f*D,A=f*k;return{F:g,P_raw:m(f),P_reg:E,S:_,e_int:v,mu_X:y,dPdV_raw:h(f),dPdV_reg:D,dPdT:b,dSdV:x,maxwellErr:S,vOnset:w,cavitating:O,K_reg:k,c2_reg:A}}function ut(e,{maxCount:t=4096,params:n=st,wgslSource:r}={}){if(!e)throw TypeError(`[ulg2-helmholtz-eos] GPUDevice required`);if(typeof r!=`string`||!r.length)throw TypeError(`[ulg2-helmholtz-eos] Eshkol-emitted wgslSource required`);if(/@workgroup_size\s*\(\s*1\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)/.test(r))throw Error(`[ulg2-helmholtz-eos] Forbidden single-thread workgroup kernel detected`);let i=u(e),a=[],o=ct.STORAGE|ct.COPY_SRC|ct.COPY_DST,s=ct.UNIFORM|ct.COPY_DST,c=(e,t,n)=>{let r=i.ulg_gpu_arena_alloc(e,t,n);return a.push(r),r},l=i.ulg_gpu_pipeline_compile(r,`helmholtz_eos_eval_batch`),d=c(64,s,`hel-params`),f=c(t*16,o,`hel-state`),p=c(t*16,o,`hel-thermo`),m=c(t*16,o,`hel-diag`),h=c(t*16,ct.MAP_READ|ct.COPY_DST,`hel-thermo-read`),g=c(t*16,ct.MAP_READ|ct.COPY_DST,`hel-diag-read`),_=i.ulg_gpu_bind_group_create(l,[[0,d],[1,f],[2,p],[3,m]]),v={...st,...n};async function y(n,r=null){let a=Math.floor(n.length/4);if(a<1||a>t)throw RangeError(`[ulg2-helmholtz-eos] batch count ${a} outside [1, ${t}]`);let o=r?{...v,...r}:v,s=new ArrayBuffer(64),c=new Uint32Array(s),u=new Float32Array(s);c[0]=a>>>0,u[4]=o.R_g,u[5]=o.c_v,u[6]=o.T_ref,u[7]=o.a0,u[8]=o.a1,u[9]=o.b0,u[10]=o.b1,u[11]=o.w_mix,u[12]=o.p_cav_min,u[13]=o.p_cav_onset,u[14]=o.k_floor,u[15]=0,i.ulg_gpu_arena_write(d,new Uint8Array(s)),i.ulg_gpu_arena_write(f,n);let y=Math.ceil(a/64),b=i.ulg_gpu_encoder_begin(`helmholtz-eos-eval`);i.ulg_gpu_dispatch_pass(b,[[l,_,y,1,1]],`helmholtz-eos-pass`),i.ulg_gpu_submit(b);let x=a*16,S=e.createCommandEncoder();S.copyBufferToBuffer(i.ulg_gpu_arena_get(p),0,i.ulg_gpu_arena_get(h),0,x),S.copyBufferToBuffer(i.ulg_gpu_arena_get(m),0,i.ulg_gpu_arena_get(g),0,x),e.queue.submit([S.finish()]);let C=i.ulg_gpu_arena_get(h);await C.mapAsync(GPUMapMode.READ);let w=new Float32Array(C.getMappedRange(0,x).slice(0));C.unmap();let T=i.ulg_gpu_arena_get(g);await T.mapAsync(GPUMapMode.READ);let E=new Float32Array(T.getMappedRange(0,x).slice(0));return T.unmap(),{count:a,thermo:w,diag:E,hasWorkgroupSize1:!1}}return{schema:ot,maxCount:t,evaluateBatch:y,destroy(){i.ulg_gpu_destroy_owned(a)}}}var dt=`unified-compressible-multiphase-fvm`,ft=Object.freeze({id:`eshkol-fvm-hllc-muscl-helmholtz-eos@2`,schema:Ze,eosSchema:ot,targetModules:Object.freeze([`ulg-core/operators/facilitiesOperatorsGpu.js`,`ulg-core/operators/helmholtzPhaseEosGpu.js`]),capabilities:Object.freeze([`hllc-approximate-riemann-solver`,`muscl-hancock-vanleer-tvd`,`positivity-preserving-rho-p`,`helmholtz-phase-eos-c1-cavitation`])}),pt=`
-${D}
-${K}
+`}var qe=`ulg.unified.spatial-world.v1`;function Je(r,{label:i=`ulg-unified-world`,gridDims:a=[24,16,16],domainMinM:s=[-3,0,-2],domainMaxM:c=[3,4,2],eosMode:l=0,ambientPressurePa:u=101325,ambientTempK:d=300,gravityY:f=-9.81,enableFluid:m=!1,enableSolid:h=!1,enableEm:g=!1,enableNeutrons:_=!1,enableBeam:v=!1,enableMpm:y=!1,enableFftN:x=0,solidNodesInit:C=null,solidElemsInit:w=null,fluidCellsInit:T=null,emCellsInit:E=null,neutronCellsInit:D=null,beamParticlesInit:O=null,mpmParticlesInit:k=null,mpmMetaInit:A=null,mpmGeomInit:j=null,mpmBondsInit:M=null,mpmBondCount:P=null,mpmCapacity:ee=0,mpmGridDims:te=null,mpmMeltGridDims:F=null,mpmDomainMinM:ne=null,mpmDomainMaxM:I=null,customMaterialPacked:L=null,customMaterialBank:R=null,enableSolidVoxels:re=!1,solidBodyCount:ie=0,tracerCount:ae=0}={}){if(!r||typeof r.createBuffer!=`function`)throw TypeError(`createSpatialWorldGpu requires a live WebGPU GPUDevice`);let z=Math.max(2,Math.trunc(Number(a[0])||16)),oe=Math.max(2,Math.trunc(Number(a[1])||16)),se=Math.max(2,Math.trunc(Number(a[2])||16)),ce=z*oe*se,B=[Number(s[0])||0,Number(s[1])||0,Number(s[2])||0],V=[Number(c[0])||1,Number(c[1])||1,Number(c[2])||1],le=Math.max(1e-4,(V[0]-B[0])/z),ue=Math.max(1e-4,(V[1]-B[1])/oe),de=Math.max(1e-4,(V[2]-B[2])/se),fe=Number(r.limits?.maxStorageBufferBindingSize)||128*1024*1024,H=(e,t,n=0)=>{let a=Math.min(fe,Math.max(64,Math.ceil(t/16)*16));return r.createBuffer({label:`${i}-${e}`,size:a,usage:N.STORAGE|N.COPY_DST|N.COPY_SRC|n})},pe=L?null:me(),U=R||pe,W=L||pe.packed,he=H(`materials`,W.byteLength);r.queue.writeBuffer(he,0,W);let ge=We(),G=H(`eshkol-closures`,ge.packed.data.byteLength);r.queue.writeBuffer(G,0,ge.packed.data);let K=Math.max(1e-4,Math.min(le,ue,de)),q=e({chartId:0,globalBaseLevel:0,localMinLevel:-2,localMaxLevel:4,referenceSpacingM:K,localBaseSpacingM:K,originInParentUnits:B,label:`${i}-ss-chart`}),_e=n(t({referenceSpacingM:K,charts:[q]})),ve=H(`ss-scale-chart`,_e.byteLength);r.queue.writeBuffer(ve,0,_e);let J=[],ye=r.createBuffer({label:`${i}-grid-header`,size:64,usage:N.UNIFORM|N.COPY_DST}),be=new ArrayBuffer(64),xe=(e,t,n={})=>{let i=new Uint32Array(be,0,4),a=new Float32Array(be,16,12);i[0]=z,i[1]=oe,i[2]=se,i[3]=ce,a[0]=B[0],a[1]=B[1],a[2]=B[2],a[3]=Math.max(1e-9,Number(e)||.001),a[4]=le,a[5]=ue,a[6]=de,a[7]=Number.isFinite(n.gravityY)?n.gravityY:f,a[8]=Number.isFinite(n.eosMode)?n.eosMode:l,a[9]=Number.isFinite(n.ambientPressurePa)?n.ambientPressurePa:u,a[10]=Number.isFinite(n.ambientTempK)?n.ambientTempK:d,a[11]=Number(t)||0,r.queue.writeBuffer(ye,0,be)};xe(.001,0);let Se=!!(m||T),Ce=Se?ce*64:64,we=H(`fluid-a`,Ce),Te=H(`fluid-b`,Ce),Ee=H(`fsi-cell-coupling`,Se?ce*16:64);T&&(r.queue.writeBuffer(we,0,T),r.queue.writeBuffer(Te,0,T));let De=C?Math.floor(C.byteLength/64):0,Oe=w?Math.floor(w.byteLength/80):0,ke=!!(h||De>0&&Oe>0),Y=H(`solid-nodes`,Math.max(64,De*64),N.VERTEX),X=H(`solid-elems`,Math.max(80,Oe*80)),Ae=H(`solid-adj-elems`,Math.max(16,Oe*16));if(C&&De>0&&r.queue.writeBuffer(Y,0,C),w&&Oe>0){r.queue.writeBuffer(X,0,w);let e=w instanceof ArrayBuffer?new Uint32Array(w):new Uint32Array(w.buffer,w.byteOffset,Math.floor(w.byteLength/4)),t=new Map;for(let n=0;n<Oe;n+=1){let r=n*20,i=e[r+0],a=e[r+1],o=e[r+2],s=[[i,a],[a,o],[o,i]];for(let e=0;e<3;e+=1){let r=s[e][0],i=s[e][1],a=r<i?`${r}:${i}`:`${i}:${r}`,o=t.get(a);o||(o=[],t.set(a,o)),o.push(n)}}let n=new Uint32Array(Math.max(1,Oe)*4);n.fill(4294967295);for(let r=0;r<Oe;r+=1){let i=r*20,a=e[i+0],o=e[i+1],s=e[i+2],c=[[a,o],[o,s],[s,a]];for(let e=0;e<3;e+=1){let i=c[e][0],a=c[e][1],o=i<a?`${i}:${a}`:`${a}:${i}`,s=t.get(o);if(s){for(let t=0;t<s.length;t+=1)if(s[t]!==r){n[r*4+e]=s[t]>>>0;break}}}n[r*4+3]=0}r.queue.writeBuffer(Ae,0,n)}let je=!!(g||E),Me=je?ce*48:48,Ne=H(`em-a`,Me),Pe=H(`em-b`,Me);E&&(r.queue.writeBuffer(Ne,0,E),r.queue.writeBuffer(Pe,0,E));let Fe=!!(_||D),Ie=Fe?ce*64:64,Le=H(`neutrons-a`,Ie),Re=H(`neutrons-b`,Ie);D&&(r.queue.writeBuffer(Le,0,D),r.queue.writeBuffer(Re,0,D));let ze=O?Math.floor(O.byteLength/48):0,Be=!!(v||ze>0),Ve=H(`beam-6d`,Math.max(48,ze*48));O&&ze>0&&r.queue.writeBuffer(Ve,0,O);let He=Math.max(0,Math.trunc(Number(ae)||0)),Ue=H(`tracers`,Math.max(32,He*32)),Ge=Math.max(1,Math.floor(fe/128)),Ke=k?Math.floor(k.byteLength/128):0,Je=Math.min(Ge,Math.max(Ke,Math.max(0,Math.trunc(Number(ee)||0)))),Z=Math.min(Je,Ke),Q=!!((y||Z>0)&&Je>0),Ye=Math.max(4,Math.trunc(Number(te?.[0])||Math.max(12,z))),$=Math.max(4,Math.trunc(Number(te?.[1])||Math.max(12,oe))),Xe=Math.max(4,Math.trunc(Number(te?.[2])||Math.max(12,se))),Ze=Ye*$*Xe;if(Q&&Ze*32>fe)throw RangeError(`SpatialWorld MPM grid (${Ye}x${$}x${Xe}) exceeds maxStorageBufferBindingSize (${fe})`);let Qe=[Number.isFinite(ne?.[0])?ne[0]:B[0],Number.isFinite(ne?.[1])?ne[1]:B[1],Number.isFinite(ne?.[2])?ne[2]:B[2]],$e=[Number.isFinite(I?.[0])?I[0]:V[0],Number.isFinite(I?.[1])?I[1]:V[1],Number.isFinite(I?.[2])?I[2]:V[2]],et=Math.max(.001,($e[0]-Qe[0])/Math.max(1,Ye-1)),tt=Math.max(.001,($e[1]-Qe[1])/Math.max(1,$-1)),nt=Math.max(.001,($e[2]-Qe[2])/Math.max(1,Xe-1)),rt=Math.max(8,Math.min(48,Math.trunc(Number(F?.[0])||48))),it=Math.max(8,Math.min(48,Math.trunc(Number(F?.[1])||48))),at=Math.max(8,Math.min(48,Math.trunc(Number(F?.[2])||48))),ot=rt*it*at,st=Math.max(.001,($e[0]-Qe[0])/rt),ct=Math.max(.001,($e[1]-Qe[1])/it),lt=Math.max(.001,($e[2]-Qe[2])/at),ut=P!=null&&Number.isFinite(Number(P))?Math.max(0,Math.trunc(Number(P))):M?Math.floor(M.byteLength/32):0,dt=Math.max(1,Math.floor(fe/32)),ft=Q?Math.min(dt,Math.max(0,ut)):0,pt=H(`mpm-particles`,Q?Je*128:128),mt=H(`mpm-meta`,Q?Je*16:16),ht=H(`mpm-geom`,Q?Je*32:32),gt=H(`mpm-bonds`,ft>0?ft*32:32),_t=H(`mpm-xpbd-accum`,Q?Je*32:32),vt=H(`mpm-melt-field`,Q?ot*16:16),yt=H(`mpm-grid`,Q?Ze*32:32),bt=H(`mpm-header`,16),xt=H(`mpm-spawn-state`,Math.max(16,Math.max(1,Oe)*4));if(Q){let e=new Uint32Array([Z>>>0,Je>>>0,0,0]);if(r.queue.writeBuffer(bt,0,e),k&&Z>0){let e=Math.min(k.byteLength,Z*128),t=ArrayBuffer.isView(k)?new Uint8Array(k.buffer,k.byteOffset,e):new Uint8Array(k,0,e);r.queue.writeBuffer(pt,0,t)}if(A&&Z>0){let e=Math.min(A.byteLength,Z*16),t=ArrayBuffer.isView(A)?new Uint8Array(A.buffer,A.byteOffset,e):new Uint8Array(A,0,e);r.queue.writeBuffer(mt,0,t)}if(j&&Z>0){let e=Math.min(j.byteLength,Z*32),t=ArrayBuffer.isView(j)?new Uint8Array(j.buffer,j.byteOffset,e):new Uint8Array(j,0,e);r.queue.writeBuffer(ht,0,t)}else if(k&&Z>0){let e=k instanceof Float32Array?k:new Float32Array(ArrayBuffer.isView(k)?k.buffer:k,ArrayBuffer.isView(k)?k.byteOffset:0,Z*32),t=new Float32Array(Z*8);for(let n=0;n<Z;n+=1){let r=Math.max(1e-7,e[n*32+7]||1e-4),i=Math.max(.015,.5*Math.cbrt(r)),a=n*8;t[a+0]=i,t[a+1]=i,t[a+2]=i,t[a+3]=0,t[a+4]=1,t[a+5]=0,t[a+6]=0,t[a+7]=0}r.queue.writeBuffer(ht,0,t)}if(M&&ft>0){let e=Math.min(M.byteLength,ft*32),t=ArrayBuffer.isView(M)?new Uint8Array(M.buffer,M.byteOffset,e):new Uint8Array(M,0,e);r.queue.writeBuffer(gt,0,t)}}let St=!!re,Ct=Math.max(0,Math.trunc(Number(ie)||0)),wt=H(`solid-voxels`,St?ce*96:96),Tt=H(`body-wrenches`,Math.max(1,Ct)*32),Et=H(`em-potentials`,je&&St?ce*16:64),Dt=r.createBuffer({label:`${i}-plasma-exhaust`,size:16,usage:N.UNIFORM|N.COPY_DST});r.queue.writeBuffer(Dt,0,new Float32Array(4));let Ot=x&&!(x&x-1)&&x>=4?p(r,x,{label:`${i}-fft3d`}):null,kt=0,At=0,jt=0,Mt=0,Nt=0,Pt=!1,Ft=[he,G,ve,ye,we,Te,Ee,Y,X,Ae,Ne,Pe,Le,Re,Ve,Ue,pt,mt,ht,gt,_t,vt,yt,bt,xt,wt,Tt,Et,Dt];function It(e={}){let t=b(r,{label:`${i}-${e.label||`dir`}`,chart:q,domainMinM:e.domainMinM||B,domainMaxM:e.domainMaxM||V,cellSizeM:e.cellSizeM||K,...e});return J.push(t),t}function Lt(a,o){if(Pt||!Array.isArray(a)||!Array.isArray(o))return;B[0]=Number(a[0])||0,B[1]=Number(a[1])||0,B[2]=Number(a[2])||0,V[0]=Number(o[0])||B[0]+z*le,V[1]=Number(o[1])||B[1]+oe*ue,V[2]=Number(o[2])||B[2]+se*de;let s=t({referenceSpacingM:K,charts:[e({chartId:0,globalBaseLevel:0,localMinLevel:-2,localMaxLevel:4,referenceSpacingM:K,localBaseSpacingM:K,originInParentUnits:B,label:`${i}-ss-chart`})]});r.queue.writeBuffer(ve,0,n(s)),xe(.001,Mt)}return{schema:qe,abiSchema:S,spatialAuthority:o.CANONICAL_SS_EPOCH,scaleChart:q,get scaleChartBuf(){return ve},createSpatialDirectory:It,recenterGridOrigin:Lt,derivedViews:Object.freeze({eulerianLeafGrid:`active-grid-leaf-tile`,mpmMechanicsField:`mpm-bspline-field`,spatialDirectoryAbi:`peercompute.ulg.schroeder-spatial-epoch.v1`}),device:r,label:i,grid:Object.freeze({nx:z,ny:oe,nz:se,cellCount:ce,get domainMinM(){return B},get domainMaxM(){return V},dx:le,dy:ue,dz:de,cellVolumeM3:le*ue*de}),eosMode:l,ambientPressurePa:u,ambientTempK:d,gravityY:f,materialBank:U,eshkolClosureBank:ge,hasFluid:Se,hasSolid:ke,hasEm:je,hasNeutrons:Fe,hasBeam:Be,hasMpm:Q,hasSolidVoxels:St,solidBodyCount:Ct,solidNodeCount:De,solidElemCount:Oe,beamParticleCount:ze,mpmInitCount:Z,mpmCapacity:Q?Je:0,mpmBondCount:ft,mpmGrid:Object.freeze({nx:Ye,ny:$,nz:Xe,nodeCount:Ze,domainMinM:Object.freeze([...Qe]),domainMaxM:Object.freeze([...$e]),dx:et,dy:tt,dz:nt}),mpmMeltGrid:Object.freeze({nx:rt,ny:it,nz:at,voxelCount:ot,domainMinM:Object.freeze([...Qe]),domainMaxM:Object.freeze([...$e]),dx:st,dy:ct,dz:lt}),tracerCount:He,fftWorkspace:Ot,get materialBuf(){return he},get eshkolTableBuf(){return G},get gridHeaderBuf(){return ye},get fluidReadBuf(){return kt===0?we:Te},get fluidWriteBuf(){return kt===0?Te:we},get fluidBufA(){return we},get fluidBufB(){return Te},get fluidPing(){return kt},swapFluidBuffers(){kt=1-kt},get fsiCellCouplingBuf(){return Ee},get solidNodesBuf(){return Y},get solidElemsBuf(){return X},get solidAdjElemsBuf(){return Ae},get emReadBuf(){return At===0?Ne:Pe},get emWriteBuf(){return At===0?Pe:Ne},get emBufA(){return Ne},get emBufB(){return Pe},get emPing(){return At},swapEmBuffers(){At=1-At},get neutronReadBuf(){return jt===0?Le:Re},get neutronWriteBuf(){return jt===0?Re:Le},get neutronBufA(){return Le},get neutronBufB(){return Re},get neutronPing(){return jt},swapNeutronBuffers(){jt=1-jt},get beamBuf(){return Ve},get tracerBuf(){return Ue},get mpmParticlesBuf(){return pt},get mpmMetaBuf(){return mt},get mpmGeomBuf(){return ht},get mpmBondsBuf(){return gt},get mpmXpbdAccumBuf(){return _t},get mpmMeltFieldBuf(){return vt},get mpmGridBuf(){return yt},get mpmHeaderBuf(){return bt},get mpmSpawnStateBuf(){return xt},get solidVoxelBuf(){return wt},get wrenchBuf(){return Tt},get emPotBuf(){return Et},get plasmaExhaustBuf(){return Dt},get simTimeS(){return Mt},get stepIndex(){return Nt},advanceClock(e){Mt+=Math.max(0,Number(e)||0),Nt+=1},resetClock(){Mt=0,Nt=0,kt=0,At=0,jt=0},writeGridHeader:xe,dispose(){if(!Pt){Pt=!0;for(let e of J)try{e.dispose()}catch{}J.length=0;try{Ot?.dispose?.()}catch{}for(let e of Ft)try{e.destroy()}catch{}}}}}var Z=`ulg.unified.executing-law-graph.v1`;function Q(e,{label:t=`ulg-law-graph`}={}){if(!e||e.spatialAuthority!==o.CANONICAL_SS_EPOCH)throw TypeError(`createUnifiedLawGraph requires a valid SpatialWorld with CANONICAL_SS_EPOCH authority`);let n=new Map,r=[],i=!1,a=null,u=0,d=0;function f(e){return Object.freeze({id:e.id,lawNodeId:e.lawNodeId||`law:${e.id}`,orderConstraint:Array.isArray(e.after)&&e.after.length>0?`after:${e.after[e.after.length-1]}`:`root:ss-epoch`,adapterMode:e.adapterMode||s.CELL_LOCAL,spatialAuthority:e.spatialAuthority,reads:Object.freeze(Array.isArray(e.reads)?[...e.reads]:[`ss-epoch-state`]),writes:Object.freeze(Array.isArray(e.writes)?[...e.writes]:[`op-out:${e.id}`]),accumulates:Object.freeze(Array.isArray(e.accumulates)?[...e.accumulates]:[]),pairedVolumeState:e.pairedVolumeState??`not-applicable`,conservedQuantities:Object.freeze(Array.isArray(e.conservedQuantities)?[...e.conservedQuantities]:[`mass`,`momentum`,`energy`]),validityDomain:e.validityDomain||Object.freeze({schroederChartAnchored:!0}),fallbackPolicy:e.fallbackPolicy||c.DORMANT_SKIP})}function p(e){if(!e||typeof e.id!=`string`||typeof e.encodeStep!=`function`)throw TypeError("Law operator must expose string `id` and `encodeStep(encoder, world, dtS, opts)`");if(e.spatialAuthority!==o.CANONICAL_SS_EPOCH)throw Error(`UnifiedLawGraph rejected operator "${e.id}": spatialAuthority must be CANONICAL_SS_EPOCH, got "${e.spatialAuthority}"`);if(n.has(e.id))throw Error(`Duplicate operator id "${e.id}" in UnifiedLawGraph`);return n.set(e.id,e),i=!0,e}function m(){if(!i)return r;let e=new Map,o=new Map;for(let t of n.keys())e.set(t,0),o.set(t,[]);for(let[t,r]of n.entries()){let i=Array.isArray(r.after)?r.after:[];for(let r of i)n.has(r)&&(o.get(r).push(t),e.set(t,e.get(t)+1))}let s=[];for(let[t,n]of e.entries())n===0&&s.push(t);let c=[];for(;s.length>0;){let t=s.shift();c.push(t);for(let n of o.get(t)){let t=e.get(n)-1;e.set(n,t),t===0&&s.push(n)}}if(c.length!==n.size)throw Error(`Cyclic dependency detected in UnifiedLawGraph "${t}"`);r=c;let d=c.map(e=>f(n.get(e)));return a=l({epochId:t,epochGeneration:Math.max(1,u+1),stages:d,requiredStageOrder:c,requireCanonicalSsAuthority:!0,requireExtendedMetadata:!0}),i=!1,r}async function h(r,{readTelemetry:i=!1,operatorParams:a={}}={}){let o=Math.max(1e-7,Number(r)||.001),s=m(),c=[],l=[];for(let t of s){let r=n.get(t);typeof r.isActive!=`function`||r.isActive(e)?c.push(r):l.push(t)}e.writeGridHeader(o,e.simTimeS);for(let t of c)typeof t.prepareStep==`function`&&t.prepareStep(e,o,a[t.id]||{});let f=e.device.createCommandEncoder({label:`${t}-step-${e.stepIndex}`}),p=[];for(let t of c){let n=t.encodeStep(f,e,o,{readTelemetry:i,...a[t.id]||{}});n&&p.push({id:t.id,promiseOrFn:n})}e.device.queue.submit([f.finish()]),d+=1,e.advanceClock(o),u+=1;let h={};if(i&&p.length>0)await Promise.all(p.map(async({id:e,promiseOrFn:t})=>{h[e]=typeof t==`function`?await t():await t}));else for(let e of c)typeof e.getTelemetry==`function`&&(h[e.id]=e.getTelemetry());return{schema:Z,executedOnGpu:!0,simTimeS:e.simTimeS,stepIndex:e.stepIndex,dtS:o,activeOperators:c.map(e=>e.id),dormantOperators:l,totalSubmits:d,totalStepsExecuted:u,telemetry:h}}function g(){for(let e of n.values())try{e.dispose?.()}catch{}n.clear()}return Object.freeze({schema:Z,spatialAuthority:o.CANONICAL_SS_EPOCH,label:t,registerOperator:p,getTopologicalOrder:()=>[...m()],getEpochScheduler:()=>(m(),a),executeStep:h,getStats:()=>({operatorCount:n.size,totalStepsExecuted:u,totalSubmits:d,spatialAuthority:o.CANONICAL_SS_EPOCH,epochSchedulerSchema:a?.schema||null}),dispose:g})}var Ye=`ulg2.eshkol-facilities-operators.v2`,$={MAP_READ:1,COPY_SRC:4,COPY_DST:8,UNIFORM:64,STORAGE:128};function Xe(e,t){if(typeof e!=`string`||!e.length)throw TypeError(`[${t}] Eshkol-emitted wgslSource required`);if(/@workgroup_size\s*\(\s*1\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)/.test(e))throw Error(`[${t}] Forbidden single-thread workgroup kernel detected`)}async function Ze(e,t,n,r,i){let a=e.createCommandEncoder();a.copyBufferToBuffer(t.ulg_gpu_arena_get(n),0,t.ulg_gpu_arena_get(r),0,i),e.queue.submit([a.finish()]);let o=t.ulg_gpu_arena_get(r);await o.mapAsync(GPUMapMode.READ);let s=new Float32Array(o.getMappedRange().slice(0));return o.unmap(),s}function Qe(e,{nCells:t=256,dx:n=1/256,gamma:r=1.4,bcMode:i=0,rhoFloor:a=1e-6,pFloor:o=1e-6,wgslSource:s}={}){if(!e)throw TypeError(`[ulg2-fvm-hllc] GPUDevice required`);Xe(s,`ulg2-fvm-hllc`);let c=u(e),l=[],d=$.STORAGE|$.COPY_SRC|$.COPY_DST,f=$.UNIFORM|$.COPY_DST,p=(e,t,n)=>{let r=c.ulg_gpu_arena_alloc(e,t,n);return l.push(r),r},m=Math.max(1,Math.ceil(t/64)),h=c.ulg_gpu_pipeline_compile(s,`fvm_hllc_muscl_step`),g=c.ulg_gpu_pipeline_compile(s,`fvm_conserved_reduce_pass1`),_=c.ulg_gpu_pipeline_compile(s,`fvm_conserved_reduce_pass2`),v=p(48,f,`fvm-params`),y=p(t*16,d,`fvm-uA`),b=p(t*16,d,`fvm-uB`),x=p(m*16,d,`fvm-partials`),S=p(t*16,$.MAP_READ|$.COPY_DST,`fvm-u-read`),C=p(16,$.MAP_READ|$.COPY_DST,`fvm-m-read`),w=c.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[2,b]]),T=c.ulg_gpu_bind_group_create(h,[[0,v],[1,b],[2,y]]),E=c.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,x]]),D=c.ulg_gpu_bind_group_create(g,[[0,v],[1,b],[3,x]]),O=c.ulg_gpu_bind_group_create(_,[[0,v],[3,x]]),k=0;function A(e){let s=new ArrayBuffer(48),c=new Uint32Array(s),l=new Float32Array(s);return c[0]=t>>>0,c[1]=m>>>0,c[2]=i>>>0,c[3]=0,l[4]=e,l[5]=n,l[6]=r,l[7]=a,l[8]=o,new Uint8Array(s)}function j(e){k=0,c.ulg_gpu_arena_write(y,e)}async function M({dt:n=.001,steps:r=1,readState:i=!0}={}){c.ulg_gpu_arena_write(v,A(n));let a=[];for(let e=0;e<r;e++)a.push([h,k===0?w:T,m,1,1]),k=1-k;a.push([g,k===0?E:D,m,1,1]),a.push([_,O,1,1,1]);let o=c.ulg_gpu_encoder_begin(`fvm-hllc-step`);c.ulg_gpu_dispatch_pass(o,a,`fvm-hllc-pass`),c.ulg_gpu_submit(o);let s=await Ze(e,c,x,C,16),l=i?await Ze(e,c,k===0?y:b,S,t*16):null;return{totalMass:s[0],totalMomentum:s[1],totalEnergy:s[2],minPressure:s[3],state:l,hasWorkgroupSize1:!1}}return{schema:Ye,operatorId:`fvm-hllc-muscl`,nCells:t,uploadState:j,step:M,destroy(){c.ulg_gpu_destroy_owned(l)}}}var $e=Object.freeze({D:[1.8,1.35,1.05,.85,.55,.35],sigT:[.16,.22,.28,.34,.45,.62],nuSigF:[.012,.008,.015,.032,.075,.195],chi:[.58,.32,.08,.02,0,0],beta:[215e-6,.001424,.001274,.002568,748e-6,273e-6],lambda:[.0124,.0305,.111,.301,1.14,3.01],invV:[5e-10,2e-9,1e-8,5e-8,2e-7,45e-7]});function et(e=$e){let t=new Float32Array(78);for(let n=0;n<6;n++)t[n*4+0]=e.D[n],t[n*4+1]=e.sigT[n],t[n*4+2]=e.nuSigF[n],t[n*4+3]=e.chi[n],t[24+n*6+n]=e.sigT[n]*.55,n+1<6&&(t[24+n*6+(n+1)]=e.sigT[n]*.38),t[60+n]=e.beta[n],t[66+n]=e.lambda[n],t[72+n]=e.invV[n];return t}function tt(e,{nCells:t=64,dx:n=5,bcMode:r=0,xs:i=$e,wgslSource:a}={}){if(!e)throw TypeError(`[ulg2-nuc-6g] GPUDevice required`);Xe(a,`ulg2-nuc-6g`);let o=u(e),s=[],c=$.STORAGE|$.COPY_SRC|$.COPY_DST,l=$.UNIFORM|$.COPY_DST,d=(e,t,n)=>{let r=o.ulg_gpu_arena_alloc(e,t,n);return s.push(r),r},f=Math.max(1,Math.ceil(t/64)),p=o.ulg_gpu_pipeline_compile(a,`neutronics_init_outer_state`),m=o.ulg_gpu_pipeline_compile(a,`neutronics_6group_sn_step`),h=o.ulg_gpu_pipeline_compile(a,`neutronics_update_outer_state`),g=o.ulg_gpu_pipeline_compile(a,`neutronics_fission_reduce_pass1`),_=o.ulg_gpu_pipeline_compile(a,`neutronics_fission_reduce_pass2`),v=d(32,l,`nuc6-params`),y=d(320,c,`nuc6-xs`),b=d(t*6*4,c,`nuc6-phiA`),x=d(t*6*4,c,`nuc6-phiB`),S=d(t*6*4,c,`nuc6-prec`),C=d(t*4,c,`nuc6-fiss`),w=d((f+1)*16,c,`nuc6-part`),T=d(16,$.MAP_READ|$.COPY_DST,`nuc6-m-read`),E=new Float32Array(80);E.set(et(i)),o.ulg_gpu_arena_write(y,E);let D=i.beta.reduce((e,t)=>e+t,0),O=o.ulg_gpu_bind_group_create(p,[[0,v],[1,y],[2,b],[5,C],[6,w]]),k=o.ulg_gpu_bind_group_create(p,[[0,v],[1,y],[2,x],[5,C],[6,w]]),A=o.ulg_gpu_bind_group_create(m,[[0,v],[1,y],[2,b],[3,x],[4,S],[5,C],[6,w]]),j=o.ulg_gpu_bind_group_create(m,[[0,v],[1,y],[2,x],[3,b],[4,S],[5,C],[6,w]]),M=o.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[3,b],[4,S],[5,C],[6,w]]),N=o.ulg_gpu_bind_group_create(h,[[0,v],[1,y],[3,x],[4,S],[5,C],[6,w]]),P=o.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,b],[4,S],[5,C],[6,w]]),ee=o.ulg_gpu_bind_group_create(g,[[0,v],[1,y],[3,x],[4,S],[5,C],[6,w]]),te=o.ulg_gpu_bind_group_create(_,[[0,v],[6,w]]),F=0;function ne({dt:e=.01,kEff:i=1,transientMode:a=0}={}){let o=new ArrayBuffer(32),s=new Uint32Array(o),c=new Float32Array(o);return s[0]=t>>>0,s[1]=f>>>0,s[2]=r>>>0,s[3]=a>>>0,c[4]=n,c[5]=e,c[6]=i,c[7]=D,new Uint8Array(o)}function I({phiInit:e,precursorsInit:n=null}={}){F=0,o.ulg_gpu_arena_write(b,e),o.ulg_gpu_arena_write(S,n||new Float32Array(t*6))}async function L({sweeps:t=12,outerIters:n=null,innerSweeps:r=null,dt:i=.01,kEff:a=1,transientMode:s=0}={}){o.ulg_gpu_arena_write(v,ne({dt:i,kEff:a,transientMode:s}));let c=[];if(c.push([p,F===0?O:k,f,1,1]),s===0){let e=Math.max(1,r??Math.min(4,Math.max(1,t))),i=Math.max(1,n??Math.max(1,Math.floor(t/e)));for(let t=0;t<i;t++){for(let t=0;t<e;t++)c.push([m,F===0?A:j,f,1,1]),F=1-F;c.push([g,F===0?P:ee,f,1,1]),c.push([_,te,1,1,1]),c.push([h,F===0?M:N,f,1,1])}}else{let e=Math.max(1,t);for(let t=0;t<e;t++)c.push([m,F===0?A:j,f,1,1]),F=1-F;c.push([h,F===0?M:N,f,1,1]),c.push([g,F===0?P:ee,f,1,1]),c.push([_,te,1,1,1])}let l=o.ulg_gpu_encoder_begin(`nuc-6g-step`);o.ulg_gpu_dispatch_pass(l,c,`nuc-6g-pass`),o.ulg_gpu_submit(l);let u=await Ze(e,o,w,T,16);return{totalFissionRate:u[0],kEff:u[1],totalFlux:u[2],totalPrecursors:u[3],hasWorkgroupSize1:!1}}return{schema:Ye,operatorId:`neutronics-6group-sn`,nCells:t,uploadState:I,step:L,destroy(){o.ulg_gpu_destroy_owned(s)}}}function nt(e,{nCells:t=64,wgslSource:n}={}){if(!e)throw TypeError(`[ulg2-chem-ros2] GPUDevice required`);Xe(n,`ulg2-chem-ros2`);let r=u(e),i=[],a=$.STORAGE|$.COPY_SRC|$.COPY_DST,o=$.UNIFORM|$.COPY_DST,s=(e,t,n)=>{let a=r.ulg_gpu_arena_alloc(e,t,n);return i.push(a),a},c=Math.max(1,Math.ceil(t/64)),l=r.ulg_gpu_pipeline_compile(n,`chem_rosenbrock2_step`),d=s(80,o,`chem-params`),f=s(t*16,a,`chem-spec0`),p=s(t*16,a,`chem-spec1`),m=s(t*16,a,`chem-elem`),h=s(t*16,$.MAP_READ|$.COPY_DST,`chem-s0-read`),g=s(t*16,$.MAP_READ|$.COPY_DST,`chem-s1-read`),_=s(t*16,$.MAP_READ|$.COPY_DST,`chem-el-read`),v=r.ulg_gpu_bind_group_create(l,[[0,d],[1,f],[2,p],[3,m]]);function y(e,t){r.ulg_gpu_arena_write(f,e),r.ulg_gpu_arena_write(p,t)}async function b({dt:n=.05,nSubsteps:i=50,tempK:a=1400,r0:o=[1e8,.5,15e3,1e-4],r1:s=[5e9,0,12e3,.002],r2:u=[2e7,.5,16e3,.25]}={}){let y=new ArrayBuffer(80),b=new Uint32Array(y),x=new Float32Array(y);b[0]=t>>>0,b[1]=i>>>0,x[4]=n,x[5]=a,x.set(o,8),x.set(s,12),x.set(u,16),r.ulg_gpu_arena_write(d,new Uint8Array(y));let S=r.ulg_gpu_encoder_begin(`chem-ros2-step`);return r.ulg_gpu_dispatch_pass(S,[[l,v,c,1,1]],`chem-ros2-pass`),r.ulg_gpu_submit(S),{spec0:await Ze(e,r,f,h,t*16),spec1:await Ze(e,r,p,g,t*16),elements:await Ze(e,r,m,_,t*16),hasWorkgroupSize1:!1}}return{schema:Ye,operatorId:`chem-rosenbrock2`,nCells:t,uploadSpecies:y,step:b,destroy(){r.ulg_gpu_destroy_owned(i)}}}function rt(e,{nParticles:t=256,wgslSource:n}={}){if(!e)throw TypeError(`[ulg2-accel-vb] GPUDevice required`);Xe(n,`ulg2-accel-vb`);let r=u(e),i=[],a=$.STORAGE|$.COPY_SRC|$.COPY_DST,o=$.UNIFORM|$.COPY_DST,s=(e,t,n)=>{let a=r.ulg_gpu_arena_alloc(e,t,n);return i.push(a),a},c=Math.max(1,Math.ceil(t/64)),l=r.ulg_gpu_pipeline_compile(n,`accel_vay_boris_step`),d=r.ulg_gpu_pipeline_compile(n,`accel_beam_reduce_pass1`),f=r.ulg_gpu_pipeline_compile(n,`accel_beam_reduce_pass2`),p=s(64,o,`accel-params`),m=s(t*16,a,`accel-pos`),h=s(t*16,a,`accel-ugam`),g=s(c*16,a,`accel-part`),_=s(t*16,$.MAP_READ|$.COPY_DST,`accel-u-read`),v=s(16,$.MAP_READ|$.COPY_DST,`accel-m-read`),y=r.ulg_gpu_bind_group_create(l,[[0,p],[1,m],[2,h]]),b=r.ulg_gpu_bind_group_create(d,[[0,p],[1,m],[2,h],[3,g]]),x=r.ulg_gpu_bind_group_create(f,[[0,p],[3,g]]);function S(e,t){r.ulg_gpu_arena_write(m,e),r.ulg_gpu_arena_write(h,t)}async function C({dt:n=1e-8,nSubsteps:i=200,pusherMode:a=0,eField:o=[0,0,0],bField:s=[0,0,8.33],cLight:u=299792458}={}){if(!(Number.isFinite(u)&&u>0))throw RangeError(`[ulg2-accel-vb] cLight must be finite and > 0`);let m=new ArrayBuffer(64),S=new Uint32Array(m),C=new Float32Array(m);S[0]=t>>>0,S[1]=c>>>0,S[2]=a>>>0,S[3]=i>>>0,C[4]=n,C[5]=u,C[6]=1/(u*u),C[7]=0,C[8]=o[0],C[9]=o[1],C[10]=o[2],C[11]=0,C[12]=s[0],C[13]=s[1],C[14]=s[2],C[15]=0,r.ulg_gpu_arena_write(p,new Uint8Array(m));let w=r.ulg_gpu_encoder_begin(`accel-vb-step`);r.ulg_gpu_dispatch_pass(w,[[l,y,c,1,1],[d,b,c,1,1],[f,x,1,1,1]],`accel-vb-pass`),r.ulg_gpu_submit(w);let T=await Ze(e,r,g,v,16),E=await Ze(e,r,h,_,t*16),D=Math.max(1,T[3]),O=1/(u*u),k=0;for(let e=0;e<t;e++){let t=E[4*e+0],n=E[4*e+1],r=E[4*e+2],i=(t*t+n*n+r*r)*O;k+=i/(1+Math.sqrt(1+i))}return{meanGamma:T[0]/D,meanGammaMinus1:k/Math.max(1,t),meanR2:T[1]/D,meanUMag:T[2]/D,uGamma:E,hasWorkgroupSize1:!1}}return{schema:Ye,operatorId:`accel-vay-boris`,nParticles:t,uploadBeam:S,step:C,destroy(){r.ulg_gpu_destroy_owned(i)}}}var it=`ulg2.helmholtz-phase-eos.v2`,at=Object.freeze({R_g:461.52,c_v:1400,T_ref:300,a0:907,a1:-150,b0:9e-4,b1:-15e-5,w_mix:22e3,p_cav_min:2500,p_cav_onset:5e4,k_floor:1e5}),ot={MAP_READ:1,COPY_SRC:4,COPY_DST:8,UNIFORM:64,STORAGE:128};function st({V:e,T:t,X:n=.25},r=at){let i=Number(e),a=Number(t),o=Number(n);if(!Number.isFinite(i)||!Number.isFinite(a)||!Number.isFinite(o))return{F:NaN,P_raw:NaN,P_reg:NaN,S:NaN,e_int:NaN,mu_X:NaN,dPdV_raw:NaN,dPdV_reg:NaN,dPdT:NaN,dSdV:NaN,maxwellErr:NaN,vOnset:NaN,cavitating:!1,K_reg:NaN,c2_reg:NaN};let s={...at,...r},c=Math.min(.999999999,Math.max(1e-9,o)),l=s.a0+s.a1*c,u=Math.max(1e-9,s.b0+s.b1*c),d=u*1.0002,f=Math.max(i,d),p=Math.max(a,1),m=e=>s.R_g*p/(e-u)-l/(e*e),h=e=>-(s.R_g*p)/((e-u)*(e-u))+2*l/(e*e*e),g=-s.R_g*p*Math.log(f-u)-l/f-s.c_v*p*Math.log(p/s.T_ref)+s.R_g*p*(c*Math.log(c)+(1-c)*Math.log(1-c))+s.w_mix*c*(1-c),_=s.R_g*Math.log(f-u)+s.c_v*(Math.log(p/s.T_ref)+1)-s.R_g*(c*Math.log(c)+(1-c)*Math.log(1-c)),v=g+p*_,y=s.R_g*p*s.b1/(f-u)-s.a1/f+s.R_g*p*Math.log(c/(1-c))+s.w_mix*(1-2*c),b=s.R_g/(f-u),x=s.R_g/(f-u),S=Math.abs(b-x),C=3*u,w=1/0,T=!1;if(l>0&&(-C*h(C)<=s.k_floor||m(C)<=s.p_cav_onset))if(!(-d*h(d)>s.k_floor&&m(d)>s.p_cav_onset))w=d,T=!0;else{let e=d,t=C;for(let n=0;n<52;n++){let n=.5*(e+t);-n*h(n)>s.k_floor&&m(n)>s.p_cav_onset?e=n:t=n}w=e}let E=m(f),D=h(f),O=T||f>w;if(O){let e=m(w),t=Math.max(-h(w),s.k_floor/w),n=Math.min(s.p_cav_min,e-Math.max(1,.05*Math.abs(e))),r=Math.max(e-n,1),i=Math.max(f-w,0),a=1+t/r*i;E=n+r/a,D=-t/(a*a)}let k=-f*D,A=f*k;return{F:g,P_raw:m(f),P_reg:E,S:_,e_int:v,mu_X:y,dPdV_raw:h(f),dPdV_reg:D,dPdT:b,dSdV:x,maxwellErr:S,vOnset:w,cavitating:O,K_reg:k,c2_reg:A}}function ct(e,{maxCount:t=4096,params:n=at,wgslSource:r}={}){if(!e)throw TypeError(`[ulg2-helmholtz-eos] GPUDevice required`);if(typeof r!=`string`||!r.length)throw TypeError(`[ulg2-helmholtz-eos] Eshkol-emitted wgslSource required`);if(/@workgroup_size\s*\(\s*1\s*(?:,\s*1\s*(?:,\s*1\s*)?)?\)/.test(r))throw Error(`[ulg2-helmholtz-eos] Forbidden single-thread workgroup kernel detected`);let i=u(e),a=[],o=ot.STORAGE|ot.COPY_SRC|ot.COPY_DST,s=ot.UNIFORM|ot.COPY_DST,c=(e,t,n)=>{let r=i.ulg_gpu_arena_alloc(e,t,n);return a.push(r),r},l=i.ulg_gpu_pipeline_compile(r,`helmholtz_eos_eval_batch`),d=c(64,s,`hel-params`),f=c(t*16,o,`hel-state`),p=c(t*16,o,`hel-thermo`),m=c(t*16,o,`hel-diag`),h=c(t*16,ot.MAP_READ|ot.COPY_DST,`hel-thermo-read`),g=c(t*16,ot.MAP_READ|ot.COPY_DST,`hel-diag-read`),_=i.ulg_gpu_bind_group_create(l,[[0,d],[1,f],[2,p],[3,m]]),v={...at,...n};async function y(n,r=null){let a=Math.floor(n.length/4);if(a<1||a>t)throw RangeError(`[ulg2-helmholtz-eos] batch count ${a} outside [1, ${t}]`);let o=r?{...v,...r}:v,s=new ArrayBuffer(64),c=new Uint32Array(s),u=new Float32Array(s);c[0]=a>>>0,u[4]=o.R_g,u[5]=o.c_v,u[6]=o.T_ref,u[7]=o.a0,u[8]=o.a1,u[9]=o.b0,u[10]=o.b1,u[11]=o.w_mix,u[12]=o.p_cav_min,u[13]=o.p_cav_onset,u[14]=o.k_floor,u[15]=0,i.ulg_gpu_arena_write(d,new Uint8Array(s)),i.ulg_gpu_arena_write(f,n);let y=Math.ceil(a/64),b=i.ulg_gpu_encoder_begin(`helmholtz-eos-eval`);i.ulg_gpu_dispatch_pass(b,[[l,_,y,1,1]],`helmholtz-eos-pass`),i.ulg_gpu_submit(b);let x=a*16,S=e.createCommandEncoder();S.copyBufferToBuffer(i.ulg_gpu_arena_get(p),0,i.ulg_gpu_arena_get(h),0,x),S.copyBufferToBuffer(i.ulg_gpu_arena_get(m),0,i.ulg_gpu_arena_get(g),0,x),e.queue.submit([S.finish()]);let C=i.ulg_gpu_arena_get(h);await C.mapAsync(GPUMapMode.READ);let w=new Float32Array(C.getMappedRange(0,x).slice(0));C.unmap();let T=i.ulg_gpu_arena_get(g);await T.mapAsync(GPUMapMode.READ);let E=new Float32Array(T.getMappedRange(0,x).slice(0));return T.unmap(),{count:a,thermo:w,diag:E,hasWorkgroupSize1:!1}}return{schema:it,maxCount:t,evaluateBatch:y,destroy(){i.ulg_gpu_destroy_owned(a)}}}var lt=`unified-compressible-multiphase-fvm`,ut=Object.freeze({id:`eshkol-fvm-hllc-muscl-helmholtz-eos@2`,schema:Ye,eosSchema:it,targetModules:Object.freeze([`ulg-core/operators/facilitiesOperatorsGpu.js`,`ulg-core/operators/helmholtzPhaseEosGpu.js`]),capabilities:Object.freeze([`hllc-approximate-riemann-solver`,`muscl-hancock-vanleer-tvd`,`positivity-preserving-rho-p`,`helmholtz-phase-eos-c1-cavitation`])}),dt=`
+${T}
+${de}
 
 struct FvmParams {
   // x = sub_dt (s), y = visc_pa_s, z = k_cond_w_mk, w = rxn_mode (0=none, 1=coal_comb, 2=zr_steam)
@@ -1776,10 +1776,10 @@ fn reduce_fluid_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[3] = vec4<f32>(sh_m3[0].y * inv_rw, sh_mw[0].y, sh_m3[0].w, sh_mw[0].x);
   }
 }
-`,mt=`
-${D}
-${ee}
-${K}
+`,ft=`
+${T}
+${M}
+${de}
 
 struct VoxelFvmBodyState {
   pos_m: vec4<f32>,
@@ -2126,8 +2126,8 @@ fn step_voxel_fvm_fsi(
   workgroupBarrier();
   eshkol_wg_receipt_flush(lidx, gid.x + gid.y * nx + gid.z * nx * ny);
 }
-`;function ht(e,{id:t=dt,after:n=[],bodiesBuf:r,eshkolReceiptBuf:i=null,cflAcousticCap:a=450,enableEshkolClosures:s=!0,active:c=!0}={}){let{device:l,grid:u}=e,d=!i,f=i||l.createBuffer({label:`${e.label}-vox-fvm-eshkol-receipt`,size:he,usage:P.STORAGE|P.COPY_SRC|P.COPY_DST}),p=new Uint32Array(me);d&&l.queue.writeBuffer(f,0,p);let m=l.createShaderModule({label:`${e.label}-vox-fvm-wgsl`,code:mt}),h=l.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:8,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),g=l.createComputePipeline({label:`${e.label}-vox-fvm-step`,layout:l.createPipelineLayout({bindGroupLayouts:[h]}),compute:{module:m,entryPoint:`step_voxel_fvm_fsi`}}),_=l.createBuffer({label:`${e.label}-vox-fvm-params`,size:32,usage:P.UNIFORM|P.COPY_DST}),v=r||e.solidNodesBuf,y=(t,n)=>l.createBindGroup({layout:h,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:_}},{binding:2,resource:{buffer:e.solidVoxelBuf}},{binding:3,resource:{buffer:v}},{binding:4,resource:{buffer:t}},{binding:5,resource:{buffer:n}},{binding:6,resource:{buffer:e.wrenchBuf}},{binding:7,resource:{buffer:e.eshkolTableBuf}},{binding:8,resource:{buffer:f}}]}),b=y(e.fluidBufA,e.fluidBufB),x=y(e.fluidBufB,e.fluidBufA),S={cflAcousticCap:Math.max(120,Number(a)||450),enableEshkolClosures:!!s,active:!!c,_resolvedSubsteps:16},C=new Float32Array(8),w=!1;return Object.freeze({id:t,after:Object.freeze([...n]),spatialAuthority:o.CANONICAL_SS_EPOCH,isActive:e=>!!(S.active&&e.hasFluid&&e.hasSolidVoxels),prepareStep(e,t){if(w)return;let n=Math.max(1e-5,Number(t)||1/60),r=Math.min(u.dx,u.dy,u.dz),i=S.cflAcousticCap,a=.24*r/(i+180),o=Math.min(384,Math.max(8,Math.ceil(n/a))),s=n/o;S._resolvedSubsteps=o,C.set([s,1/o,e.solidBodyCount||0,+!!S.enableEshkolClosures,i,n,Math.min(1,s*o/n),0]),l.queue.writeBuffer(_,0,C)},encodeStep(e,t){if(w||!S.active||!t.hasFluid||!t.hasSolidVoxels)return null;let n=S._resolvedSubsteps||16,r=Math.ceil(u.nx/4),i=Math.ceil(u.ny/4),a=Math.ceil(u.nz/4),o=e.beginComputePass({label:`${t.label}-vox-fvm`});o.setPipeline(g);for(let e=0;e<n;e+=1)o.setBindGroup(0,t.fluidPing===0?b:x),o.dispatchWorkgroups(r,i,a),t.swapFluidBuffers();return o.end(),null},getTelemetry:()=>({hasReadback:!1,mode:`solid-voxel-fvm`}),getEshkolReceiptBuffer:()=>f,setParams(e={}){Object.assign(S,e)},dispose(){if(!w){w=!0;try{_.destroy()}catch{}if(d)try{f.destroy()}catch{}}}})}var gt=`
-${D}
+`;function pt(e,{id:t=lt,after:n=[],bodiesBuf:r,eshkolReceiptBuf:i=null,cflAcousticCap:a=450,enableEshkolClosures:s=!0,active:c=!0}={}){let{device:l,grid:u}=e,d=!i,f=i||l.createBuffer({label:`${e.label}-vox-fvm-eshkol-receipt`,size:K,usage:N.STORAGE|N.COPY_SRC|N.COPY_DST}),p=new Uint32Array(G);d&&l.queue.writeBuffer(f,0,p);let m=l.createShaderModule({label:`${e.label}-vox-fvm-wgsl`,code:ft}),h=l.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:8,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),g=l.createComputePipeline({label:`${e.label}-vox-fvm-step`,layout:l.createPipelineLayout({bindGroupLayouts:[h]}),compute:{module:m,entryPoint:`step_voxel_fvm_fsi`}}),_=l.createBuffer({label:`${e.label}-vox-fvm-params`,size:32,usage:N.UNIFORM|N.COPY_DST}),v=r||e.solidNodesBuf,y=(t,n)=>l.createBindGroup({layout:h,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:_}},{binding:2,resource:{buffer:e.solidVoxelBuf}},{binding:3,resource:{buffer:v}},{binding:4,resource:{buffer:t}},{binding:5,resource:{buffer:n}},{binding:6,resource:{buffer:e.wrenchBuf}},{binding:7,resource:{buffer:e.eshkolTableBuf}},{binding:8,resource:{buffer:f}}]}),b=y(e.fluidBufA,e.fluidBufB),x=y(e.fluidBufB,e.fluidBufA),S={cflAcousticCap:Math.max(120,Number(a)||450),enableEshkolClosures:!!s,active:!!c,_resolvedSubsteps:16},C=new Float32Array(8),w=!1;return Object.freeze({id:t,after:Object.freeze([...n]),spatialAuthority:o.CANONICAL_SS_EPOCH,isActive:e=>!!(S.active&&e.hasFluid&&e.hasSolidVoxels),prepareStep(e,t){if(w)return;let n=Math.max(1e-5,Number(t)||1/60),r=Math.min(u.dx,u.dy,u.dz),i=S.cflAcousticCap,a=.24*r/(i+180),o=Math.min(384,Math.max(8,Math.ceil(n/a))),s=n/o;S._resolvedSubsteps=o,C.set([s,1/o,e.solidBodyCount||0,+!!S.enableEshkolClosures,i,n,Math.min(1,s*o/n),0]),l.queue.writeBuffer(_,0,C)},encodeStep(e,t){if(w||!S.active||!t.hasFluid||!t.hasSolidVoxels)return null;let n=S._resolvedSubsteps||16,r=Math.ceil(u.nx/4),i=Math.ceil(u.ny/4),a=Math.ceil(u.nz/4),o=e.beginComputePass({label:`${t.label}-vox-fvm`});o.setPipeline(g);for(let e=0;e<n;e+=1)o.setBindGroup(0,t.fluidPing===0?b:x),o.dispatchWorkgroups(r,i,a),t.swapFluidBuffers();return o.end(),null},getTelemetry:()=>({hasReadback:!1,mode:`solid-voxel-fvm`}),getEshkolReceiptBuffer:()=>f,setParams(e={}){Object.assign(S,e)},dispose(){if(!w){w=!0;try{_.destroy()}catch{}if(d)try{f.destroy()}catch{}}}})}var mt=`
+${T}
 
 struct UnifiedTracer {
   pos_t: vec4<f32>,
@@ -2209,7 +2209,7 @@ fn advect_fluid_tracers(@builtin(global_invocation_id) gid: vec3<u32>) {
   tr.pos_t = vec4<f32>(p, t_loc);
   tracers[i] = tr;
 }
-`;function _t(e,{id:t=dt,after:n=[],useSolidVoxels:r=!1,bodiesBuf:i=null,eshkolReceiptBuf:a=null,active:s=!0,viscosityPaS:c=.002,thermalCondWMK:l=.6,reactionMode:u=0,wallBcMask:d=7,cflAcousticCap:f=360,darcyDragS:p=800,substeps:m=4,outletPressurePa:h=101325,outletOpenFrac:g=1,enableEshkolClosures:_=!0}={}){if(r&&e?.hasSolidVoxels)return ht(e,{id:t,after:n,bodiesBuf:i,eshkolReceiptBuf:a,cflAcousticCap:f,enableEshkolClosures:_,active:s});let{device:v}=e,y=v.createShaderModule({label:`${e.label}-fvm-wgsl`,code:pt}),b=v.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),x=v.createPipelineLayout({bindGroupLayouts:[b]}),S=v.createComputePipeline({label:`${e.label}-fvm-step`,layout:x,compute:{module:y,entryPoint:`step_compressible_fvm`}}),C=v.createComputePipeline({label:`${e.label}-fvm-reduce`,layout:x,compute:{module:y,entryPoint:`reduce_fluid_metrics`}}),w=e.tracerCount>0&&e.eosMode===2,T=null,E=null,D=null,O=0;if(w){let t=v.createShaderModule({label:`${e.label}-fvm-tracers-wgsl`,code:gt}),n=v.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});T=v.createComputePipeline({label:`${e.label}-fvm-advect-tracers`,layout:v.createPipelineLayout({bindGroupLayouts:[n]}),compute:{module:t,entryPoint:`advect_fluid_tracers`}}),E=v.createBindGroup({layout:n,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.fluidBufA}},{binding:2,resource:{buffer:e.tracerBuf}}]}),D=v.createBindGroup({layout:n,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.fluidBufB}},{binding:2,resource:{buffer:e.tracerBuf}}]}),O=Math.max(1,Math.ceil(e.tracerCount/64))}let k=v.createBuffer({label:`${e.label}-fvm-params`,size:96,usage:P.UNIFORM|P.COPY_DST}),A=v.createBuffer({label:`${e.label}-fvm-metrics`,size:64,usage:P.STORAGE|P.COPY_SRC}),j=v.createBuffer({label:`${e.label}-fvm-eshkol-receipt`,size:he,usage:P.STORAGE|P.COPY_SRC|P.COPY_DST}),M=new Uint32Array(me);v.queue.writeBuffer(j,0,M);let N=v.createBuffer({label:`${e.label}-fvm-metrics-read`,size:64+he,usage:P.MAP_READ|P.COPY_DST}),ee=v.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:k}},{binding:2,resource:{buffer:e.fluidBufA}},{binding:3,resource:{buffer:e.fluidBufB}},{binding:4,resource:{buffer:e.fsiCellCouplingBuf}},{binding:5,resource:{buffer:A}},{binding:6,resource:{buffer:e.eshkolTableBuf}},{binding:7,resource:{buffer:j}}]}),te=v.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:k}},{binding:2,resource:{buffer:e.fluidBufB}},{binding:3,resource:{buffer:e.fluidBufA}},{binding:4,resource:{buffer:e.fsiCellCouplingBuf}},{binding:5,resource:{buffer:A}},{binding:6,resource:{buffer:e.eshkolTableBuf}},{binding:7,resource:{buffer:j}}]}),F=Math.max(1,Math.ceil(e.grid.cellCount/64)),ne=new Float32Array(24),I={hasReadback:!1,totalMassKg:0,totalEnergyJ:0,meanPressurePa:e.ambientPressurePa,maxPressurePa:e.ambientPressurePa,meanTempK:e.ambientTempK,maxTempK:e.ambientTempK,meanPhaseFrac:0,totalSpecies2Kg:0,hxZoneMeanTempK:0,hxZoneMeanPhaseFrac:0,lowerThirdMassFrac:0,hxZoneMeanPressurePa:0,fireboxMeanTempK:0,fireboxCo2VentRateKgS:0,liquidCellCount:0,maxWaveSpeedMs:0,eshkolClosureReceipt:Ge(M,{enabled:_})},L=!1,R={viscosityPaS:c,thermalCondWMK:l,reactionMode:u,wallBcMask:d,cflAcousticCap:f,darcyDragS:p,substeps:Math.max(1,Math.trunc(m)),outletPressurePa:h,hxLeftHWM3K:-1,hxRightHWM3K:-1,hxCoreHWM3K:0,pumpAccelYMs2:0,rxnSupplyKgM3S:0,hxSinkTempK:300,hxHWM3K:0,qVolScale:1,port1MassRateKgM3S:0,port1LeftMassRateKgM3S:-1,port1RightMassRateKgM3S:-1,port2MassRateKgM3S:0,feedTempK:320,outletOpenFrac:g,enableEshkolClosures:!!_};function z(e,t,n={}){let r=Math.max(1,Math.trunc(n.substeps??R.substeps)),i=Math.min(e.grid.dx,e.grid.dy,e.grid.dz),a=Math.max(20,Number(n.cflAcousticCap??R.cflAcousticCap)),o=Math.round(Number(n.reactionMode??R.reactionMode)||0),s=o===2&&(!I.hasReadback||I.maxTempK>950||I.totalSpecies2Kg>1e-4),c=e.eosMode===2?880:e.eosMode===1?2405:s?4500:1205,l=o===2?s?4500:2400:e.eosMode===1?1400:o===1?1150:520,u=I.hasReadback?Math.max(I.maxWaveSpeedMs*1.35+120,a+l):a+c,d=.28*i/u,f=Math.max(r,Math.ceil(t/d));R._resolvedSubsteps=f;let p=t/f;ne.set([p,n.viscosityPaS??R.viscosityPaS,n.thermalCondWMK??R.thermalCondWMK,n.reactionMode??R.reactionMode,n.wallBcMask??R.wallBcMask,n.hxLeftHWM3K??R.hxLeftHWM3K,n.hxRightHWM3K??R.hxRightHWM3K,n.outletPressurePa??R.outletPressurePa,a,n.darcyDragS??R.darcyDragS,n.pumpAccelYMs2??R.pumpAccelYMs2,n.rxnSupplyKgM3S??R.rxnSupplyKgM3S,n.hxCoreHWM3K??R.hxCoreHWM3K,n.hxSinkTempK??R.hxSinkTempK,n.hxHWM3K??R.hxHWM3K,n.qVolScale??R.qVolScale,n.port1MassRateKgM3S??R.port1MassRateKgM3S,n.port2MassRateKgM3S??R.port2MassRateKgM3S,n.feedTempK??R.feedTempK,n.outletOpenFrac??R.outletOpenFrac,n.port1LeftMassRateKgM3S??R.port1LeftMassRateKgM3S,n.port1RightMassRateKgM3S??R.port1RightMassRateKgM3S,n.enableEshkolClosures??R.enableEshkolClosures?1:0,0]),v.queue.writeBuffer(k,0,ne)}function re(e,t,n,r={}){let i=R._resolvedSubsteps||R.substeps,a=!!(r.enableEshkolClosures??R.enableEshkolClosures),o=e.beginComputePass({label:`${t.label}-fvm-fused`});o.setPipeline(S);for(let e=0;e<i;e+=1)o.setBindGroup(0,t.fluidPing===0?ee:te),o.dispatchWorkgroups(F),t.swapFluidBuffers();w&&T&&(o.setPipeline(T),o.setBindGroup(0,t.fluidPing===0?E:D),o.dispatchWorkgroups(O));let s=!!r.readTelemetry&&!L&&N.mapState===`unmapped`;return s&&(o.setPipeline(C),o.setBindGroup(0,t.fluidPing===0?ee:te),o.dispatchWorkgroups(1)),o.end(),s?(e.copyBufferToBuffer(A,0,N,0,64),e.copyBufferToBuffer(j,0,N,64,he),L=!0,async()=>{try{await N.mapAsync(GPUMapMode.READ);let e=N.getMappedRange().slice(0);N.unmap();let t=new Float32Array(e,0,16),n=new Uint32Array(e,64,me);I={hasReadback:!0,totalMassKg:t[0],totalEnergyJ:t[1],meanPressurePa:t[2],maxPressurePa:t[3],meanTempK:t[4],maxTempK:t[5],meanPhaseFrac:t[6],totalSpecies2Kg:t[7],hxZoneMeanTempK:t[8],hxZoneMeanPhaseFrac:t[9],lowerThirdMassFrac:t[10],hxZoneMeanPressurePa:t[11],fireboxMeanTempK:t[12],fireboxCo2VentRateKgS:t[13],liquidCellCount:Math.round(t[14]),maxWaveSpeedMs:t[15],eshkolClosureReceipt:Ge(n,{enabled:a})}}finally{L=!1}return I}):null}return Object.freeze({id:t,canonicalSolver:ft,after:Object.freeze([...n]),spatialAuthority:o.CANONICAL_SS_EPOCH,isActive:e=>!!e.hasFluid,prepareStep:z,encodeStep:re,createCanonicalHllcFvmOperator:(e={})=>et(v,e),createCanonicalHelmholtzEosOperator:(e={})=>ut(v,e),evaluateHelmholtzPhaseEosF64:lt,getTelemetry:()=>({...I}),getEshkolClosureBank:()=>e.eshkolClosureBank,resetEshkolReceipt(){v.queue.writeBuffer(j,0,M),I.eshkolClosureReceipt=Ge(M,{enabled:!!R.enableEshkolClosures})},setParams(e={}){Object.assign(R,e)},dispose(){for(let e of[k,A,j,N])try{e.destroy()}catch{}}})}var vt=`unified-mlsmpm-continuum`,yt=Object.freeze({NONE:0,PINNED:1,EXT_HEAT_FLUX:8,HONOR_CUTAWAY:16});function bt(e,t){if(typeof t==`number`&&Number.isFinite(t))return Math.max(0,Math.min(e.count-1,Math.trunc(t)));let n=e.ids[t];return Number.isInteger(n)?n:0}function xt({minM:e,maxM:t,spacingM:n=.4,matId:r=`316LN`,bodyId:i=1,tempK:a=320,flagsFn:o=null,matIdFn:s=null,radiusScale:c=.62,totalMassKg:l=null,materialBank:u=null}={}){let d=u||de(),f=bt(d,r),p=Math.max(.02,Number(n)||.4),m=Math.max(1,Math.round((t[0]-e[0])/p)),h=Math.max(1,Math.round((t[1]-e[1])/p)),g=Math.max(1,Math.round((t[2]-e[2])/p)),_=(t[0]-e[0])/m,v=(t[1]-e[1])/h,y=(t[2]-e[2])/g,b=Math.max(1e-6,_*v*y),x=Math.max(.015,Math.cbrt(b)*c),S=[];for(let t=0;t<g;t+=1){let n=e[2]+(t+.5)*y;for(let r=0;r<h;r+=1){let c=e[1]+(r+.5)*v;for(let l=0;l<m;l+=1){let u=e[0]+(l+.5)*_,p=typeof s==`function`?bt(d,s(u,c,n,l,r,t)):f,m=d.rows[p]||d.rows[0],h=typeof o==`function`?o(u,c,n,l,r,t)>>>0:0;S.push({pos:[u,c,n],vel:[0,0,0],vol0:b,massKg:m.rho0*b,radiusVis:x,halfExt:[.5*_,.5*v,.5*y],shapeKind:0,orient:[1,0,0,0],bondPitchM:Math.max(_,v,y),tempK:a,matId:p,bodyId:i>>>0,flags:h})}}}if(Number.isFinite(l)&&l>0&&S.length>0){let e=S.reduce((e,t)=>e+t.massKg,0),t=l/Math.max(1e-6,e);for(let e of S)e.massKg*=t,e.vol0*=t}return S}function St({centerM:e=[0,0,0],radiusM:t=1,heightM:n=.5,spacingM:r=.4,matId:i=`SerpentiniteSteel`,bodyId:a=0,tempK:o=350,totalMassKg:s=null,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.64,materialBank:d=null}={}){let f=d||de(),p=bt(f,i),m=Math.max(.02,Number(r)||.4),h=Math.max(1,Math.round(n/m)),g=n/h,_=Math.max(2,Math.round(t/m)),v=t/_,y=[];for(let t=0;t<h;t+=1){let r=-.5*n+(t+.5)*g,i=e[1]+r;for(let t=0;t<_;t+=1){let n=t*v,s=(t+1)*v,d=.5*(n+s),h=t===0?Math.max(8,Math.round(2*Math.PI*Math.max(d,.5*v)/m)):Math.max(12,Math.round(2*Math.PI*d/m)),_=2*Math.PI/h,b=d*_,x=Math.max(1e-6,.5*(s*s-n*n)*_*g),S=Math.max(.02,Math.cbrt(x)*u);for(let t=0;t<h;t+=1){let n=(t+.5)/h*Math.PI*2,s=Math.cos(n),u=Math.sin(n),m=e[0]+d*s,C=e[2]+d*u,w=typeof l==`function`?bt(f,l(m,i,C,d,r,n)):p,T=f.rows[w]||f.rows[0],E=typeof c==`function`?c(m,i,C,d,r,n)>>>0:0;y.push({pos:[m,i,C],vel:[0,0,0],vol0:x,massKg:T.rho0*x,radiusVis:S,halfExt:[.5*v,.5*g,.5*_],shapeKind:1,orient:[s,0,u,d],bondPitchM:Math.max(v,g,b),tempK:o,matId:w,bodyId:a>>>0,flags:E})}}}if(Number.isFinite(s)&&s>0&&y.length>0){let e=y.reduce((e,t)=>e+t.massKg,0),t=s/Math.max(1e-6,e);for(let e of y)e.massKg*=t,e.vol0*=t}return y}function Ct({centerM:e=[0,0,0],innerRM:t=4.6,outerRM:n=5.6,heightM:r=.7,spacingM:i=.45,matId:a=`Concrete`,bodyId:o=2,tempK:s=330,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.62,materialBank:d=null}={}){let f=d||de(),p=bt(f,a),m=Math.max(.02,Number(i)||.45),h=Math.max(1,Math.round(r/m)),g=r/h,_=Math.max(1,Math.round((n-t)/m)),v=(n-t)/_,y=[];for(let n=0;n<h;n+=1){let i=-.5*r+(n+.5)*g,a=e[1]+i;for(let n=0;n<_;n+=1){let r=t+n*v,d=t+(n+1)*v,h=.5*(r+d),_=Math.max(12,Math.round(2*Math.PI*h/m)),b=2*Math.PI/_,x=h*b,S=Math.max(1e-6,.5*(d*d-r*r)*b*g),C=Math.max(.02,Math.cbrt(S)*u);for(let t=0;t<_;t+=1){let n=(t+.5)/_*Math.PI*2,r=Math.cos(n),u=Math.sin(n),d=e[0]+h*r,m=e[2]+h*u,w=typeof l==`function`?bt(f,l(d,a,m,h,i,n)):p,T=f.rows[w]||f.rows[0],E=typeof c==`function`?c(d,a,m,h,i,n)>>>0:0;y.push({pos:[d,a,m],vel:[0,0,0],vol0:S,massKg:T.rho0*S,radiusVis:C,halfExt:[.5*v,.5*g,.5*b],shapeKind:1,orient:[r,0,u,h],bondPitchM:Math.max(v,g,x),tempK:s,matId:w,bodyId:o>>>0,flags:E})}}}return y}function wt({columns:e=[],yMinM:t=-2.8,yMaxM:n=2.6,spacingM:r=.55,colRadiusM:i=.24,matId:a=`UO2`,bodyId:o=3,tempK:s=820,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.6,materialBank:d=null}={}){let f=d||de(),p=bt(f,a),m=Math.max(.03,Number(r)||.55),h=Math.max(2,Math.round((n-t)/m)),g=(n-t)/h,_=Math.max(1e-6,Math.PI*i*i*g),v=Math.max(.02,Math.min(i*1.12,Math.cbrt(_)*u)),y=[];for(let n=0;n<e.length;n+=1){let[r,a]=e[n];for(let e=0;e<h;e+=1){let u=t+(e+.5)*g,d=typeof l==`function`?bt(f,l(r,u,a,n,e)):p,m=f.rows[d]||f.rows[0],h=typeof c==`function`?c(r,u,a,n,e)>>>0:0;y.push({pos:[r,u,a],vel:[0,0,0],vol0:_,massKg:m.rho0*_,radiusVis:v,halfExt:[i,.5*g,i],shapeKind:2,orient:[1,0,0,0],bondPitchM:g,bondGroup:`col-${n}`,tempK:s,matId:d,bodyId:o>>>0,flags:h})}}return y}function Tt(e=[],{spareCapacity:t=256,materialBank:n=null,enableBonds:r=!0,maxBondsPerParticle:i=14}={}){let a=n||de(),o=e.length,s=Math.max(o+Math.max(0,Math.trunc(t)),Math.max(1,o)),c=new Float32Array(o*32),l=new Uint32Array(o*4),u=new Float32Array(o*8),d=new Float64Array(o),f=new Float64Array(o),p=new Uint32Array(o),m=new Map,h=0,g=0,_=0;for(let t=0;t<o;t+=1){let n=e[t],i=t*32,o=t*4,s=t*8,v=bt(a,n.matId),y=a.rows[v]||a.rows[0],b=Math.max(1e-4,Number(n.massKg)||1),x=Math.max(1e-7,Number(n.vol0)||b/Math.max(1,y.rho0)),S=Number.isFinite(n.tempK)?n.tempK:300,C=Number.isFinite(n.meltFrac)?Math.max(0,Math.min(1,n.meltFrac)):+(S>y.Tm),w=Math.max(.01,Number(n.radiusVis)||.25),T=Math.max(.015,.5*Math.cbrt(x)),E=n.halfExt||[T,T,T],D=Number.isFinite(n.shapeKind)?n.shapeKind:0,O=n.orient||[1,0,0,0];if(c[i+0]=n.pos[0],c[i+1]=n.pos[1],c[i+2]=n.pos[2],c[i+3]=b,c[i+4]=n.vel?.[0]||0,c[i+5]=n.vel?.[1]||0,c[i+6]=n.vel?.[2]||0,c[i+7]=x,c[i+8]=1,c[i+9]=0,c[i+10]=0,c[i+11]=1,c[i+12]=0,c[i+13]=1,c[i+14]=0,c[i+15]=0,c[i+16]=0,c[i+17]=0,c[i+18]=1,c[i+19]=w,c[i+20]=0,c[i+21]=0,c[i+22]=0,c[i+23]=C,c[i+24]=0,c[i+25]=0,c[i+26]=0,c[i+27]=0,c[i+28]=0,c[i+29]=0,c[i+30]=0,c[i+31]=S,l[o+0]=v>>>0,l[o+1]=(n.bodyId??0)>>>0,l[o+2]=(n.flags??0)>>>0,l[o+3]=4294967295,u[s+0]=Math.max(.005,Number(E[0])||T),u[s+1]=Math.max(.005,Number(E[1])||T),u[s+2]=Math.max(.002,Number(E[2])||T),u[s+3]=D,u[s+4]=Number.isFinite(O[0])?O[0]:1,u[s+5]=Number.isFinite(O[1])?O[1]:0,u[s+6]=Number.isFinite(O[2])?O[2]:0,u[s+7]=Number.isFinite(O[3])?O[3]:0,d[t]=x,f[t]=Math.max(.03,Number(n.bondPitchM)||Math.max(2*u[s+0],2*u[s+1],2*T)),p[t]=(n.flags??0)>>>0,r&&C<.35){let e=`${(n.bodyId??0)>>>0}:${n.bondGroup??``}`,r=m.get(e);r||(r=[],m.set(e,r)),r.push(t)}h+=b,(n.bodyId??0)===0&&(g+=b,_+=b*n.pos[1])}let v=[],y=new Uint32Array(o);if(r&&o>1){let t=Math.max(4,Math.min(24,Math.trunc(i)||14)),n=new Set;for(let r of m.values()){let i=r.length;if(!(i<2))for(let a=0;a<i;a+=1){let s=r[a],c=e[s].pos,l=f[s],u=[];for(let t=0;t<i;t+=1){if(a===t)continue;let n=r[t],i=e[n].pos,o=i[0]-c[0],s=i[1]-c[1],d=i[2]-c[2],p=1.82*Math.max(l,f[n]);if(Math.abs(o)>p||Math.abs(s)>p||Math.abs(d)>p)continue;let m=o*o+s*s+d*d;m>1e-6&&m<=p*p&&u.push([n,Math.sqrt(m)])}u.sort((e,t)=>e[1]-t[1]);let m=Math.min(t,u.length);for(let e=0;e<m;e+=1){let t=u[e][0],r=u[e][1],i=s<t?s:t,a=s<t?t:s,c=p[i],l=p[a];if(c&1&&l&1&&!(c&12)&&!(l&12))continue;let m=i*o+a;if(n.has(m))continue;n.add(m);let h=r>1.24*Math.min(f[i],f[a]),g=Math.min(d[i],d[a])/Math.max(.02,r)*(h?.65:1);v.push([i,a,h?3:1,r,g]),y[i]+=1,y[a]+=1}}}}let b=v.length,x=new ArrayBuffer(Math.max(1,b)*32),S=new Uint32Array(x),C=new Float32Array(x);for(let e=0;e<b;e+=1){let[t,n,r,i,a]=v[e],o=e*8;S[o+0]=t>>>0,S[o+1]=n>>>0,S[o+2]=r>>>0,S[o+3]=(Math.min(65535,Math.max(1,y[t]))&65535|(Math.min(65535,Math.max(1,y[n]))&65535)<<16)>>>0,C[o+4]=i,C[o+5]=a,C[o+6]=0,C[o+7]=0}let w=o>0?Math.max(.001,h/o):10,T=g>0?_/g:0,E=0,D=0;if(g>0)for(let t=0;t<o;t+=1){let n=e[t];if((n.bodyId??0)===0){let e=Math.max(1e-4,Number(n.massKg)||1);E+=e*n.pos[0],D+=e*n.pos[2]}}let O=g>0?E/g:0,k=g>0?D/g:0,A=0,j=0,M=0;if(g>0)for(let t=0;t<o;t+=1){let n=e[t];if((n.bodyId??0)===0){let e=Math.max(1e-4,Number(n.massKg)||1),t=n.pos[0]-O,r=n.pos[1]-T,i=n.pos[2]-k;A+=e*t*t,j+=e*r*r,M+=e*i*i}}let N=g>0&&j>A,ee=g>0&&j>M;return{particlesInit:c,metaInit:l,geomInit:u,bondsInit:x,bondCount:b,initCount:o,capacity:s,meanMassKg:w,body0InitComY:T,body0InitProlate:N&&ee,body0ProlateXY:N,body0ProlateZY:ee}}var Et=`
+`;function ht(e,{id:t=lt,after:n=[],useSolidVoxels:r=!1,bodiesBuf:i=null,eshkolReceiptBuf:a=null,active:s=!0,viscosityPaS:c=.002,thermalCondWMK:l=.6,reactionMode:u=0,wallBcMask:d=7,cflAcousticCap:f=360,darcyDragS:p=800,substeps:m=4,outletPressurePa:h=101325,outletOpenFrac:g=1,enableEshkolClosures:_=!0}={}){if(r&&e?.hasSolidVoxels)return pt(e,{id:t,after:n,bodiesBuf:i,eshkolReceiptBuf:a,cflAcousticCap:f,enableEshkolClosures:_,active:s});let{device:v}=e,y=v.createShaderModule({label:`${e.label}-fvm-wgsl`,code:dt}),b=v.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),x=v.createPipelineLayout({bindGroupLayouts:[b]}),S=v.createComputePipeline({label:`${e.label}-fvm-step`,layout:x,compute:{module:y,entryPoint:`step_compressible_fvm`}}),C=v.createComputePipeline({label:`${e.label}-fvm-reduce`,layout:x,compute:{module:y,entryPoint:`reduce_fluid_metrics`}}),w=e.tracerCount>0&&e.eosMode===2,T=null,E=null,D=null,O=0;if(w){let t=v.createShaderModule({label:`${e.label}-fvm-tracers-wgsl`,code:mt}),n=v.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});T=v.createComputePipeline({label:`${e.label}-fvm-advect-tracers`,layout:v.createPipelineLayout({bindGroupLayouts:[n]}),compute:{module:t,entryPoint:`advect_fluid_tracers`}}),E=v.createBindGroup({layout:n,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.fluidBufA}},{binding:2,resource:{buffer:e.tracerBuf}}]}),D=v.createBindGroup({layout:n,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.fluidBufB}},{binding:2,resource:{buffer:e.tracerBuf}}]}),O=Math.max(1,Math.ceil(e.tracerCount/64))}let k=v.createBuffer({label:`${e.label}-fvm-params`,size:96,usage:N.UNIFORM|N.COPY_DST}),A=v.createBuffer({label:`${e.label}-fvm-metrics`,size:64,usage:N.STORAGE|N.COPY_SRC}),j=v.createBuffer({label:`${e.label}-fvm-eshkol-receipt`,size:K,usage:N.STORAGE|N.COPY_SRC|N.COPY_DST}),M=new Uint32Array(G);v.queue.writeBuffer(j,0,M);let P=v.createBuffer({label:`${e.label}-fvm-metrics-read`,size:64+K,usage:N.MAP_READ|N.COPY_DST}),ee=v.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:k}},{binding:2,resource:{buffer:e.fluidBufA}},{binding:3,resource:{buffer:e.fluidBufB}},{binding:4,resource:{buffer:e.fsiCellCouplingBuf}},{binding:5,resource:{buffer:A}},{binding:6,resource:{buffer:e.eshkolTableBuf}},{binding:7,resource:{buffer:j}}]}),te=v.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:k}},{binding:2,resource:{buffer:e.fluidBufB}},{binding:3,resource:{buffer:e.fluidBufA}},{binding:4,resource:{buffer:e.fsiCellCouplingBuf}},{binding:5,resource:{buffer:A}},{binding:6,resource:{buffer:e.eshkolTableBuf}},{binding:7,resource:{buffer:j}}]}),F=Math.max(1,Math.ceil(e.grid.cellCount/64)),ne=new Float32Array(24),I={hasReadback:!1,totalMassKg:0,totalEnergyJ:0,meanPressurePa:e.ambientPressurePa,maxPressurePa:e.ambientPressurePa,meanTempK:e.ambientTempK,maxTempK:e.ambientTempK,meanPhaseFrac:0,totalSpecies2Kg:0,hxZoneMeanTempK:0,hxZoneMeanPhaseFrac:0,lowerThirdMassFrac:0,hxZoneMeanPressurePa:0,fireboxMeanTempK:0,fireboxCo2VentRateKgS:0,liquidCellCount:0,maxWaveSpeedMs:0,eshkolClosureReceipt:Ge(M,{enabled:_})},L=!1,R={viscosityPaS:c,thermalCondWMK:l,reactionMode:u,wallBcMask:d,cflAcousticCap:f,darcyDragS:p,substeps:Math.max(1,Math.trunc(m)),outletPressurePa:h,hxLeftHWM3K:-1,hxRightHWM3K:-1,hxCoreHWM3K:0,pumpAccelYMs2:0,rxnSupplyKgM3S:0,hxSinkTempK:300,hxHWM3K:0,qVolScale:1,port1MassRateKgM3S:0,port1LeftMassRateKgM3S:-1,port1RightMassRateKgM3S:-1,port2MassRateKgM3S:0,feedTempK:320,outletOpenFrac:g,enableEshkolClosures:!!_};function re(e,t,n={}){let r=Math.max(1,Math.trunc(n.substeps??R.substeps)),i=Math.min(e.grid.dx,e.grid.dy,e.grid.dz),a=Math.max(20,Number(n.cflAcousticCap??R.cflAcousticCap)),o=Math.round(Number(n.reactionMode??R.reactionMode)||0),s=o===2&&(!I.hasReadback||I.maxTempK>950||I.totalSpecies2Kg>1e-4),c=e.eosMode===2?880:e.eosMode===1?2405:s?4500:1205,l=o===2?s?4500:2400:e.eosMode===1?1400:o===1?1150:520,u=I.hasReadback?Math.max(I.maxWaveSpeedMs*1.35+120,a+l):a+c,d=.28*i/u,f=Math.max(r,Math.ceil(t/d));R._resolvedSubsteps=f;let p=t/f;ne.set([p,n.viscosityPaS??R.viscosityPaS,n.thermalCondWMK??R.thermalCondWMK,n.reactionMode??R.reactionMode,n.wallBcMask??R.wallBcMask,n.hxLeftHWM3K??R.hxLeftHWM3K,n.hxRightHWM3K??R.hxRightHWM3K,n.outletPressurePa??R.outletPressurePa,a,n.darcyDragS??R.darcyDragS,n.pumpAccelYMs2??R.pumpAccelYMs2,n.rxnSupplyKgM3S??R.rxnSupplyKgM3S,n.hxCoreHWM3K??R.hxCoreHWM3K,n.hxSinkTempK??R.hxSinkTempK,n.hxHWM3K??R.hxHWM3K,n.qVolScale??R.qVolScale,n.port1MassRateKgM3S??R.port1MassRateKgM3S,n.port2MassRateKgM3S??R.port2MassRateKgM3S,n.feedTempK??R.feedTempK,n.outletOpenFrac??R.outletOpenFrac,n.port1LeftMassRateKgM3S??R.port1LeftMassRateKgM3S,n.port1RightMassRateKgM3S??R.port1RightMassRateKgM3S,n.enableEshkolClosures??R.enableEshkolClosures?1:0,0]),v.queue.writeBuffer(k,0,ne)}function ie(e,t,n,r={}){let i=R._resolvedSubsteps||R.substeps,a=!!(r.enableEshkolClosures??R.enableEshkolClosures),o=e.beginComputePass({label:`${t.label}-fvm-fused`});o.setPipeline(S);for(let e=0;e<i;e+=1)o.setBindGroup(0,t.fluidPing===0?ee:te),o.dispatchWorkgroups(F),t.swapFluidBuffers();w&&T&&(o.setPipeline(T),o.setBindGroup(0,t.fluidPing===0?E:D),o.dispatchWorkgroups(O));let s=!!r.readTelemetry&&!L&&P.mapState===`unmapped`;return s&&(o.setPipeline(C),o.setBindGroup(0,t.fluidPing===0?ee:te),o.dispatchWorkgroups(1)),o.end(),s?(e.copyBufferToBuffer(A,0,P,0,64),e.copyBufferToBuffer(j,0,P,64,K),L=!0,async()=>{try{await P.mapAsync(GPUMapMode.READ);let e=P.getMappedRange().slice(0);P.unmap();let t=new Float32Array(e,0,16),n=new Uint32Array(e,64,G);I={hasReadback:!0,totalMassKg:t[0],totalEnergyJ:t[1],meanPressurePa:t[2],maxPressurePa:t[3],meanTempK:t[4],maxTempK:t[5],meanPhaseFrac:t[6],totalSpecies2Kg:t[7],hxZoneMeanTempK:t[8],hxZoneMeanPhaseFrac:t[9],lowerThirdMassFrac:t[10],hxZoneMeanPressurePa:t[11],fireboxMeanTempK:t[12],fireboxCo2VentRateKgS:t[13],liquidCellCount:Math.round(t[14]),maxWaveSpeedMs:t[15],eshkolClosureReceipt:Ge(n,{enabled:a})}}finally{L=!1}return I}):null}return Object.freeze({id:t,canonicalSolver:ut,after:Object.freeze([...n]),spatialAuthority:o.CANONICAL_SS_EPOCH,isActive:e=>!!e.hasFluid,prepareStep:re,encodeStep:ie,createCanonicalHllcFvmOperator:(e={})=>Qe(v,e),createCanonicalHelmholtzEosOperator:(e={})=>ct(v,e),evaluateHelmholtzPhaseEosF64:st,getTelemetry:()=>({...I}),getEshkolClosureBank:()=>e.eshkolClosureBank,resetEshkolReceipt(){v.queue.writeBuffer(j,0,M),I.eshkolClosureReceipt=Ge(M,{enabled:!!R.enableEshkolClosures})},setParams(e={}){Object.assign(R,e)},dispose(){for(let e of[k,A,j,P])try{e.destroy()}catch{}}})}var gt=`unified-mlsmpm-continuum`,_t=Object.freeze({NONE:0,PINNED:1,EXT_HEAT_FLUX:8,HONOR_CUTAWAY:16});function vt(e,t){if(typeof t==`number`&&Number.isFinite(t))return Math.max(0,Math.min(e.count-1,Math.trunc(t)));let n=e.ids[t];return Number.isInteger(n)?n:0}function yt({minM:e,maxM:t,spacingM:n=.4,matId:r=`316LN`,bodyId:i=1,tempK:a=320,flagsFn:o=null,matIdFn:s=null,radiusScale:c=.62,totalMassKg:l=null,materialBank:u=null}={}){let d=u||me(),f=vt(d,r),p=Math.max(.02,Number(n)||.4),m=Math.max(1,Math.round((t[0]-e[0])/p)),h=Math.max(1,Math.round((t[1]-e[1])/p)),g=Math.max(1,Math.round((t[2]-e[2])/p)),_=(t[0]-e[0])/m,v=(t[1]-e[1])/h,y=(t[2]-e[2])/g,b=Math.max(1e-6,_*v*y),x=Math.max(.015,Math.cbrt(b)*c),S=[];for(let t=0;t<g;t+=1){let n=e[2]+(t+.5)*y;for(let r=0;r<h;r+=1){let c=e[1]+(r+.5)*v;for(let l=0;l<m;l+=1){let u=e[0]+(l+.5)*_,p=typeof s==`function`?vt(d,s(u,c,n,l,r,t)):f,m=d.rows[p]||d.rows[0],h=typeof o==`function`?o(u,c,n,l,r,t)>>>0:0;S.push({pos:[u,c,n],vel:[0,0,0],vol0:b,massKg:m.rho0*b,radiusVis:x,halfExt:[.5*_,.5*v,.5*y],shapeKind:0,orient:[1,0,0,0],bondPitchM:Math.max(_,v,y),tempK:a,matId:p,bodyId:i>>>0,flags:h})}}}if(Number.isFinite(l)&&l>0&&S.length>0){let e=S.reduce((e,t)=>e+t.massKg,0),t=l/Math.max(1e-6,e);for(let e of S)e.massKg*=t,e.vol0*=t}return S}function bt({centerM:e=[0,0,0],radiusM:t=1,heightM:n=.5,spacingM:r=.4,matId:i=`SerpentiniteSteel`,bodyId:a=0,tempK:o=350,totalMassKg:s=null,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.64,materialBank:d=null}={}){let f=d||me(),p=vt(f,i),m=Math.max(.02,Number(r)||.4),h=Math.max(1,Math.round(n/m)),g=n/h,_=Math.max(2,Math.round(t/m)),v=t/_,y=[];for(let t=0;t<h;t+=1){let r=-.5*n+(t+.5)*g,i=e[1]+r;for(let t=0;t<_;t+=1){let n=t*v,s=(t+1)*v,d=.5*(n+s),h=t===0?Math.max(8,Math.round(2*Math.PI*Math.max(d,.5*v)/m)):Math.max(12,Math.round(2*Math.PI*d/m)),_=2*Math.PI/h,b=d*_,x=Math.max(1e-6,.5*(s*s-n*n)*_*g),S=Math.max(.02,Math.cbrt(x)*u);for(let t=0;t<h;t+=1){let n=(t+.5)/h*Math.PI*2,s=Math.cos(n),u=Math.sin(n),m=e[0]+d*s,C=e[2]+d*u,w=typeof l==`function`?vt(f,l(m,i,C,d,r,n)):p,T=f.rows[w]||f.rows[0],E=typeof c==`function`?c(m,i,C,d,r,n)>>>0:0;y.push({pos:[m,i,C],vel:[0,0,0],vol0:x,massKg:T.rho0*x,radiusVis:S,halfExt:[.5*v,.5*g,.5*_],shapeKind:1,orient:[s,0,u,d],bondPitchM:Math.max(v,g,b),tempK:o,matId:w,bodyId:a>>>0,flags:E})}}}if(Number.isFinite(s)&&s>0&&y.length>0){let e=y.reduce((e,t)=>e+t.massKg,0),t=s/Math.max(1e-6,e);for(let e of y)e.massKg*=t,e.vol0*=t}return y}function xt({centerM:e=[0,0,0],innerRM:t=4.6,outerRM:n=5.6,heightM:r=.7,spacingM:i=.45,matId:a=`Concrete`,bodyId:o=2,tempK:s=330,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.62,materialBank:d=null}={}){let f=d||me(),p=vt(f,a),m=Math.max(.02,Number(i)||.45),h=Math.max(1,Math.round(r/m)),g=r/h,_=Math.max(1,Math.round((n-t)/m)),v=(n-t)/_,y=[];for(let n=0;n<h;n+=1){let i=-.5*r+(n+.5)*g,a=e[1]+i;for(let n=0;n<_;n+=1){let r=t+n*v,d=t+(n+1)*v,h=.5*(r+d),_=Math.max(12,Math.round(2*Math.PI*h/m)),b=2*Math.PI/_,x=h*b,S=Math.max(1e-6,.5*(d*d-r*r)*b*g),C=Math.max(.02,Math.cbrt(S)*u);for(let t=0;t<_;t+=1){let n=(t+.5)/_*Math.PI*2,r=Math.cos(n),u=Math.sin(n),d=e[0]+h*r,m=e[2]+h*u,w=typeof l==`function`?vt(f,l(d,a,m,h,i,n)):p,T=f.rows[w]||f.rows[0],E=typeof c==`function`?c(d,a,m,h,i,n)>>>0:0;y.push({pos:[d,a,m],vel:[0,0,0],vol0:S,massKg:T.rho0*S,radiusVis:C,halfExt:[.5*v,.5*g,.5*b],shapeKind:1,orient:[r,0,u,h],bondPitchM:Math.max(v,g,x),tempK:s,matId:w,bodyId:o>>>0,flags:E})}}}return y}function St({columns:e=[],yMinM:t=-2.8,yMaxM:n=2.6,spacingM:r=.55,colRadiusM:i=.24,matId:a=`UO2`,bodyId:o=3,tempK:s=820,flagsFn:c=null,matIdFn:l=null,radiusScale:u=.6,materialBank:d=null}={}){let f=d||me(),p=vt(f,a),m=Math.max(.03,Number(r)||.55),h=Math.max(2,Math.round((n-t)/m)),g=(n-t)/h,_=Math.max(1e-6,Math.PI*i*i*g),v=Math.max(.02,Math.min(i*1.12,Math.cbrt(_)*u)),y=[];for(let n=0;n<e.length;n+=1){let[r,a]=e[n];for(let e=0;e<h;e+=1){let u=t+(e+.5)*g,d=typeof l==`function`?vt(f,l(r,u,a,n,e)):p,m=f.rows[d]||f.rows[0],h=typeof c==`function`?c(r,u,a,n,e)>>>0:0;y.push({pos:[r,u,a],vel:[0,0,0],vol0:_,massKg:m.rho0*_,radiusVis:v,halfExt:[i,.5*g,i],shapeKind:2,orient:[1,0,0,0],bondPitchM:g,bondGroup:`col-${n}`,tempK:s,matId:d,bodyId:o>>>0,flags:h})}}return y}function Ct(e=[],{spareCapacity:t=256,materialBank:n=null,enableBonds:r=!0,maxBondsPerParticle:i=14}={}){let a=n||me(),o=e.length,s=Math.max(o+Math.max(0,Math.trunc(t)),Math.max(1,o)),c=new Float32Array(o*32),l=new Uint32Array(o*4),u=new Float32Array(o*8),d=new Float64Array(o),f=new Float64Array(o),p=new Uint32Array(o),m=new Map,h=0,g=0,_=0;for(let t=0;t<o;t+=1){let n=e[t],i=t*32,o=t*4,s=t*8,v=vt(a,n.matId),y=a.rows[v]||a.rows[0],b=Math.max(1e-4,Number(n.massKg)||1),x=Math.max(1e-7,Number(n.vol0)||b/Math.max(1,y.rho0)),S=Number.isFinite(n.tempK)?n.tempK:300,C=Number.isFinite(n.meltFrac)?Math.max(0,Math.min(1,n.meltFrac)):+(S>y.Tm),w=Math.max(.01,Number(n.radiusVis)||.25),T=Math.max(.015,.5*Math.cbrt(x)),E=n.halfExt||[T,T,T],D=Number.isFinite(n.shapeKind)?n.shapeKind:0,O=n.orient||[1,0,0,0];if(c[i+0]=n.pos[0],c[i+1]=n.pos[1],c[i+2]=n.pos[2],c[i+3]=b,c[i+4]=n.vel?.[0]||0,c[i+5]=n.vel?.[1]||0,c[i+6]=n.vel?.[2]||0,c[i+7]=x,c[i+8]=1,c[i+9]=0,c[i+10]=0,c[i+11]=1,c[i+12]=0,c[i+13]=1,c[i+14]=0,c[i+15]=0,c[i+16]=0,c[i+17]=0,c[i+18]=1,c[i+19]=w,c[i+20]=0,c[i+21]=0,c[i+22]=0,c[i+23]=C,c[i+24]=0,c[i+25]=0,c[i+26]=0,c[i+27]=0,c[i+28]=0,c[i+29]=0,c[i+30]=0,c[i+31]=S,l[o+0]=v>>>0,l[o+1]=(n.bodyId??0)>>>0,l[o+2]=(n.flags??0)>>>0,l[o+3]=4294967295,u[s+0]=Math.max(.005,Number(E[0])||T),u[s+1]=Math.max(.005,Number(E[1])||T),u[s+2]=Math.max(.002,Number(E[2])||T),u[s+3]=D,u[s+4]=Number.isFinite(O[0])?O[0]:1,u[s+5]=Number.isFinite(O[1])?O[1]:0,u[s+6]=Number.isFinite(O[2])?O[2]:0,u[s+7]=Number.isFinite(O[3])?O[3]:0,d[t]=x,f[t]=Math.max(.03,Number(n.bondPitchM)||Math.max(2*u[s+0],2*u[s+1],2*T)),p[t]=(n.flags??0)>>>0,r&&C<.35){let e=`${(n.bodyId??0)>>>0}:${n.bondGroup??``}`,r=m.get(e);r||(r=[],m.set(e,r)),r.push(t)}h+=b,(n.bodyId??0)===0&&(g+=b,_+=b*n.pos[1])}let v=[],y=new Uint32Array(o);if(r&&o>1){let t=Math.max(4,Math.min(24,Math.trunc(i)||14)),n=new Set;for(let r of m.values()){let i=r.length;if(!(i<2))for(let a=0;a<i;a+=1){let s=r[a],c=e[s].pos,l=f[s],u=[];for(let t=0;t<i;t+=1){if(a===t)continue;let n=r[t],i=e[n].pos,o=i[0]-c[0],s=i[1]-c[1],d=i[2]-c[2],p=1.82*Math.max(l,f[n]);if(Math.abs(o)>p||Math.abs(s)>p||Math.abs(d)>p)continue;let m=o*o+s*s+d*d;m>1e-6&&m<=p*p&&u.push([n,Math.sqrt(m)])}u.sort((e,t)=>e[1]-t[1]);let m=Math.min(t,u.length);for(let e=0;e<m;e+=1){let t=u[e][0],r=u[e][1],i=s<t?s:t,a=s<t?t:s,c=p[i],l=p[a];if(c&1&&l&1&&!(c&12)&&!(l&12))continue;let m=i*o+a;if(n.has(m))continue;n.add(m);let h=r>1.24*Math.min(f[i],f[a]),g=Math.min(d[i],d[a])/Math.max(.02,r)*(h?.65:1);v.push([i,a,h?3:1,r,g]),y[i]+=1,y[a]+=1}}}}let b=v.length,x=new ArrayBuffer(Math.max(1,b)*32),S=new Uint32Array(x),C=new Float32Array(x);for(let e=0;e<b;e+=1){let[t,n,r,i,a]=v[e],o=e*8;S[o+0]=t>>>0,S[o+1]=n>>>0,S[o+2]=r>>>0,S[o+3]=(Math.min(65535,Math.max(1,y[t]))&65535|(Math.min(65535,Math.max(1,y[n]))&65535)<<16)>>>0,C[o+4]=i,C[o+5]=a,C[o+6]=0,C[o+7]=0}let w=o>0?Math.max(.001,h/o):10,T=g>0?_/g:0,E=0,D=0;if(g>0)for(let t=0;t<o;t+=1){let n=e[t];if((n.bodyId??0)===0){let e=Math.max(1e-4,Number(n.massKg)||1);E+=e*n.pos[0],D+=e*n.pos[2]}}let O=g>0?E/g:0,k=g>0?D/g:0,A=0,j=0,M=0;if(g>0)for(let t=0;t<o;t+=1){let n=e[t];if((n.bodyId??0)===0){let e=Math.max(1e-4,Number(n.massKg)||1),t=n.pos[0]-O,r=n.pos[1]-T,i=n.pos[2]-k;A+=e*t*t,j+=e*r*r,M+=e*i*i}}let N=g>0&&j>A,P=g>0&&j>M;return{particlesInit:c,metaInit:l,geomInit:u,bondsInit:x,bondCount:b,initCount:o,capacity:s,meanMassKg:w,body0InitComY:T,body0InitProlate:N&&P,body0ProlateXY:N,body0ProlateZY:P}}var wt=`
 struct MpmParams {
   grid_dims: vec4<u32>,    // x=nx, y=ny, z=nz, w=node_count
   counts: vec4<u32>,       // x=capacity, y=solid_elem_count, z=has_fluid (0/1), w=has_neutrons (0/1)
@@ -2226,11 +2226,11 @@ struct MpmParams {
   interact0: vec4<f32>,    // xyz=tool world pos (m), w=mode (0=none, 1=grab, 2=torch, 3=cryo)
   interact1: vec4<f32>,    // x=power_w, y=radius_m, z=rigid_body_count, w=rigid_sub_count
 };
-`,Dt=`
-${T}
-${M}
-${N}
-${Et}
+`,Tt=`
+${C}
+${A}
+${j}
+${wt}
 
 struct RigidBodyStateMpm {
   pos_m: vec4<f32>,
@@ -2369,12 +2369,12 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   b.ang_mom_drag = vec4<f32>(0.0);
   rigid_bodies[bi] = b;
 }
-`,Ot=`
-${T}
-${E}
-${M}
-${N}
-${Et}
+`,Et=`
+${C}
+${w}
+${A}
+${j}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
@@ -2453,8 +2453,8 @@ fn mpm_spawn_from_shells(@builtin(global_invocation_id) gid: vec3<u32>) {
   m.source_elem_idx = e;
   mpm_meta[slot] = m;
 }
-`,kt=`
-${Et}
+`,Dt=`
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read_write> grid: array<atomic<u32>>;
@@ -2592,10 +2592,10 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
   atomicStore(&grid[b + 2u], bitcast<u32>(v.y));
   atomicStore(&grid[b + 3u], bitcast<u32>(v.z));
 }
-`,At=`
-${D}
-${ee}
-${Et}
+`,Ot=`
+${T}
+${M}
+${wt}
 
 struct RigidBodyStateCouple {
   pos_m: vec4<f32>,
@@ -2718,11 +2718,11 @@ fn mpm_couple_rigid_voxels(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicStore(&grid[b_off + 4u], bitcast<u32>(t_blend));
   }
 }
-`,jt=`
+`,kt=`
+${C}
 ${T}
-${D}
-${M}
-${Et}
+${A}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
@@ -3024,12 +3024,12 @@ fn mpm_p2g(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 }
-`,Mt=`
+`,At=`
+${C}
 ${T}
 ${D}
-${k}
-${M}
-${Et}
+${A}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<uniform> fgrid: ActiveGridHeader;
@@ -3442,10 +3442,10 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   p.c2_t = vec4<f32>(c2, t_p);
   particles[pi] = p;
 }
-`,Nt=`
-${T}
-${M}
-${Et}
+`,jt=`
+${C}
+${A}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
@@ -3730,9 +3730,9 @@ fn mpm_xpbd_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   particles[pi] = p;
 }
-`,Pt=`
-${M}
-${Et}
+`,Mt=`
+${A}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> particles: array<UnifiedMpmParticle>;
@@ -3832,9 +3832,9 @@ fn mpm_splat_melt_field(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 }
-`,Ft=`
-${M}
-${Et}
+`,Nt=`
+${A}
+${wt}
 
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> particles: array<UnifiedMpmParticle>;
@@ -4023,9 +4023,9 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[23] = sh_b3_molt[0];
   }
 }
-`;function It(e,t={}){if(t?.backend===`eshkol-v2`&&(t?.wgslSource||t?.emitterMod&&t?.eskSource)){let n=t.mode||(typeof t.wgslSource==`string`&&t.wgslSource.includes(`// === MODULE: sse1_cell_reduce_p2g ===`)?`sse1`:`standalone`);return C(e,{...t,mode:n})}let n=e.device,r=Array.isArray(t.after)?[...t.after]:[],i={substeps:Math.max(4,Math.min(64,Math.trunc(Number(t.substeps)||20))),massRefKg:Math.max(1e-4,Number(t.massRefKg)||10),floorYM:Number.isFinite(t.floorYM)?t.floorYM:e.mpmGrid.domainMinM[1],muFriction:Number.isFinite(t.muFriction)?Math.max(0,t.muFriction):.45,velDragS1:Number.isFinite(t.velDragS1)?Math.max(0,t.velDragS1):.12,fluidFsiDragCd:Number.isFinite(t.fluidFsiDragCd)?Math.max(0,t.fluidFsiDragCd):1.15,fluidFsiMaxAccelMs2:Number.isFinite(t.fluidFsiMaxAccelMs2)?Math.max(10,t.fluidFsiMaxAccelMs2):120,ambientTempK:Number.isFinite(t.ambientTempK)?Math.max(1.9,t.ambientTempK):Math.max(1.9,e.ambientTempK),extHeatFluxWM2:Number.isFinite(t.extHeatFluxWM2)?Math.max(0,t.extHeatFluxWM2):0,extHeatAreaM2:Number.isFinite(t.extHeatAreaM2)?Math.max(0,t.extHeatAreaM2):0,extHeatThickM:Number.isFinite(t.extHeatThickM)?Math.max(.001,t.extHeatThickM):.025,coolHWM2K:Number.isFinite(t.coolHWM2K)?Math.max(0,t.coolHWM2K):0,coolSinkTempK:Number.isFinite(t.coolSinkTempK)?Math.max(1.9,t.coolSinkTempK):400,nucHeatScale:Number.isFinite(t.nucHeatScale)?Math.max(0,t.nucHeatScale):1,fluidCoolHWM3K:Number.isFinite(t.fluidCoolHWM3K)?Math.max(0,t.fluidCoolHWM3K):0,useFluidCoolingForExt:!!t.useFluidCoolingForExt,enableShellSpawning:t.enableShellSpawning!==!1,spawnRoleMask:Number.isFinite(t.spawnRoleMask)?Math.trunc(t.spawnRoleMask)>>>0:4294967295,xpbdIters:Number.isFinite(t.xpbdIters)?Math.max(0,Math.min(12,Math.trunc(t.xpbdIters))):4,obsCylCenterX:Number.isFinite(t.obsCylCenterX)?t.obsCylCenterX:0,obsCylCenterZ:Number.isFinite(t.obsCylCenterZ)?t.obsCylCenterZ:0,obsCylRMax:Number.isFinite(t.obsCylRMax)?Math.max(0,t.obsCylRMax):0,obsCylYMax:Number.isFinite(t.obsCylYMax)?t.obsCylYMax:0,body0InitProlate:!!t.body0InitProlate,body0ProlateXY:t.body0ProlateXY===void 0?!!t.body0InitProlate:!!t.body0ProlateXY,body0ProlateZY:t.body0ProlateZY===void 0?!!t.body0InitProlate:!!t.body0ProlateZY,interactMode:0,interactPosX:0,interactPosY:0,interactPosZ:0,interactPowerW:0,interactRadiusM:.45,rigidBodyCount:Math.max(0,Math.trunc(Number(t.rigidBodyCount)||0)),rigidSubCount:Math.max(0,Math.trunc(Number(t.rigidSubCount)||0))},a=n.createShaderModule({label:`${e.label}-mpm-spawn`,code:Ot}),s=!!(t.rigidBodiesBuf&&t.rigidSubsBuf&&i.rigidBodyCount>0),c=s?n.createShaderModule({label:`${e.label}-mpm-spawn-rigid`,code:Dt}):null,l=!!(e.hasSolidVoxels&&e.solidVoxelBuf&&e.wrenchBuf&&t.rigidBodiesBuf&&i.rigidBodyCount>0),u=l?n.createShaderModule({label:`${e.label}-mpm-couple-rigid`,code:At}):null,d=n.createShaderModule({label:`${e.label}-mpm-grid`,code:kt}),f=n.createShaderModule({label:`${e.label}-mpm-p2g`,code:jt}),p=n.createShaderModule({label:`${e.label}-mpm-g2p`,code:Mt}),m=n.createShaderModule({label:`${e.label}-mpm-xpbd`,code:Nt}),h=n.createShaderModule({label:`${e.label}-mpm-melt-field`,code:Pt}),g=n.createShaderModule({label:`${e.label}-mpm-reduce`,code:Ft}),_=n.createBuffer({label:`${e.label}-mpm-params`,size:224,usage:P.UNIFORM|P.COPY_DST}),v=n.createBuffer({label:`${e.label}-mpm-metrics`,size:96,usage:P.STORAGE|P.COPY_SRC}),y=n.createBuffer({label:`${e.label}-mpm-metrics-read`,size:96,usage:P.MAP_READ|P.COPY_DST}),b=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),x=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),S=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}}]}),w=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:8,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}}]}),T=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),E=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),D=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),O=n.createComputePipeline({label:`${e.label}-mpm-spawn-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[b]}),compute:{module:a,entryPoint:`mpm_spawn_from_shells`}}),k=n.createPipelineLayout({bindGroupLayouts:[x]}),A=n.createComputePipeline({label:`${e.label}-mpm-clear-grid`,layout:k,compute:{module:d,entryPoint:`mpm_clear_grid`}}),j=n.createComputePipeline({label:`${e.label}-mpm-update-grid`,layout:k,compute:{module:d,entryPoint:`mpm_grid_update`}}),M=n.createComputePipeline({label:`${e.label}-mpm-p2g-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[S]}),compute:{module:f,entryPoint:`mpm_p2g`}}),N=n.createComputePipeline({label:`${e.label}-mpm-g2p-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[w]}),compute:{module:p,entryPoint:`mpm_g2p`}}),ee=n.createComputePipeline({label:`${e.label}-mpm-reduce-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[T]}),compute:{module:g,entryPoint:`mpm_reduce_metrics`}}),te=n.createPipelineLayout({bindGroupLayouts:[E]}),F=n.createComputePipeline({label:`${e.label}-mpm-xpbd-clear`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_clear_dx`}}),ne=n.createComputePipeline({label:`${e.label}-mpm-xpbd-bonds`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_bonds`}}),I=n.createComputePipeline({label:`${e.label}-mpm-xpbd-apply`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_apply`}}),L=n.createPipelineLayout({bindGroupLayouts:[D]}),R=n.createComputePipeline({label:`${e.label}-mpm-melt-clear`,layout:L,compute:{module:h,entryPoint:`mpm_clear_melt_field`}}),z=n.createComputePipeline({label:`${e.label}-mpm-melt-splat`,layout:L,compute:{module:h,entryPoint:`mpm_splat_melt_field`}}),re=n.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.solidNodesBuf}},{binding:3,resource:{buffer:e.solidElemsBuf}},{binding:4,resource:{buffer:e.mpmSpawnStateBuf}},{binding:5,resource:{buffer:e.mpmHeaderBuf}},{binding:6,resource:{buffer:e.mpmParticlesBuf}},{binding:7,resource:{buffer:e.mpmMetaBuf}}]}),ie=null,ae=null;if(s&&c){let r=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});ie=n.createComputePipeline({label:`${e.label}-mpm-spawn-rigid-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[r]}),compute:{module:c,entryPoint:`mpm_spawn_melted_rigid`}}),ae=n.createBindGroup({layout:r,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:t.rigidBodiesBuf}},{binding:3,resource:{buffer:t.rigidSubsBuf}},{binding:4,resource:{buffer:e.mpmHeaderBuf}},{binding:5,resource:{buffer:e.mpmParticlesBuf}},{binding:6,resource:{buffer:e.mpmMetaBuf}},{binding:7,resource:{buffer:e.mpmGeomBuf}}]})}let B=null,oe=null;if(l&&u){let r=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});B=n.createComputePipeline({label:`${e.label}-mpm-couple-rigid-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[r]}),compute:{module:u,entryPoint:`mpm_couple_rigid_voxels`}}),oe=n.createBindGroup({layout:r,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.mpmGridBuf}},{binding:3,resource:{buffer:e.solidVoxelBuf}},{binding:4,resource:{buffer:t.rigidBodiesBuf}},{binding:5,resource:{buffer:e.wrenchBuf}}]})}let se=n.createBindGroup({layout:x,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmGridBuf}}]}),V=n.createBindGroup({layout:T,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.mpmMetaBuf}},{binding:3,resource:{buffer:v}}]}),H=new Map;function U(){let t=e.fluidPing,r=H.get(t);return r||(r=n.createBindGroup({layout:S,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmGridBuf}},{binding:5,resource:{buffer:e.gridHeaderBuf}},{binding:6,resource:{buffer:e.fluidReadBuf}}]}),H.set(t,r)),r}let W=n.createBindGroup({layout:E,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmBondsBuf}},{binding:5,resource:{buffer:e.mpmXpbdAccumBuf}}]}),G=n.createBindGroup({layout:D,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.mpmMetaBuf}},{binding:3,resource:{buffer:e.mpmMeltFieldBuf}}]}),ce=new Map;function K(){let t=`${e.fluidPing}_${e.neutronPing}`,r=ce.get(t);return r||(r=n.createBindGroup({layout:w,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.materialBuf}},{binding:3,resource:{buffer:e.mpmGridBuf}},{binding:4,resource:{buffer:e.mpmParticlesBuf}},{binding:5,resource:{buffer:e.mpmMetaBuf}},{binding:6,resource:{buffer:e.fluidReadBuf}},{binding:7,resource:{buffer:e.neutronReadBuf}},{binding:8,resource:{buffer:e.plasmaExhaustBuf}}]}),ce.set(t,r)),r}let le=new ArrayBuffer(224),q=new Uint32Array(le),J=new Float32Array(le);function Y(t){let r=Math.max(1e-5,(Number(t)||.04)/i.substeps);q[0]=e.mpmGrid.nx>>>0,q[1]=e.mpmGrid.ny>>>0,q[2]=e.mpmGrid.nz>>>0,q[3]=e.mpmGrid.nodeCount>>>0,q[4]=e.mpmCapacity>>>0,q[5]=(i.enableShellSpawning&&e.hasSolid?e.solidElemCount:0)>>>0,q[6]=+!!e.hasFluid,q[7]=+!!e.hasNeutrons,J[8]=e.mpmGrid.domainMinM[0],J[9]=e.mpmGrid.domainMinM[1],J[10]=e.mpmGrid.domainMinM[2],J[11]=r,J[12]=e.mpmGrid.dx,J[13]=e.mpmGrid.dy,J[14]=e.mpmGrid.dz,J[15]=e.gravityY,J[16]=i.massRefKg,J[17]=i.floorYM,J[18]=i.muFriction,J[19]=i.velDragS1,J[20]=i.fluidFsiDragCd,J[21]=i.fluidFsiMaxAccelMs2,J[22]=0,J[23]=0,J[24]=0,J[25]=0,J[26]=0,J[27]=i.ambientTempK,J[28]=i.extHeatFluxWM2,J[29]=i.extHeatThickM,J[30]=i.coolHWM2K,J[31]=i.coolSinkTempK,J[32]=i.nucHeatScale,J[33]=Math.max(0,Number(i.extHeatAreaM2)||0),J[34]=i.fluidCoolHWM3K,J[35]=+!!i.useFluidCoolingForExt,q[36]=i.spawnRoleMask>>>0,q[37]=i.substeps>>>0,q[38]=0,q[39]=0,J[40]=i.obsCylCenterX,J[41]=i.obsCylCenterZ,J[42]=i.obsCylRMax,J[43]=i.obsCylYMax,q[44]=(e.mpmMeltGrid?.nx??32)>>>0,q[45]=(e.mpmMeltGrid?.ny??32)>>>0,q[46]=(e.mpmMeltGrid?.nz??32)>>>0,q[47]=(e.mpmBondCount||0)>>>0,J[48]=i.interactPosX,J[49]=i.interactPosY,J[50]=i.interactPosZ,J[51]=i.interactMode,J[52]=i.interactPowerW,J[53]=i.interactRadiusM,J[54]=i.rigidBodyCount,J[55]=i.rigidSubCount,n.queue.writeBuffer(_,0,le)}let ue={hasReadback:!1,activeCount:0,moltenCount:0,fracturedCount:0,totalMassKg:0,moltenMassKg:0,maxTempK:0,maxDamage:0,maxEqPlastic:0,kineticEnergyJ:0,body0MassKg:0,body0Com:[0,0,0],body0Vel:[0,0,0],body0TiltZRad:0,body0TiltXRad:0,body0TiltRad:0,body0VarXX:0,body0VarYY:0,body0VarXY:0,body1FracturedCount:0,body2FracturedCount:0,body3MoltenMassKg:0},de=!1,fe=!1;function pe(e){let t=Math.max(0,e[9]),n=0,r=0,a=0,o=0,s=0,c=0,l=0,u=0,d=0,f=0,p=0,m=0;if(t>1e-4){n=e[10]/t,r=e[11]/t,a=e[12]/t,o=e[13]/t,s=e[14]/t,c=e[15]/t,f=Math.max(0,e[16]/t),p=Math.max(0,e[17]/t),m=e[18]/t;let h=Math.max(0,e[19]/t),g=e[20]/t,_=i.body0ProlateXY?-1:1,v=i.body0ProlateZY?-1:1,y=_*(f-p),b=v*(h-p);Math.hypot(2*m,y)>.001*Math.max(.001,f+p)&&(l=.5*Math.atan2(_*2*m,y)),Math.hypot(2*g,b)>.001*Math.max(.001,h+p)&&(u=.5*Math.atan2(-v*2*g,b)),d=Math.min(Math.PI*.5,Math.max(Math.abs(l),Math.abs(u)))}return{hasReadback:!0,activeCount:Math.round(e[0]),moltenCount:Math.round(e[1]),fracturedCount:Math.round(e[2]),totalMassKg:e[3],moltenMassKg:e[4],maxTempK:e[5],maxDamage:e[6],maxEqPlastic:e[7],kineticEnergyJ:e[8],body0MassKg:t,body0Com:[n,r,a],body0Vel:[o,s,c],body0TiltZRad:l,body0TiltXRad:u,body0TiltRad:d,body0VarXX:f,body0VarYY:p,body0VarXY:m,body1FracturedCount:Math.round(e[21]),body2FracturedCount:Math.round(e[22]),body3MoltenMassKg:e[23]}}return Object.freeze({id:vt,spatialAuthority:o.CANONICAL_SS_EPOCH,after:r,isActive:e=>!!(e.hasMpm&&e.mpmCapacity>0),setParams(e={}){if(!(!e||typeof e!=`object`)){for(let[t,n]of Object.entries(e))if(!(!(t in i)||n===void 0))if(typeof i[t]==`boolean`)i[t]=!!n;else{let e=Number(n);if(!Number.isFinite(e))continue;t===`substeps`?i[t]=Math.max(4,Math.min(64,Math.trunc(e))):t===`xpbdIters`?i[t]=Math.max(0,Math.min(12,Math.trunc(e))):t===`massRefKg`?i[t]=Math.max(1e-4,e):t===`spawnRoleMask`?i[t]=Math.trunc(e)>>>0:t===`extHeatThickM`?i[t]=Math.max(.001,e):t===`fluidFsiMaxAccelMs2`?i[t]=Math.max(10,e):t===`ambientTempK`||t===`coolSinkTempK`?i[t]=Math.max(1.9,e):t===`muFriction`||t===`velDragS1`||t===`fluidFsiDragCd`||t===`obsCylRMax`||t===`extHeatFluxWM2`||t===`coolHWM2K`||t===`nucHeatScale`||t===`fluidCoolHWM3K`?i[t]=Math.max(0,e):i[t]=e}e.body0InitProlate!==void 0&&(e.body0ProlateXY===void 0&&(i.body0ProlateXY=i.body0InitProlate),e.body0ProlateZY===void 0&&(i.body0ProlateZY=i.body0InitProlate))}},prepareStep(e,t){fe||Y(t)},encodeStep(e,t,n,{readTelemetry:r=!1}={}){if(fe||!t.hasMpm||t.mpmCapacity<=0)return null;let a=Math.max(1,Math.ceil(t.mpmCapacity/64)),o=Math.max(1,Math.ceil(t.mpmGrid.nodeCount/64)),s=t.mpmBondCount||0,c=s>0?Math.max(1,Math.ceil(s/64)):0,l=Math.max(1,Math.ceil((t.mpmMeltGrid?.voxelCount||32768)/64)),u=U(),d=K(),f=e.beginComputePass({label:`${t.label}-mpm-step`});i.enableShellSpawning&&t.hasSolid&&t.solidElemCount>0&&(f.setPipeline(O),f.setBindGroup(0,re),f.dispatchWorkgroups(Math.max(1,Math.ceil(t.solidElemCount/64)))),ie&&ae&&i.rigidBodyCount>0&&(f.setPipeline(ie),f.setBindGroup(0,ae),f.dispatchWorkgroups(Math.max(1,Math.ceil(i.rigidBodyCount/64))));for(let e=0;e<i.substeps;e+=1)if(f.setPipeline(A),f.setBindGroup(0,se),f.dispatchWorkgroups(o),f.setPipeline(M),f.setBindGroup(0,u),f.dispatchWorkgroups(a),f.setPipeline(j),f.setBindGroup(0,se),f.dispatchWorkgroups(o),B&&oe&&i.rigidBodyCount>0&&(f.setPipeline(B),f.setBindGroup(0,oe),f.dispatchWorkgroups(o)),f.setPipeline(N),f.setBindGroup(0,d),f.dispatchWorkgroups(a),s>0&&i.xpbdIters>0)for(let e=0;e<i.xpbdIters;e+=1)f.setPipeline(F),f.setBindGroup(0,W),f.dispatchWorkgroups(a),f.setPipeline(ne),f.setBindGroup(0,W),f.dispatchWorkgroups(c),f.setPipeline(I),f.setBindGroup(0,W),f.dispatchWorkgroups(a);f.setPipeline(R),f.setBindGroup(0,G),f.dispatchWorkgroups(l),f.setPipeline(z),f.setBindGroup(0,G),f.dispatchWorkgroups(a);let p=!!(r&&!de&&y.mapState===`unmapped`);return p&&(f.setPipeline(ee),f.setBindGroup(0,V),f.dispatchWorkgroups(1)),f.end(),p?(de=!0,e.copyBufferToBuffer(v,0,y,0,96),async()=>{try{if(fe)return ue;if(await y.mapAsync(GPUMapMode.READ),fe){try{y.unmap()}catch{}return ue}let e=new Float32Array(y.getMappedRange().slice(0));return y.unmap(),ue=pe(e),ue}catch{try{y.mapState===`mapped`&&y.unmap()}catch{}return ue}finally{de=!1}}):null},getTelemetry:()=>({...ue}),dispose(){if(!fe){fe=!0,H.clear(),ce.clear();for(let e of[_,v,y])try{e.destroy()}catch{}}}})}var Lt=`unified-mpm-fsi-obstruction`,Rt=`
-${D}
-${M}
+`;function Pt(e,t={}){if(t?.backend===`eshkol-v2`&&(t?.wgslSource||t?.emitterMod&&t?.eskSource)){let n=t.mode||(typeof t.wgslSource==`string`&&t.wgslSource.includes(`// === MODULE: sse1_cell_reduce_p2g ===`)?`sse1`:`standalone`);return x(e,{...t,mode:n})}let n=e.device,r=Array.isArray(t.after)?[...t.after]:[],i={substeps:Math.max(4,Math.min(64,Math.trunc(Number(t.substeps)||20))),massRefKg:Math.max(1e-4,Number(t.massRefKg)||10),floorYM:Number.isFinite(t.floorYM)?t.floorYM:e.mpmGrid.domainMinM[1],muFriction:Number.isFinite(t.muFriction)?Math.max(0,t.muFriction):.45,velDragS1:Number.isFinite(t.velDragS1)?Math.max(0,t.velDragS1):.12,fluidFsiDragCd:Number.isFinite(t.fluidFsiDragCd)?Math.max(0,t.fluidFsiDragCd):1.15,fluidFsiMaxAccelMs2:Number.isFinite(t.fluidFsiMaxAccelMs2)?Math.max(10,t.fluidFsiMaxAccelMs2):120,ambientTempK:Number.isFinite(t.ambientTempK)?Math.max(1.9,t.ambientTempK):Math.max(1.9,e.ambientTempK),extHeatFluxWM2:Number.isFinite(t.extHeatFluxWM2)?Math.max(0,t.extHeatFluxWM2):0,extHeatAreaM2:Number.isFinite(t.extHeatAreaM2)?Math.max(0,t.extHeatAreaM2):0,extHeatThickM:Number.isFinite(t.extHeatThickM)?Math.max(.001,t.extHeatThickM):.025,coolHWM2K:Number.isFinite(t.coolHWM2K)?Math.max(0,t.coolHWM2K):0,coolSinkTempK:Number.isFinite(t.coolSinkTempK)?Math.max(1.9,t.coolSinkTempK):400,nucHeatScale:Number.isFinite(t.nucHeatScale)?Math.max(0,t.nucHeatScale):1,fluidCoolHWM3K:Number.isFinite(t.fluidCoolHWM3K)?Math.max(0,t.fluidCoolHWM3K):0,useFluidCoolingForExt:!!t.useFluidCoolingForExt,enableShellSpawning:t.enableShellSpawning!==!1,spawnRoleMask:Number.isFinite(t.spawnRoleMask)?Math.trunc(t.spawnRoleMask)>>>0:4294967295,xpbdIters:Number.isFinite(t.xpbdIters)?Math.max(0,Math.min(12,Math.trunc(t.xpbdIters))):4,obsCylCenterX:Number.isFinite(t.obsCylCenterX)?t.obsCylCenterX:0,obsCylCenterZ:Number.isFinite(t.obsCylCenterZ)?t.obsCylCenterZ:0,obsCylRMax:Number.isFinite(t.obsCylRMax)?Math.max(0,t.obsCylRMax):0,obsCylYMax:Number.isFinite(t.obsCylYMax)?t.obsCylYMax:0,body0InitProlate:!!t.body0InitProlate,body0ProlateXY:t.body0ProlateXY===void 0?!!t.body0InitProlate:!!t.body0ProlateXY,body0ProlateZY:t.body0ProlateZY===void 0?!!t.body0InitProlate:!!t.body0ProlateZY,interactMode:0,interactPosX:0,interactPosY:0,interactPosZ:0,interactPowerW:0,interactRadiusM:.45,rigidBodyCount:Math.max(0,Math.trunc(Number(t.rigidBodyCount)||0)),rigidSubCount:Math.max(0,Math.trunc(Number(t.rigidSubCount)||0))},a=n.createShaderModule({label:`${e.label}-mpm-spawn`,code:Et}),s=!!(t.rigidBodiesBuf&&t.rigidSubsBuf&&i.rigidBodyCount>0),c=s?n.createShaderModule({label:`${e.label}-mpm-spawn-rigid`,code:Tt}):null,l=!!(e.hasSolidVoxels&&e.solidVoxelBuf&&e.wrenchBuf&&t.rigidBodiesBuf&&i.rigidBodyCount>0),u=l?n.createShaderModule({label:`${e.label}-mpm-couple-rigid`,code:Ot}):null,d=n.createShaderModule({label:`${e.label}-mpm-grid`,code:Dt}),f=n.createShaderModule({label:`${e.label}-mpm-p2g`,code:kt}),p=n.createShaderModule({label:`${e.label}-mpm-g2p`,code:At}),m=n.createShaderModule({label:`${e.label}-mpm-xpbd`,code:jt}),h=n.createShaderModule({label:`${e.label}-mpm-melt-field`,code:Mt}),g=n.createShaderModule({label:`${e.label}-mpm-reduce`,code:Nt}),_=n.createBuffer({label:`${e.label}-mpm-params`,size:224,usage:N.UNIFORM|N.COPY_DST}),v=n.createBuffer({label:`${e.label}-mpm-metrics`,size:96,usage:N.STORAGE|N.COPY_SRC}),y=n.createBuffer({label:`${e.label}-mpm-metrics-read`,size:96,usage:N.MAP_READ|N.COPY_DST}),b=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),S=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),C=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}}]}),w=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:8,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}}]}),T=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),E=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),D=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),O=n.createComputePipeline({label:`${e.label}-mpm-spawn-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[b]}),compute:{module:a,entryPoint:`mpm_spawn_from_shells`}}),k=n.createPipelineLayout({bindGroupLayouts:[S]}),A=n.createComputePipeline({label:`${e.label}-mpm-clear-grid`,layout:k,compute:{module:d,entryPoint:`mpm_clear_grid`}}),j=n.createComputePipeline({label:`${e.label}-mpm-update-grid`,layout:k,compute:{module:d,entryPoint:`mpm_grid_update`}}),M=n.createComputePipeline({label:`${e.label}-mpm-p2g-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[C]}),compute:{module:f,entryPoint:`mpm_p2g`}}),P=n.createComputePipeline({label:`${e.label}-mpm-g2p-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[w]}),compute:{module:p,entryPoint:`mpm_g2p`}}),ee=n.createComputePipeline({label:`${e.label}-mpm-reduce-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[T]}),compute:{module:g,entryPoint:`mpm_reduce_metrics`}}),te=n.createPipelineLayout({bindGroupLayouts:[E]}),F=n.createComputePipeline({label:`${e.label}-mpm-xpbd-clear`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_clear_dx`}}),ne=n.createComputePipeline({label:`${e.label}-mpm-xpbd-bonds`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_bonds`}}),I=n.createComputePipeline({label:`${e.label}-mpm-xpbd-apply`,layout:te,compute:{module:m,entryPoint:`mpm_xpbd_apply`}}),L=n.createPipelineLayout({bindGroupLayouts:[D]}),R=n.createComputePipeline({label:`${e.label}-mpm-melt-clear`,layout:L,compute:{module:h,entryPoint:`mpm_clear_melt_field`}}),re=n.createComputePipeline({label:`${e.label}-mpm-melt-splat`,layout:L,compute:{module:h,entryPoint:`mpm_splat_melt_field`}}),ie=n.createBindGroup({layout:b,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.solidNodesBuf}},{binding:3,resource:{buffer:e.solidElemsBuf}},{binding:4,resource:{buffer:e.mpmSpawnStateBuf}},{binding:5,resource:{buffer:e.mpmHeaderBuf}},{binding:6,resource:{buffer:e.mpmParticlesBuf}},{binding:7,resource:{buffer:e.mpmMetaBuf}}]}),ae=null,z=null;if(s&&c){let r=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:6,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:7,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});ae=n.createComputePipeline({label:`${e.label}-mpm-spawn-rigid-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[r]}),compute:{module:c,entryPoint:`mpm_spawn_melted_rigid`}}),z=n.createBindGroup({layout:r,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:t.rigidBodiesBuf}},{binding:3,resource:{buffer:t.rigidSubsBuf}},{binding:4,resource:{buffer:e.mpmHeaderBuf}},{binding:5,resource:{buffer:e.mpmParticlesBuf}},{binding:6,resource:{buffer:e.mpmMetaBuf}},{binding:7,resource:{buffer:e.mpmGeomBuf}}]})}let oe=null,se=null;if(l&&u){let r=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]});oe=n.createComputePipeline({label:`${e.label}-mpm-couple-rigid-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[r]}),compute:{module:u,entryPoint:`mpm_couple_rigid_voxels`}}),se=n.createBindGroup({layout:r,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.mpmGridBuf}},{binding:3,resource:{buffer:e.solidVoxelBuf}},{binding:4,resource:{buffer:t.rigidBodiesBuf}},{binding:5,resource:{buffer:e.wrenchBuf}}]})}let ce=n.createBindGroup({layout:S,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmGridBuf}}]}),B=n.createBindGroup({layout:T,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.mpmMetaBuf}},{binding:3,resource:{buffer:v}}]}),V=new Map;function le(){let t=e.fluidPing,r=V.get(t);return r||(r=n.createBindGroup({layout:C,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmGridBuf}},{binding:5,resource:{buffer:e.gridHeaderBuf}},{binding:6,resource:{buffer:e.fluidReadBuf}}]}),V.set(t,r)),r}let ue=n.createBindGroup({layout:E,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmBondsBuf}},{binding:5,resource:{buffer:e.mpmXpbdAccumBuf}}]}),de=n.createBindGroup({layout:D,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.mpmMetaBuf}},{binding:3,resource:{buffer:e.mpmMeltFieldBuf}}]}),fe=new Map;function H(){let t=`${e.fluidPing}_${e.neutronPing}`,r=fe.get(t);return r||(r=n.createBindGroup({layout:w,entries:[{binding:0,resource:{buffer:_}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.materialBuf}},{binding:3,resource:{buffer:e.mpmGridBuf}},{binding:4,resource:{buffer:e.mpmParticlesBuf}},{binding:5,resource:{buffer:e.mpmMetaBuf}},{binding:6,resource:{buffer:e.fluidReadBuf}},{binding:7,resource:{buffer:e.neutronReadBuf}},{binding:8,resource:{buffer:e.plasmaExhaustBuf}}]}),fe.set(t,r)),r}let pe=new ArrayBuffer(224),U=new Uint32Array(pe),W=new Float32Array(pe);function me(t){let r=Math.max(1e-5,(Number(t)||.04)/i.substeps);U[0]=e.mpmGrid.nx>>>0,U[1]=e.mpmGrid.ny>>>0,U[2]=e.mpmGrid.nz>>>0,U[3]=e.mpmGrid.nodeCount>>>0,U[4]=e.mpmCapacity>>>0,U[5]=(i.enableShellSpawning&&e.hasSolid?e.solidElemCount:0)>>>0,U[6]=+!!e.hasFluid,U[7]=+!!e.hasNeutrons,W[8]=e.mpmGrid.domainMinM[0],W[9]=e.mpmGrid.domainMinM[1],W[10]=e.mpmGrid.domainMinM[2],W[11]=r,W[12]=e.mpmGrid.dx,W[13]=e.mpmGrid.dy,W[14]=e.mpmGrid.dz,W[15]=e.gravityY,W[16]=i.massRefKg,W[17]=i.floorYM,W[18]=i.muFriction,W[19]=i.velDragS1,W[20]=i.fluidFsiDragCd,W[21]=i.fluidFsiMaxAccelMs2,W[22]=0,W[23]=0,W[24]=0,W[25]=0,W[26]=0,W[27]=i.ambientTempK,W[28]=i.extHeatFluxWM2,W[29]=i.extHeatThickM,W[30]=i.coolHWM2K,W[31]=i.coolSinkTempK,W[32]=i.nucHeatScale,W[33]=Math.max(0,Number(i.extHeatAreaM2)||0),W[34]=i.fluidCoolHWM3K,W[35]=+!!i.useFluidCoolingForExt,U[36]=i.spawnRoleMask>>>0,U[37]=i.substeps>>>0,U[38]=0,U[39]=0,W[40]=i.obsCylCenterX,W[41]=i.obsCylCenterZ,W[42]=i.obsCylRMax,W[43]=i.obsCylYMax,U[44]=(e.mpmMeltGrid?.nx??32)>>>0,U[45]=(e.mpmMeltGrid?.ny??32)>>>0,U[46]=(e.mpmMeltGrid?.nz??32)>>>0,U[47]=(e.mpmBondCount||0)>>>0,W[48]=i.interactPosX,W[49]=i.interactPosY,W[50]=i.interactPosZ,W[51]=i.interactMode,W[52]=i.interactPowerW,W[53]=i.interactRadiusM,W[54]=i.rigidBodyCount,W[55]=i.rigidSubCount,n.queue.writeBuffer(_,0,pe)}let he={hasReadback:!1,activeCount:0,moltenCount:0,fracturedCount:0,totalMassKg:0,moltenMassKg:0,maxTempK:0,maxDamage:0,maxEqPlastic:0,kineticEnergyJ:0,body0MassKg:0,body0Com:[0,0,0],body0Vel:[0,0,0],body0TiltZRad:0,body0TiltXRad:0,body0TiltRad:0,body0VarXX:0,body0VarYY:0,body0VarXY:0,body1FracturedCount:0,body2FracturedCount:0,body3MoltenMassKg:0},ge=!1,G=!1;function K(e){let t=Math.max(0,e[9]),n=0,r=0,a=0,o=0,s=0,c=0,l=0,u=0,d=0,f=0,p=0,m=0;if(t>1e-4){n=e[10]/t,r=e[11]/t,a=e[12]/t,o=e[13]/t,s=e[14]/t,c=e[15]/t,f=Math.max(0,e[16]/t),p=Math.max(0,e[17]/t),m=e[18]/t;let h=Math.max(0,e[19]/t),g=e[20]/t,_=i.body0ProlateXY?-1:1,v=i.body0ProlateZY?-1:1,y=_*(f-p),b=v*(h-p);Math.hypot(2*m,y)>.001*Math.max(.001,f+p)&&(l=.5*Math.atan2(_*2*m,y)),Math.hypot(2*g,b)>.001*Math.max(.001,h+p)&&(u=.5*Math.atan2(-v*2*g,b)),d=Math.min(Math.PI*.5,Math.max(Math.abs(l),Math.abs(u)))}return{hasReadback:!0,activeCount:Math.round(e[0]),moltenCount:Math.round(e[1]),fracturedCount:Math.round(e[2]),totalMassKg:e[3],moltenMassKg:e[4],maxTempK:e[5],maxDamage:e[6],maxEqPlastic:e[7],kineticEnergyJ:e[8],body0MassKg:t,body0Com:[n,r,a],body0Vel:[o,s,c],body0TiltZRad:l,body0TiltXRad:u,body0TiltRad:d,body0VarXX:f,body0VarYY:p,body0VarXY:m,body1FracturedCount:Math.round(e[21]),body2FracturedCount:Math.round(e[22]),body3MoltenMassKg:e[23]}}return Object.freeze({id:gt,spatialAuthority:o.CANONICAL_SS_EPOCH,after:r,isActive:e=>!!(e.hasMpm&&e.mpmCapacity>0),setParams(e={}){if(!(!e||typeof e!=`object`)){for(let[t,n]of Object.entries(e))if(!(!(t in i)||n===void 0))if(typeof i[t]==`boolean`)i[t]=!!n;else{let e=Number(n);if(!Number.isFinite(e))continue;t===`substeps`?i[t]=Math.max(4,Math.min(64,Math.trunc(e))):t===`xpbdIters`?i[t]=Math.max(0,Math.min(12,Math.trunc(e))):t===`massRefKg`?i[t]=Math.max(1e-4,e):t===`spawnRoleMask`?i[t]=Math.trunc(e)>>>0:t===`extHeatThickM`?i[t]=Math.max(.001,e):t===`fluidFsiMaxAccelMs2`?i[t]=Math.max(10,e):t===`ambientTempK`||t===`coolSinkTempK`?i[t]=Math.max(1.9,e):t===`muFriction`||t===`velDragS1`||t===`fluidFsiDragCd`||t===`obsCylRMax`||t===`extHeatFluxWM2`||t===`coolHWM2K`||t===`nucHeatScale`||t===`fluidCoolHWM3K`?i[t]=Math.max(0,e):i[t]=e}e.body0InitProlate!==void 0&&(e.body0ProlateXY===void 0&&(i.body0ProlateXY=i.body0InitProlate),e.body0ProlateZY===void 0&&(i.body0ProlateZY=i.body0InitProlate))}},prepareStep(e,t){G||me(t)},encodeStep(e,t,n,{readTelemetry:r=!1}={}){if(G||!t.hasMpm||t.mpmCapacity<=0)return null;let a=Math.max(1,Math.ceil(t.mpmCapacity/64)),o=Math.max(1,Math.ceil(t.mpmGrid.nodeCount/64)),s=t.mpmBondCount||0,c=s>0?Math.max(1,Math.ceil(s/64)):0,l=Math.max(1,Math.ceil((t.mpmMeltGrid?.voxelCount||32768)/64)),u=le(),d=H(),f=e.beginComputePass({label:`${t.label}-mpm-step`});i.enableShellSpawning&&t.hasSolid&&t.solidElemCount>0&&(f.setPipeline(O),f.setBindGroup(0,ie),f.dispatchWorkgroups(Math.max(1,Math.ceil(t.solidElemCount/64)))),ae&&z&&i.rigidBodyCount>0&&(f.setPipeline(ae),f.setBindGroup(0,z),f.dispatchWorkgroups(Math.max(1,Math.ceil(i.rigidBodyCount/64))));for(let e=0;e<i.substeps;e+=1)if(f.setPipeline(A),f.setBindGroup(0,ce),f.dispatchWorkgroups(o),f.setPipeline(M),f.setBindGroup(0,u),f.dispatchWorkgroups(a),f.setPipeline(j),f.setBindGroup(0,ce),f.dispatchWorkgroups(o),oe&&se&&i.rigidBodyCount>0&&(f.setPipeline(oe),f.setBindGroup(0,se),f.dispatchWorkgroups(o)),f.setPipeline(P),f.setBindGroup(0,d),f.dispatchWorkgroups(a),s>0&&i.xpbdIters>0)for(let e=0;e<i.xpbdIters;e+=1)f.setPipeline(F),f.setBindGroup(0,ue),f.dispatchWorkgroups(a),f.setPipeline(ne),f.setBindGroup(0,ue),f.dispatchWorkgroups(c),f.setPipeline(I),f.setBindGroup(0,ue),f.dispatchWorkgroups(a);f.setPipeline(R),f.setBindGroup(0,de),f.dispatchWorkgroups(l),f.setPipeline(re),f.setBindGroup(0,de),f.dispatchWorkgroups(a);let p=!!(r&&!ge&&y.mapState===`unmapped`);return p&&(f.setPipeline(ee),f.setBindGroup(0,B),f.dispatchWorkgroups(1)),f.end(),p?(ge=!0,e.copyBufferToBuffer(v,0,y,0,96),async()=>{try{if(G)return he;if(await y.mapAsync(GPUMapMode.READ),G){try{y.unmap()}catch{}return he}let e=new Float32Array(y.getMappedRange().slice(0));return y.unmap(),he=K(e),he}catch{try{y.mapState===`mapped`&&y.unmap()}catch{}return he}finally{ge=!1}}):null},getTelemetry:()=>({...he}),dispose(){if(!G){G=!0,V.clear(),fe.clear();for(let e of[_,v,y])try{e.destroy()}catch{}}}})}var Ft=`unified-mpm-fsi-obstruction`,It=`
+${T}
+${A}
 
 @group(0) @binding(0) var<uniform> fgrid: ActiveGridHeader;
 @group(0) @binding(1) var<storage, read> particles: array<UnifiedMpmParticle>;
@@ -4071,1174 +4071,4 @@ fn mpm_couple_fsi_obstruction(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&fsi_coup[b + 1u], vol_milli);
   }
 }
-`;function zt(e,{after:t=[]}={}){let{device:n}=e,r=n.createShaderModule({label:`${e.label}-mpm-fsi-obs`,code:Rt}),i=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),a=n.createComputePipeline({label:`${e.label}-mpm-fsi-obs-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[i]}),compute:{module:r,entryPoint:`mpm_couple_fsi_obstruction`}}),s=n.createBindGroup({layout:i,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.fsiCellCouplingBuf}}]});return Object.freeze({id:Lt,spatialAuthority:o.CANONICAL_SS_EPOCH,after:Object.freeze([...t]),isActive:e=>!!(e.hasMpm&&e.mpmCapacity>0&&e.hasFluid&&e.hasSolid),encodeStep(e,t){if(!t.hasMpm||t.mpmCapacity<=0||!t.hasFluid||!t.hasSolid)return null;let n=e.beginComputePass({label:`${t.label}-mpm-fsi-obs`});return n.setPipeline(a),n.setBindGroup(0,s),n.dispatchWorkgroups(Math.max(1,Math.ceil(t.mpmCapacity/64))),n.end(),null},dispose(){}})}var Bt=`ulg.unified.world-renderer.v1`;function Vt(e){let t=Math.hypot(e[0],e[1],e[2])||1;return[e[0]/t,e[1]/t,e[2]/t]}function Ht(e,t){return[e[1]*t[2]-e[2]*t[1],e[2]*t[0]-e[0]*t[2],e[0]*t[1]-e[1]*t[0]]}function Ut(e,t){return e[0]*t[0]+e[1]*t[1]+e[2]*t[2]}function Wt(e,t,n,r=.72,i=.08,a=450){let o=Vt([t[0]-e[0],t[1]-e[1],t[2]-e[2]]),s=Vt(Ht(o,[0,1,0])),c=Ht(s,o),l=new Float32Array([s[0],c[0],-o[0],0,s[1],c[1],-o[1],0,s[2],c[2],-o[2],0,-Ut(s,e),-Ut(c,e),Ut(o,e),1]),u=1/Math.tan(r*.5),d=1/(i-a),f=new Float32Array([u/Math.max(.1,n),0,0,0,0,u,0,0,0,0,a*d,-1,0,0,i*a*d,0]),p=new Float32Array(16);for(let e=0;e<4;e+=1)for(let t=0;t<4;t+=1)p[e*4+t]=f[0+t]*l[e*4+0]+f[4+t]*l[e*4+1]+f[8+t]*l[e*4+2]+f[12+t]*l[e*4+3];return{vp:p,invVp:Gt(p)}}function Gt(e){let t=new Float32Array(16),n=e[0],r=e[1],i=e[2],a=e[3],o=e[4],s=e[5],c=e[6],l=e[7],u=e[8],d=e[9],f=e[10],p=e[11],m=e[12],h=e[13],g=e[14],_=e[15],v=n*s-r*o,y=n*c-i*o,b=n*l-a*o,x=r*c-i*s,S=r*l-a*s,C=i*l-a*c,w=u*h-d*m,T=u*g-f*m,E=u*_-p*m,D=d*g-f*h,O=d*_-p*h,k=f*_-p*g,A=v*k-y*O+b*D+x*E-S*T+C*w;return Math.abs(A)<1e-12?t:(A=1/A,t[0]=(s*k-c*O+l*D)*A,t[1]=(i*O-r*k-a*D)*A,t[2]=(h*C-g*S+_*x)*A,t[3]=(f*S-d*C-p*x)*A,t[4]=(c*E-o*k-l*T)*A,t[5]=(n*k-i*E+a*T)*A,t[6]=(g*b-m*C-_*y)*A,t[7]=(u*C-f*b+p*y)*A,t[8]=(o*O-s*E+l*w)*A,t[9]=(r*E-n*O-a*w)*A,t[10]=(m*S-h*b+_*v)*A,t[11]=(d*b-u*S-p*v)*A,t[12]=(s*T-o*D-c*w)*A,t[13]=(n*D-r*T+i*w)*A,t[14]=(h*y-m*x-g*v)*A,t[15]=(u*x-d*y+f*v)*A,t)}var Kt=`
-${E}
-
-struct NormParams {
-  counts: vec4<u32>, // x = node_count, y = elem_count, z = 0, w = 0
-};
-
-@group(0) @binding(0) var<uniform> np: NormParams;
-@group(0) @binding(1) var<storage, read> nodes: array<UnifiedSolidNode>;
-@group(0) @binding(2) var<storage, read> elems: array<UnifiedShellElem>;
-@group(0) @binding(3) var<storage, read_write> node_norms: array<atomic<i32>>;
-
-@compute @workgroup_size(64)
-fn clear_shell_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let i = gid.x;
-  if (i >= np.counts.x) { return; }
-  let b = i * 4u;
-  atomicStore(&node_norms[b + 0u], 0);
-  atomicStore(&node_norms[b + 1u], 0);
-  atomicStore(&node_norms[b + 2u], 0);
-  atomicStore(&node_norms[b + 3u], 0);
-}
-
-@compute @workgroup_size(64)
-fn accum_shell_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let e = gid.x;
-  if (e >= np.counts.y) { return; }
-  let el = elems[e];
-  if (el.geom1.w < 0.5) { return; }
-  let n0 = el.nodes_mat.x;
-  let n1 = el.nodes_mat.y;
-  let n2 = el.nodes_mat.z;
-  let p0 = nodes[n0].rest_m.xyz + nodes[n0].disp_t.xyz;
-  let p1 = nodes[n1].rest_m.xyz + nodes[n1].disp_t.xyz;
-  let p2 = nodes[n2].rest_m.xyz + nodes[n2].disp_t.xyz;
-  let c = cross(p1 - p0, p2 - p0);
-  let len = length(c);
-  if (len < 1.0e-9) { return; }
-  let nh = c / len;
-  let qx = i32(round(nh.x * 1.0e4));
-  let qy = i32(round(nh.y * 1.0e4));
-  let qz = i32(round(nh.z * 1.0e4));
-  let verts = array<u32, 3>(n0, n1, n2);
-  for (var k = 0u; k < 3u; k = k + 1u) {
-    let b = verts[k] * 4u;
-    if (qx != 0) { atomicAdd(&node_norms[b + 0u], qx); }
-    if (qy != 0) { atomicAdd(&node_norms[b + 1u], qy); }
-    if (qz != 0) { atomicAdd(&node_norms[b + 2u], qz); }
-  }
-}
-`,qt=`
-${x}
-${T}
-${E}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,     // xyz = eye, w = time_s
-  cutaway: vec4<f32>,     // x = mode (0=none, 1=azimuth_deg, 2=z_plane), y = param (rad or z_m), z = stress_xray (0/1), w = light_intensity
-  env0: vec4<f32>,        // xyz = sky_zenith_lin, w = light_mode (1=paper, 0=dark)
-  env1: vec4<f32>,        // xyz = sky_horizon_lin, w = vol_mode (0=none, 1=fluid, 2=mhd_plasma, 3=neutrons+fluid)
-  env2: vec4<f32>,        // xyz = ground_lin, w = beam_visual_ring_r_m
-  extra: vec4<f32>,       // x = cutaway_center_x, y = cutaway_center_z, z = vol_density_gain, w = shape_pass_id
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
-@group(0) @binding(2) var<storage, read> nodes: array<UnifiedSolidNode>;
-@group(0) @binding(3) var<storage, read> elems: array<UnifiedShellElem>;
-@group(0) @binding(4) var<storage, read> node_norms: array<i32>;
-
-struct ShellVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) world_pos: vec3<f32>,
-  @location(1) world_n: vec3<f32>,
-  @location(2) @interpolate(flat) mat_id: u32,
-  @location(3) stress_temp: vec4<f32>, // x = vm/yield, y = temp_k, z = intact, w = damage
-};
-
-@vertex
-fn vs_shell(@builtin(vertex_index) vid: u32) -> ShellVsOut {
-  var out: ShellVsOut;
-  let e_idx = vid / 3u;
-  let corner = vid % 3u;
-  let max_e = max(1u, arrayLength(&elems)) - 1u;
-  let el = elems[min(e_idx, max_e)];
-  let intact = el.geom1.w;
-
-  let i0 = el.nodes_mat.x;
-  let i1 = el.nodes_mat.y;
-  let i2 = el.nodes_mat.z;
-  let n0 = nodes[i0];
-  let n1 = nodes[i1];
-  let n2 = nodes[i2];
-  let p0 = n0.rest_m.xyz + n0.disp_t.xyz;
-  let p1 = n1.rest_m.xyz + n1.disp_t.xyz;
-  let p2 = n2.rest_m.xyz + n2.disp_t.xyz;
-
-  // Clip physically breached/melted panels cleanly (real physical breach holes!)
-  if (intact < 0.5) {
-    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.world_pos = p0;
-    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
-    out.mat_id = 0u;
-    out.stress_temp = vec4<f32>(0.0);
-    return out;
-  }
-
-  let face_n = normalize(cross(p1 - p0, p2 - p0) + vec3<f32>(1e-9, 0.0, 0.0));
-  var wp = p0;
-  var vi = i0;
-  if (corner == 1u) { wp = p1; vi = i1; }
-  else if (corner == 2u) { wp = p2; vi = i2; }
-
-  // Read live deformed GPU smooth vertex normal (fallback cleanly to face_n if degenerate)
-  let nb = vi * 4u;
-  let sn_raw = vec3<f32>(f32(node_norms[nb + 0u]), f32(node_norms[nb + 1u]), f32(node_norms[nb + 2u]));
-  let sn_len = length(sn_raw);
-  let smooth_n = select(face_n, sn_raw / max(1.0, sn_len), sn_len > 10.0);
-
-  let mat_id = min(el.nodes_mat.w & 0xffu, max(1u, arrayLength(&materials)) - 1u);
-  let yield_pa = max(1e6, materials[mat_id].mech.w);
-
-  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
-  out.world_pos = wp;
-  out.world_n = smooth_n;
-  out.mat_id = mat_id;
-  out.stress_temp = vec4<f32>(el.state.x / yield_pa, el.state.w, intact, el.state.z);
-  return out;
-}
-
-fn stress_colormap(u_in: f32) -> vec3<f32> {
-  let u = clamp(u_in, 0.0, 1.2);
-  let c0 = vec3<f32>(0.08, 0.25, 0.65);
-  let c1 = vec3<f32>(0.10, 0.72, 0.52);
-  let c2 = vec3<f32>(0.95, 0.78, 0.12);
-  let c3 = vec3<f32>(0.96, 0.14, 0.08);
-  if (u < 0.35) { return mix(c0, c1, u / 0.35); }
-  if (u < 0.75) { return mix(c1, c2, (u - 0.35) / 0.40); }
-  return mix(c2, c3, clamp((u - 0.75) / 0.35, 0.0, 1.0));
-}
-
-@fragment
-fn fs_shell(in: ShellVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-  // Optional honest geometric cutaway to reveal live 3D interior physics
-  let cut_mode = u32(round(ru.cutaway.x));
-  if (cut_mode == 1u) {
-    let ang = atan2(in.world_pos.z - ru.extra.y, in.world_pos.x - ru.extra.x);
-    let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
-    if (ang_pos > ru.cutaway.y) { discard; }
-  } else if (cut_mode == 2u) {
-    if (in.world_pos.z > ru.cutaway.y) { discard; }
-  }
-
-  let mat = materials[in.mat_id];
-  let n_raw = normalize(in.world_n);
-  let n = select(-n_raw, n_raw, is_front);
-  let v = normalize(ru.cam_pos.xyz - in.world_pos);
-  let li = ru.cutaway.w;
-
-  var albedo = mat.pbr0.xyz;
-  var f0 = mat.pbr1.xyz;
-  var metallic = mat.pbr0.w;
-  var roughness = clamp(mat.pbr1.w, 0.08, 0.92);
-
-  // Stress X-Ray overlay (exact GPU Von Mises / yield ratio!)
-  if (ru.cutaway.z > 0.5) {
-    let sc = stress_colormap(in.stress_temp.x);
-    albedo = mix(albedo, sc, 0.85);
-    metallic = 0.25;
-    roughness = 0.35;
-  } else if (in.stress_temp.w > 0.05) {
-    // Subtle dark plastic-necking surface roughening before rupture
-    roughness = clamp(roughness + in.stress_temp.w * 0.35, 0.1, 0.95);
-  }
-
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
-  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
-  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
-  let c1 = vec3<f32>(2.55, 2.48, 2.36) * li;
-  let c2 = vec3<f32>(0.92, 1.04, 1.24) * li;
-  let c3 = vec3<f32>(0.65, 0.72, 0.86) * li;
-
-  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, c1)
-          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, c2)
-          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, c3)
-          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
-
-  // Honest physical Planck blackbody incandescence at EXACT element temperature (zero +300 K boost!)
-  col += ulg_planck_emission_lin(in.stress_temp.y);
-
-  let mapped = ulg_linear_to_srgb(ulg_aces_filmic(col));
-  return vec4<f32>(mapped, 1.0);
-}
-`,Jt=`
-${x}
-${T}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,
-  cutaway: vec4<f32>,
-  env0: vec4<f32>,
-  env1: vec4<f32>,
-  env2: vec4<f32>,
-  extra: vec4<f32>, // w = shape_pass (0=box, 1=cyl, 2=torus, 3=cone, 4=sphere, 5=spoked_wheel)
-};
-
-struct RigidInstance {
-  pos_kind: vec4<f32>,
-  size_mat: vec4<f32>,
-  quat: vec4<f32>,
-  state: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
-@group(0) @binding(2) var<storage, read> instances: array<RigidInstance>;
-
-struct RigidVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) world_pos: vec3<f32>,
-  @location(1) world_n: vec3<f32>,
-  @location(2) @interpolate(flat) mat_id: u32,
-  @location(3) rstate: vec4<f32>,
-};
-
-fn qrot(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-  let t = 2.0 * cross(q.xyz, v);
-  return v + q.w * t + cross(q.xyz, t);
-}
-
-@vertex
-fn vs_rigid(
-  @location(0) local_pos: vec3<f32>,
-  @location(1) local_n: vec3<f32>,
-  @builtin(instance_index) iid: u32
-) -> RigidVsOut {
-  var out: RigidVsOut;
-  let inst = instances[iid];
-  let kind = u32(round(max(0.0, inst.pos_kind.w)));
-  let pass_id = u32(round(max(0.0, ru.extra.w)));
-  var match_pass = false;
-  if (pass_id == 0u) { match_pass = (kind == 0u); }
-  else if (pass_id == 1u) { match_pass = (kind >= 1u && kind <= 3u); }
-  else if (pass_id == 2u) { match_pass = (kind >= 4u && kind <= 6u); }
-  else if (pass_id == 3u) { match_pass = (kind == 7u || kind == 8u); }
-  else if (pass_id == 4u) { match_pass = (kind == 9u); }
-  else if (pass_id == 5u) { match_pass = (kind == 10u); }
-
-  if (inst.state.w < 0.5 || !match_pass) {
-    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.world_pos = vec3<f32>(0.0);
-    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
-    out.mat_id = 0u;
-    out.rstate = vec4<f32>(0.0);
-    return out;
-  }
-
-  // Swizzle Z-aligned base meshes cleanly to Y (kind 2,5,7) or X (kind 3,6,8)!
-  var lp = local_pos;
-  var ln = local_n;
-  if (kind == 2u || kind == 5u || kind == 7u) {
-    lp = vec3<f32>(local_pos.x, local_pos.z, -local_pos.y);
-    ln = vec3<f32>(local_n.x, local_n.z, -local_n.y);
-  } else if (kind == 3u || kind == 6u || kind == 8u) {
-    lp = vec3<f32>(local_pos.z, local_pos.y, -local_pos.x);
-    ln = vec3<f32>(local_n.z, local_n.y, -local_n.x);
-  }
-
-  let sz = max(vec3<f32>(1e-4), abs(inst.size_mat.xyz));
-  let scaled = lp * inst.size_mat.xyz;
-  let wp = inst.pos_kind.xyz + qrot(inst.quat, scaled);
-  let wn = normalize(qrot(inst.quat, ln / sz));
-  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
-  out.world_pos = wp;
-  out.world_n = wn;
-  out.mat_id = min(u32(round(max(0.0, inst.size_mat.w))), max(1u, arrayLength(&materials)) - 1u);
-  out.rstate = inst.state;
-  return out;
-}
-
-@fragment
-fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-  // Optional lockstep geometric cutaway for exterior cladding bands / jacket collars (state.y > 0.5)
-  if (in.rstate.y > 0.5) {
-    let cut_mode = u32(round(ru.cutaway.x));
-    if (cut_mode == 1u) {
-      let ang = atan2(in.world_pos.z - ru.extra.y, in.world_pos.x - ru.extra.x);
-      let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
-      if (ang_pos > ru.cutaway.y) { discard; }
-    } else if (cut_mode == 2u) {
-      if (in.world_pos.z > ru.cutaway.y) { discard; }
-    }
-  }
-
-  let mat = materials[in.mat_id];
-  let n_raw = normalize(in.world_n);
-  let n = select(-n_raw, n_raw, is_front);
-  let v = normalize(ru.cam_pos.xyz - in.world_pos);
-  let li = ru.cutaway.w;
-  let rough = clamp(mat.pbr1.w, 0.08, 0.92);
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
-  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
-  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
-  var col = ulg_pbr_direct(n, v, l1, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(2.55, 2.48, 2.36) * li)
-          + ulg_pbr_direct(n, v, l2, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(0.92, 1.04, 1.24) * li)
-          + ulg_pbr_direct(n, v, l3, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, vec3<f32>(0.65, 0.72, 0.86) * li)
-          + ulg_pbr_env_hemi(n, v, mat.pbr0.xyz, mat.pbr1.xyz, mat.pbr0.w, rough, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
-  col += ulg_planck_emission_lin(in.rstate.x);
-  if (in.rstate.z > 0.01) {
-    col += vec3<f32>(0.10, 0.45, 0.95) * in.rstate.z;
-  }
-  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
-}
-`,Yt=`
-${x}
-${T}
-${M}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,
-  cutaway: vec4<f32>,
-  env0: vec4<f32>,
-  env1: vec4<f32>,
-  env2: vec4<f32>,
-  extra: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
-@group(0) @binding(2) var<storage, read> mpm_particles: array<UnifiedMpmParticle>;
-@group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
-@group(0) @binding(4) var<storage, read> mpm_geom: array<UnifiedMpmCellGeom>;
-
-struct MpmVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) world_pos: vec3<f32>,
-  @location(1) world_n: vec3<f32>,
-  @location(2) @interpolate(flat) mat_flags: vec2<u32>,
-  @location(3) mstate: vec4<f32>, // x=temp_k, y=melt_frac, z=damage, w=eq_plastic
-};
-
-fn mpm_mat3_det(m: mat3x3<f32>) -> f32 {
-  return dot(m[0], cross(m[1], m[2]));
-}
-
-fn mpm_mat3_frob(m: mat3x3<f32>) -> f32 {
-  return sqrt(max(1.0e-12, dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2])));
-}
-
-fn mpm_polar_rot3(f: mat3x3<f32>) -> mat3x3<f32> {
-  let eye = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
-  var r = f;
-  let d0 = mpm_mat3_det(r);
-  if (!(abs(d0) > 1.0e-5)) { return eye; }
-  if (d0 < 0.0) { r = mat3x3<f32>(-r[0], r[1], r[2]); }
-  let s0 = 1.0 / max(0.2, pow(abs(d0), 1.0 / 3.0));
-  r = mat3x3<f32>(r[0] * s0, r[1] * s0, r[2] * s0);
-  for (var it = 0u; it < 3u; it = it + 1u) {
-    let c0 = cross(r[1], r[2]);
-    let c1 = cross(r[2], r[0]);
-    let c2 = cross(r[0], r[1]);
-    let d = dot(r[0], c0);
-    if (!(abs(d) > 1.0e-5)) { return eye; }
-    let inv_d = 1.0 / d;
-    let ri_t = mat3x3<f32>(c0 * inv_d, c1 * inv_d, c2 * inv_d);
-    let g = clamp(sqrt(mpm_mat3_frob(ri_t) / mpm_mat3_frob(r)), 0.25, 4.0);
-    let ig = 1.0 / g;
-    r = mat3x3<f32>(
-      0.5 * (g * r[0] + ig * ri_t[0]),
-      0.5 * (g * r[1] + ig * ri_t[1]),
-      0.5 * (g * r[2] + ig * ri_t[2])
-    );
-  }
-  if (mpm_mat3_det(r) > 0.25) { return r; }
-  return eye;
-}
-
-@vertex
-fn vs_mpm_solid(
-  @location(0) local_pos: vec3<f32>,
-  @location(1) local_n: vec3<f32>,
-  @builtin(instance_index) iid: u32
-) -> MpmVsOut {
-  var out: MpmVsOut;
-  let max_i = max(1u, arrayLength(&mpm_particles)) - 1u;
-  let idx = min(iid, max_i);
-  let p = mpm_particles[idx];
-  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
-  // Clip inactive spare slots & fully-molten particles (molten phase rendered as continuous GPU 3D isosurface!)
-  if (p.pos_m.w <= 0.0 || melt_f >= 0.55) {
-    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.world_pos = vec3<f32>(0.0);
-    out.world_n = vec3<f32>(0.0, 1.0, 0.0);
-    out.mat_flags = vec2<u32>(0u, 0u);
-    out.mstate = vec4<f32>(300.0, 0.0, 0.0, 0.0);
-    return out;
-  }
-
-  let mt = mpm_meta[min(idx, max(1u, arrayLength(&mpm_meta)) - 1u)];
-  let dmg = clamp(p.c1_dm.w, 0.0, 1.0);
-  let solid_scale = (1.0 - smoothstep(0.25, 0.55, melt_f)) * select(1.0, 1.008, dmg < 0.05 && melt_f < 0.05);
-  let F = mat3x3<f32>(p.f0_j.xyz, p.f1_ep.xyz, p.f2_r.xyz);
-  let R = mpm_polar_rot3(F);
-
-  var p_local = vec3<f32>(0.0);
-  var n_local = normalize(local_n);
-
-  if (mt.source_elem_idx != 0xffffffffu) {
-    // Dynamically spawned ruptured shell plate shard: flat crisp angular fragment sized from p.f2_r.w
-    let rad = max(0.02, p.f2_r.w);
-    let h_ext = vec3<f32>(rad * 1.15, rad * 0.28, rad * 1.05);
-    p_local = local_pos * h_ext;
-    n_local = normalize(local_n / max(vec3<f32>(1.0e-4), h_ext));
-  } else {
-    let g = mpm_geom[min(idx, max(1u, arrayLength(&mpm_geom)) - 1u)];
-    let shape_kind = u32(round(max(0.0, g.half_ext.w)));
-    if (shape_kind == 1u) {
-      // Exact watertight curved cylindrical annular wedge (Elena shield, vault collar, Tokamak divertor, MSR plug)
-      let e_r0 = normalize(select(vec3<f32>(1.0, 0.0, 0.0), g.orient.xyz, length(g.orient.xyz) > 0.2));
-      let e_t0 = vec3<f32>(-e_r0.z, 0.0, e_r0.x);
-      let r_mid = max(0.0, g.orient.w);
-      let r_v = max(0.0, r_mid + local_pos.x * g.half_ext.x);
-      let d_ang = local_pos.z * g.half_ext.z;
-      let ca = cos(d_ang);
-      let sa = sin(d_ang);
-      let u_r = r_v * ca - r_mid;
-      let u_y = local_pos.y * g.half_ext.y;
-      let u_t = r_v * sa;
-      p_local = e_r0 * u_r + vec3<f32>(0.0, u_y, 0.0) + e_t0 * u_t;
-      if (abs(local_n.y) > 0.5) {
-        n_local = vec3<f32>(0.0, local_n.y, 0.0);
-      } else if (abs(local_n.x) > 0.5) {
-        n_local = (e_r0 * ca + e_t0 * sa) * local_n.x;
-      } else {
-        n_local = (-e_r0 * sa + e_t0 * ca) * local_n.z;
-      }
-    } else {
-      // Crisp oriented machined box/plate (shape_kind == 0) or vertical fuel assembly column (shape_kind == 2)
-      let h_ext = max(vec3<f32>(0.005), g.half_ext.xyz);
-      let o_len = length(g.orient.xyz);
-      let e_x = select(vec3<f32>(1.0, 0.0, 0.0), g.orient.xyz / max(1.0e-5, o_len), o_len > 0.2);
-      let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(e_x.y) > 0.95);
-      let e_z = normalize(cross(e_x, up_ref));
-      let e_y = cross(e_z, e_x);
-      let s_pos = local_pos * h_ext;
-      p_local = e_x * s_pos.x + e_y * s_pos.y + e_z * s_pos.z;
-      let n_s = normalize(local_n / h_ext);
-      n_local = normalize(e_x * n_s.x + e_y * n_s.y + e_z * n_s.z);
-    }
-  }
-
-  let wp = p.pos_m.xyz + (R * (p_local * solid_scale));
-  let wn = normalize(R * n_local);
-  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
-  out.world_pos = wp;
-  out.world_n = wn;
-  out.mat_flags = vec2<u32>(min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u), mt.flags);
-  out.mstate = vec4<f32>(p.c2_t.w, melt_f, dmg, p.f1_ep.w);
-  return out;
-}
-
-fn mpm_stress_colormap(u_in: f32) -> vec3<f32> {
-  let u = clamp(u_in, 0.0, 1.2);
-  let c0 = vec3<f32>(0.08, 0.25, 0.65);
-  let c1 = vec3<f32>(0.10, 0.72, 0.52);
-  let c2 = vec3<f32>(0.95, 0.78, 0.12);
-  let c3 = vec3<f32>(0.96, 0.14, 0.08);
-  if (u < 0.35) { return mix(c0, c1, u / 0.35); }
-  if (u < 0.75) { return mix(c1, c2, (u - 0.35) / 0.40); }
-  return mix(c2, c3, clamp((u - 0.75) / 0.35, 0.0, 1.0));
-}
-
-@fragment
-fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-  if ((in.mat_flags.y & 16u) != 0u) {
-    let cut_mode = u32(round(ru.cutaway.x));
-    if (cut_mode == 1u) {
-      let ang = atan2(in.world_pos.z - ru.extra.y, in.world_pos.x - ru.extra.x);
-      let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
-      if (ang_pos > ru.cutaway.y) { discard; }
-    } else if (cut_mode == 2u) {
-      if (in.world_pos.z > ru.cutaway.y) { discard; }
-    }
-  }
-
-  let mat = materials[in.mat_flags.x];
-  let n_raw = normalize(in.world_n);
-  let n = select(-n_raw, n_raw, is_front);
-  let v = normalize(ru.cam_pos.xyz - in.world_pos);
-  let li = ru.cutaway.w;
-  let melt_f = in.mstate.y;
-  let dmg = in.mstate.z;
-
-  var albedo = mat.pbr0.xyz;
-  var f0 = mat.pbr1.xyz;
-  var metallic = mat.pbr0.w;
-  var roughness = clamp(mat.pbr1.w, 0.08, 0.92);
-
-  if (ru.cutaway.z > 0.5) {
-    let heat_or_dmg = max(max(dmg, clamp(in.mstate.w * 4.5, 0.0, 1.1)), melt_f * 1.15);
-    albedo = mix(albedo, mpm_stress_colormap(heat_or_dmg), 0.85);
-    f0 = mix(f0, vec3<f32>(0.04), 0.85);
-    metallic = 0.25;
-    roughness = 0.35;
-  } else {
-    if (dmg > 0.05) {
-      albedo *= mix(1.0, 0.54, dmg);
-      roughness = clamp(roughness + dmg * 0.44, 0.12, 0.96);
-    }
-    if (melt_f > 0.02) {
-      roughness = mix(roughness, 0.12, melt_f);
-    }
-  }
-
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
-  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
-  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
-  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
-          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
-          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
-          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
-
-  col += ulg_planck_emission_lin(in.mstate.x);
-  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
-}
-`,Xt=`
-${x}
-${T}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,
-  cutaway: vec4<f32>,
-  env0: vec4<f32>,
-  env1: vec4<f32>,
-  env2: vec4<f32>,
-  extra: vec4<f32>,
-};
-
-struct MeltGridUniform {
-  dims: vec4<u32>,  // x=nx, y=ny, z=nz, w=voxel_count
-  bmin: vec4<f32>,  // xyz=domain_min, w=iso_level (0.38)
-  bmax: vec4<f32>,  // xyz=domain_max, w=0
-  step: vec4<f32>,  // xyz=dx,dy,dz, w=0
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<uniform> mgrid: MeltGridUniform;
-@group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
-@group(0) @binding(3) var<storage, read> melt_field: array<u32>;
-
-struct MeltVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
-};
-
-struct MeltFragOut {
-  @location(0) color: vec4<f32>,
-  @builtin(frag_depth) depth: f32,
-};
-
-@vertex
-fn vs_melt_iso(@builtin(vertex_index) vid: u32) -> MeltVsOut {
-  let pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  var out: MeltVsOut;
-  out.ndc = pts[vid];
-  out.clip_pos = vec4<f32>(pts[vid], 0.0, 1.0);
-  return out;
-}
-
-fn melt_vidx(ix: u32, iy: u32, iz: u32) -> u32 {
-  return ((iz * mgrid.dims.y + iy) * mgrid.dims.x + ix) * 4u;
-}
-
-fn melt_cut_clipped(p: vec3<f32>) -> bool {
-  let cut_mode = u32(round(ru.cutaway.x));
-  if (cut_mode == 1u) {
-    let ang = atan2(p.z - ru.extra.y, p.x - ru.extra.x);
-    let ang_pos = select(ang + 6.2831853, ang, ang >= 0.0);
-    return ang_pos > ru.cutaway.y;
-  } else if (cut_mode == 2u) {
-    return p.z > ru.cutaway.y;
-  }
-  return false;
-}
-
-fn sample_melt_trilin(p: vec3<f32>) -> vec3<f32> {
-  // Returns (phi_effective, phi_temp, phi_cut)
-  let rel = (p - mgrid.bmin.xyz) / max(vec3<f32>(1.0e-4), mgrid.step.xyz) - vec3<f32>(0.5);
-  let gx = clamp(rel.x, 0.0, f32(mgrid.dims.x - 1u));
-  let gy = clamp(rel.y, 0.0, f32(mgrid.dims.y - 1u));
-  let gz = clamp(rel.z, 0.0, f32(mgrid.dims.z - 1u));
-  let x0 = u32(floor(gx)); let x1 = min(x0 + 1u, mgrid.dims.x - 1u); let fx = gx - f32(x0);
-  let y0 = u32(floor(gy)); let y1 = min(y0 + 1u, mgrid.dims.y - 1u); let fy = gy - f32(y0);
-  let z0 = u32(floor(gz)); let z1 = min(z0 + 1u, mgrid.dims.z - 1u); let fz = gz - f32(z0);
-
-  let i000 = melt_vidx(x0, y0, z0); let i100 = melt_vidx(x1, y0, z0);
-  let i010 = melt_vidx(x0, y1, z0); let i110 = melt_vidx(x1, y1, z0);
-  let i001 = melt_vidx(x0, y0, z1); let i101 = melt_vidx(x1, y0, z1);
-  let i011 = melt_vidx(x0, y1, z1); let i111 = melt_vidx(x1, y1, z1);
-
-  let v000 = vec3<f32>(bitcast<f32>(melt_field[i000]), bitcast<f32>(melt_field[i000 + 1u]), bitcast<f32>(melt_field[i000 + 3u]));
-  let v100 = vec3<f32>(bitcast<f32>(melt_field[i100]), bitcast<f32>(melt_field[i100 + 1u]), bitcast<f32>(melt_field[i100 + 3u]));
-  let v010 = vec3<f32>(bitcast<f32>(melt_field[i010]), bitcast<f32>(melt_field[i010 + 1u]), bitcast<f32>(melt_field[i010 + 3u]));
-  let v110 = vec3<f32>(bitcast<f32>(melt_field[i110]), bitcast<f32>(melt_field[i110 + 1u]), bitcast<f32>(melt_field[i110 + 3u]));
-  let v001 = vec3<f32>(bitcast<f32>(melt_field[i001]), bitcast<f32>(melt_field[i001 + 1u]), bitcast<f32>(melt_field[i001 + 3u]));
-  let v101 = vec3<f32>(bitcast<f32>(melt_field[i101]), bitcast<f32>(melt_field[i101 + 1u]), bitcast<f32>(melt_field[i101 + 3u]));
-  let v011 = vec3<f32>(bitcast<f32>(melt_field[i011]), bitcast<f32>(melt_field[i011 + 1u]), bitcast<f32>(melt_field[i011 + 3u]));
-  let v111 = vec3<f32>(bitcast<f32>(melt_field[i111]), bitcast<f32>(melt_field[i111 + 1u]), bitcast<f32>(melt_field[i111 + 3u]));
-
-  var s = mix(
-    mix(mix(v000, v100, fx), mix(v010, v110, fx), fy),
-    mix(mix(v001, v101, fx), mix(v011, v111, fx), fy),
-    fz
-  );
-  if (s.x > 1.0e-5 && (s.z / s.x) > 0.5 && melt_cut_clipped(p)) {
-    s = vec3<f32>(0.0);
-  }
-  return s;
-}
-
-@fragment
-fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
-  var out: MeltFragOut;
-  let p_near4 = ru.inv_vp * vec4<f32>(in.ndc, 0.0, 1.0);
-  let p_far4 = ru.inv_vp * vec4<f32>(in.ndc, 1.0, 1.0);
-  let ro = ru.cam_pos.xyz;
-  let rd = normalize((p_far4.xyz / p_far4.w) - (p_near4.xyz / p_near4.w));
-
-  let inv_d = vec3<f32>(1.0) / select(rd, vec3<f32>(1.0e-6), abs(rd) < vec3<f32>(1.0e-6));
-  let t0 = (mgrid.bmin.xyz - ro) * inv_d;
-  let t1 = (mgrid.bmax.xyz - ro) * inv_d;
-  let tmin_v = min(t0, t1);
-  let tmax_v = max(t0, t1);
-  let t_enter = max(0.05, max(tmin_v.x, max(tmin_v.y, tmin_v.z)));
-  let t_exit = min(tmax_v.x, min(tmax_v.y, tmax_v.z));
-  if (t_exit <= t_enter) { discard; }
-
-  let iso = max(0.05, mgrid.bmin.w);
-  let steps = 48u;
-  let dt_ray = (t_exit - t_enter) / f32(steps);
-
-  var hit = false;
-  var t_lo = t_enter;
-  var t_hi = t_enter;
-  var prev_t = t_enter;
-
-  for (var s = 0u; s <= steps; s = s + 1u) {
-    let t_s = min(t_exit, t_enter + f32(s) * dt_ray);
-    let p_s = ro + rd * t_s;
-    let val = sample_melt_trilin(p_s);
-    if (val.x >= iso) {
-      t_lo = prev_t;
-      t_hi = t_s;
-      hit = true;
-      break;
-    }
-    prev_t = t_s;
-  }
-  if (!hit) { discard; }
-
-  // 4-step bisection locking tightly onto phi == iso
-  for (var b = 0u; b < 4u; b = b + 1u) {
-    let tm = 0.5 * (t_lo + t_hi);
-    let vm = sample_melt_trilin(ro + rd * tm);
-    if (vm.x >= iso) { t_hi = tm; } else { t_lo = tm; }
-  }
-  let t_hit = 0.5 * (t_lo + t_hi);
-  let p_hit = ro + rd * t_hit;
-  // Evaluate temperature & material strictly at t_hi (bisection-guaranteed unclipped with phi >= iso!)
-  // so cutaway faces never divide zeroed/clipped phi*T or fall back to empty boundary voxels.
-  let p_in = ro + rd * t_hi;
-  let s_in = sample_melt_trilin(p_in);
-  let t_k = clamp(s_in.y / max(1.0e-5, s_in.x), 300.0, 9000.0);
-
-  // Smooth analytical central-difference surface normal from scalar field phi
-  let eps = mgrid.step.xyz * 0.65;
-  let gx_p = sample_melt_trilin(p_hit + vec3<f32>(eps.x, 0.0, 0.0)).x - sample_melt_trilin(p_hit - vec3<f32>(eps.x, 0.0, 0.0)).x;
-  let gy_p = sample_melt_trilin(p_hit + vec3<f32>(0.0, eps.y, 0.0)).x - sample_melt_trilin(p_hit - vec3<f32>(0.0, eps.y, 0.0)).x;
-  let gz_p = sample_melt_trilin(p_hit + vec3<f32>(0.0, 0.0, eps.z)).x - sample_melt_trilin(p_hit - vec3<f32>(0.0, 0.0, eps.z)).x;
-  let grad = vec3<f32>(gx_p, gy_p, gz_p);
-  let g_len = length(grad);
-  var n = select(-rd, -grad / max(1.0e-6, g_len), g_len > 1.0e-4);
-  if (dot(n, -rd) < 0.0) { n = -n; }
-
-  // Dominant Gate 1-2 material row at p_in (falling back to 8-corner trilinear max if nearest voxel is empty!)
-  let rel_n = (p_in - mgrid.bmin.xyz) / max(vec3<f32>(1.0e-4), mgrid.step.xyz) - vec3<f32>(0.5);
-  let ix = u32(clamp(i32(round(rel_n.x)), 0, i32(mgrid.dims.x) - 1));
-  let iy = u32(clamp(i32(round(rel_n.y)), 0, i32(mgrid.dims.y) - 1));
-  let iz = u32(clamp(i32(round(rel_n.z)), 0, i32(mgrid.dims.z) - 1));
-  var packed_m = melt_field[melt_vidx(ix, iy, iz) + 2u];
-  if (packed_m == 0u) {
-    let cx0 = u32(clamp(i32(floor(rel_n.x)), 0, i32(mgrid.dims.x) - 1));
-    let cy0 = u32(clamp(i32(floor(rel_n.y)), 0, i32(mgrid.dims.y) - 1));
-    let cz0 = u32(clamp(i32(floor(rel_n.z)), 0, i32(mgrid.dims.z) - 1));
-    let cx1 = min(cx0 + 1u, mgrid.dims.x - 1u);
-    let cy1 = min(cy0 + 1u, mgrid.dims.y - 1u);
-    let cz1 = min(cz0 + 1u, mgrid.dims.z - 1u);
-    packed_m = max(
-      max(
-        max(melt_field[melt_vidx(cx0, cy0, cz0) + 2u], melt_field[melt_vidx(cx1, cy0, cz0) + 2u]),
-        max(melt_field[melt_vidx(cx0, cy1, cz0) + 2u], melt_field[melt_vidx(cx1, cy1, cz0) + 2u])
-      ),
-      max(
-        max(melt_field[melt_vidx(cx0, cy0, cz1) + 2u], melt_field[melt_vidx(cx1, cy0, cz1) + 2u]),
-        max(melt_field[melt_vidx(cx0, cy1, cz1) + 2u], melt_field[melt_vidx(cx1, cy1, cz1) + 2u])
-      )
-    );
-  }
-  let mat_id = min(packed_m & 0xffu, max(1u, arrayLength(&materials)) - 1u);
-  let mat = materials[mat_id];
-
-  let v = -rd;
-  let li = ru.cutaway.w;
-  var albedo = mat.pbr0.xyz;
-  var f0 = mat.pbr1.xyz;
-  var metallic = mat.pbr0.w;
-  var roughness = 0.09; // Smooth liquid specular surface preserving Gate 1-2 metallicity & Fresnel!
-
-  if (ru.cutaway.z > 0.5) {
-    albedo = vec3<f32>(0.96, 0.18, 0.08);
-    f0 = vec3<f32>(0.04);
-    metallic = 0.25;
-    roughness = 0.25;
-  }
-
-  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
-  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
-  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
-  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
-          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
-          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
-          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
-
-  // Spectral Kirchhoff's Law of Thermal Radiation: directional emissivity eps_rgb(theta) = 1 - R_Fresnel_rgb(theta),
-  // combined with chromaticity-preserving exposure knee so 6,400 K molten W & 3,200 K corium retain
-  // rich 3D liquid-metal Fresnel rim shading and glowing interior gradient instead of clipping flat white!
-  let ndv = clamp(dot(n, v), 0.0, 1.0);
-  let f_graz = f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
-  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.02), vec3<f32>(1.0));
-  let em_raw = ulg_planck_emission_lin(t_k);
-  let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
-  let em_tone = em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
-  col += em_tone;
-  let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
-  out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
-  out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);
-  return out;
-}
-`,Zt=`
-${x}
-${D}
-${O}
-${k}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,
-  cutaway: vec4<f32>,
-  env0: vec4<f32>,
-  env1: vec4<f32>,
-  env2: vec4<f32>,
-  extra: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<uniform> grid: ActiveGridHeader;
-@group(0) @binding(2) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
-@group(0) @binding(3) var<storage, read> em_cells: array<UnifiedEmCell>;
-@group(0) @binding(4) var<storage, read> neutron_cells: array<UnifiedNeutronCell>;
-@group(0) @binding(5) var opaque_depth: texture_depth_2d;
-
-struct VolVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
-};
-
-@vertex
-fn vs_vol(@builtin(vertex_index) vid: u32) -> VolVsOut {
-  let pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  var out: VolVsOut;
-  out.ndc = pts[vid];
-  out.clip_pos = vec4<f32>(pts[vid], 0.0, 1.0);
-  return out;
-}
-
-fn cidx(ix: u32, iy: u32, iz: u32) -> u32 {
-  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
-}
-
-@fragment
-fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
-  let vol_mode = u32(round(ru.env1.w));
-  if (vol_mode == 0u) { discard; }
-
-  // Reconstruct world-space ray from NDC
-  let p_near4 = ru.inv_vp * vec4<f32>(in.ndc, 0.0, 1.0);
-  let p_far4 = ru.inv_vp * vec4<f32>(in.ndc, 1.0, 1.0);
-  let ro = ru.cam_pos.xyz;
-  let rd = normalize((p_far4.xyz / p_far4.w) - (p_near4.xyz / p_near4.w));
-
-  let bmin = grid.origin_dt.xyz;
-  let bmax = bmin + vec3<f32>(f32(grid.dims.x), f32(grid.dims.y), f32(grid.dims.z)) * grid.spacing_g.xyz;
-
-  // Ray-AABB intersection
-  let inv_d = vec3<f32>(1.0) / select(rd, vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6));
-  let t0 = (bmin - ro) * inv_d;
-  let t1 = (bmax - ro) * inv_d;
-  let tmin_v = min(t0, t1);
-  let tmax_v = max(t0, t1);
-  let t_enter = max(0.05, max(tmin_v.x, max(tmin_v.y, tmin_v.z)));
-  let t_exit = min(tmax_v.x, min(tmax_v.y, tmax_v.z));
-  if (t_exit <= t_enter) { discard; }
-
-  let steps = 44u;
-  let dt_ray = (t_exit - t_enter) / f32(steps);
-  var accum_rgb = vec3<f32>(0.0);
-  var accum_a = 0.0;
-  let gain = max(0.1, ru.extra.z);
-  let eos_mode = u32(round(grid.mode_p.x));
-  let has_f = arrayLength(&fluid_cells) >= grid.dims.w;
-  let has_e = arrayLength(&em_cells) >= grid.dims.w;
-  let has_n = arrayLength(&neutron_cells) >= grid.dims.w;
-  let f_nx = f32(grid.dims.x) - 1.0;
-  let f_ny = f32(grid.dims.y) - 1.0;
-  let f_nz = f32(grid.dims.z) - 1.0;
-  // Exact opaque scene depth from Pass 1: terminates volumetric raymarching cleanly behind closed vessels & foreground coils!
-  let d_dim = textureDimensions(opaque_depth);
-  let pix = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), vec2<i32>(d_dim) - vec2<i32>(1));
-  let z_opaque = textureLoad(opaque_depth, pix, 0);
-
-  for (var s = 0u; s < steps; s = s + 1u) {
-    if (accum_a > 0.62) { break; }
-    let t_s = t_enter + (f32(s) + 0.5) * dt_ray;
-    let p = ro + rd * t_s;
-    let clip_p = ru.vp * vec4<f32>(p, 1.0);
-    if (clip_p.w > 0.0 && (clip_p.z / clip_p.w) >= z_opaque) { break; }
-    // Smooth trilinear coordinates inside ActiveGrid3D (zero blocky voxel staircase!)
-    let rel = (p - bmin) / max(vec3<f32>(1e-4), grid.spacing_g.xyz) - vec3<f32>(0.5);
-    let gx = clamp(rel.x, 0.0, f_nx);
-    let gy = clamp(rel.y, 0.0, f_ny);
-    let gz = clamp(rel.z, 0.0, f_nz);
-    let x0 = u32(floor(gx)); let x1 = min(x0 + 1u, grid.dims.x - 1u); let fx = gx - f32(x0);
-    let y0 = u32(floor(gy)); let y1 = min(y0 + 1u, grid.dims.y - 1u); let fy = gy - f32(y0);
-    let z0 = u32(floor(gz)); let z1 = min(z0 + 1u, grid.dims.z - 1u); let fz = gz - f32(z0);
-
-    let i000 = cidx(x0, y0, z0); let i100 = cidx(x1, y0, z0);
-    let i010 = cidx(x0, y1, z0); let i110 = cidx(x1, y1, z0);
-    let i001 = cidx(x0, y0, z1); let i101 = cidx(x1, y0, z1);
-    let i011 = cidx(x0, y1, z1); let i111 = cidx(x1, y1, z1);
-
-    var sample_c_sigma = vec3<f32>(0.0);
-    var sample_tau = 0.0;
-
-    if ((vol_mode == 1u || vol_mode == 3u) && has_f) {
-      let o000 = max(fluid_cells[i000].prim.w, clamp(fluid_cells[i000].aux.x, 0.0, 1.0));
-      let o100 = max(fluid_cells[i100].prim.w, clamp(fluid_cells[i100].aux.x, 0.0, 1.0));
-      let o010 = max(fluid_cells[i010].prim.w, clamp(fluid_cells[i010].aux.x, 0.0, 1.0));
-      let o110 = max(fluid_cells[i110].prim.w, clamp(fluid_cells[i110].aux.x, 0.0, 1.0));
-      let o001 = max(fluid_cells[i001].prim.w, clamp(fluid_cells[i001].aux.x, 0.0, 1.0));
-      let o101 = max(fluid_cells[i101].prim.w, clamp(fluid_cells[i101].aux.x, 0.0, 1.0));
-      let o011 = max(fluid_cells[i011].prim.w, clamp(fluid_cells[i011].aux.x, 0.0, 1.0));
-      let o111 = max(fluid_cells[i111].prim.w, clamp(fluid_cells[i111].aux.x, 0.0, 1.0));
-      let c00 = mix(vec4<f32>(fluid_cells[i000].cons0.x, fluid_cells[i000].prim.y, fluid_cells[i000].prim.z, o000),
-                    vec4<f32>(fluid_cells[i100].cons0.x, fluid_cells[i100].prim.y, fluid_cells[i100].prim.z, o100), fx);
-      let c10 = mix(vec4<f32>(fluid_cells[i010].cons0.x, fluid_cells[i010].prim.y, fluid_cells[i010].prim.z, o010),
-                    vec4<f32>(fluid_cells[i110].cons0.x, fluid_cells[i110].prim.y, fluid_cells[i110].prim.z, o110), fx);
-      let c01 = mix(vec4<f32>(fluid_cells[i001].cons0.x, fluid_cells[i001].prim.y, fluid_cells[i001].prim.z, o001),
-                    vec4<f32>(fluid_cells[i101].cons0.x, fluid_cells[i101].prim.y, fluid_cells[i101].prim.z, o101), fx);
-      let c11 = mix(vec4<f32>(fluid_cells[i011].cons0.x, fluid_cells[i011].prim.y, fluid_cells[i011].prim.z, o011),
-                    vec4<f32>(fluid_cells[i111].cons0.x, fluid_cells[i111].prim.y, fluid_cells[i111].prim.z, o111), fx);
-      let fc_s = mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
-      let rho = fc_s.x;
-      let T = fc_s.y;
-      let ph = fc_s.z;
-      let open_w = smoothstep(0.15, 0.85, fc_s.w);
-      if (eos_mode == 0u) {
-        // Exact ABI parity with eval_cell_eos: in nuclear worlds (has_n, Baker-Just rxn_mode=2), solid ZrO2 (cons1.y)
-        // is tracked out-of-band (already subtracted from cons0.x), whereas in combustion worlds (!has_n, rxn_mode=1)
-        // solid coal (cons1.y) is part of total cons0.x!
-        let c_y_w = select(1.0, 0.0, has_n);
-        let nc00 = mix(fluid_cells[i000].cons1.y * c_y_w + fluid_cells[i000].cons1.z + fluid_cells[i000].cons1.w,
-                       fluid_cells[i100].cons1.y * c_y_w + fluid_cells[i100].cons1.z + fluid_cells[i100].cons1.w, fx);
-        let nc10 = mix(fluid_cells[i010].cons1.y * c_y_w + fluid_cells[i010].cons1.z + fluid_cells[i010].cons1.w,
-                       fluid_cells[i110].cons1.y * c_y_w + fluid_cells[i110].cons1.z + fluid_cells[i110].cons1.w, fx);
-        let nc01 = mix(fluid_cells[i001].cons1.y * c_y_w + fluid_cells[i001].cons1.z + fluid_cells[i001].cons1.w,
-                       fluid_cells[i101].cons1.y * c_y_w + fluid_cells[i101].cons1.z + fluid_cells[i101].cons1.w, fx);
-        let nc11 = mix(fluid_cells[i011].cons1.y * c_y_w + fluid_cells[i011].cons1.z + fluid_cells[i011].cons1.w,
-                       fluid_cells[i111].cons1.y * c_y_w + fluid_cells[i111].cons1.z + fluid_cells[i111].cons1.w, fx);
-        let rho_non_h2o = mix(mix(nc00, nc10, fy), mix(nc01, nc11, fy), fz);
-        let rho_h2o_s = max(0.0, rho - rho_non_h2o);
-        let liq_w = clamp((rho_h2o_s - 40.0) / 650.0, 0.0, 1.0) * (1.0 - ph) * open_w;
-        // Physical Beer-Lambert / Mie optical-depth saturation: dry air (rho_h2o_s == 0) stays 100% transparent,
-        // while 1 atm escaping steam (~0.6 kg/m^3) scatters visibly and 70-bar core steam saturates smoothly to 1.0.
-        let vap_w = clamp(ph * (1.0 - exp(-rho_h2o_s * 1.85)), 0.0, 1.0) * open_w;
-        let flame_w = select(vec3<f32>(0.0), ulg_planck_emission_lin(T) * open_w, T > 850.0);
-        let flame_mag = length(flame_w);
-        // Scale deep-core nuclear coolant opacity by physical world has_n (invariant to toggling neutron overlay!)
-        let liq_a = select(0.56, 0.22, has_n);
-        let vap_a = select(0.46, 0.34, has_n);
-        let tau_liq = liq_w * liq_a * gain * dt_ray;
-        let tau_vap = vap_w * vap_a * gain * dt_ray;
-        let tau_flm = flame_mag * 0.16 * gain * dt_ray;
-        // Radiative transfer source function S = j / sigma: pure albedo weighted by optical depth (zero dark fringe!)
-        sample_c_sigma += vec3<f32>(0.06, 0.48, 0.90) * tau_liq + vec3<f32>(0.94, 0.97, 1.0) * tau_vap;
-        if (flame_mag > 1e-4) {
-          sample_c_sigma += (flame_w / flame_mag) * 1.45 * tau_flm;
-        }
-        sample_tau += tau_liq + tau_vap + tau_flm;
-      } else if (eos_mode == 2u) {
-        // Continuous FLiBe salt volume fraction (zero 1250 kg/m^3 visual cutoff — half-filled dump-tank cells remain visible!)
-        let ar00 = mix(fluid_cells[i000].cons1.z, fluid_cells[i100].cons1.z, fx);
-        let ar10 = mix(fluid_cells[i010].cons1.z, fluid_cells[i110].cons1.z, fx);
-        let ar01 = mix(fluid_cells[i001].cons1.z, fluid_cells[i101].cons1.z, fx);
-        let ar11 = mix(fluid_cells[i011].cons1.z, fluid_cells[i111].cons1.z, fx);
-        let rho_ar_s = mix(mix(ar00, ar10, fy), mix(ar01, ar11, fy), fz);
-        let salt_w = clamp(max(0.0, rho - rho_ar_s) / 1964.0, 0.0, 1.0) * open_w;
-        let c_salt = mix(vec3<f32>(0.38, 0.72, 0.92), vec3<f32>(0.98, 0.56, 0.14), ph) + ulg_planck_emission_lin(T) * 0.45;
-        let tau_salt = salt_w * 0.095 * gain * dt_ray;
-        sample_c_sigma += c_salt * tau_salt;
-        sample_tau += tau_salt;
-      } else {
-        let flame = ulg_planck_emission_lin(T);
-        let f_mag = length(flame);
-        let tau_f = f_mag * 0.14 * gain * dt_ray;
-        if (f_mag > 1e-4) {
-          sample_c_sigma += (flame / f_mag) * 1.45 * tau_f;
-          sample_tau += tau_f;
-        }
-      }
-    }
-
-    if (vol_mode == 2u && has_e) {
-      let e00 = mix(em_cells[i000].te_ti, em_cells[i100].te_ti, fx);
-      let e10 = mix(em_cells[i010].te_ti, em_cells[i110].te_ti, fx);
-      let e01 = mix(em_cells[i001].te_ti, em_cells[i101].te_ti, fx);
-      let e11 = mix(em_cells[i011].te_ti, em_cells[i111].te_ti, fx);
-      let ec = mix(mix(e00, e10, fy), mix(e01, e11, fy), fz);
-      let ti_kev = ec.y * 1e-3;
-      let ne20 = ec.z * 1e-20;
-      let nw_frac = ec.w / max(1e18, ec.z);
-      if (ne20 > 0.06 && ti_kev > 0.08) {
-        let hot = clamp(ti_kev / 18.0, 0.0, 1.25);
-        let p_col = mix(vec3<f32>(0.68, 0.18, 1.0), vec3<f32>(1.0, 0.72, 0.96), clamp(hot, 0.0, 1.0));
-        let q_col = mix(p_col, vec3<f32>(0.18, 0.92, 0.64), clamp(nw_frac * 200.0, 0.0, 0.85));
-        let dens = clamp((ne20 - 0.05) * (0.24 + hot * 0.65), 0.0, 1.0);
-        let tau_p = dens * 0.11 * gain * dt_ray;
-        sample_c_sigma += q_col * (1.2 + hot * 2.2) * tau_p;
-        sample_tau += tau_p;
-      }
-    }
-
-    if (vol_mode == 3u && has_n) {
-      let n00 = mix(neutron_cells[i000].phi_p.y, neutron_cells[i100].phi_p.y, fx);
-      let n10 = mix(neutron_cells[i010].phi_p.y, neutron_cells[i110].phi_p.y, fx);
-      let n01 = mix(neutron_cells[i001].phi_p.y, neutron_cells[i101].phi_p.y, fx);
-      let n11 = mix(neutron_cells[i011].phi_p.y, neutron_cells[i111].phi_p.y, fx);
-      let phi2 = mix(mix(n00, n10, fy), mix(n01, n11, fy), fz);
-      let flux_norm = clamp(log(1.0 + phi2 * 1e-17) * 0.22, 0.0, 1.0);
-      if (flux_norm > 0.04) {
-        let tau_n = flux_norm * 0.075 * gain * dt_ray;
-        sample_c_sigma += vec3<f32>(0.10, 0.56, 1.0) * 1.45 * tau_n;
-        sample_tau += tau_n;
-      }
-    }
-
-    if (sample_tau > 1e-6) {
-      // Exact Beer-Lambert exponential transmittance (preserves deep volume features without premature saturation!)
-      let seg_rgb = sample_c_sigma / sample_tau;
-      let seg_a = 1.0 - exp(-sample_tau);
-      let w_a = (1.0 - accum_a) * seg_a;
-      accum_rgb += seg_rgb * w_a;
-      accum_a += w_a;
-    }
-  }
-
-  if (accum_a < 0.005) { discard; }
-  // Un-premultiply before non-premultiplied src-alpha blend (prevents double-attenuating translucent plasma/steam!)
-  let out_rgb = accum_rgb / max(1e-3, accum_a);
-  return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(out_rgb)), clamp(accum_a, 0.0, 0.62));
-}
-`,Qt=`
-${A}
-${j}
-
-struct RenderUniforms {
-  vp: mat4x4<f32>,
-  inv_vp: mat4x4<f32>,
-  cam_pos: vec4<f32>,
-  cutaway: vec4<f32>,
-  env0: vec4<f32>,
-  env1: vec4<f32>,
-  env2: vec4<f32>, // w = visual ring radius (m) for 26.7 km CERN ring display
-  extra: vec4<f32>,
-  aspect_pad: vec4<f32>, // x = viewport aspect (w/h)
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<storage, read> beam: array<UnifiedBeamParticle>;
-@group(0) @binding(2) var<storage, read> tracers: array<UnifiedTracer>;
-
-struct PtVsOut {
-  @builtin(position) clip_pos: vec4<f32>,
-  @location(0) color: vec4<f32>,
-  @location(1) quad_uv: vec2<f32>,
-};
-
-fn quad_offset(corner: u32) -> vec2<f32> {
-  let c = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
-  );
-  return c[corner % 6u];
-}
-
-@vertex
-fn vs_beam(@builtin(vertex_index) vid: u32) -> PtVsOut {
-  var out: PtVsOut;
-  let pid = vid / 6u;
-  let corner = vid % 6u;
-  let pt = beam[min(pid, max(1u, arrayLength(&beam)) - 1u)];
-  if (pt.long6d.w < 0.5) {
-    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.color = vec4<f32>(0.0);
-    out.quad_uv = vec2<f32>(0.0);
-    return out;
-  }
-  let r_vis = max(1.0, ru.env2.w);
-  let is_b2 = (pid & 1u) == 1u;
-  // 6 distinct counter-rotating macro-bunch trains (60 deg spacing) so motion & head-on IP crossings read clearly!
-  let bunch_phase = f32((pid / 2u) % 6u) * 1.04719755;
-  let theta = (pt.long6d.z / 26658.883) * 6.2831853 + bunch_phase;
-  // Map exact millimeter 6D coordinates (x, y) into visible beam-pipe cross-section (+ slight radial separation of Beam 1/2)
-  let b_sep = select(-0.075, 0.075, is_b2);
-  let r = r_vis + b_sep + clamp(pt.pos6d.x * 22.0, -0.35, 0.35);
-  let y = clamp(pt.pos6d.z * 22.0, -0.35, 0.35);
-  // Real Larmor synchrotron glow: blazing gold-white for LEP GeV/turn radiation, cyan/magenta counter-rotating for LHC protons!
-  let rad_g = clamp(log(1.0 + pt.stats.z * 1e-6) * 0.14, 0.0, 1.0);
-  // Live IP crossing flash at Point 1 (ATLAS) & Point 5 (CMS), strictly gated on BOTH counter-rotating beam partners alive!
-  let opp_idx = min(pid ^ 1u, max(1u, arrayLength(&beam)) - 1u);
-  let both_alive = select(0.0, 1.0, beam[opp_idx].long6d.w > 0.5 && pt.stats.x >= 0.5);
-  let ip_flash = smoothstep(0.95, 0.999, abs(cos(theta))) * both_alive;
-  // Tangential bunch elongation along live beam direction (clockwise Beam 1 vs counter-clockwise Beam 2)
-  let dir_sgn = select(1.0, -1.0, is_b2);
-  let tang = vec3<f32>(-sin(theta) * dir_sgn, 0.0, cos(theta) * dir_sgn);
-  let q = quad_offset(corner);
-  let streak_m = (0.24 + 0.22 * rad_g) * q.x;
-  let wp = vec3<f32>(r * cos(theta), y, r * sin(theta)) + tang * streak_m;
-  let clip = ru.vp * vec4<f32>(wp, 1.0);
-  let px_sz = (0.020 + 0.018 * ip_flash + 0.012 * rad_g) * clip.w;
-  out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
-  out.quad_uv = q;
-  let beam_base = select(vec3<f32>(0.18, 0.92, 1.0), vec3<f32>(1.0, 0.34, 0.88), is_b2);
-  let synch_col = mix(beam_base, vec3<f32>(1.0, 0.84, 0.22), rad_g);
-  out.color = vec4<f32>(mix(synch_col, vec3<f32>(1.0, 0.99, 0.92), ip_flash * 0.88), 0.98);
-  return out;
-}
-
-@vertex
-fn vs_tracers(@builtin(vertex_index) vid: u32) -> PtVsOut {
-  var out: PtVsOut;
-  let pid = vid / 6u;
-  let corner = vid % 6u;
-  let tr = tracers[min(pid, max(1u, arrayLength(&tracers)) - 1u)];
-  if (tr.vel_k.z < -0.5 || tr.pos_t.w <= 0.0) {
-    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    out.color = vec4<f32>(0.0);
-    out.quad_uv = vec2<f32>(0.0);
-    return out;
-  }
-  let clip = ru.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
-  let q = quad_offset(corner);
-  if (tr.vel_k.z >= 3.0) {
-    // Live GPU Collider Secondaries: [3,4)=Synchrotron Fan, [4,5)=IP Showers/QGP, [5,5.5)=He-II Quench Vapor, [5.5,6)=W Spall
-    let mode = tr.vel_k.z;
-    let life = clamp(tr.pos_t.w, 0.0, 1.0);
-    let vel = vec3<f32>(tr.vel_k.x, tr.vel_k.y, tr.vel_k.w);
-    let v_len = length(vel);
-    let v_dir = vel / max(1e-4, v_len);
-    if (mode >= 5.0 && mode < 5.5) {
-      // Buoyant superfluid He-II quench boil-off vapor cloud
-      let aspect = max(0.35, ru.aspect_pad.x);
-      let r_m = (0.16 + 0.32 * (1.0 - life));
-      let dy_clip = r_m * 1.95;
-      let dx_clip = dy_clip / aspect;
-      out.clip_pos = vec4<f32>(clip.x + q.x * dx_clip, clip.y + q.y * dy_clip, clip.z, clip.w);
-      out.quad_uv = q;
-      let a_he = clamp((mode - 5.0) * 1.55 * life, 0.08, 0.72);
-      out.color = vec4<f32>(0.78, 0.92, 1.0, a_he);
-      return out;
-    }
-    var streak_m = 0.28;
-    var px_s = 0.015;
-    var rgb = vec3<f32>(1.0, 0.88, 0.35);
-    if (mode < 4.0) {
-      // Tangential Larmor/Sands synchrotron radiation photon fan
-      let inten = clamp(mode - 3.0, 0.0, 1.0);
-      streak_m = 0.44 + 0.32 * inten;
-      px_s = 0.014 + 0.008 * inten;
-      rgb = mix(vec3<f32>(1.0, 0.72, 0.14), vec3<f32>(1.0, 0.97, 0.82), inten * life);
-    } else if (mode < 5.0) {
-      // Live IP collision di-jet / QGP radial fireball tracks (smoothly colored by real CoM energy e_scale)
-      let e_sc = clamp(mode - 4.0, 0.0, 1.0);
-      streak_m = 0.24 + 0.22 * e_sc;
-      px_s = 0.016 + 0.012 * e_sc;
-      let jet_col = select(vec3<f32>(0.22, 0.92, 1.0), vec3<f32>(1.0, 0.38, 0.88), vel.y >= 0.0);
-      let qgp_col = mix(vec3<f32>(1.0, 0.52, 0.10), vec3<f32>(1.0, 0.96, 0.68), life);
-      rgb = mix(jet_col, qgp_col, smoothstep(0.55, 0.85, e_sc));
-    } else {
-      // Point-7 incandescent tungsten impact spall sparks
-      let hot = clamp((mode - 5.5) * 2.0, 0.0, 1.0);
-      streak_m = 0.22;
-      px_s = 0.017;
-      rgb = mix(vec3<f32>(1.0, 0.45, 0.12), vec3<f32>(1.0, 0.95, 0.72), hot * life);
-    }
-    let wp = tr.pos_t.xyz + v_dir * (streak_m * q.x);
-    let c2 = ru.vp * vec4<f32>(wp, 1.0);
-    let sz = px_s * c2.w;
-    out.clip_pos = vec4<f32>(c2.x + q.x * sz, c2.y + q.y * sz, c2.z, c2.w);
-    out.quad_uv = q;
-    out.color = vec4<f32>(rgb, clamp(0.35 + 0.65 * life, 0.0, 0.98));
-    return out;
-  }
-  if (tr.vel_k.z >= 2.0) {
-    // Live buoyant steam / chimney exhaust puff (world-space meter radius tr.vel_k.w, aspect-correct circular billboard!)
-    let aspect = max(0.35, ru.aspect_pad.x);
-    let r_m = clamp(tr.vel_k.w, 0.05, 2.5);
-    let dy_clip = r_m * 1.95;
-    let dx_clip = dy_clip / aspect;
-    out.clip_pos = vec4<f32>(clip.x + q.x * dx_clip, clip.y + q.y * dy_clip, clip.z, clip.w);
-    out.quad_uv = q;
-    let purity = clamp(tr.pos_t.w, 0.0, 1.0); // 1.0 = bright white steam, 0.0 = dark coal flue smoke
-    let puff_a = clamp(tr.vel_k.z - 2.0, 0.0, 0.85);
-    let puff_rgb = mix(vec3<f32>(0.34, 0.36, 0.39), vec3<f32>(0.94, 0.96, 0.99), purity);
-    out.color = vec4<f32>(puff_rgb, puff_a);
-    return out;
-  }
-  if (tr.vel_k.z >= 1.5 && tr.vel_k.z < 2.0) {
-    // Live GPU Navier-Stokes advected convective fluid tracer (e.g. molten FLiBe thermal/Xe microbubble tracer)
-    let px_f = 0.015 * clip.w;
-    out.clip_pos = vec4<f32>(clip.x + q.x * px_f, clip.y + q.y * px_f, clip.z, clip.w);
-    out.quad_uv = q;
-    let tf = clamp((tr.pos_t.w - 720.0) / 360.0, 0.0, 1.0);
-    let col_f = mix(vec3<f32>(0.42, 0.86, 1.0), vec3<f32>(1.0, 0.72, 0.22), tf);
-    out.color = vec4<f32>(col_f, 0.88);
-    return out;
-  }
-  let px_sz = 0.011 * clip.w;
-  out.clip_pos = vec4<f32>(clip.x + q.x * px_sz, clip.y + q.y * px_sz, clip.z, clip.w);
-  out.quad_uv = q;
-  let hot = clamp(tr.pos_t.w / 3500.0, 0.0, 1.0);
-  out.color = vec4<f32>(mix(vec3<f32>(0.25, 0.78, 1.0), vec3<f32>(1.0, 0.86, 0.30), hot), 0.92);
-  return out;
-}
-
-@fragment
-fn fs_point(in: PtVsOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.quad_uv, in.quad_uv);
-  if (r2 > 1.0 || in.color.a < 0.05) { discard; }
-  let soft = exp(-r2 * 2.4);
-  return vec4<f32>(in.color.rgb * (0.7 + 0.6 * soft), in.color.a * soft);
-}
-`;function $t(){let e=[{n:[0,0,1],v:[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]},{n:[0,0,-1],v:[[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1]]},{n:[1,0,0],v:[[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1]]},{n:[-1,0,0],v:[[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]]},{n:[0,1,0],v:[[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1]]},{n:[0,-1,0],v:[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]]}],t=[];for(let n of e)for(let e of[0,1,2,0,2,3])t.push(...n.v[e],...n.n);return new Float32Array(t)}function en(e=32){let t=[];for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,i=(n+1)/e*Math.PI*2,a=Math.cos(r),o=Math.sin(r),s=Math.cos(i),c=Math.sin(i);t.push(a,o,-1,a,o,0,s,c,-1,s,c,0,s,c,1,s,c,0),t.push(a,o,-1,a,o,0,s,c,1,s,c,0,a,o,1,a,o,0),t.push(0,0,1,0,0,1,a,o,1,0,0,1,s,c,1,0,0,1),t.push(0,0,-1,0,0,-1,s,c,-1,0,0,-1,a,o,-1,0,0,-1)}return new Float32Array(t)}function tn(e=32,t=14,n=.86,r=.14){let i=[],a=(e,t)=>{let i=Math.cos(e),a=Math.sin(e),o=Math.cos(t),s=Math.sin(t),c=n+r*o;return[c*i,c*a,r*s,o*i,o*a,s]};for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,o=(n+1)/e*Math.PI*2;for(let e=0;e<t;e+=1){let n=e/t*Math.PI*2,s=(e+1)/t*Math.PI*2,c=a(r,n),l=a(o,n),u=a(o,s),d=a(r,s);i.push(...c,...l,...u,...c,...u,...d)}}return new Float32Array(i)}function nn(e=28,t=1,n=.62){let r=[],i=(t-n)*.5,a=Math.hypot(1,i),o=1/a,s=i/a;for(let i=0;i<e;i+=1){let a=i/e*Math.PI*2,c=(i+1)/e*Math.PI*2,l=Math.cos(a),u=Math.sin(a),d=Math.cos(c),f=Math.sin(c);r.push(t*l,t*u,-1,l*o,u*o,s,t*d,t*f,-1,d*o,f*o,s,n*d,n*f,1,d*o,f*o,s,t*l,t*u,-1,l*o,u*o,s,n*d,n*f,1,d*o,f*o,s,n*l,n*u,1,l*o,u*o,s),r.push(0,0,1,0,0,1,n*l,n*u,1,0,0,1,n*d,n*f,1,0,0,1),r.push(0,0,-1,0,0,-1,t*d,t*f,-1,0,0,-1,t*l,t*u,-1,0,0,-1)}return new Float32Array(r)}function rn(e=24,t=14){let n=[],r=(e,t)=>{let n=Math.cos(t),r=Math.sin(t),i=n*Math.cos(e),a=r,o=n*Math.sin(e);return[i,a,o,i,a,o]};for(let i=0;i<t;i+=1){let a=-Math.PI*.5+i/t*Math.PI,o=-Math.PI*.5+(i+1)/t*Math.PI;for(let t=0;t<e;t+=1){let i=t/e*Math.PI*2,s=(t+1)/e*Math.PI*2,c=r(i,a),l=r(s,a),u=r(s,o),d=r(i,o);n.push(...c,...u,...l,...c,...d,...u)}}return new Float32Array(n)}function an(e=14){let t=[],n=(e,n,r,i,a,o,s=0)=>{let c=Math.cos(s),l=Math.sin(s),u=(t,i,a)=>[e+t*c-i*l,n+t*l+i*c,r+a],d=(e,t,n)=>[e*c-t*l,e*l+t*c,n],f=[{n:[0,0,1],v:[[-i,-a,o],[i,-a,o],[i,a,o],[-i,a,o]]},{n:[0,0,-1],v:[[i,-a,-o],[-i,-a,-o],[-i,a,-o],[i,a,-o]]},{n:[1,0,0],v:[[i,-a,o],[i,-a,-o],[i,a,-o],[i,a,o]]},{n:[-1,0,0],v:[[-i,-a,-o],[-i,-a,o],[-i,a,o],[-i,a,-o]]},{n:[0,1,0],v:[[-i,a,o],[i,a,o],[i,a,-o],[-i,a,-o]]},{n:[0,-1,0],v:[[-i,-a,-o],[i,-a,-o],[i,-a,o],[-i,-a,o]]}];for(let e of f){let n=d(...e.n);for(let r of[0,1,2,0,2,3])t.push(...u(...e.v[r]),...n)}},r=(e,n,r,i,a=0,o=Math.PI*2)=>{for(let s=0;s<i;s+=1){let c=a+s/i*(o-a),l=a+(s+1)/i*(o-a),u=Math.cos(c),d=Math.sin(c),f=Math.cos(l),p=Math.sin(l);t.push(e*u,e*d,r,0,0,1,n*u,n*d,r,0,0,1,n*f,n*p,r,0,0,1,e*u,e*d,r,0,0,1,n*f,n*p,r,0,0,1,e*f,e*p,r,0,0,1,e*u,e*d,-r,0,0,-1,n*f,n*p,-r,0,0,-1,n*u,n*d,-r,0,0,-1,e*u,e*d,-r,0,0,-1,e*f,e*p,-r,0,0,-1,n*f,n*p,-r,0,0,-1),t.push(n*u,n*d,-r,u,d,0,n*f,n*p,-r,f,p,0,n*f,n*p,r,f,p,0,n*u,n*d,-r,u,d,0,n*f,n*p,r,f,p,0,n*u,n*d,r,u,d,0,e*u,e*d,-r,-u,-d,0,e*f,e*p,r,-f,-p,0,e*f,e*p,-r,-f,-p,0,e*u,e*d,-r,-u,-d,0,e*u,e*d,r,-u,-d,0,e*f,e*p,r,-f,-p,0)}};r(.79,.9,.85,28),r(.02,.24,1,20),r(.56,.82,.72,10,Math.PI*.65,Math.PI*1.35),n(.36,0,.15,.16,.13,.95,0);for(let t=0;t<e;t+=1){let r=t/e*Math.PI*2,i=.51;n(i*Math.cos(r),i*Math.sin(r),0,.31,.038,.55,r)}return new Float32Array(t)}function on(e,t,{maxRigidInstances:n=512}={}){let r=t.getContext(`webgpu`),{format:i}=S(r,e,{preferCopySrc:!0}),a=e.createShaderModule({label:`unified-shell-normals`,code:Kt}),o=e.createShaderModule({label:`unified-shell-render`,code:qt}),s=e.createShaderModule({label:`unified-rigid-render`,code:Jt}),c=e.createShaderModule({label:`unified-mpm-solid-render`,code:Yt}),l=e.createShaderModule({label:`unified-melt-iso-render`,code:Xt}),u=e.createShaderModule({label:`unified-vol-render`,code:Zt}),d=e.createShaderModule({label:`unified-beam-render`,code:Qt}),f=e.createBuffer({label:`unified-shell-norm-params`,size:16,usage:P.UNIFORM|P.COPY_DST}),p=e.createBuffer({label:`unified-melt-grid-uniform`,size:64,usage:P.UNIFORM|P.COPY_DST}),m=Array.from({length:6},(t,n)=>e.createBuffer({label:`unified-render-uniforms-p${n}`,size:256,usage:P.UNIFORM|P.COPY_DST})),h=m[0],g=(t,n)=>{let r=e.createBuffer({label:t,size:n.byteLength,usage:P.VERTEX|P.COPY_DST});return e.queue.writeBuffer(r,0,n),{buf:r,count:n.length/6}},_=[g(`unified-rigid-box`,$t()),g(`unified-rigid-cyl`,en(32)),g(`unified-rigid-torus`,tn(32,14)),g(`unified-rigid-cone`,nn(28)),g(`unified-rigid-sphere`,rn(24,14)),g(`unified-rigid-wheel`,an(14))],v=e.createBuffer({label:`unified-rigid-instances`,size:Math.max(64,n*64),usage:P.STORAGE|P.COPY_DST}),y=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),b=e.createPipelineLayout({bindGroupLayouts:[y]}),x=e.createComputePipeline({label:`unified-shell-norm-clear`,layout:b,compute:{module:a,entryPoint:`clear_shell_normals`}}),C=e.createComputePipeline({label:`unified-shell-norm-accum`,layout:b,compute:{module:a,entryPoint:`accum_shell_normals`}}),w=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),T=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),E=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),D=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}}]}),O=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:`depth`}}]}),k=e.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),A={format:`depth24plus`,depthWriteEnabled:!0,depthCompare:`less`},j={color:{srcFactor:`src-alpha`,dstFactor:`one-minus-src-alpha`,operation:`add`},alpha:{srcFactor:`zero`,dstFactor:`one`,operation:`add`}},M=e.createRenderPipeline({label:`unified-shell-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[w]}),vertex:{module:o,entryPoint:`vs_shell`},fragment:{module:o,entryPoint:`fs_shell`,targets:[{format:i}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:A}),N=e.createRenderPipeline({label:`unified-rigid-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[T]}),vertex:{module:s,entryPoint:`vs_rigid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:s,entryPoint:`fs_rigid`,targets:[{format:i}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:A}),ee=e.createRenderPipeline({label:`unified-mpm-solid-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[E]}),vertex:{module:c,entryPoint:`vs_mpm_solid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:c,entryPoint:`fs_mpm_solid`,targets:[{format:i}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:A}),te=e.createRenderPipeline({label:`unified-melt-iso-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[D]}),vertex:{module:l,entryPoint:`vs_melt_iso`},fragment:{module:l,entryPoint:`fs_melt_iso`,targets:[{format:i}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:A}),F=e.createRenderPipeline({label:`unified-vol-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[O]}),vertex:{module:u,entryPoint:`vs_vol`},fragment:{module:u,entryPoint:`fs_vol`,targets:[{format:i,blend:j}]},primitive:{topology:`triangle-list`,cullMode:`none`}}),ne=e.createRenderPipeline({label:`unified-beam-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[k]}),vertex:{module:d,entryPoint:`vs_beam`},fragment:{module:d,entryPoint:`fs_point`,targets:[{format:i,blend:j}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),I=e.createRenderPipeline({label:`unified-tracer-pipe`,layout:e.createPipelineLayout({bindGroupLayouts:[k]}),vertex:{module:d,entryPoint:`vs_tracers`},fragment:{module:d,entryPoint:`fs_point`,targets:[{format:i,blend:j}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),L=null,R=null,z=0,re=0,ie=0;function ae(t,n){if(L&&z===t&&re===n)return{tex:L,view:R,gen:ie};try{L?.destroy()}catch{}return z=t,re=n,ie+=1,L=e.createTexture({size:[t,n],format:`depth24plus`,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}),R=L.createView(),{tex:L,view:R,gen:ie}}let B=new Float32Array(64),oe=new Uint32Array(4),se=new ArrayBuffer(64),V=new Uint32Array(se),H=new Float32Array(se),U=new WeakMap,W=new Set,G=[];function ce(t,n,r){let i=U.get(t);if(i){let e=G.findIndex(e=>e.world===t);if(e>=0&&e<G.length-1){let[t]=G.splice(e,1);G.push(t)}}else{for(;G.length>=4;){let e=G.shift();if(e&&e.world!==t){U.delete(e.world),W.delete(e.buf);try{e.buf.destroy()}catch{}}}let n=e.createBuffer({label:`${t.label}-smooth-node-norms`,size:Math.max(64,Math.max(1,t.solidNodeCount)*16),usage:P.STORAGE});W.add(n),G.push({world:t,buf:n}),i={normBuf:n,normBg:e.createBindGroup({layout:y,entries:[{binding:0,resource:{buffer:f}},{binding:1,resource:{buffer:t.solidNodesBuf}},{binding:2,resource:{buffer:t.solidElemsBuf}},{binding:3,resource:{buffer:n}}]}),shell:e.createBindGroup({layout:w,entries:[{binding:0,resource:{buffer:h}},{binding:1,resource:{buffer:t.materialBuf}},{binding:2,resource:{buffer:t.solidNodesBuf}},{binding:3,resource:{buffer:t.solidElemsBuf}},{binding:4,resource:{buffer:n}}]}),rigidPasses:m.map(n=>e.createBindGroup({layout:T,entries:[{binding:0,resource:{buffer:n}},{binding:1,resource:{buffer:t.materialBuf}},{binding:2,resource:{buffer:v}}]})),mpmSolid:e.createBindGroup({layout:E,entries:[{binding:0,resource:{buffer:h}},{binding:1,resource:{buffer:t.materialBuf}},{binding:2,resource:{buffer:t.mpmParticlesBuf}},{binding:3,resource:{buffer:t.mpmMetaBuf}},{binding:4,resource:{buffer:t.mpmGeomBuf}}]}),meltIso:e.createBindGroup({layout:D,entries:[{binding:0,resource:{buffer:h}},{binding:1,resource:{buffer:p}},{binding:2,resource:{buffer:t.materialBuf}},{binding:3,resource:{buffer:t.mpmMeltFieldBuf}}]}),beam:e.createBindGroup({layout:k,entries:[{binding:0,resource:{buffer:h}},{binding:1,resource:{buffer:t.beamBuf}},{binding:2,resource:{buffer:t.tracerBuf}}]}),volCache:new Map,volDepthGen:-1},U.set(t,i)}i.volDepthGen!==r&&(i.volCache.clear(),i.volDepthGen=r);let a=`${t.fluidPing}_${t.emPing}_${t.neutronPing}`,o=i.volCache.get(a);return o||(o=e.createBindGroup({layout:O,entries:[{binding:0,resource:{buffer:h}},{binding:1,resource:{buffer:t.gridHeaderBuf}},{binding:2,resource:{buffer:t.fluidReadBuf}},{binding:3,resource:{buffer:t.emReadBuf}},{binding:4,resource:{buffer:t.neutronReadBuf}},{binding:5,resource:n}]}),i.volCache.set(a,o)),{...i,vol:o}}function K({world:i,camera:a={yaw:.65,pitch:.35,distance:12,target:[0,0,0]},cutawayMode:o=0,cutawayParam:s=4.3,cutawayCenter:c=[0,0],showStressXray:l=!1,volMode:u=0,volDensityGain:d=1,beamVisualRingRadiusM:h=6,rigidInstances:g=null,rigidCount:y=0,lightMode:b=!1,mainLights:S=!0,timeS:w=0}={}){if(!i||t.width<2||t.height<2)return;let T=t.width,E=t.height,{view:D,gen:O}=ae(T,E),k=a.target||[0,0,0],A=Math.max(1,Number(a.distance)||12),j=Number(a.pitch)||.3,P=Number(a.yaw)||.6,L=[k[0]+A*Math.cos(j)*Math.sin(P),k[1]+A*Math.sin(j),k[2]+A*Math.cos(j)*Math.cos(P)],{vp:R,invVp:z}=Wt(L,k,T/E),re=S?b?1.15:1:.14,ie=b?[.68,.72,.76]:[.1,.11,.13],U=b?[.88,.85,.78]:[.22,.21,.2],W=b?[.46,.43,.38]:[.07,.065,.06];B.set(R,0),B.set(z,16),B.set([L[0],L[1],L[2],w],32),B.set([o,s,+!!l,re],36),B.set([ie[0],ie[1],ie[2],+!!b],40),B.set([U[0],U[1],U[2],u],44),B.set([W[0],W[1],W[2],h],48),B.set([c[0]||0,c[1]||0,d,0],52),B.set([T/Math.max(1,E),0,0,0],56);for(let t=0;t<6;t+=1)B[55]=t,e.queue.writeBuffer(m[t],0,B);let G=Math.min(n,Math.max(0,Math.trunc(y)));if(g&&G>0&&e.queue.writeBuffer(v,0,g.subarray(0,G*16)),i.hasMpm&&i.mpmCapacity>0&&i.mpmMeltGrid){let t=i.mpmMeltGrid;V[0]=t.nx>>>0,V[1]=t.ny>>>0,V[2]=t.nz>>>0,V[3]=t.voxelCount>>>0,H[4]=t.domainMinM[0],H[5]=t.domainMinM[1],H[6]=t.domainMinM[2],H[7]=.38,H[8]=t.domainMaxM[0],H[9]=t.domainMaxM[1],H[10]=t.domainMaxM[2],H[11]=0,H[12]=t.dx,H[13]=t.dy,H[14]=t.dz,H[15]=0,e.queue.writeBuffer(p,0,se)}let K=ce(i,D,O),le=b?{r:.92,g:.9,b:.85,a:1}:S?{r:.04,g:.06,b:.1,a:1}:{r:.01,g:.015,b:.025,a:1},q=r.getCurrentTexture().createView(),J=e.createCommandEncoder({label:`unified-world-render`});if(i.hasSolid&&i.solidElemCount>0&&i.solidNodeCount>0){oe[0]=i.solidNodeCount>>>0,oe[1]=i.solidElemCount>>>0,e.queue.writeBuffer(f,0,oe);let t=J.beginComputePass({label:`unified-shell-smooth-norms`});t.setBindGroup(0,K.normBg),t.setPipeline(x),t.dispatchWorkgroups(Math.max(1,Math.ceil(i.solidNodeCount/64))),t.setPipeline(C),t.dispatchWorkgroups(Math.max(1,Math.ceil(i.solidElemCount/64))),t.end()}let Y=J.beginRenderPass({colorAttachments:[{view:q,clearValue:le,loadOp:`clear`,storeOp:`store`}],depthStencilAttachment:{view:D,depthClearValue:1,depthLoadOp:`clear`,depthStoreOp:`store`}});if(i.hasSolid&&i.solidElemCount>0&&(Y.setPipeline(M),Y.setBindGroup(0,K.shell),Y.draw(i.solidElemCount*3)),i.hasMpm&&i.mpmCapacity>0&&(Y.setPipeline(ee),Y.setBindGroup(0,K.mpmSolid),Y.setVertexBuffer(0,_[0].buf),Y.draw(_[0].count,i.mpmCapacity),i.mpmMeltGrid&&(Y.setPipeline(te),Y.setBindGroup(0,K.meltIso),Y.draw(3))),G>0){Y.setPipeline(N);for(let e=0;e<6;e+=1)Y.setBindGroup(0,K.rigidPasses[e]),Y.setVertexBuffer(0,_[e].buf),Y.draw(_[e].count,G)}if(i.hasBeam&&i.beamParticleCount>0&&(Y.setPipeline(ne),Y.setBindGroup(0,K.beam),Y.draw(i.beamParticleCount*6)),i.tracerCount>0&&(Y.setPipeline(I),Y.setBindGroup(0,K.beam),Y.draw(i.tracerCount*6)),Y.end(),u>0){let e=J.beginRenderPass({colorAttachments:[{view:q,loadOp:`load`,storeOp:`store`}]});e.setPipeline(F),e.setBindGroup(0,K.vol),e.draw(3),e.end()}e.queue.submit([J.finish()])}return Object.freeze({schema:Bt,renderWorld:K,dispose(){try{L?.destroy()}catch{}for(let e of W)try{e.destroy()}catch{}W.clear(),G.length=0;for(let e of[f,p,v,...m,..._.map(e=>e.buf)])try{e.destroy()}catch{}}})}export{fe as A,T as B,Ke as C,q as D,K as E,V as F,j as G,k as H,P as I,A as L,U as M,G as N,de as O,ce as P,O as R,Ge as S,te as T,E as U,M as V,ee as W,it as _,vt as a,he as b,Tt as c,St as d,Ct as f,rt as g,at as h,yt as i,H as j,ue as k,xt as l,Ze as m,Yt as n,zt as o,_t as p,on as r,It as s,Xt as t,wt as u,Xe as v,B as w,me as x,Je as y,D as z};
+`;function Lt(e,{after:t=[]}={}){let{device:n}=e,r=n.createShaderModule({label:`${e.label}-mpm-fsi-obs`,code:It}),i=n.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),a=n.createComputePipeline({label:`${e.label}-mpm-fsi-obs-pipe`,layout:n.createPipelineLayout({bindGroupLayouts:[i]}),compute:{module:r,entryPoint:`mpm_couple_fsi_obstruction`}}),s=n.createBindGroup({layout:i,entries:[{binding:0,resource:{buffer:e.gridHeaderBuf}},{binding:1,resource:{buffer:e.mpmParticlesBuf}},{binding:2,resource:{buffer:e.fsiCellCouplingBuf}}]});return Object.freeze({id:Ft,spatialAuthority:o.CANONICAL_SS_EPOCH,after:Object.freeze([...t]),isActive:e=>!!(e.hasMpm&&e.mpmCapacity>0&&e.hasFluid&&e.hasSolid),encodeStep(e,t){if(!t.hasMpm||t.mpmCapacity<=0||!t.hasFluid||!t.hasSolid)return null;let n=e.beginComputePass({label:`${t.label}-mpm-fsi-obs`});return n.setPipeline(a),n.setBindGroup(0,s),n.dispatchWorkgroups(Math.max(1,Math.ceil(t.mpmCapacity/64))),n.end(),null},dispose(){}})}export{le as A,w as B,de as C,he as D,W as E,E as F,k as H,T as I,C as L,se as M,N,ce as O,O as P,A as R,P as S,me as T,M as V,K as _,Ct as a,Ke as b,bt as c,Ye as d,rt as f,Je as g,Q as h,Pt as i,ue as j,B as k,xt as l,nt as m,gt as n,yt as o,tt as p,Lt as r,St as s,_t as t,ht as u,G as v,H as w,ae as x,Ge as y,D as z};

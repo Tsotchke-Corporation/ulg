@@ -783,6 +783,63 @@
       color: #ffffff;
     }
 
+    /* PeerCompute Multiplayer Room Lobby & Embedded 3D Material Workshop Modal */
+    .uv-mp-modal {
+      position: fixed; right: 14px; top: 64px; width: min(360px, calc(100vw - 24px));
+      max-height: calc(100vh - 96px); overflow-y: auto; z-index: 64;
+      background: var(--panel, rgba(8, 15, 29, 0.94)); color: var(--text, #e2e8f0);
+      border: 1px solid var(--border-hi, rgba(56, 189, 248, 0.55)); border-radius: 11px;
+      padding: 11px 12px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+      display: flex; flex-direction: column; gap: 8px; backdrop-filter: blur(10px);
+    }
+    .uv-mp-modal.hidden { display: none; }
+    .uv-mp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .uv-mp-title { font-family: var(--mono); font-size: 11px; font-weight: 800; letter-spacing: 0.06em; color: var(--accent, #34d399); }
+    .uv-mp-status { font-family: var(--mono); font-size: 10px; color: var(--muted, #94a3b8); padding: 4px 7px; border-radius: 6px; border: 1px solid var(--border, rgba(148,163,184,0.22)); }
+    .uv-mp-form { display: flex; flex-direction: column; gap: 6px; }
+    .uv-mp-field { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--muted, #94a3b8); }
+    .uv-mp-field input {
+      background: var(--input-bg, rgba(15, 23, 42, 0.88)); color: var(--text, #f1f5f9);
+      border: 1px solid var(--border, rgba(148,163,184,0.26)); border-radius: 6px; padding: 5px 7px;
+      font-family: var(--mono); font-size: 11px;
+    }
+    .uv-mp-swatches { display: flex; align-items: center; gap: 6px; }
+    .uv-mp-swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+    .uv-mp-swatch.active { border-color: #ffffff; transform: scale(1.12); }
+    .uv-mp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .uv-mp-subhdr { font-family: var(--mono); font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted, #94a3b8); border-top: 1px solid var(--border, rgba(148,163,184,0.18)); padding-top: 6px; }
+    .uv-mp-list { display: flex; flex-direction: column; gap: 4px; max-height: 165px; overflow-y: auto; }
+    .uv-mp-empty { font-size: 10.5px; color: var(--muted, #94a3b8); font-style: italic; }
+    .uv-mp-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 7px; border: 1px solid var(--border, rgba(148,163,184,0.22)); }
+    .uv-mp-item-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .uv-mp-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .uv-mp-name { font-family: var(--mono); font-size: 10.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .uv-mp-loc { font-family: var(--mono); font-size: 9.5px; color: var(--muted, #94a3b8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .uv-mp-item-acts { display: flex; gap: 4px; flex-shrink: 0; }
+    .uv-mp-mini { padding: 2px 6px !important; font-size: 10px !important; min-height: 22px !important; }
+
+    .uv-workshop-modal {
+      position: fixed; inset: 12px; z-index: 82; border-radius: 12px; overflow: hidden;
+      background: var(--panel, #070d14); border: 1px solid var(--accent, #34d399);
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72);
+      display: flex; flex-direction: column;
+    }
+    .uv-workshop-modal.hidden { display: none; }
+    .uv-workshop-modal-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 10px; background: rgba(7, 13, 20, 0.96); color: #e6f4f0;
+      border-bottom: 1px solid rgba(52, 211, 153, 0.35); flex-shrink: 0;
+    }
+    .uv-workshop-modal-title { font-family: var(--mono); font-size: 11px; font-weight: 800; letter-spacing: 0.04em; color: #56f0b8; }
+    .uv-workshop-modal-close {
+      background: rgba(16, 26, 42, 0.9); color: #e6f4f0; border: 1px solid rgba(86, 240, 184, 0.45);
+      border-radius: 6px; padding: 4px 10px; font-family: var(--mono); font-size: 10.5px; font-weight: 700; cursor: pointer;
+    }
+    .uv-workshop-iframe { flex: 1; width: 100%; border: 0; background: #070d14; }
+    @media (max-width: 720px) {
+      .uv-workshop-modal { inset: 4px; border-radius: 8px; }
+    }
+
     /* Full-Spectrum EM Sensor Stack (cleanly docked inside Command Deck!) */
     .uv-em-head {
       display: flex;
@@ -1723,7 +1780,7 @@
       body.surface-active .uv-joy-knob { width: 32px; height: 32px; }
     }
   </style>
-  <script type="module" crossorigin src="./assets/universes-Cs-VKR7S.js"></script>
+  <script type="module" crossorigin src="./assets/universes-Cu_-nygE.js"></script>
 </head>
 <body>
   <canvas id="uv-canvas"></canvas>
@@ -1757,9 +1814,10 @@
 
       <div class="uv-quick-utils">
         <button id="uv-cockpit-btn" class="uv-btn" type="button" title="Toggle 3rd-Person Flying Saucer vs Inside-the-Green-Glass-Dome 3D Cockpit View (Shortcut: V)">🛸 Cockpit</button>
+        <button id="uv-workshop-btn" class="uv-btn" type="button" title="Open ULG 3D Material Workshop to sculpt & deploy live first-principles machines into this world">🔧 Workshop</button>
         <button id="uv-xr-btn" class="uv-btn" type="button" title="Enter native WebXR WebGPU headset mode or Side-by-Side Stereo VR Preview">🥽 XR</button>
         <button id="uv-share-btn" class="uv-btn" type="button" title="Copy a seedable URL link to your exact universe, epoch, star/planet, and multiplayer room">🔗 Share</button>
-        <button id="uv-room-btn" class="uv-btn" type="button" title="Join or leave a PeerCompute multiplayer UFO room (locks timescale to 1.0x)">🌐 Solo</button>
+        <button id="uv-room-btn" class="uv-btn" type="button" title="Open PeerCompute multiplayer Room Lobby, Peer Roster & Warp-to-Peer (locks timescale to 1.0x)">🌐 Solo</button>
         <button id="uv-autopilot-btn" class="uv-btn" type="button" title="Start or stop the physics-aware 40-OOM guided tour across every live WebGPU scale">▶ Tour</button>
       </div>
     </div>

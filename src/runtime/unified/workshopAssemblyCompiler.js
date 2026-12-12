@@ -19,6 +19,13 @@ import {
   parseWorkshopMaterialSpec,
   resolveWorkshopMaterial
 } from './workshopMaterialPhysics.js';
+import {
+  buildWingsSdfCache,
+  computeFaceNormalAndCenter,
+  computeWingsMeshMassProperties,
+  sanitizeWingsMesh,
+  wingsMeshLocalSignedDistance
+} from './workshopWingsMeshEngine.js';
 
 export const ULG_WORKSHOP_ASSEMBLY_SCHEMA = 'ulg.workshop.emergent-assembly.v1';
 export const ULG_WORKSHOP_TEMPLATE_STORAGE_KEY = 'ulg_workshop_emergent_templates_v1';
@@ -27,7 +34,7 @@ export const ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA_REF = 'ulg.workshop.eshkol-di
 // Hard architectural & GPU buffer bounds (shared by compiler, JSON importer, renderer, & UI)
 export const MAX_WORKSHOP_BODIES = 96;
 export const MAX_WORKSHOP_SUB_PRIMS = 384;
-export const MAX_IMPORT_JSON_BYTES = 512_000;
+export const MAX_IMPORT_JSON_BYTES = 1_500_000;
 export const MAX_SAVED_TEMPLATES = 32;
 
 // Exact GPU binary strides (all 16-byte vec4 aligned)
@@ -48,11 +55,12 @@ export const WORKSHOP_SHAPE_IDS = Object.freeze({
   Cone: 4,
   Torus: 5,
   Gear: 6,
-  Blade: 7
+  Blade: 7,
+  CustomMesh: 8
 });
 
 export const WORKSHOP_SHAPE_LIST = Object.freeze([
-  'Box', 'Cylinder', 'Sphere', 'Tube', 'Cone', 'Torus', 'Gear', 'Blade'
+  'Box', 'Cylinder', 'Sphere', 'Tube', 'Cone', 'Torus', 'Gear', 'Blade', 'CustomMesh'
 ]);
 
 export const CAVITY_FILL_IDS = Object.freeze({
@@ -256,6 +264,17 @@ function jacobiSymmetric3x3(I) {
 
 export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
   const shape = prim.shape || 'Box';
+  if (shape === 'CustomMesh' && prim.customMesh) {
+    const mp = computeWingsMeshMassProperties(prim.customMesh, rhoSolid);
+    return {
+      vol: mp.vol,
+      mass: mp.mass,
+      inertiaLocal: mp.inertiaLocal,
+      inertiaTensor3x3: mp.inertiaTensor3x3,
+      comLocal: mp.comLocal,
+      boundR: mp.boundR
+    };
+  }
   const sx = Math.max(0.015, finiteNum(prim.scale?.[0], 0.12));
   const sy = Math.max(0.015, finiteNum(prim.scale?.[1], 0.12));
   const sz = Math.max(0.015, finiteNum(prim.scale?.[2], 0.12));
@@ -390,7 +409,11 @@ export function sanitizeEshkolClosure(raw) {
  */
 export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
   const raw = rawIn && typeof rawIn === 'object' && !Array.isArray(rawIn) ? rawIn : {};
-  const shape = WORKSHOP_SHAPE_LIST.includes(raw.shape) ? raw.shape : 'Box';
+  let shape = WORKSHOP_SHAPE_LIST.includes(raw.shape) ? raw.shape : 'Box';
+  const customMesh = shape === 'CustomMesh' ? sanitizeWingsMesh(raw.customMesh) : null;
+  if (shape === 'CustomMesh' && !customMesh) {
+    shape = 'Box';
+  }
   const cavityRaw = String(raw.cavityFill || 'none').trim().toLowerCase();
   const cavityFill = Object.prototype.hasOwnProperty.call(CAVITY_FILL_IDS, cavityRaw) ? cavityRaw : 'none';
   const rawId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64).trim() : '';
@@ -425,11 +448,21 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
       clamp(finiteNum(rotArr[1], 0), -360, 360),
       clamp(finiteNum(rotArr[2], 0), -360, 360)
     ],
-    scale: [
-      clamp(finiteNum(scArr[0], 0.14), 0.015, 4.0),
-      clamp(finiteNum(scArr[1], 0.14), 0.015, 4.0),
-      clamp(finiteNum(scArr[2], 0.14), 0.015, 4.0)
-    ],
+    scale: customMesh
+      ? (() => {
+        const mp = computeWingsMeshMassProperties(customMesh, 1000);
+        return [
+          clamp(mp.halfExtents[0], 0.015, 4.0),
+          clamp(mp.halfExtents[1], 0.015, 4.0),
+          clamp(mp.halfExtents[2], 0.015, 4.0)
+        ];
+      })()
+      : [
+        clamp(finiteNum(scArr[0], 0.14), 0.015, 4.0),
+        clamp(finiteNum(scArr[1], 0.14), 0.015, 4.0),
+        clamp(finiteNum(scArr[2], 0.14), 0.015, 4.0)
+      ],
+    customMesh,
     innerRadiusRatio: clamp(finiteNum(raw.innerRadiusRatio, 0.68), 0.18, 0.90),
     teeth: Math.max(6, Math.min(24, Math.round(finiteNum(raw.teeth, 12)))),
     weldGroupId,
@@ -535,7 +568,7 @@ const BLADE_INV_SIN = Math.sin(-0.45);
 const BLADE_FWD_COS = Math.cos(0.45);
 const BLADE_FWD_SIN = Math.sin(0.45);
 
-export function primitiveLocalSignedDistance(part, pLocal) {
+export function primitiveLocalSignedDistance(part, pLocal, customSdfCache = null) {
   let px = pLocal[0];
   let py = pLocal[1];
   let pz = pLocal[2];
@@ -545,6 +578,9 @@ export function primitiveLocalSignedDistance(part, pLocal) {
   const sz = Math.max(0.015, sc[2]);
   const shape = part.shape;
 
+  if (shape === 'CustomMesh' && part.customMesh) {
+    return wingsMeshLocalSignedDistance(part.customMesh, [px, py, pz], customSdfCache);
+  }
   if (shape === 'Sphere') {
     const r = Math.max(0.015, (sx + sy + sz) / 3);
     return Math.hypot(px, py, pz) - r;
@@ -610,8 +646,18 @@ function buildPartContactProbe(part) {
   const sz = Math.max(0.015, sc[2]);
   const shape = part.shape;
   const localPts = [];
+  let customSdfCache = null;
 
-  if (shape === 'Sphere') {
+  if (shape === 'CustomMesh' && part.customMesh) {
+    customSdfCache = buildWingsSdfCache(part.customMesh);
+    for (let i = 0; i < part.customMesh.verts.length; i += 1) {
+      localPts.push([...part.customMesh.verts[i]]);
+    }
+    for (let fi = 0; fi < part.customMesh.faces.length; fi += 1) {
+      const { center } = computeFaceNormalAndCenter(part.customMesh.verts, part.customMesh.faces[fi]);
+      localPts.push(center);
+    }
+  } else if (shape === 'Sphere') {
     const r = Math.max(0.015, (sx + sy + sz) / 3);
     localPts.push([0, 0, 0], [r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r]);
     const c = r / Math.sqrt(3);
@@ -699,6 +745,7 @@ function buildPartContactProbe(part) {
     part,
     pos,
     invQ,
+    customSdfCache,
     worldPts,
     min: [minX, minY, minZ],
     max: [maxX, maxY, maxZ]
@@ -707,7 +754,7 @@ function buildPartContactProbe(part) {
 
 function worldSdfOfProbe(probe, wp) {
   const rel = [wp[0] - probe.pos[0], wp[1] - probe.pos[1], wp[2] - probe.pos[2]];
-  return primitiveLocalSignedDistance(probe.part, quatRotateVec(probe.invQ, rel));
+  return primitiveLocalSignedDistance(probe.part, quatRotateVec(probe.invQ, rel), probe.customSdfCache);
 }
 
 export function primitivesPhysicallyTouch(partA, partB, tol = WELD_CONTACT_TOL_M, probeA = null, probeB = null) {
@@ -945,21 +992,39 @@ export function compileWorkshopAssembly(assemblyIn, {
     vx *= invM; vy *= invM; vz *= invM;
     wx *= invM; wy *= invM; wz *= invM;
 
-    // Exact 3x3 Steiner parallel-axis inertia tensor in world frame (using true Cone COM & Blade -0.45 rad Y twist!)
+    // Exact 3x3 Steiner parallel-axis inertia tensor in world frame (using true Cone/CustomMesh COM & full 3x3 tensor!)
     const BLADE_TWIST_QUAT = [0, Math.sin(-0.225), 0, Math.cos(-0.225)];
     const Iworld = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let hasFullTensor = false;
     for (const m of members) {
       const qInert = m.part.shape === 'Blade' ? quatNorm(quatMul(m.qWorld, BLADE_TWIST_QUAT)) : m.qWorld;
       m.qInertia = qInert;
       const R = quatToMat3(qInert);
-      const [ilx, ily, ilz] = m.geom.inertiaLocal;
-      // R * diag(il) * R^T
-      for (let r = 0; r < 3; r += 1) {
-        for (let c = 0; c < 3; c += 1) {
-          Iworld[r * 3 + c] +=
-            R[r * 3 + 0] * ilx * R[c * 3 + 0]
-            + R[r * 3 + 1] * ily * R[c * 3 + 1]
-            + R[r * 3 + 2] * ilz * R[c * 3 + 2];
+      if (m.geom.inertiaTensor3x3) {
+        hasFullTensor = true;
+        const Il = m.geom.inertiaTensor3x3;
+        // Exact R * I_local * R^T for asymmetric closed-manifold custom meshes
+        const T = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (let r = 0; r < 3; r += 1) {
+          for (let c = 0; c < 3; c += 1) {
+            T[r * 3 + c] = R[r * 3 + 0] * Il[0 * 3 + c] + R[r * 3 + 1] * Il[1 * 3 + c] + R[r * 3 + 2] * Il[2 * 3 + c];
+          }
+        }
+        for (let r = 0; r < 3; r += 1) {
+          for (let c = 0; c < 3; c += 1) {
+            Iworld[r * 3 + c] += T[r * 3 + 0] * R[c * 3 + 0] + T[r * 3 + 1] * R[c * 3 + 1] + T[r * 3 + 2] * R[c * 3 + 2];
+          }
+        }
+      } else {
+        const [ilx, ily, ilz] = m.geom.inertiaLocal;
+        // R * diag(il) * R^T
+        for (let r = 0; r < 3; r += 1) {
+          for (let c = 0; c < 3; c += 1) {
+            Iworld[r * 3 + c] +=
+              R[r * 3 + 0] * ilx * R[c * 3 + 0]
+              + R[r * 3 + 1] * ily * R[c * 3 + 1]
+              + R[r * 3 + 2] * ilz * R[c * 3 + 2];
+          }
         }
       }
       const dx = m.posCm[0] - cx;
@@ -977,7 +1042,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       Iworld[8] += m.geom.mass * (d2 - dz * dz);
     }
 
-    const { diag: inertiaPrin, quat: bodyQuat } = members.length === 1
+    const { diag: inertiaPrin, quat: bodyQuat } = (members.length === 1 && !hasFullTensor)
       ? { diag: members[0].geom.inertiaLocal, quat: members[0].qInertia }
       : jacobiSymmetric3x3(Iworld);
     const invBodyQuat = quatConj(bodyQuat);
@@ -1011,6 +1076,7 @@ export function compileWorkshopAssembly(assemblyIn, {
         partId: m.part.id,
         bodyIdx: bIdx,
         shapeId: WORKSHOP_SHAPE_IDS[m.part.shape] ?? 0,
+        customMesh: m.part.customMesh || null,
         matIdx: m.matIdx,
         localPos,
         localQuat,

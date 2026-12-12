@@ -240,6 +240,13 @@ capabilities:
     dependency_constructor: "createUnifiedMlsMpmContinuumOperator"
     dependency_paths: ["src/runtime/unified/workshopMultiphysicsGpu.js", "src/runtime/unified/workshopMeshPpfGpu.js", "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js", "src/visualization/sphPhaseDemoMount.js"]
 
+  - id: workshop-wings3d-webxr-astro-mp
+    feature: "Wings3D-parity Workshop 3D closed-manifold modeling on exact GPU Mesh-PPF/voxelizer, first-class shared WebXR+WebGPU across Workshop & Universes, PeerCompute astrophysics multiplayer with SpatialTileLeaseBroker machine authority, and live Workshop-to-Universes first-principles machine deployment"
+    arming: { kind: other, path: "src/runtime/astrophysics/deployedWorkshopMachineRuntime.js", pattern: "createDeployedWorkshopMachineRuntime" }
+    dependencies: [canonical-gpu-operators, workshop-app]
+    dependency_constructor: "createWorkshopMultiphysicsSessionWebGpu"
+    dependency_paths: ["src/runtime/astrophysics/deployedWorkshopMachineRuntime.js", "src/runtime/unified/workshopWingsMeshEngine.js", "src/runtime/shared/webxrWebGpuBridge.js", "src/runtime/astrophysics/ufoMultiplayerMesh.js"]
+
 invariants:
   # ---- 1. Canonical Unified Facilities (proves real operator wiring passes cleanly) ----
   - id: facilities-use-unified-law-graph-and-mlsmpm
@@ -865,3 +872,93 @@ invariants:
       name: "sw_cell_face_react"
     decision:
       path: "ulg-core/runtime/sodiumWaterGpuEngine.js"
+
+  # ---- 12. Wings3D Modeling, First-Class WebXR, PeerCompute Astro Multiplayer & Live Machine Deployment ----
+  - id: workshop-wings3d-manifold-engine
+    kind: authority
+    severity: critical
+    incident: "Wings3D 3D modeling parity contract: Workshop custom editable meshes must be built on a watertight closed-manifold winged-edge/half-edge B-rep engine with Euler validation and exact signed-tetrahedron inertia."
+    config:
+      name: "createWingsMesh"
+    decision:
+      path: "src/runtime/unified/workshopWingsMeshEngine.js"
+
+  - id: workshop-wings3d-custom-mesh-exact-voxelizer
+    kind: authority
+    severity: critical
+    incident: "Wings3D custom mesh physics contract: solidWorldRasterizerGpu must voxelize arbitrary custom meshes (shapeId == 8u) via exact GPU Baerentzen-Aanaes signed distance + outward pseudonormals within <=7 storage buffers per stage, never AABB box approximations."
+    config:
+      name: "mesh_signed_distance_local"
+    decision:
+      path: "src/runtime/unified/operators/solidWorldRasterizerGpu.js"
+    forbidden_override:
+      pattern: "box_approx_custom_mesh"
+
+  - id: workshop-wings3d-controller-zero-innerhtml
+    kind: authority
+    severity: high
+    incident: "Workshop security gate: Wings3D context menu and numeric HUD controller must use strict DOM APIs with zero innerHTML/outerHTML/insertAdjacentHTML."
+    config:
+      name: "createWorkshopWingsController"
+    decision:
+      path: "src/demos/ulgWorkshopWingsController.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: webxr-asymmetric-frustum-projection
+    kind: authority
+    severity: critical
+    incident: "WebXR stereo correctness incident: universes.html ignored xrEyeView.projectionMatrix and view.transform and rendered monoscopic camera frames to both eyes. Shared webxrWebGpuBridge must extract exact asymmetric per-eye projection frusta for standard [0,1] and Reversed-Z / Reversed-Log-Depth."
+    config:
+      name: "extractAsymmetricFrustumFromXrProjection"
+    decision:
+      path: "src/runtime/shared/webxrWebGpuBridge.js"
+
+  - id: webxr-interaction-controllers-and-hands
+    kind: authority
+    severity: high
+    incident: "First-class WebXR interaction contract: both Workshop and Universes must share one 6-DOF controller, hand-tracking pinch, haptics, and two-hand manipulation controller."
+    config:
+      name: "createWebXrInteractionController"
+    decision:
+      path: "src/runtime/shared/webxrInteractionController.js"
+
+  - id: universes-webxr-consumes-eye-view
+    kind: authority
+    severity: critical
+    incident: "WebXR Universes stereo gap: ulgUniversesDemo.js must consume per-eye asymmetric frusta and 6-DOF headset transforms rather than reusing the monoscopic camera."
+    config:
+      name: "extractAsymmetricFrustumFromXrProjection"
+    decision:
+      path: "src/demos/ulgUniversesDemo.js"
+
+  - id: universes-multiplayer-spatial-lease-authority
+    kind: authority
+    severity: high
+    incident: "Astrophysics PeerCompute multiplayer contract: ufoMultiplayerMesh must use canonical PeerCompute SpatialTileLeaseBroker CAS leases for shared deployed-machine simulation ownership and smooth remote peer interpolation."
+    config:
+      name: "SpatialTileLeaseBroker"
+    decision:
+      path: "src/runtime/astrophysics/ufoMultiplayerMesh.js"
+
+  - id: universes-multiplayer-ui-zero-innerhtml
+    kind: authority
+    severity: high
+    incident: "Astrophysics multiplayer UI security gate: Room Lobby and Peer Roster modal must use strict DOM APIs with zero innerHTML/outerHTML/insertAdjacentHTML."
+    config:
+      name: "createUniversesMultiplayerUi"
+    decision:
+      path: "src/runtime/astrophysics/universesMultiplayerUi.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: universes-deployed-machines-run-real-workshop-gpu
+    kind: authority
+    severity: critical
+    incident: "ADR-0001 Strip-All-Labels contract: Workshop machines deployed into universes.html must execute on ULG's real createWorkshopMultiphysicsSessionWebGpu GPU solver coupled to local planetary gravity, deformed terrain, atmosphere, and CFD wind with zero role-tag or lumped-JS shortcuts."
+    config:
+      name: "createWorkshopMultiphysicsSessionWebGpu"
+    decision:
+      path: "src/runtime/astrophysics/deployedWorkshopMachineRuntime.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](battery|motor|engine|reactor)"

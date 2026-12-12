@@ -57,6 +57,21 @@ import {
   pickPartAtRay,
   projectRayOntoAxis
 } from './ulgWorkshopRenderer.js';
+import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
+import {
+  convertWorkshopPartToWingsMesh,
+  wingsFaceExtrude,
+  wingsFaceInset,
+  wingsBodySmoothCatmullClark,
+  wingsTransformSelection
+} from '../runtime/unified/workshopWingsMeshEngine.js';
+import {
+  buildStereoSbsEyePair,
+  composeXrRigEyeTransform,
+  createWebXrWebGpuBridge
+} from '../runtime/shared/webxrWebGpuBridge.js';
+import { createWebXrInteractionController } from '../runtime/shared/webxrInteractionController.js';
+import { createWorkshopSideAstrophysicsBridge } from '../runtime/unified/workshopAstrophysicsBridge.js';
 import {
   ESHKOL_LIVE_LAW_PANEL_SCHEMA,
   mountEshkolLiveLawPanel
@@ -145,7 +160,7 @@ export async function mountUlgWorkshopDemo() {
   const abortCtrl = new AbortController();
   const sig = abortCtrl.signal;
 
-  const { device } = await requestCompatibleWebGpuDevice({ label: 'ulg-workshop' });
+  const { device } = await requestCompatibleWebGpuDevice({ label: 'ulg-workshop', xrCompatible: true });
   device.addEventListener('uncapturederror', (ev) => {
     console.error('[ulg-workshop-gpu-error]', ev?.error?.message || ev);
   }, { signal: sig });
@@ -160,6 +175,10 @@ export async function mountUlgWorkshopDemo() {
   const btnSimPlay = $('btn-sim-play');
   const btnSimStep = $('btn-sim-step');
   const btnSimReset = $('btn-sim-reset');
+  const btnWorkshopXr = $('btn-workshop-xr');
+  const embeddedDeployBar = $('embedded-deploy-bar');
+  const embeddedPlanetChip = $('embedded-planet-chip');
+  const btnDeployToWorld = $('btn-deploy-to-world');
   const btnThemeToggle = $('btn-theme-toggle');
   const btnMobileParts = $('btn-mobile-parts');
   const btnMobileInsp = $('btn-mobile-insp');
@@ -797,10 +816,15 @@ export async function mountUlgWorkshopDemo() {
     const prev = assembly.parts[selectedIdx];
     const nextMat = selPartMat.value;
     const nextIso = normalizeWorkshopIsotopeForMaterial(nextMat, selPartIsotope?.value || null);
+    const nextShape = selPartShape.value;
+    const customMeshNext = nextShape === 'CustomMesh'
+      ? (prev.customMesh || convertWorkshopPartToWingsMesh(prev))
+      : null;
     const updated = normalizeWorkshopPrimitive({
       ...prev,
       name: inpPartName.value.trim() || prev.name,
-      shape: selPartShape.value,
+      shape: nextShape,
+      customMesh: customMeshNext,
       material: nextMat,
       isotope: nextIso,
       isStatic: chkPartStatic.checked,
@@ -1035,6 +1059,7 @@ export async function mountUlgWorkshopDemo() {
       stopSimulation();
       recompilePreview();
     }
+    wingsCtrl?.syncToolbarUi?.();
     updateCanvasCursor();
   }
 
@@ -1068,8 +1093,304 @@ export async function mountUlgWorkshopDemo() {
     renderPartsList();
     syncInspectorFromSelection();
     frameCameraToAssembly();
+    wingsCtrl?.onPartSelectionChanged?.();
     closeMobileDrawers();
   }
+
+  function addCustomMeshPart(kindLabel, wingsMesh, overrides = {}) {
+    flushActiveInspectorEdit();
+    if (assembly.parts.length >= MAX_WORKSHOP_SUB_PRIMS) {
+      showToast(`Reached maximum of ${MAX_WORKSHOP_SUB_PRIMS} primitives.`);
+      return -1;
+    }
+    if (countDistinctBodies(assembly.parts) >= MAX_WORKSHOP_BODIES) {
+      showToast(`Reached maximum of ${MAX_WORKSHOP_BODIES} rigid bodies.`);
+      return -1;
+    }
+    const refPart = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+    const chosenAddMat = overrides.material || selAddMat?.value || 'Al';
+    const chosenAddIso = overrides.isotope !== undefined
+      ? normalizeWorkshopIsotopeForMaterial(chosenAddMat, overrides.isotope)
+      : (selAddMat?.value ? normalizeWorkshopIsotopeForMaterial(chosenAddMat, selAddIsotope?.value || null) : null);
+    setMode('build');
+    const pos = Array.isArray(overrides.pos)
+      ? [...overrides.pos]
+      : (refPart
+        ? [Math.max(-12, Math.min(12, Number((refPart.pos[0] + refPart.scale[0] + 0.24).toFixed(3)))), refPart.pos[1], refPart.pos[2]]
+        : [0, 0.22, 0]);
+    const seq = partSeq++;
+    const nextPart = normalizeWorkshopPrimitive({
+      id: `mesh-${seq}-${Date.now().toString(36).slice(-4)}`,
+      name: `${chosenAddIso || chosenAddMat} ${kindLabel} ${assembly.parts.length + 1}`,
+      shape: 'CustomMesh',
+      customMesh: wingsMesh,
+      material: chosenAddMat,
+      isotope: chosenAddIso,
+      pos,
+      rotDeg: Array.isArray(overrides.rotDeg) ? [...overrides.rotDeg] : [0, 0, 0]
+    }, assembly.parts.length);
+    prevSelectedIdx = selectedIdx;
+    assembly.parts.push(nextPart);
+    selectedIdx = assembly.parts.length - 1;
+    multiSelected.clear();
+    multiSelected.add(selectedIdx);
+    markAssemblyMutated({ refreshList: true, refreshInspector: true });
+    showToast(`Added editable Wings3D ${kindLabel}.`);
+    return selectedIdx;
+  }
+
+  // ---- Wings3D Interactive Controller, Shared WebXR Engine & Universes Deploy Bridge ----
+  const viewportEl = canvas.parentElement || document.body;
+  const wingsCtrl = createWorkshopWingsController({
+    viewportEl,
+    getParts: () => assembly.parts,
+    setParts: (nextParts) => {
+      assembly.parts = nextParts;
+      if (selectedIdx >= assembly.parts.length) selectedIdx = assembly.parts.length - 1;
+      multiSelected.clear();
+      if (selectedIdx >= 0) multiSelected.add(selectedIdx);
+    },
+    getSelectedIdx: () => selectedIdx,
+    getMultiSelectedIndices: () => [...multiSelected].filter((i) => i >= 0 && i < assembly.parts.length),
+    selectPartIndex: (idx, opts) => selectPartIndex(idx, opts),
+    addCustomMeshPart,
+    markAssemblyMutated: (opts) => {
+      markAssemblyMutated(opts);
+      wingsCtrl?.syncToolbarUi?.();
+    },
+    showToast,
+    isBuildMode: () => mode === 'build',
+    signal: sig
+  });
+
+  // Embedded Workshop <-> Universes bridge (relative ./workshop.html?embedded=universes)
+  let embeddedEditMachineId = null;
+  const updateEmbeddedBanner = (ctx) => {
+    if (!ctx || !embeddedDeployBar) return;
+    embeddedDeployBar.classList.remove('hidden');
+    if (embeddedPlanetChip) {
+      embeddedPlanetChip.textContent = `${ctx.planetName} · g=${ctx.gravityMS2.toFixed(1)} · ${Math.round(ctx.surfaceTempK)}K`;
+    }
+  };
+  const astroBridge = createWorkshopSideAstrophysicsBridge({
+    onPlanetContext: (ctx) => updateEmbeddedBanner(ctx),
+    onLoadEditAssembly: (editAsm, machineId) => {
+      embeddedEditMachineId = machineId || null;
+      try {
+        loadAssembly(editAsm);
+        showToast(`Editing deployed machine "${editAsm.name}"`);
+      } catch (err) {
+        showToast(`Could not load machine for edit: ${err?.message || err}`);
+      }
+    },
+    signal: sig
+  });
+  if (astroBridge.isEmbeddedFromUniverses) {
+    updateEmbeddedBanner(astroBridge.getPlanetContext());
+  }
+  btnDeployToWorld?.addEventListener('click', () => {
+    flushActiveInspectorEdit();
+    const res = astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId });
+    if (res.ok) {
+      showToast(`Deployed "${res.assembly.name}" into Universes world!`);
+    } else {
+      showToast('Add at least one part before deploying to world.');
+    }
+  }, { signal: sig });
+
+  // First-Class Shared WebXR + WebGPU Tabletop Bridge & Controller/Hand Interaction
+  const xrRig = {
+    origin: [0, -0.45, 1.35],
+    yaw: 0,
+    scale: 1.0
+  };
+  const xrController = createWebXrInteractionController({
+    radialItems: ['Body', 'Face', 'Edge', 'Vert', 'Extrude', 'Inset', 'Smooth', 'Sim'],
+    rayLengthM: 3.5
+  });
+  let xrActiveOverlay = null;
+  let xrGrabDrag = null;
+
+  const xrBridge = createWebXrWebGpuBridge(device, {
+    colorFormat: renderer.format,
+    onStateChange: (st) => {
+      if (!btnWorkshopXr) return;
+      btnWorkshopXr.classList.toggle('active', st.active);
+      btnWorkshopXr.setAttribute('aria-pressed', st.active ? 'true' : 'false');
+      btnWorkshopXr.textContent = st.active
+        ? (st.mode === 'webxr-ar' ? '🥽 Exit AR' : (st.mode === 'webxr-native' ? '🥽 Exit VR' : '🥽 Exit SBS'))
+        : '🥽 VR/AR';
+      if (st.active) showToast(`WebXR: ${st.statusText}`);
+    }
+  });
+
+  function handleWorkshopXrInput(snap) {
+    // Two-hand tabletop scale & yaw rotation
+    if (snap.twoHand.active) {
+      xrRig.scale = Math.max(0.25, Math.min(4.0, xrRig.scale / Math.max(0.5, Math.min(2.0, snap.twoHand.scaleRatio))));
+      xrRig.yaw += snap.twoHand.deltaYaw;
+    }
+    // Left thumbstick smoothly orbits/moves tabletop rig
+    if (Math.abs(snap.left.thumbstick[0]) > 0.05 || Math.abs(snap.left.thumbstick[1]) > 0.05) {
+      xrRig.origin[0] += snap.left.thumbstick[0] * 0.025 * xrRig.scale;
+      xrRig.origin[2] += snap.left.thumbstick[1] * 0.025 * xrRig.scale;
+    }
+    // Diegetic wrist radial menu selection
+    if (snap.radialSelectedItem) {
+      xrController.pulseHaptic('right', 0.55, 25);
+      const act = snap.radialSelectedItem;
+      if (act === 'Body' || act === 'Face' || act === 'Edge' || act === 'Vert') {
+        setMode('build');
+        wingsCtrl.setSelectionMode(act === 'Vert' ? 'vertex' : act.toLowerCase());
+      } else if (act === 'Extrude') {
+        wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s.length ? s : [0], 0.08, 'normal'));
+      } else if (act === 'Inset') {
+        wingsCtrl.runImmediateOp('VR Inset', (m, s) => wingsFaceInset(m, s.length ? s : [0], 0.25, true));
+      } else if (act === 'Smooth') {
+        wingsCtrl.runImmediateOp('VR Catmull-Clark', (m) => wingsBodySmoothCatmullClark(m, 1));
+      } else if (act === 'Sim') {
+        setMode(mode === 'simulate' ? 'build' : 'simulate');
+      }
+      return;
+    }
+
+    const rHand = snap.right;
+    if (!rHand.connected || !rHand.rayOrigin || !rHand.rayDir) return;
+    const ray = { origin: rHand.rayOrigin, dir: rHand.rayDir };
+
+    if (mode === 'build') {
+      if (rHand.triggerPressed) {
+        if (wingsCtrl.getSelectionMode() !== 'body' && wingsCtrl.pickSubElement(ray, { shiftKey: rHand.squeezeDown })) {
+          xrController.pulseHaptic('right', 0.4, 18);
+          xrGrabDrag = { kind: 'sub', startPos: [...(rHand.gripPos || rHand.rayOrigin)] };
+        } else {
+          const hitIdx = pickPartAtRay(ray, assembly.parts);
+          if (hitIdx >= 0) {
+            selectPartIndex(hitIdx, { multi: false });
+            wingsCtrl.onPartSelectionChanged();
+            xrController.pulseHaptic('right', 0.45, 22);
+            xrGrabDrag = { kind: 'part', idx: hitIdx, startHand: [...(rHand.gripPos || rHand.rayOrigin)], startPos: [...assembly.parts[hitIdx].pos] };
+          }
+        }
+      } else if (rHand.triggerDown && xrGrabDrag) {
+        const curH = rHand.gripPos || rHand.rayOrigin;
+        if (xrGrabDrag.kind === 'part' && assembly.parts[xrGrabDrag.idx]) {
+          const pt = assembly.parts[xrGrabDrag.idx];
+          pt.pos = [
+            Math.max(-12, Math.min(12, xrGrabDrag.startPos[0] + (curH[0] - xrGrabDrag.startHand[0]))),
+            Math.max(0.02, Math.min(12, xrGrabDrag.startPos[1] + (curH[1] - xrGrabDrag.startHand[1]))),
+            Math.max(-12, Math.min(12, xrGrabDrag.startPos[2] + (curH[2] - xrGrabDrag.startHand[2])))
+          ];
+          markAssemblyMutated({ refreshInspector: false });
+        } else if (xrGrabDrag.kind === 'sub' && selectedIdx >= 0 && assembly.parts[selectedIdx]?.customMesh) {
+          const dVec = [curH[0] - xrGrabDrag.startPos[0], curH[1] - xrGrabDrag.startPos[1], curH[2] - xrGrabDrag.startPos[2]];
+          if (Math.hypot(...dVec) > 0.005) {
+            const pt = assembly.parts[selectedIdx];
+            const res = wingsTransformSelection(pt.customMesh, {
+              mode: wingsCtrl.getSelectionMode(),
+              selection: wingsCtrl.getSubSelection(),
+              op: 'move',
+              deltaVec: dVec
+            });
+            pt.customMesh = res.mesh;
+            xrGrabDrag.startPos = [...curH];
+            markAssemblyMutated({ refreshInspector: false });
+          }
+        }
+      } else if (rHand.triggerReleased) {
+        xrGrabDrag = null;
+      }
+      // Primary button (A) in XR quickly extrudes selected face!
+      if (rHand.primaryPressed && wingsCtrl.getSelectionMode() === 'face' && wingsCtrl.getSubSelection().length > 0) {
+        wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s, 0.06, 'normal'));
+        xrController.pulseHaptic('right', 0.65, 30);
+      }
+    } else if (mode === 'simulate' && session) {
+      if (rHand.triggerDown) {
+        const hitPos = [
+          ray.origin[0] + ray.dir[0] * 1.4,
+          Math.max(0.05, ray.origin[1] + ray.dir[1] * 1.4),
+          ray.origin[2] + ray.dir[2] * 1.4
+        ];
+        const toolCode = rHand.squeezeDown ? 2 : 1;
+        session.setInteraction({
+          mode: toolCode,
+          bodyIdx: -2,
+          pos: hitPos,
+          strength: toolCode === 2 ? 1.5e6 : 65,
+          radius: 0.55
+        });
+      } else if (rHand.triggerReleased) {
+        session.setInteraction(null);
+      }
+    }
+  }
+
+  function onWorkshopXrFrame(_time, eyeViews, _pose, frame, refSpace, xrSession) {
+    if (disposed || deviceLost) return;
+    const rigQuat = [0, Math.sin(xrRig.yaw * 0.5), 0, Math.cos(xrRig.yaw * 0.5)];
+    const snap = xrController.update(frame, refSpace, xrSession, {
+      rigOrigin: xrRig.origin,
+      rigQuat,
+      rigScale: xrRig.scale
+    });
+    handleWorkshopXrInput(snap);
+    xrActiveOverlay = xrController.buildXrOverlayGeometry({ rigScale: xrRig.scale });
+
+    const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    const activeSubIdx = mode === 'build' && selectedIdx >= 0
+      ? compiledPreview.subPrims.findIndex((s) => s.partIndex === selectedIdx)
+      : -1;
+    const gizmoPos = mode === 'build' && selectedIdx >= 0 && selectedIdx < assembly.parts.length
+      ? assembly.parts[selectedIdx].pos
+      : null;
+
+    for (let i = 0; i < eyeViews.length; i += 1) {
+      const ev = eyeViews[i];
+      const composed = composeXrRigEyeTransform({
+        rigOrigin: xrRig.origin,
+        rigQuat,
+        rigScale: xrRig.scale,
+        xrEyeView: ev,
+        reversedZ: false,
+        nearOverride: 0.04,
+        farOverride: 160.0
+      });
+      renderer.render({
+        camera,
+        compiled: compiledPreview,
+        session: mode === 'simulate' ? session : null,
+        selectedSubIdx: activeSubIdx,
+        gizmoPos,
+        gizmoHoverAxis: -1,
+        toolIndicator: null,
+        overlayMode,
+        lightTheme: isLightThemeNow(),
+        wingsOverlay: wingsOv,
+        xrOverlay: xrActiveOverlay,
+        xrEyeView: {
+          ...ev,
+          eye: composed.eye,
+          vp: composed.vp,
+          invVp: composed.invVp
+        }
+      });
+    }
+
+    // Step GPU multiphysics cleanly in XR simulate mode
+    if (mode === 'simulate' && session && simPlaying && !gpuBusy && !distillInFlight) {
+      const activeSess = session;
+      enqueueGpuOp(async () => {
+        if (disposed || deviceLost || session !== activeSess) return;
+        const tel = await activeSess.step(1 / 60, { readTelemetry: (telemetryFrameMod++ % 6) === 0 });
+        if (tel && session === activeSess) updateTelemetryDom(tel);
+      }).catch(() => {});
+    }
+  }
+
+  btnWorkshopXr?.addEventListener('click', () => {
+    void xrBridge.toggleXr(onWorkshopXrFrame);
+  }, { signal: sig });
 
   function addPrimitive(shapeName) {
     flushActiveInspectorEdit();
@@ -1493,32 +1814,64 @@ export async function mountUlgWorkshopDemo() {
     if (document.activeElement && typeof document.activeElement.blur === 'function' && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
+    // Live Wings3D modal op: LMB confirms, RMB cancels!
+    if (mode === 'build' && wingsCtrl.isModalActive()) {
+      if (ev.button === 0) wingsCtrl.commitModalOp();
+      else if (ev.button === 2) wingsCtrl.cancelModalOp();
+      return;
+    }
+    wingsCtrl.hideContextMenu();
     try { canvas.setPointerCapture(ev.pointerId); } catch {}
     const { ndcX, ndcY, aspect } = canvasNdc(ev);
     const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
 
     if (mode === 'build' && ev.button === 0 && !ev.altKey) {
-      // 1. Check 3D Gizmo axis hit on selected part first
+      // 1. Sub-element picking & Tweak direct-drag when in Face/Edge/Vertex Wings3D mode!
+      if (wingsCtrl.getSelectionMode() !== 'body') {
+        const hitSub = wingsCtrl.pickSubElement(ray, { shiftKey: ev.shiftKey });
+        if (hitSub) {
+          if (wingsCtrl.isTweakEnabled() && selectedIdx >= 0 && assembly.parts[selectedIdx]?.customMesh) {
+            wingsCtrl.pushUndoSnapshot('Tweak');
+            dragState = {
+              pointerId: ev.pointerId,
+              kind: 'tweak',
+              startX: ev.clientX,
+              startY: ev.clientY,
+              lastX: ev.clientX,
+              lastY: ev.clientY
+            };
+          }
+          return;
+        }
+      }
+      // 2. Check 3D Gizmo axis hit on selected part (Move / Rotate / Scale!)
       if (selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
         const selPart = assembly.parts[selectedIdx];
         const axis = pickGizmoAxis(ray, selPart.pos);
         if (axis !== null) {
+          wingsCtrl.pushUndoSnapshot(`${wingsCtrl.getGizmoMode()} gizmo`);
           const startProj = projectRayOntoAxis(ray, selPart.pos, axis);
           dragState = {
             pointerId: ev.pointerId,
             kind: 'gizmo',
+            gizmoMode: wingsCtrl.getGizmoMode(),
             axis,
             partIdx: selectedIdx,
             startPos: [...selPart.pos],
+            startRot: [...selPart.rotDeg],
+            startScale: [...selPart.scale],
+            startX: ev.clientX,
             startProj
           };
           return;
         }
       }
-      // 2. Ray-pick part (with hollow-bore analytical Tube picking!)
+      // 3. Ray-pick part (exact CustomMesh + hollow-bore analytical Tube picking!)
       const hitIdx = pickPartAtRay(ray, assembly.parts);
       if (hitIdx >= 0) {
+        const changed = hitIdx !== selectedIdx;
         selectPartIndex(hitIdx, { multi: false });
+        if (changed) wingsCtrl.onPartSelectionChanged();
         dragState = {
           pointerId: ev.pointerId,
           kind: 'orbit',
@@ -1573,6 +1926,8 @@ export async function mountUlgWorkshopDemo() {
     dragState = {
       pointerId: ev.pointerId,
       kind: ev.button === 2 || ev.shiftKey ? 'pan' : 'orbit',
+      wasRmb: ev.button === 2,
+      movedPx: 0,
       startX: ev.clientX,
       startY: ev.clientY,
       startYaw: camera.yaw,
@@ -1583,10 +1938,15 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   canvas.addEventListener('pointermove', (ev) => {
+    if (mode === 'build' && wingsCtrl.isModalActive()) {
+      wingsCtrl.handleModalPointerMove(ev.clientX, ev.clientY);
+      return;
+    }
     if (!dragState) {
       if (mode === 'build' && selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
         const { ndcX, ndcY, aspect } = canvasNdc(ev);
         const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
+        wingsCtrl.updateHoverSubElement(ray);
         const ax = pickGizmoAxis(ray, assembly.parts[selectedIdx].pos);
         const nextHover = ax === null ? -1 : ax;
         if (nextHover !== gizmoHoverAxis) {
@@ -1600,7 +1960,29 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     if (ev.pointerId !== dragState.pointerId) return;
-    if (dragState.kind === 'orbit') {
+    if (dragState.wasRmb) {
+      dragState.movedPx = Math.max(dragState.movedPx || 0, Math.hypot(ev.clientX - dragState.startX, ev.clientY - dragState.startY));
+    }
+    if (dragState.kind === 'tweak') {
+      const part = assembly.parts[selectedIdx];
+      if (part?.customMesh) {
+        const scale = 0.0022 * camera.distance;
+        const dx = (ev.clientX - dragState.lastX) * scale;
+        const dy = -(ev.clientY - dragState.lastY) * scale;
+        dragState.lastX = ev.clientX;
+        dragState.lastY = ev.clientY;
+        const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
+        const res = wingsTransformSelection(part.customMesh, {
+          mode: wingsCtrl.getSelectionMode(),
+          selection: wingsCtrl.getSubSelection(),
+          op: 'move',
+          deltaVec: [dx * cy, dy, -dx * sy],
+          magnet: wingsCtrl.isMagnetEnabled() ? { enabled: true, radius: 0.22, profile: 'bell' } : null
+        });
+        part.customMesh = res.mesh;
+        markAssemblyMutated({ refreshInspector: false });
+      }
+    } else if (dragState.kind === 'orbit') {
       const dx = ev.clientX - dragState.startX;
       const dy = ev.clientY - dragState.startY;
       camera.yaw = dragState.startYaw - dx * 0.007;
@@ -1617,12 +1999,29 @@ export async function mountUlgWorkshopDemo() {
       const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
       const pNow = projectRayOntoAxis(ray, dragState.startPos, dragState.axis);
       let delta = pNow - dragState.startProj;
-      if (chkGridSnap.checked) delta = Math.round(delta * 20) / 20;
       const part = assembly.parts[dragState.partIdx];
       if (part) {
-        part.pos[dragState.axis] = dragState.axis === 1
-          ? Math.max(0.02, Math.min(12, Number((dragState.startPos[1] + delta).toFixed(3))))
-          : Math.max(-12, Math.min(12, Number((dragState.startPos[dragState.axis] + delta).toFixed(3))));
+        if (dragState.gizmoMode === 'rotate') {
+          let degDelta = (ev.clientX - dragState.startX) * 0.85;
+          if (chkGridSnap.checked) degDelta = Math.round(degDelta / 5) * 5;
+          part.rotDeg[dragState.axis] = Math.max(-360, Math.min(360, Number((dragState.startRot[dragState.axis] + degDelta).toFixed(1))));
+        } else if (dragState.gizmoMode === 'scale') {
+          const factor = Math.max(0.15, Math.min(4.0, 1 + delta * 1.8));
+          if (part.shape === 'CustomMesh' && part.customMesh) {
+            const axName = dragState.axis === 0 ? 'x' : (dragState.axis === 1 ? 'y' : 'z');
+            const res = wingsTransformSelection(part.customMesh, {
+              mode: 'body', selection: [0], op: 'scale', axis: axName, amount: (factor - 1) * 0.08
+            });
+            part.customMesh = res.mesh;
+          } else {
+            part.scale[dragState.axis] = Math.max(0.015, Math.min(4.0, Number((dragState.startScale[dragState.axis] * factor).toFixed(3))));
+          }
+        } else {
+          if (chkGridSnap.checked) delta = Math.round(delta * 20) / 20;
+          part.pos[dragState.axis] = dragState.axis === 1
+            ? Math.max(0.02, Math.min(12, Number((dragState.startPos[1] + delta).toFixed(3))))
+            : Math.max(-12, Math.min(12, Number((dragState.startPos[dragState.axis] + delta).toFixed(3))));
+        }
         markAssemblyMutated({ refreshInspector: true });
       }
     } else if (dragState.kind === 'interact' && session) {
@@ -1652,7 +2051,13 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   const onPointerEnd = (ev) => {
-    if (!dragState || ev.pointerId === dragState.pointerId) clearDrag();
+    if (!dragState || ev.pointerId === dragState.pointerId) {
+      const openWingsMenu = Boolean(mode === 'build' && dragState?.wasRmb && (dragState.movedPx || 0) < 5);
+      clearDrag();
+      if (openWingsMenu) {
+        wingsCtrl.openContextMenu(ev.clientX, ev.clientY);
+      }
+    }
   };
   canvas.addEventListener('pointerup', onPointerEnd, { signal: sig });
   canvas.addEventListener('pointercancel', onPointerEnd, { signal: sig });
@@ -1755,6 +2160,53 @@ export async function mountUlgWorkshopDemo() {
         }
       }
     }
+    const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    if (xrBridge.isStereoPreview) {
+      // True ±IPD Side-by-Side Stereo VR Preview (left + right half viewports on swapchain!)
+      const w = Math.max(2, canvas.width || 800);
+      const h = Math.max(2, canvas.height || 600);
+      const halfW = Math.floor(w / 2);
+      const dist = Math.max(0.4, camera.distance);
+      const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+      const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
+      const eye = [camera.target[0] + dist * cp * sy, camera.target[1] + dist * sp, camera.target[2] + dist * cp * cy];
+      const fLen = Math.hypot(camera.target[0] - eye[0], camera.target[1] - eye[1], camera.target[2] - eye[2]) || 1;
+      const fwd = [(camera.target[0] - eye[0]) / fLen, (camera.target[1] - eye[1]) / fLen, (camera.target[2] - eye[2]) / fLen];
+      const rx = fwd[1] * 0 - fwd[2] * 1;
+      const rz = fwd[0] * 1 - fwd[1] * 0;
+      const rl = Math.hypot(rx, rz) || 1;
+      const right = [rx / rl, 0, rz / rl];
+      const up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]];
+      const eyePair = buildStereoSbsEyePair({
+        eye, right, up, forward: fwd, fovYRad: 0.78, aspect: Math.max(0.25, halfW / h), ipdM: 0.064, near: 0.05, far: 160.0, reversedZ: false
+      });
+      const swapView = canvas.getContext('webgpu').getCurrentTexture().createView();
+      for (let ei = 0; ei < 2; ei += 1) {
+        renderer.render({
+          camera,
+          compiled: compiledPreview,
+          session: mode === 'simulate' ? session : null,
+          selectedSubIdx: activeSubIdx,
+          gizmoPos,
+          gizmoHoverAxis: activeGizmoAxis,
+          toolIndicator,
+          overlayMode,
+          lightTheme: isLightThemeNow(),
+          wingsOverlay: wingsOv,
+          xrEyeView: {
+            colorView: swapView,
+            targetWidth: w,
+            targetHeight: h,
+            viewport: { x: ei * halfW, y: 0, width: halfW, height: h },
+            preserve: ei > 0,
+            eye: eyePair[ei].eye,
+            vp: eyePair[ei].vp,
+            invVp: eyePair[ei].invVp
+          }
+        });
+      }
+      return;
+    }
     renderer.render({
       camera,
       compiled: compiledPreview,
@@ -1764,11 +2216,12 @@ export async function mountUlgWorkshopDemo() {
       gizmoHoverAxis: activeGizmoAxis,
       toolIndicator,
       overlayMode,
-      lightTheme: isLightThemeNow()
+      lightTheme: isLightThemeNow(),
+      wingsOverlay: wingsOv
     });
   }
 
-  // Synchronous rAF render loop + single-flight async GPU physics step (never delays WebGPU present!)
+  // Synchronous rAF render loop + single-flight async GPU physics step (yields automatically during native WebXR!)
   let rafId = 0;
   function tick(now) {
     if (disposed || deviceLost) {
@@ -1776,6 +2229,7 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     rafId = requestAnimationFrame(tick);
+    if (xrBridge.isNativeXr) return;
     const dtMs = Math.max(1, now - lastRenderTs);
     lastRenderTs = now;
     fpsAvg = fpsAvg * 0.92 + (1000 / dtMs) * 0.08;
@@ -1821,6 +2275,9 @@ export async function mountUlgWorkshopDemo() {
       eshkolLawReadout.textContent = 'Default canonical laws active';
     }
     stopSimulation();
+    void xrBridge.exitXr();
+    wingsCtrl.dispose();
+    astroBridge.dispose();
     renderer.dispose();
     bridge?.dispose?.();
     try { device.destroy(); } catch {}
@@ -1838,6 +2295,10 @@ export async function mountUlgWorkshopDemo() {
     isLightTheme: () => isLightThemeNow(),
     getAssembly: () => normalizeWorkshopAssembly(assembly),
     getCompiled: () => compiledPreview,
+    getWingsController: () => wingsCtrl,
+    getXrBridge: () => xrBridge,
+    getXrController: () => xrController,
+    deployToWorld: () => astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId }),
     getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
     getEshkolLawPanel: () => eshkolLawPanel,
     getTelemetry: () => (session ? session.getTelemetry() : null),

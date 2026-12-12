@@ -31,6 +31,10 @@ import {
 import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
 import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
 import {
+  buildWingsRenderBuffers,
+  raycastWingsMeshLocal
+} from '../runtime/unified/workshopWingsMeshEngine.js';
+import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
   WORKSHOP_BODY_BYTES,
@@ -641,7 +645,11 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   var wpos = wp_sub;
   var wnorm = vec3<f32>(0.0, 1.0, 0.0);
 
-  if (sid == 5u) {
+  if (sid == 8u) {
+    // Exact local metric custom Wings3D closed-manifold mesh (vertices already in meters with crease normals!)
+    wpos = wp_sub + q_rot(wq_sub, in.pos);
+    wnorm = normalize(q_rot(wq_sub, in.norm));
+  } else if (sid == 5u) {
     // Exact parametric Torus matching sub_solid_sdf_local (R = 0.72*r_out, r_min = min(sc.y, 0.28*r_out))
     let r_out = 0.5 * (s.scale_inner.x + s.scale_inner.z);
     let r_maj = max(0.02, r_out * 0.72);
@@ -1073,23 +1081,82 @@ fn fs_reticle(in: GOut) -> @location(0) vec4<f32> {
 }
 `;
 
+// Shared 3D World-Space Colored Overlay Shader (Wings3D Wireframe, Hard Edges, Face/Edge/Vertex Selection,
+// Virtual Mirror Plane, Rotate/Scale Rings, & WebXR 6-DOF Controller Rays / Hand Joints / Radial Menu)
+const WORKSHOP_OVERLAY_WGSL = /* wgsl */ `
+${WORKSHOP_RENDER_UNIFORMS_WGSL}
+
+@group(0) @binding(0) var<uniform> fr: FrameUniforms;
+
+struct OvIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) col: vec4<f32>,
+};
+
+struct OvOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) col: vec4<f32>,
+};
+
+@vertex
+fn vs_overlay(in: OvIn) -> OvOut {
+  var out: OvOut;
+  out.clip = fr.vp * vec4<f32>(in.pos, 1.0);
+  out.col = in.col;
+  return out;
+}
+
+@fragment
+fn fs_overlay(in: OvOut) -> @location(0) vec4<f32> {
+  return in.col;
+}
+`;
+
 export function createWorkshopRendererWebGpu(device, canvas) {
   const context = canvas.getContext('webgpu');
   const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: false });
 
-  const mkMeshGpu = (mesh) => {
+  const mkMeshGpu = (mesh, indexFormat = 'uint16') => {
     const vb = device.createBuffer({
-      size: mesh.vertices.byteLength,
+      size: Math.max(32, mesh.vertices.byteLength),
       usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
     });
     const ib = device.createBuffer({
-      size: mesh.indices.byteLength,
+      size: Math.max(16, mesh.indices.byteLength),
       usage: GPU_BUFFER_USAGE.INDEX | GPU_BUFFER_USAGE.COPY_DST
     });
     device.queue.writeBuffer(vb, 0, mesh.vertices);
     device.queue.writeBuffer(ib, 0, mesh.indices);
-    return { vb, ib, drawCount: mesh.drawCount };
+    return { vb, ib, drawCount: mesh.drawCount, indexFormat };
   };
+
+  const customMeshGpuMap = new Map();
+  function getCustomMeshGpu(customMesh) {
+    if (!customMesh) return baseMeshes[0];
+    const cached = customMeshGpuMap.get(customMesh);
+    if (cached) return cached;
+    const rb = buildWingsRenderBuffers(customMesh);
+    const vCount = rb.verts.length / 6;
+    const verts8 = new Float32Array(vCount * 8);
+    for (let i = 0; i < vCount; i += 1) {
+      verts8[i * 8 + 0] = rb.verts[i * 6 + 0];
+      verts8[i * 8 + 1] = rb.verts[i * 6 + 1];
+      verts8[i * 8 + 2] = rb.verts[i * 6 + 2];
+      verts8[i * 8 + 3] = rb.verts[i * 6 + 3];
+      verts8[i * 8 + 4] = rb.verts[i * 6 + 4];
+      verts8[i * 8 + 5] = rb.verts[i * 6 + 5];
+    }
+    const gpuMesh = mkMeshGpu({ vertices: verts8, indices: rb.indices, drawCount: rb.indexCount }, 'uint32');
+    customMeshGpuMap.set(customMesh, gpuMesh);
+    if (customMeshGpuMap.size > 64) {
+      const oldestKey = customMeshGpuMap.keys().next().value;
+      const oldest = customMeshGpuMap.get(oldestKey);
+      customMeshGpuMap.delete(oldestKey);
+      try { oldest?.vb?.destroy(); } catch {}
+      try { oldest?.ib?.destroy(); } catch {}
+    }
+    return gpuMesh;
+  }
 
   const baseMeshes = [
     mkMeshGpu(buildBoxMesh()),       // 0 Box
@@ -1331,6 +1398,75 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgGizmo = device.createBindGroup({ layout: gizmoPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgReticle = device.createBindGroup({ layout: toolReticlePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
 
+  // Wings3D Sub-Element & WebXR 3D Overlay Pipelines (Lines + Translucent Faces)
+  const overlayMod = device.createShaderModule({ label: 'ulg-ws-overlay-wgsl', code: WORKSHOP_OVERLAY_WGSL });
+  const overlayBlend = {
+    color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+  };
+  const overlayVbLayout = [{
+    arrayStride: 28,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x4' }
+    ]
+  }];
+  const overlayLinePipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: overlayMod, entryPoint: 'vs_overlay', buffers: overlayVbLayout },
+    fragment: { module: overlayMod, entryPoint: 'fs_overlay', targets: [{ format, blend: overlayBlend }] },
+    primitive: { topology: 'line-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const overlayFacePipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: overlayMod, entryPoint: 'vs_overlay', buffers: overlayVbLayout },
+    fragment: { module: overlayMod, entryPoint: 'fs_overlay', targets: [{ format, blend: overlayBlend }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const bgOverlayLine = device.createBindGroup({
+    layout: overlayLinePipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
+  });
+  const bgOverlayFace = device.createBindGroup({
+    layout: overlayFacePipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
+  });
+  let overlayLineBuf = null;
+  let overlayLineCap = 0;
+  let overlayFaceBuf = null;
+  let overlayFaceCap = 0;
+
+  function uploadOverlayBuf(isLine, data) {
+    if (!data || data.byteLength === 0) return null;
+    const needed = Math.max(256, Math.ceil(data.byteLength / 256) * 256);
+    if (isLine) {
+      if (!overlayLineBuf || overlayLineCap < needed) {
+        try { overlayLineBuf?.destroy(); } catch {}
+        overlayLineCap = needed * 2;
+        overlayLineBuf = device.createBuffer({
+          label: 'ulg-ws-overlay-lines',
+          size: overlayLineCap,
+          usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+        });
+      }
+      device.queue.writeBuffer(overlayLineBuf, 0, data);
+      return overlayLineBuf;
+    }
+    if (!overlayFaceBuf || overlayFaceCap < needed) {
+      try { overlayFaceBuf?.destroy(); } catch {}
+      overlayFaceCap = needed * 2;
+      overlayFaceBuf = device.createBuffer({
+        label: 'ulg-ws-overlay-faces',
+        size: overlayFaceCap,
+        usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+      });
+    }
+    device.queue.writeBuffer(overlayFaceBuf, 0, data);
+    return overlayFaceBuf;
+  }
+
   let depthTex = null;
   let depthW = 0;
   let depthH = 0;
@@ -1367,13 +1503,20 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     gizmoHoverAxis = -1,
     toolIndicator = null,
     overlayMode = 0,
-    lightTheme = false
+    lightTheme = false,
+    wingsOverlay = null,
+    xrOverlay = null,
+    xrEyeView = null
   }) {
     if (disposed) return;
-    const w = Math.max(1, canvas.width || 800);
-    const h = Math.max(1, canvas.height || 600);
-    const dTex = ensureDepth(w, h);
-    const { eye, vp, invVp } = buildCameraViewProj(camera, w / h);
+    const isXr = Boolean(xrEyeView && xrEyeView.colorView);
+    const targetW = isXr ? Math.max(1, xrEyeView.targetWidth || xrEyeView.viewport?.width || canvas.width || 800) : Math.max(1, canvas.width || 800);
+    const targetH = isXr ? Math.max(1, xrEyeView.targetHeight || xrEyeView.viewport?.height || canvas.height || 600) : Math.max(1, canvas.height || 600);
+    const dTex = ensureDepth(targetW, targetH);
+    const camMatrices = isXr && xrEyeView.vp && xrEyeView.invVp && xrEyeView.eye
+      ? { eye: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp }
+      : buildCameraViewProj(camera, targetW / targetH);
+    const { eye, vp, invVp } = camMatrices;
 
     const activeCompiled = session?.compiled || compiled;
     const bodiesBuf = session ? session.bodiesBuf : buildBodiesBuf;
@@ -1389,7 +1532,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       if (mBytes > 0) device.queue.writeBuffer(buildMatBuf, 0, compiled.materialBank.packed.buffer, compiled.materialBank.packed.byteOffset, mBytes);
     }
 
-    // Partition sub-primitives into opaque vs translucent buckets keyed by exact mesh (including per-tooth Gear!)
+    // Partition sub-primitives into opaque vs translucent buckets keyed by exact mesh (including CustomMesh & Gear!)
     const opaqueGroups = new Map();
     const transGroups = new Map();
     const subCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, activeCompiled?.subCount || 0);
@@ -1397,14 +1540,23 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
     for (let si = 0; si < subCount; si += 1) {
       const sub = activeCompiled.subPrims[si];
-      const sid = Math.max(0, Math.min(baseMeshes.length - 1, sub.shapeId));
-      const meshKey = sid === 6 ? `g:${Math.max(6, Math.min(24, Math.round(sub.teeth || 12)))}` : `s:${sid}`;
+      const sid = Math.max(0, Math.min(8, Math.round(sub.shapeId || 0)));
       const mat = matList[sub.matIdx];
       const isTrans = (mat?.transmission || 0) > 0.05;
       const map = isTrans ? transGroups : opaqueGroups;
+      let meshKey;
+      let customMesh = null;
+      if (sid === 8 && sub.customMesh) {
+        meshKey = `cm:${si}`;
+        customMesh = sub.customMesh;
+      } else if (sid === 6) {
+        meshKey = `g:${Math.max(6, Math.min(24, Math.round(sub.teeth || 12)))}`;
+      } else {
+        meshKey = `s:${Math.min(baseMeshes.length - 1, sid)}`;
+      }
       let list = map.get(meshKey);
       if (!list) {
-        list = { sid, teeth: sub.teeth || 12, indices: [] };
+        list = { sid, teeth: sub.teeth || 12, customMesh, indices: [] };
         map.set(meshKey, list);
       }
       list.indices.push(si);
@@ -1416,19 +1568,53 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     for (const grp of opaqueGroups.values()) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
-      const mesh = grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[grp.sid];
+      const mesh = grp.customMesh
+        ? getCustomMeshGpu(grp.customMesh)
+        : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       opaqueDraws.push({ mesh, first, count: grp.indices.length });
     }
     const transDraws = [];
     for (const grp of transGroups.values()) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
-      const mesh = grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[grp.sid];
+      const mesh = grp.customMesh
+        ? getCustomMeshGpu(grp.customMesh)
+        : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       transDraws.push({ mesh, first, count: grp.indices.length });
     }
     if (writeOff > 0) {
       device.queue.writeBuffer(drawListBuf, 0, drawOrderScratch.buffer, 0, writeOff * 4);
     }
+
+    // Combine Wings3D & WebXR 3D overlay line/triangle streams cleanly
+    let mergedLines = null;
+    let mergedTris = null;
+    const wLines = wingsOverlay?.lines;
+    const xLines = xrOverlay?.lines;
+    if (wLines?.length && xLines?.length) {
+      mergedLines = new Float32Array(wLines.length + xLines.length);
+      mergedLines.set(wLines, 0);
+      mergedLines.set(xLines, wLines.length);
+    } else if (wLines?.length) {
+      mergedLines = wLines;
+    } else if (xLines?.length) {
+      mergedLines = xLines;
+    }
+    const wTris = wingsOverlay?.tris;
+    const xTris = xrOverlay?.tris;
+    if (wTris?.length && xTris?.length) {
+      mergedTris = new Float32Array(wTris.length + xTris.length);
+      mergedTris.set(wTris, 0);
+      mergedTris.set(xTris, wTris.length);
+    } else if (wTris?.length) {
+      mergedTris = wTris;
+    } else if (xTris?.length) {
+      mergedTris = xTris;
+    }
+    const ovLineGpu = uploadOverlayBuf(true, mergedLines);
+    const ovFaceGpu = uploadOverlayBuf(false, mergedTris);
+    const ovLineVertCount = mergedLines ? (mergedLines.length / 7) : 0;
+    const ovFaceVertCount = mergedTris ? (mergedTris.length / 7) : 0;
 
     // Pack FrameUniforms (256 B)
     const ab = new ArrayBuffer(256);
@@ -1471,28 +1657,42 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       });
     }
 
-    const view = context.getCurrentTexture().createView();
+    const view = isXr ? xrEyeView.colorView : context.getCurrentTexture().createView();
     const dView = dTex.createView();
-    const enc = device.createCommandEncoder({ label: 'ulg-ws-render' });
+    const enc = device.createCommandEncoder({ label: isXr ? 'ulg-ws-xr-render' : 'ulg-ws-render' });
+    const vpRect = isXr && xrEyeView.viewport ? xrEyeView.viewport : null;
+    const applyVpRect = (pass) => {
+      if (vpRect) {
+        pass.setViewport(vpRect.x, vpRect.y, vpRect.width, vpRect.height, 0, 1);
+        pass.setScissorRect(vpRect.x, vpRect.y, vpRect.width, vpRect.height);
+      }
+    };
+    const colorLoadOp = (isXr && xrEyeView.preserve) ? 'load' : 'clear';
+    const transparentAr = Boolean(isXr && xrEyeView.transparentBg);
 
     // Render Pass 1: Backdrop + Translation-Invariant Metric Floor + Opaque PBR Solids (populates depth)
     const pass1 = enc.beginRenderPass({
       colorAttachments: [{
         view,
-        loadOp: 'clear',
+        loadOp: colorLoadOp,
         storeOp: 'store',
-        clearValue: lightTheme ? { r: 0.92, g: 0.91, b: 0.88, a: 1 } : { r: 0.04, g: 0.05, b: 0.07, a: 1 }
+        clearValue: transparentAr
+          ? { r: 0, g: 0, b: 0, a: 0 }
+          : (lightTheme ? { r: 0.92, g: 0.91, b: 0.88, a: 1 } : { r: 0.04, g: 0.05, b: 0.07, a: 1 })
       }],
       depthStencilAttachment: {
         view: dView,
         depthClearValue: 1.0,
-        depthLoadOp: 'clear',
+        depthLoadOp: colorLoadOp,
         depthStoreOp: 'store'
       }
     });
-    pass1.setPipeline(bgPipe);
-    pass1.setBindGroup(0, bgBg);
-    pass1.draw(3);
+    applyVpRect(pass1);
+    if (!transparentAr) {
+      pass1.setPipeline(bgPipe);
+      pass1.setBindGroup(0, bgBg);
+      pass1.draw(3);
+    }
     pass1.setPipeline(floorPipe);
     pass1.setBindGroup(0, bgFloor);
     pass1.draw(6);
@@ -1502,7 +1702,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass1.setBindGroup(0, cachedSolidBg);
       for (const d of opaqueDraws) {
         pass1.setVertexBuffer(0, d.mesh.vb);
-        pass1.setIndexBuffer(d.mesh.ib, 'uint16');
+        pass1.setIndexBuffer(d.mesh.ib, d.mesh.indexFormat || 'uint16');
         pass1.drawIndexed(d.mesh.drawCount, d.count, 0, 0, d.first);
       }
     }
@@ -1587,15 +1787,17 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const pass2 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }]
       });
+      applyVpRect(pass2);
       pass2.setPipeline(volPipe);
       pass2.setBindGroup(0, cachedVolBg);
       pass2.draw(3);
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle
+    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Wings3D/WebXR Overlays
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
-    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool) {
+    const hasOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
+    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasOverlays) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -1604,6 +1806,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           depthStoreOp: 'store'
         }
       });
+      applyVpRect(pass3);
       if (hasLiveTracers) {
         if (cachedTracerBuf !== session.tracerBuf) {
           cachedTracerBuf = session.tracerBuf;
@@ -1624,9 +1827,21 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setBindGroup(0, cachedSolidBg);
         for (const d of transDraws) {
           pass3.setVertexBuffer(0, d.mesh.vb);
-          pass3.setIndexBuffer(d.mesh.ib, 'uint16');
+          pass3.setIndexBuffer(d.mesh.ib, d.mesh.indexFormat || 'uint16');
           pass3.drawIndexed(d.mesh.drawCount, d.count, 0, 0, d.first);
         }
+      }
+      if (ovFaceGpu && ovFaceVertCount > 0) {
+        pass3.setPipeline(overlayFacePipe);
+        pass3.setBindGroup(0, bgOverlayFace);
+        pass3.setVertexBuffer(0, ovFaceGpu);
+        pass3.draw(ovFaceVertCount);
+      }
+      if (ovLineGpu && ovLineVertCount > 0) {
+        pass3.setPipeline(overlayLinePipe);
+        pass3.setBindGroup(0, bgOverlayLine);
+        pass3.setVertexBuffer(0, ovLineGpu);
+        pass3.draw(ovLineVertCount);
       }
       if (!session && gizmoPos) {
         pass3.setPipeline(gizmoPipe);
@@ -1661,13 +1876,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { depthTex?.destroy(); } catch {}
     depthTex = null;
     const destroyed = new Set();
-    for (const m of [...baseMeshes, ...gearMeshCache.values(), gizmoMesh, reticleMesh]) {
+    for (const m of [...baseMeshes, ...gearMeshCache.values(), ...customMeshGpuMap.values(), gizmoMesh, reticleMesh]) {
       if (destroyed.has(m)) continue;
       destroyed.add(m);
       try { m.vb.destroy(); } catch {}
       try { m.ib.destroy(); } catch {}
     }
     gearMeshCache.clear();
+    customMeshGpuMap.clear();
+    try { overlayLineBuf?.destroy(); } catch {}
+    try { overlayFaceBuf?.destroy(); } catch {}
     for (const b of [drawListBuf, frameUniformBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
@@ -1675,6 +1893,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
   return {
     schema: ULG_WORKSHOP_RENDERER_SCHEMA,
+    format,
     render,
     dispose
   };
@@ -1772,6 +1991,15 @@ export function pickPartAtRay(ray, parts = []) {
     let ro = quatRotateVec(invQ, [ray.origin[0] - p.pos[0], ray.origin[1] - p.pos[1], ray.origin[2] - p.pos[2]]);
     let rd = quatRotateVec(invQ, ray.dir);
     const sc = p.scale;
+
+    if (p.shape === 'CustomMesh' && p.customMesh) {
+      const hit = raycastWingsMeshLocal(p.customMesh, ro, rd, 'body');
+      if (hit && hit.t < bestT) {
+        bestT = hit.t;
+        bestIdx = i;
+      }
+      continue;
+    }
 
     if (p.shape === 'Tube') {
       const tTube = intersectHollowTubeLocal(ro, rd, sc, p.innerRadiusRatio);

@@ -171,7 +171,10 @@ struct WorkshopSimUniforms {
   env_p: vec4<f32>,        // x = p_amb (Pa), y = t_amb (K), z = floor_mu_scale, w = ghat (m)
   flags: vec4<f32>,        // x = iter_flag (0 first iter, 1 subsequent), y = reserved, z = eos_mode, w = substeps_per_frame
   interact0: vec4<f32>,    // xyz = target world pos (m), w = mode (0=off, 1=grab/pull, 2=heat_torch, 3=cryo_jet)
-  interact1: vec4<f32>,    // x = target_body_idx (-1 none), y = grab_stiffness_or_power, z = radius_m, w = eshkol_on (1/0)
+  interact1: vec4<f32>,    // x = target_body_idx (-1 none, -2 area), y = grab_stiffness_or_power, z = radius_m, w = eshkol_on (1/0)
+  env_vec0: vec4<f32>,     // xyz = gravity vector (m/s^2), w = floor_plane_d (dot(p_floor, floor_n))
+  env_vec1: vec4<f32>,     // xyz = unit floor plane normal, w = rho_atm (kg/m^3)
+  env_wind: vec4<f32>,     // xyz = ambient 3D CFD wind velocity (m/s), w = aerodynamic drag coeff Cd
 };
 
 const WS_PI: f32 = 3.14159265359;
@@ -336,10 +339,24 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let m = b.pos_m.w;
-  var f_tot = f_ext + vec3<f32>(0.0, m * u.spacing_g.w, 0.0);
+  var f_tot = f_ext + m * u.env_vec0.xyz;
   var tau_tot = tau_ext;
 
-  if (imode == 1u && target_bi == i32(bi)) {
+  // First-principles aerodynamic wind drag F = 0.5 * rho_atm * Cd * A * |v_rel| * v_rel (0 when Cd==0 or vacuum)
+  let rho_atm = max(0.0, u.env_vec1.w);
+  let cd_wind = max(0.0, u.env_wind.w);
+  if (rho_atm > 1.0e-5 && cd_wind > 1.0e-5) {
+    let v_cur_air = b.lin_mom_drag.xyz / m;
+    let v_rel = u.env_wind.xyz - v_cur_air;
+    let v_rel_mag = length(v_rel);
+    if (v_rel_mag > 1.0e-4) {
+      let a_cross = max(0.01, WS_PI * b.inertia_r.w * b.inertia_r.w * 0.45);
+      f_tot = f_tot + v_rel * (0.5 * rho_atm * cd_wind * a_cross * min(v_rel_mag, 80.0));
+    }
+  }
+
+  let in_area_pull = (target_bi == -2) && (length(b.pos_m.xyz - u.interact0.xyz) < max(0.35, u.interact1.z));
+  if (imode == 1u && (target_bi == i32(bi) || in_area_pull)) {
     let v_cur = b.lin_mom_drag.xyz / m;
     let k_grab = max(20.0, u.interact1.y) * m;
     let c_grab = 2.0 * sqrt(k_grab * m);
@@ -1456,8 +1473,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   };
   const RW_STORAGE = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC;
 
-  const uniformColor0Buf = allocBuf('uniform-c0', 144, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
-  const uniformColor1Buf = allocBuf('uniform-c1', 144, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
+  const uniformColor0Buf = allocBuf('uniform-c0', 192, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
+  const uniformColor1Buf = allocBuf('uniform-c1', 192, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
   const matBuf = allocBuf('workshop-materials', compiled.materialBank.packed.byteLength, RW_STORAGE);
   const bodiesBuf = allocBuf('bodies', Math.max(1, compiled.bodyCount) * WORKSHOP_BODY_BYTES, RW_STORAGE);
   const subsBuf = allocBuf('subs', Math.max(1, compiled.subCount) * WORKSHOP_SUB_BYTES, RW_STORAGE);
@@ -1532,11 +1549,22 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const bgReduceA = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufA, world.emBufA, world.neutronBufA, contactsBuf, metricsBuf]);
   const bgReduceB = bg(bglReduce, [uniformColor0Buf, bodiesBuf, world.fluidBufB, world.emBufA, world.neutronBufA, contactsBuf, metricsBuf]);
 
-  const uAb0 = new ArrayBuffer(144);
-  const uAb1 = new ArrayBuffer(144);
+  const uAb0 = new ArrayBuffer(192);
+  const uAb1 = new ArrayBuffer(192);
+  let dynEnv = {
+    gravityVec: [0, compiled.environment.gravityY, 0],
+    floorPlaneNormal: [0, 1, 0],
+    floorPlaneD: 0.0,
+    ambientPressurePa: compiled.environment.ambientPressurePa,
+    ambientTempK: compiled.environment.ambientTempK,
+    floorMuScale: compiled.environment.floorMuScale,
+    rhoAtmKgM3: Math.max(0, compiled.environment.ambientPressurePa / (287.0 * Math.max(20, compiled.environment.ambientTempK))),
+    windVecMS: [0, 0, 0],
+    windDragCoeff: 0.0
+  };
   const fillUniformAb = (ab, { dtSub, nSub, simTime, iterFlag, interact }) => {
     const u32 = new Uint32Array(ab, 0, 8);
-    const f32 = new Float32Array(ab, 32, 28);
+    const f32 = new Float32Array(ab, 32, 40);
     u32[0] = compiled.bodyCount >>> 0;
     u32[1] = compiled.subCount >>> 0;
     u32[2] = compiled.materialBank.count >>> 0;
@@ -1552,14 +1580,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     f32[4] = world.grid.dx;
     f32[5] = world.grid.dy;
     f32[6] = world.grid.dz;
-    f32[7] = compiled.environment.gravityY;
+    f32[7] = dynEnv.gravityVec[1];
     f32[8] = world.grid.domainMaxM[0];
     f32[9] = world.grid.domainMaxM[1];
     f32[10] = world.grid.domainMaxM[2];
     f32[11] = simTime;
-    f32[12] = compiled.environment.ambientPressurePa;
-    f32[13] = compiled.environment.ambientTempK;
-    f32[14] = compiled.environment.floorMuScale;
+    f32[12] = dynEnv.ambientPressurePa;
+    f32[13] = dynEnv.ambientTempK;
+    f32[14] = dynEnv.floorMuScale;
     f32[15] = 0.0020;
     f32[16] = iterFlag;
     f32[17] = 0.0;
@@ -1573,6 +1601,18 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     f32[25] = interact?.strength ?? 60;
     f32[26] = interact?.radius ?? 0.35;
     f32[27] = eshkolClosuresEnabled ? 1.0 : 0.0;
+    f32[28] = dynEnv.gravityVec[0];
+    f32[29] = dynEnv.gravityVec[1];
+    f32[30] = dynEnv.gravityVec[2];
+    f32[31] = dynEnv.floorPlaneD;
+    f32[32] = dynEnv.floorPlaneNormal[0];
+    f32[33] = dynEnv.floorPlaneNormal[1];
+    f32[34] = dynEnv.floorPlaneNormal[2];
+    f32[35] = dynEnv.rhoAtmKgM3;
+    f32[36] = dynEnv.windVecMS[0];
+    f32[37] = dynEnv.windVecMS[1];
+    f32[38] = dynEnv.windVecMS[2];
+    f32[39] = dynEnv.windDragCoeff;
   };
 
   let simTimeS = 0;
@@ -1600,6 +1640,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     bodiesBuf,
     subsBuf,
     workshopMatBuf: matBuf,
+    meshSubDescBuf,
+    meshVertsBuf,
+    meshTrisBuf,
     bodyCount: compiled.bodyCount,
     subCount: compiled.subCount,
     matCount: compiled.materialBank.count
@@ -2076,6 +2119,90 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     }
   }
 
+  function setEnvironment(next = {}) {
+    if (!next || typeof next !== 'object') return;
+    if (Array.isArray(next.gravityVec) && next.gravityVec.length === 3) {
+      dynEnv.gravityVec = [
+        Number(next.gravityVec[0]) || 0,
+        Number(next.gravityVec[1]) || 0,
+        Number(next.gravityVec[2]) || 0
+      ];
+    } else if (Number.isFinite(Number(next.gravityY))) {
+      dynEnv.gravityVec = [0, Number(next.gravityY), 0];
+    }
+    if (Array.isArray(next.floorPlaneNormal) && next.floorPlaneNormal.length === 3) {
+      const nx = Number(next.floorPlaneNormal[0]) || 0;
+      const ny = Number(next.floorPlaneNormal[1]) || 1;
+      const nz = Number(next.floorPlaneNormal[2]) || 0;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      dynEnv.floorPlaneNormal = [nx / nl, ny / nl, nz / nl];
+    }
+    if (Number.isFinite(Number(next.floorPlaneD))) {
+      dynEnv.floorPlaneD = Number(next.floorPlaneD);
+    }
+    if (Number.isFinite(Number(next.ambientPressurePa))) {
+      dynEnv.ambientPressurePa = Math.max(0, Number(next.ambientPressurePa));
+    }
+    if (Number.isFinite(Number(next.ambientTempK))) {
+      dynEnv.ambientTempK = Math.max(2.7, Math.min(8000, Number(next.ambientTempK)));
+      if (mpmOp && typeof mpmOp.setParams === 'function') {
+        mpmOp.setParams({ ambientTempK: dynEnv.ambientTempK });
+      }
+    }
+    if (Number.isFinite(Number(next.floorMuScale))) {
+      dynEnv.floorMuScale = Math.max(0.05, Math.min(5.0, Number(next.floorMuScale)));
+    }
+    if (Number.isFinite(Number(next.rhoAtmKgM3))) {
+      dynEnv.rhoAtmKgM3 = Math.max(0, Number(next.rhoAtmKgM3));
+    }
+    if (Array.isArray(next.windVecMS) && next.windVecMS.length === 3) {
+      dynEnv.windVecMS = [
+        Number(next.windVecMS[0]) || 0,
+        Number(next.windVecMS[1]) || 0,
+        Number(next.windVecMS[2]) || 0
+      ];
+    }
+    if (Number.isFinite(Number(next.windDragCoeff))) {
+      dynEnv.windDragCoeff = Math.max(0, Math.min(4.0, Number(next.windDragCoeff)));
+    }
+  }
+
+  function setBodyPose(bodyIdx, pos, quat, vel = null, omega = null) {
+    if (disposed || !Number.isInteger(bodyIdx) || bodyIdx < 0 || bodyIdx >= compiled.bodyCount) return;
+    const bDesc = compiled.bodies[bodyIdx];
+    if (!bDesc) return;
+    const mass = bDesc.isStatic ? 0 : bDesc.mass;
+    const patch = new Float32Array(16);
+    patch[0] = Number(pos?.[0]) || 0;
+    patch[1] = Number(pos?.[1]) || 0;
+    patch[2] = Number(pos?.[2]) || 0;
+    patch[3] = mass;
+    const qx = Number(quat?.[0]) || 0;
+    const qy = Number(quat?.[1]) || 0;
+    const qz = Number(quat?.[2]) || 0;
+    const qw = Number.isFinite(Number(quat?.[3])) ? Number(quat[3]) : 1;
+    const ql = Math.hypot(qx, qy, qz, qw) || 1;
+    patch[4] = qx / ql;
+    patch[5] = qy / ql;
+    patch[6] = qz / ql;
+    patch[7] = qw / ql;
+    patch[8] = mass > 0 && Array.isArray(vel) ? (Number(vel[0]) || 0) * mass : 0;
+    patch[9] = mass > 0 && Array.isArray(vel) ? (Number(vel[1]) || 0) * mass : 0;
+    patch[10] = mass > 0 && Array.isArray(vel) ? (Number(vel[2]) || 0) * mass : 0;
+    patch[11] = bDesc.linDrag ?? 0.04;
+    if (mass > 0 && Array.isArray(omega)) {
+      const iP = bDesc.inertiaPrin || [0.05, 0.05, 0.05];
+      const qN = [patch[4], patch[5], patch[6], patch[7]];
+      const wL = quatRotateVec([-qN[0], -qN[1], -qN[2], qN[3]], [Number(omega[0]) || 0, Number(omega[1]) || 0, Number(omega[2]) || 0]);
+      const lW = quatRotateVec(qN, [iP[0] * wL[0], iP[1] * wL[1], iP[2] * wL[2]]);
+      patch[12] = lW[0];
+      patch[13] = lW[1];
+      patch[14] = lW[2];
+    }
+    patch[15] = bDesc.angDrag ?? 0.06;
+    device.queue.writeBuffer(bodiesBuf, bodyIdx * WORKSHOP_BODY_BYTES, patch);
+  }
+
   return {
     schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
     moduleId: ULG_WORKSHOP_MODULE_ID,
@@ -2098,6 +2225,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get simTimeS() { return simTimeS; },
     get stepCount() { return stepCount; },
     getTelemetry: () => lastTelemetry,
+    setEnvironment,
+    setBodyPose,
     setInteraction,
     step,
     reset,

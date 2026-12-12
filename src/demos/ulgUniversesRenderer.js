@@ -4898,7 +4898,9 @@ export function createUlgUniversesRenderer(device, canvas) {
     stereoSbs = false,    // Optional Side-by-Side Stereo VR Preview split-eye post/viewport pass
     xrEyeTarget = null    // Optional native WebXR WebGPU `{ colorView, depthView, viewport }`
   }) {
-    ensureRenderTargets(canvas.width, canvas.height);
+    const rtW = xrEyeTarget?.viewport?.width ? Math.max(1, Math.round(xrEyeTarget.viewport.width)) : canvas.width;
+    const rtH = xrEyeTarget?.viewport?.height ? Math.max(1, Math.round(xrEyeTarget.viewport.height)) : canvas.height;
+    ensureRenderTargets(rtW, rtH);
 
     const emSensorVec = emSensor && emSensor.active
       ? [
@@ -5284,6 +5286,12 @@ export function createUlgUniversesRenderer(device, canvas) {
           pass.setVertexBuffer(0, surfaceScene.vehicleVertBuf, 0, surfaceScene.vehicleVertCount * 48);
           pass.draw(surfaceScene.vehicleVertCount, 1, 0, 0);
         }
+        if (surfaceScene.deployedMachineVertBuf && surfaceScene.deployedMachineVertCount > 0) {
+          pass.setPipeline(surfaceMeshPipe);
+          pass.setBindGroup(0, surfaceMeshBg);
+          pass.setVertexBuffer(0, surfaceScene.deployedMachineVertBuf, 0, surfaceScene.deployedMachineVertCount * 48);
+          pass.draw(surfaceScene.deployedMachineVertCount, 1, 0, 0);
+        }
       } else {
         pass.setPipeline(backdropPipe);
         pass.setBindGroup(0, backdropBg);
@@ -5410,6 +5418,7 @@ export function createUlgUniversesRenderer(device, canvas) {
       if (xrEyeTarget?.viewport) {
         const vp = xrEyeTarget.viewport;
         postPass.setViewport(vp.x, vp.y, vp.width, vp.height, 0, 1);
+        postPass.setScissorRect(vp.x, vp.y, vp.width, vp.height);
       } else if (stereoSbs) {
         const halfW = Math.max(1, Math.floor(width * 0.5));
         postPass.setPipeline(postPipe);

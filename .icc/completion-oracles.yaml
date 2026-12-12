@@ -1317,3 +1317,64 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Workshop operators or Studio prewarm"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Wings3D Workshop Modeling, First-Class WebXR, PeerCompute Astro Multiplayer
+  # & Live Workshop-to-Universes First-Principles Machine Deployment Oracle
+  # =========================================================================
+  - name: ulg-workshop-wings3d-webxr-astro-mp
+    target: workshop-wings3d-webxr-astro-mp
+    aliases: [wings3d-webxr-astro-mp, workshop-wings3d, universes-multiplayer-workshop]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Wings3D-parity Workshop 3D closed-manifold modeling on exact GPU Mesh-PPF/voxelizer, first-class shared WebXR+WebGPU across Workshop & Universes, PeerCompute astrophysics multiplayer with SpatialTileLeaseBroker machine authority, and live Workshop-to-Universes first-principles machine deployment"
+    assumes: >
+      All Wings3D custom editable meshes execute strictly through ULG's real GPU Mesh-PPF
+      and exact Baerentzen-Aanaes signed-distance voxelizer (<= 7 storage buffers/stage,
+      0 shapeId branches in PPF WGSL); both Workshop and Universes implement true 6-DOF
+      asymmetric-frustum WebXR stereo + controller/hand interaction via shared WebGPU XR
+      bridge; Astrophysics PeerCompute multiplayer syncs vehicles, XR avatars, and
+      CAS-leased deployed Workshop machines; and machines created in Workshop opened from
+      Universes run live on real planetary gravity/terrain/atmosphere GPU multiphysics.
+    authored: "2026-12-12"
+    review_by: "2027-03-15"
+    criteria:
+      - id: wings3d-webxr-astro-mp-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. Wings3D exact voxelizer, WebXR asymmetric projection, PeerCompute lease authority, and zero-role-tag deployed GPU machines) hold with zero blocking FAILs"
+        action: fix_wings3d_webxr_astro_mp_architecture_invariants
+
+      - id: workshop-wings3d-and-webxr-native-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-wings3d-and-webxr-native]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves Wings3D Extrude/Inset/Bridge/Smooth custom mesh exact GPU Mesh-PPF & voxelizer physics, right-click menu, Undo/Redo, Paper Light, mobile 390x844, and mocked native XRGPUBinding stereo + controller sculpting"
+        action: run_test_execution_oracle_workshop_wings3d_and_webxr_native
+
+      - id: universes-multiplayer-workshop-xr-native-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [universes-multiplayer-workshop-xr-native]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves opening Workshop from Universes, deploying a live Wings3D machine onto planetary surface under real GPU gravity/terrain physics, 2-tab PeerCompute multiplayer vehicle+machine sync & Warp-to-Peer, and mocked native XRGPUBinding stereo flight"
+        action: run_test_execution_oracle_universes_multiplayer_workshop_xr_native
+
+      - id: wings3d-webxr-astro-mp-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/workshopWingsMeshEngine.js
+          - src/runtime/unified/workshopAstrophysicsBridge.js
+          - src/runtime/shared/webxrWebGpuBridge.js
+          - src/runtime/shared/webxrInteractionController.js
+          - src/runtime/astrophysics/deployedWorkshopMachineRuntime.js
+          - src/runtime/astrophysics/universesMultiplayerUi.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Wings3D, WebXR, Multiplayer, or Deployed Machine runtime"
+        action: replace_stubbed_paths_with_real_implementations

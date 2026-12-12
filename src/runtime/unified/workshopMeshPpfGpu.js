@@ -26,6 +26,7 @@
 
 import { quatRotateVec, WORKSHOP_BODY_BYTES } from './workshopAssemblyCompiler.js';
 import { WORKSHOP_MAT_ROW_FLOATS } from './workshopMaterialPhysics.js';
+import { triangulateWingsMeshForCollision } from './workshopWingsMeshEngine.js';
 import { buildSchroederDirectoryLookupWgsl } from '../sph/schroederSpatialDirectoryGpu.js';
 
 export const ULG_WORKSHOP_MESH_PPF_SCHEMA = 'ulg.unified.workshop-mesh-ppf-gpu.v1';
@@ -285,6 +286,12 @@ export function buildRawSubPrimitiveMesh(sub) {
   }
   if (sid === 6) return buildGearRaw(rOut, sy, Math.round(Number(sub.teeth) || 12));
   if (sid === 7) return buildBoxRaw(sx, sy, sz, true);
+  if (sid === 8 && sub.customMesh) {
+    const tri = triangulateWingsMeshForCollision(sub.customMesh);
+    if (tri.verts.length >= 4 && tri.tris.length >= 4) {
+      return { verts: tri.verts, tris: tri.tris };
+    }
+  }
   return buildBoxRaw(sx, sy, sz, false);
 }
 
@@ -791,15 +798,18 @@ fn mesh_ppf_floor_verts(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (ba.pos_m.w <= 0.0 || ba.info.w > 0.5 || ba.thermo.y < 0.05) { return; }
   let pw = ba.pos_m.xyz + q_rot(ba.quat, v.pos_sub.xyz);
   let ghat = u.env_p.w;
-  if (pw.y >= ghat) { return; }
+  let floor_n = safe_norm3(u.env_vec1.xyz, vec3<f32>(0.0, 1.0, 0.0));
+  let h_floor = dot(pw, floor_n) - u.env_vec0.w;
+  if (h_floor >= ghat) { return; }
   // Front-facing guard: only downward-facing vertices contact the floor (prevents thin-plate top-face hover!)
   let nv_w = q_rot(ba.quat, v.nrm_body.xyz);
-  if (pw.y >= 0.0 && nv_w.y > 0.25) { return; }
+  if (h_floor >= 0.0 && dot(nv_w, floor_n) > 0.25) { return; }
   let si = u32(round(v.pos_sub.w));
   if (si >= u.counts.y) { return; }
   let sd = mesh_subs[si];
   let mu_f = clamp(sd.mat_props.y * u.env_p.z, 0.08, 1.4);
-  emit_c(f32(bi), -1.0, sd.mat_props.x, mu_f, sd.mat_props.z, v.pos_sub.xyz, vec3<f32>(pw.x, 0.0, pw.z), 1.0, vec3<f32>(0.0, 1.0, 0.0), 0.0);
+  let p_floor = pw - floor_n * h_floor;
+  emit_c(f32(bi), -1.0, sd.mat_props.x, mu_f, sd.mat_props.z, v.pos_sub.xyz, p_floor, 1.0, floor_n, 0.0);
 }
 `;
 

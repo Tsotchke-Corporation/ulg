@@ -140,3 +140,92 @@ test('Active-zone GPU MLS-MPM surface deformation kernel contains zero serial 1-
   assert.ok(src.includes('@workgroup_size(8, 8)'));
   assert.ok(src.includes('@workgroup_size(64)'));
 });
+
+test('PeerCompute Astrophysics Multiplayer syncs 6-DOF vehicles, XR avatars, and SpatialTileLeaseBroker CAS-leased Workshop machines across peers', () => {
+  // Verify two peers connected over an in-process BroadcastChannel mock sync vehicleMode, callsign, interpolation, and CAS-leased machines!
+  const prevBC = globalThis.BroadcastChannel;
+  const channels = new Map();
+  class MockBC {
+    constructor(name) {
+      this.name = name;
+      this.onmessage = null;
+      if (!channels.has(name)) channels.set(name, new Set());
+      channels.get(name).add(this);
+    }
+    postMessage(data) {
+      for (const peer of channels.get(this.name) || []) {
+        if (peer !== this && typeof peer.onmessage === 'function') {
+          peer.onmessage({ data: structuredClone(data) });
+        }
+      }
+    }
+    close() { channels.get(this.name)?.delete(this); }
+  }
+  globalThis.BroadcastChannel = MockBC;
+
+  try {
+    let spawnedOnB = null;
+    let stateOnB = null;
+    let claimOnA = null;
+    const pA = createUfoMultiplayerMesh({
+      peerId: 'pilot-alpha',
+      callsign: 'Alpha',
+      colorRgb: [0.2, 0.9, 0.7],
+      onRemoteMachineClaim: (id, owner, ep) => { claimOnA = { id, owner, ep }; }
+    });
+    const pB = createUfoMultiplayerMesh({
+      peerId: 'pilot-beta',
+      callsign: 'Beta',
+      colorRgb: [0.95, 0.4, 0.6],
+      onRemoteMachineSpawn: (m) => { spawnedOnB = m; },
+      onRemoteMachineState: (id, poses, from) => { stateOnB = { id, poses, from }; }
+    });
+
+    pA.connect({ room: 'test-squad-99', enablePeerCompute: false });
+    pB.connect({ room: 'test-squad-99', enablePeerCompute: false });
+
+    // Broadcast rover + XR avatar state from Alpha -> Beta
+    pA.broadcastLocalState({
+      level: 4, systemKey: 'sol', bodyId: 'mars', surfaceActive: true,
+      vehicleMode: 'rover', pos: [12, 2, -6], vel: [2, 0, 0], quat: [0, 0, 0, 1], yaw: 0.5
+    }, true);
+
+    const peersSeenByB = pB.getInterpolatedPeers();
+    assert.equal(peersSeenByB.length, 1);
+    assert.equal(peersSeenByB[0].callsign, 'Alpha');
+    assert.equal(peersSeenByB[0].vehicleMode, 'rover');
+    assert.ok(Math.abs(peersSeenByB[0].pos[0] - 12) < 1.0);
+
+    // Spawn a deployed Workshop machine on Alpha -> Beta receives spawn + live poses + CAS ownership transfer!
+    pA.broadcastMachineSpawn({
+      id: 'mach-rover-1',
+      name: 'Custom Gear Cart',
+      systemKey: 'sol',
+      bodyId: 'mars',
+      anchorPos: [14, 1, -6],
+      ownerPeerId: 'pilot-alpha',
+      leaseEpoch: 1,
+      assembly: { parts: [{ id: 'p0', shape: 'Box', material: 'Fe', pos: [0, 0.2, 0], scale: [0.2, 0.2, 0.2] }] }
+    });
+    assert.ok(spawnedOnB && spawnedOnB.id === 'mach-rover-1');
+
+    pA.broadcastMachineState('mach-rover-1', [{ pos: [14.5, 1.0, -6.0], quat: [0, 0, 0, 1], tempK: 310, intactFrac: 1.0 }], 1);
+    assert.ok(stateOnB && stateOnB.id === 'mach-rover-1' && stateOnB.poses[0].pos[0] === 14.5);
+
+    const claim = pB.claimMachineLease('mach-rover-1', { force: true, leaseEpoch: 2 });
+    assert.equal(claim.claimed, true);
+    assert.ok(claimOnA && claimOnA.owner === 'pilot-beta' && claimOnA.ep === 2);
+
+    pA.disconnect();
+    pB.disconnect();
+  } finally {
+    globalThis.BroadcastChannel = prevBC;
+  }
+
+  // Static security & ADR-0001 verification on new UI & runtime files
+  const uiSrc = fs.readFileSync(path.join(process.cwd(), 'src/runtime/astrophysics/universesMultiplayerUi.js'), 'utf8');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(uiSrc), 'universesMultiplayerUi must have zero HTML string injection');
+  const machSrc = fs.readFileSync(path.join(process.cwd(), 'src/runtime/astrophysics/deployedWorkshopMachineRuntime.js'), 'utf8');
+  assert.ok(machSrc.includes('createWorkshopMultiphysicsSessionWebGpu'), 'deployedWorkshopMachineRuntime must execute real ULG Workshop GPU multiphysics');
+  assert.ok(!/role:\s*['"](battery|motor|engine|reactor)/.test(machSrc), 'Zero functional role tags allowed in deployedWorkshopMachineRuntime');
+});

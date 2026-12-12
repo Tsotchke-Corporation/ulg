@@ -13,7 +13,16 @@ import {
   normalizeWheelDeltaY,
   requestCompatibleWebGpuDevice
 } from '../runtime/shared/webgpuCompat.js';
-import { createWebXrWebGpuBridge } from '../runtime/shared/webxrWebGpuBridge.js';
+import {
+  buildStereoSbsEyePair,
+  composeXrRigEyeTransform,
+  createWebXrWebGpuBridge,
+  extractAsymmetricFrustumFromXrProjection
+} from '../runtime/shared/webxrWebGpuBridge.js';
+import { createWebXrInteractionController } from '../runtime/shared/webxrInteractionController.js';
+import { createUniversesMultiplayerUi } from '../runtime/astrophysics/universesMultiplayerUi.js';
+import { createDeployedWorkshopMachineRuntime } from '../runtime/astrophysics/deployedWorkshopMachineRuntime.js';
+import { createUniversesSideWorkshopBridge } from '../runtime/unified/workshopAstrophysicsBridge.js';
 import { derivePbrOpticsFromMaterialBundle } from '../runtime/material/materialPbrOpticsBridge.js';
 import {
   appendIconicUfoGeometry,
@@ -536,6 +545,7 @@ export async function mountUlgUniversesDemo() {
   const fpsBadge = document.getElementById('uv-fps-badge');
   const cockpitTopBtn = document.getElementById('uv-cockpit-btn');
   const xrTopBtn = document.getElementById('uv-xr-btn');
+  const workshopTopBtn = document.getElementById('uv-workshop-btn');
   const shareTopBtn = document.getElementById('uv-share-btn');
   const roomTopBtn = document.getElementById('uv-room-btn');
   const autopilotBtn = document.getElementById('uv-autopilot-btn');
@@ -921,15 +931,26 @@ export async function mountUlgUniversesDemo() {
   });
 
   const kardashev = createKardashevProgressionState();
+  const xrController = createWebXrInteractionController({
+    radialItems: ['Laser', 'Tractor', 'Missile', 'Rover', 'Drone', 'Workshop', 'Lobby', 'Orbit'],
+    rayLengthM: 12.0
+  });
+  let xrActiveOverlayLines = null;
+  let xrLastHeadAvatar = null;
+
   const xrBridge = createWebXrWebGpuBridge(device, {
     onStateChange: (st) => {
       if (xrTopBtn) {
         xrTopBtn.classList.toggle('active', st.active);
-        xrTopBtn.textContent = st.active ? '🥽 Exit XR' : '🥽 XR';
+        xrTopBtn.textContent = st.active ? (st.mode === 'webxr-ar' ? '🥽 Exit AR' : '🥽 Exit XR') : '🥽 XR';
         xrTopBtn.title = st.statusText;
       }
     }
   });
+
+  let deployedMachines = null;
+  let mpUi = null;
+
   const ufoMultiplayer = createUfoMultiplayerMesh({
     onWeaponHitLocal: (hit) => {
       kardashev.applyDamage(hit.damage || 10);
@@ -953,8 +974,172 @@ export async function mountUlgUniversesDemo() {
     onRemoteCosmicCacheEntry: (entry) => {
       if (entry) void physics.ingestRemoteRootCacheEntry(entry);
     },
-    onStateChange: () => { syncMultiplayerChrome(); }
+    onRemoteMachineSpawn: (mach) => {
+      if (!deployedMachines || !mach?.assembly) return;
+      deployedMachines.deployMachine(mach.assembly, {
+        id: mach.id,
+        systemKey: mach.systemKey || getActiveSystemKey(),
+        bodyId: mach.bodyId || 'earth',
+        anchorPos: mach.anchorPos || [0, 0, 0],
+        ownerPeerId: mach.ownerPeerId,
+        leaseEpoch: mach.leaseEpoch || 1,
+        broadcast: false
+      });
+      mpUi?.refresh?.();
+    },
+    onRemoteMachineState: (machId, bodyPoses, fromPeerId, leaseEpoch) => {
+      deployedMachines?.applyRemoteMachineState(machId, bodyPoses, fromPeerId, leaseEpoch);
+    },
+    onRemoteMachineRemove: (machId) => {
+      deployedMachines?.removeMachine(machId, { broadcast: false });
+      mpUi?.refresh?.();
+    },
+    onRemoteMachineClaim: (machId, newOwnerPeerId, leaseEpoch) => {
+      deployedMachines?.handleRemoteClaim(machId, newOwnerPeerId, leaseEpoch);
+      mpUi?.refresh?.();
+    },
+    onMachineSyncRequest: () => {
+      broadcastCurrentMultiplayerState(true);
+      deployedMachines?.rebroadcastAllOwnedMachines();
+    },
+    onStateChange: () => {
+      syncMultiplayerChrome();
+      mpUi?.refresh?.();
+    }
   });
+
+  deployedMachines = createDeployedWorkshopMachineRuntime(device, {
+    multiplayer: ufoMultiplayer,
+    onMachinesChanged: () => { mpUi?.refresh?.(); }
+  });
+
+  function broadcastCurrentMultiplayerState(force = false) {
+    if (!ufoMultiplayer.isConnected) return;
+    const cat = physics.getActiveSystemCatalog?.() || [];
+    const bId = physics.surfaceActive
+      ? (physics.surfaceBodySpec?.id || cat[physics.planetaryBodyIndex]?.id || cat[physics.focusedSolarBodyIndex]?.id || 'earth')
+      : (cat[physics.focusedSolarBodyIndex]?.id || 'earth');
+    const tel = physics.surfaceTelemetry;
+    ufoMultiplayer.broadcastLocalState({
+      level: currentLevel,
+      systemKey: getActiveSystemKey(),
+      log10SpanM: log10ViewSpanM,
+      useSol: physics.useSolReference,
+      seed: physics.seed,
+      bodyId: bId,
+      surfaceActive: physics.surfaceActive,
+      vehicleMode: xrBridge.isNativeXr ? 'xr' : (physics.surfaceActive ? (physics.surfaceSession?.activeVehicle || 'ufo') : 'ufo'),
+      pos: physics.surfaceActive ? (tel?.ufoPos || tel?.roverPos || [0, 30, 0]) : [...lastLocalSpaceUfoPos],
+      vel: physics.surfaceActive ? (tel?.ufoVel || tel?.roverVel || [0, 0, 0]) : [0, 0, 0],
+      yaw: physics.surfaceActive ? (tel?.ufoYaw ?? tel?.roverYaw ?? 0) : lastLocalSpaceUfoYaw,
+      pitch: physics.surfaceActive ? (tel?.ufoPitch || 0) : 0,
+      roll: physics.surfaceActive ? (tel?.ufoRoll || 0) : 0,
+      vertThrust: physics.surfaceActive ? (tel?.ufoVertThrust || 0) : 0,
+      tractorActive: physics.surfaceActive ? Boolean(tel?.tractorActive) : spaceTractorOn,
+      beam: physics.surfaceActive ? (tel?.activeBeam || null) : lastLocalSpaceBeam,
+      xrAvatar: xrBridge.isNativeXr ? xrLastHeadAvatar : null,
+      shieldFlash: kardashev.state.shieldFlash
+    }, force);
+  }
+
+  function buildActivePlanetContextForWorkshop({ editMachineId = null } = {}) {
+    const cat = physics.getActiveSystemCatalog?.() || [];
+    const spec = physics.surfaceBodySpec || cat[physics.planetaryBodyIndex] || cat[physics.focusedSolarBodyIndex] || REAL_SOLAR_SYSTEM_CATALOG[3];
+    const s = physics.surfaceSession;
+    const env = s?.env || {};
+    const tel = physics.surfaceTelemetry;
+    const shipP = tel?.ufoPos || tel?.roverPos || [0, 8, 0];
+    const yaw = tel?.ufoYaw ?? tel?.roverYaw ?? 0;
+    const ax = (shipP[0] || 0) + Math.sin(yaw) * 7.5;
+    const az = (shipP[2] || 0) + Math.cos(yaw) * 7.5;
+    const groundY = s && typeof s.evaluateGroundHeight === 'function' ? s.evaluateGroundHeight(ax, az) : 0;
+    return {
+      planetName: spec?.name || 'Planet Surface',
+      gravityMS2: Number(env.gravityMS2 ?? spec?.surfaceGravityMS2 ?? 9.81),
+      surfaceTempK: Number(physics.surfaceClimate?.surfaceTempK ?? env.surfaceTempK ?? spec?.tempK ?? 288),
+      pressurePa: Number(env.pressurePa ?? spec?.surfacePressurePa ?? 101325),
+      rhoAtmKgM3: Number(env.rhoAtmKgM3 ?? 1.225),
+      hasSolidCrust: env.hasSolidCrust !== false,
+      deployPos: [ax, groundY, az],
+      editMachineId
+    };
+  }
+
+  async function deployWorkshopAssemblyIntoWorld(assembly, { editMachineId = null } = {}) {
+    const cat = physics.getActiveSystemCatalog?.() || [];
+    const targetIdx = physics.surfaceActive ? physics.planetaryBodyIndex : physics.focusedSolarBodyIndex;
+    const bSpec = physics.surfaceBodySpec || cat[targetIdx] || cat[3] || REAL_SOLAR_SYSTEM_CATALOG[3];
+    // Auto-land on the focused planet surface if currently in orbit so the user sees their live machine immediately!
+    if (!physics.surfaceActive) {
+      const landTarget = (bSpec && !bSpec.isStar) ? (bSpec.id || targetIdx) : 'earth';
+      await enterSurfaceViewUi({ bodyIndex: landTarget });
+    }
+    const ctx = buildActivePlanetContextForWorkshop({ editMachineId });
+    const s = physics.surfaceSession;
+    const groundNormal = s && typeof s.evaluateGroundNormal === 'function'
+      ? s.evaluateGroundNormal(ctx.deployPos[0], ctx.deployPos[2])
+      : [0, 1, 0];
+    const bId = physics.surfaceBodySpec?.id || cat[physics.planetaryBodyIndex]?.id || 'earth';
+    const rec = deployedMachines.deployMachine(assembly, {
+      id: editMachineId || null,
+      systemKey: getActiveSystemKey(),
+      bodyId: bId,
+      anchorPos: ctx.deployPos,
+      broadcast: true,
+      surfaceEnv: {
+        gravityMS2: ctx.gravityMS2,
+        surfaceTempK: ctx.surfaceTempK,
+        pressurePa: ctx.pressurePa,
+        rhoAtmKgM3: ctx.rhoAtmKgM3,
+        groundNormal
+      }
+    });
+    mpUi?.refresh?.();
+    return rec;
+  }
+
+  const workshopBridge = createUniversesSideWorkshopBridge({
+    onDeployAssembly: (asm, meta) => {
+      void deployWorkshopAssemblyIntoWorld(asm, meta);
+    },
+    getTheme: () => (document.documentElement.getAttribute('data-ulg-theme') === 'paper-light' ? 'paper-light' : 'section9')
+  });
+
+  function openWorkshopFromUniverses({ editMachineId = null } = {}) {
+    const ctx = buildActivePlanetContextForWorkshop({ editMachineId });
+    const editAssembly = editMachineId ? deployedMachines.getMachineAssembly(editMachineId) : null;
+    workshopBridge.openWorkshopModal(ctx, { editAssembly });
+  }
+
+  mpUi = createUniversesMultiplayerUi({
+    multiplayer: ufoMultiplayer,
+    getShareUrl: () => buildCurrentShareUrl(),
+    onWarpToPeer: async (peer) => {
+      if (!peer) return;
+      if (typeof peer.useSol === 'boolean' && peer.useSol !== physics.useSolReference) {
+        await physics.setUseSolReference(peer.useSol);
+      }
+      if (peer.surfaceActive) {
+        const px = Array.isArray(peer.pos) ? peer.pos[0] + 18 : 18;
+        const py = Array.isArray(peer.pos) ? Math.max(18, peer.pos[1]) : 26;
+        const pz = Array.isArray(peer.pos) ? peer.pos[2] + 14 : 14;
+        await enterSurfaceViewUi({
+          bodyIndex: peer.bodyId || 'earth',
+          restoreCheckpoint: { activeVehicle: 'ufo', ufoPos: [px, py, pz], ufoYaw: peer.yaw || 0 }
+        });
+      } else {
+        if (physics.surfaceActive) exitSurfaceViewUi();
+        if (peer.bodyId) physics.setFocusedSolarBody(peer.bodyId);
+        if (Number.isFinite(peer.level)) await jumpToLevel(peer.level, true);
+      }
+    },
+    onOpenWorkshop: () => openWorkshopFromUniverses(),
+    getDeployedMachines: () => deployedMachines.listMachines(),
+    onEditMachine: (id) => openWorkshopFromUniverses({ editMachineId: id }),
+    onRemoveMachine: (id) => deployedMachines.removeMachine(id, { broadcast: true }),
+    onClaimMachine: (id) => deployedMachines.claimMachine(id)
+  });
+  if (shareParams.roomId) mpUi.setRoomValue(shareParams.roomId);
   physics.setRootCachePeerPublisher((entry) => {
     if (ufoMultiplayer.isConnected) ufoMultiplayer.broadcastCosmicCacheEntry(entry);
   });
@@ -4399,15 +4584,122 @@ export async function mountUlgUniversesDemo() {
   surfaceCamBtn?.addEventListener('click', () => toggleCockpitView());
   surfaceOrbitBtn?.addEventListener('click', () => exitSurfaceViewUi());
 
-  // Wire Cosmic UFO Cockpit, WebXR, Seedable Share-Link, PeerCompute Multiplayer Room, Rim Weapons & Von Neumann Probes!
+  // Wire Cosmic UFO Cockpit, Embedded Workshop, WebXR, Seedable Share-Link, PeerCompute Multiplayer Room, Rim Weapons & Von Neumann Probes!
   cockpitTopBtn?.addEventListener('click', () => toggleCockpitView());
-  xrTopBtn?.addEventListener('click', () => {
-    void xrBridge.toggleXr((_t, eyeViews) => {
-      // Native WebXR WebGPU (`XRGPUBinding`) stereo render loop per eye!
-      for (const ev of eyeViews) {
-        renderNow(performance.now(), ev);
+  workshopTopBtn?.addEventListener('click', () => openWorkshopFromUniverses());
+
+  function onUniversesXrFrame(_t, eyeViews, pose, frame, refSpace, xrSession) {
+    if (disposed) return;
+    const nowMs = performance.now();
+    // Compose controller & hand-tracking poses in active Space or Surface rig coordinates
+    let rigOrigin = [0, 0, 0];
+    let rigQuat = [0, 0, 0, 1];
+    let rigScale = 1.0;
+    if (physics.surfaceActive && physics.surfaceSession) {
+      const sp = physics.surfaceSession.getCameraPose();
+      rigOrigin = [sp.eye[0], Math.max(0.5, sp.eye[1] - 1.5), sp.eye[2]];
+      rigScale = 1.0;
+    } else if (ufoFlight.mode === 'ufo') {
+      const up = ufoFlight.getSpaceCameraPose({ cockpit: true });
+      rigOrigin = [...up.eye];
+      rigScale = 1.0;
+    } else {
+      const cp = Math.cos(camState.pitch), sp = Math.sin(camState.pitch);
+      const cy = Math.cos(camState.yaw), sy = Math.sin(camState.yaw);
+      rigOrigin = [
+        camTarget[0] + camState.dist * cp * sy,
+        camTarget[1] + camState.dist * sp - 1.5,
+        camTarget[2] + camState.dist * cp * cy
+      ];
+      rigScale = Math.max(0.35, camState.dist * 0.14);
+    }
+
+    const snap = xrController.update(frame, refSpace, xrSession, { rigOrigin, rigQuat, rigScale });
+    xrActiveOverlayLines = xrController.buildXrOverlayGeometry({ rigScale })?.lines || null;
+
+    if (pose?.transform?.position) {
+      xrLastHeadAvatar = {
+        headPos: [rigOrigin[0] + pose.transform.position.x * rigScale, rigOrigin[1] + pose.transform.position.y * rigScale, rigOrigin[2] + pose.transform.position.z * rigScale],
+        leftPos: snap.left.gripPos ? [...snap.left.gripPos] : null,
+        rightPos: snap.right.gripPos ? [...snap.right.gripPos] : null
+      };
+    }
+
+    // Apply WebXR 6-DOF controllers & two-hand 41.75-OOM cosmic zoom!
+    if (snap.twoHand.active) {
+      if (physics.surfaceActive) {
+        physics.adjustSurfaceChaseDistance(1.0 / Math.max(0.6, Math.min(1.6, snap.twoHand.scaleRatio)));
+      } else {
+        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM - Math.log10(snap.twoHand.scaleRatio) * 1.6));
       }
-    });
+    }
+    if (physics.surfaceActive) {
+      physics.setSurfaceControls({
+        moveX: snap.left.thumbstick[0],
+        moveY: -snap.left.thumbstick[1],
+        jump: snap.right.primaryDown,
+        down: snap.left.squeezeDown,
+        turbo: snap.left.triggerDown
+      });
+      if (Math.abs(snap.right.thumbstick[0]) > 0.05 || Math.abs(snap.right.thumbstick[1]) > 0.05) {
+        physics.addSurfaceLookDelta(snap.right.thumbstick[0] * 0.045, -snap.right.thumbstick[1] * 0.032);
+      }
+      if (snap.right.triggerPressed) setFiringState(true);
+      else if (snap.right.triggerReleased) setFiringState(false);
+      if (snap.right.squeezePressed) {
+        spaceTractorOn = !spaceTractorOn;
+        physics.setSurfaceTractorBeam(spaceTractorOn);
+        xrController.pulseHaptic('right', 0.45, 20);
+      }
+    } else {
+      if (Math.abs(snap.right.thumbstick[0]) > 0.05 || Math.abs(snap.right.thumbstick[1]) > 0.05) {
+        camState.yaw += snap.right.thumbstick[0] * 0.04;
+        camState.pitch = Math.max(-1.42, Math.min(1.42, camState.pitch - snap.right.thumbstick[1] * 0.03));
+      }
+      if (Math.abs(snap.left.thumbstick[1]) > 0.08) {
+        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.left.thumbstick[1] * 0.08));
+      }
+      if (snap.right.triggerPressed) setFiringState(true);
+      else if (snap.right.triggerReleased) setFiringState(false);
+    }
+
+    if (snap.radialSelectedItem) {
+      xrController.pulseHaptic('right', 0.5, 22);
+      const act = snap.radialSelectedItem;
+      if (act === 'Workshop') openWorkshopFromUniverses();
+      else if (act === 'Lobby') mpUi?.toggle?.();
+      else if (act === 'Tractor') { spaceTractorOn = !spaceTractorOn; physics.setSurfaceTractorBeam(spaceTractorOn); }
+      else if (act === 'Missile') {
+        if (physics.surfaceActive) physics.launchSurfaceMissile({});
+        else launchSpaceMissile();
+      } else if (act === 'Orbit' && physics.surfaceActive) exitSurfaceViewUi();
+    }
+
+    // Advance active physics step & deployed Workshop machines once per XR frame before stereo eye render
+    const dtSec = 1 / 60;
+    if (running) {
+      const effTs = ufoMultiplayer.timescaleLocked ? 1.0 : timeScale;
+      void physics.stepActiveRegimes(currentLevel, log10ViewSpanM, effTs);
+      if (physics.surfaceActive && physics.surfaceSession && deployedMachines.count > 0) {
+        const cat = physics.getActiveSystemCatalog();
+        const bId = physics.surfaceBodySpec?.id || cat[physics.planetaryBodyIndex]?.id || 'earth';
+        deployedMachines.stepSurfaceMachines(dtSec, {
+          systemKey: getActiveSystemKey(),
+          bodyId: bId,
+          surfaceSession: physics.surfaceSession,
+          climate: physics.surfaceClimate
+        });
+      }
+    }
+
+    for (let i = 0; i < eyeViews.length; i += 1) {
+      const ev = eyeViews[i];
+      renderNow(nowMs, { ...ev, rigOrigin, rigQuat, rigScale });
+    }
+  }
+
+  xrTopBtn?.addEventListener('click', () => {
+    void xrBridge.toggleXr(onUniversesXrFrame);
   });
   shareTopBtn?.addEventListener('click', async () => {
     const shareUrl = buildCurrentShareUrl();
@@ -4421,18 +4713,7 @@ export async function mountUlgUniversesDemo() {
     }
   });
   roomTopBtn?.addEventListener('click', () => {
-    if (ufoMultiplayer.isConnected) {
-      ufoMultiplayer.disconnect();
-    } else {
-      const relay = peerUrlInput?.value?.trim() || '';
-      const targetRoom = shareParams.roomId || 'ulg-cosmos-public';
-      ufoMultiplayer.connect({ room: targetRoom, relay });
-    }
-    syncMultiplayerChrome();
-    try {
-      const shareUrl = buildCurrentShareUrl();
-      window.history?.replaceState?.(null, '', shareUrl);
-    } catch {}
+    mpUi?.toggle?.();
   });
 
   if (surfaceWeaponBarEl) {
@@ -8733,24 +9014,55 @@ export async function mountUlgUniversesDemo() {
       ? xrEyeView.viewport.width / Math.max(1, xrEyeView.viewport.height)
       : (xrBridge.isStereoPreview ? (canvas.width * 0.5) / Math.max(1, canvas.height) : canvas.width / Math.max(1, canvas.height));
 
-    // Planetary Surface View (60-ft Emerald-Dome UFO + Yellow Tractor Beam + 64 Rigid Boulders + Active-Zone GPU MLS-MPM!)
+    // Planetary Surface View (60-ft Emerald-Dome UFO + Yellow Tractor Beam + 64 Rigid Boulders + Active-Zone GPU MLS-MPM + Live Deployed Workshop Machines!)
     if (physics.surfaceActive && physics.surfaceSession) {
       const s = physics.surfaceSession;
       const pose = s.getCameraPose();
       const fovRad = (58 * Math.PI) / 180;
-      const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.25, 2400.0);
-      const look = mat4LookAt(pose.eye, pose.target, pose.up);
-      const viewProj = mat4Mul(proj, look.mat);
+      let camEye = pose.eye;
+      let camRight;
+      let camUp;
+      let camFwd;
+      let viewProj;
+      let fovTanHalf = Math.tan(fovRad * 0.5);
+      let effAspect = aspect;
+
+      if (xrEyeView && xrEyeView.projectionMatrix && xrEyeView.transform) {
+        // Exact native WebXR asymmetric frustum + 6-DOF headset pose in Infinite Reversed-Z!
+        const xrFrust = extractAsymmetricFrustumFromXrProjection(xrEyeView.projectionMatrix);
+        const composed = composeXrRigEyeTransform({
+          rigOrigin: xrEyeView.rigOrigin || [pose.eye[0], Math.max(0.5, pose.eye[1] - 1.5), pose.eye[2]],
+          rigQuat: xrEyeView.rigQuat || [0, 0, 0, 1],
+          rigScale: xrEyeView.rigScale || 1.0,
+          xrEyeView,
+          reversedZ: true,
+          nearOverride: 0.25
+        });
+        camEye = composed.eye;
+        camRight = composed.right;
+        camUp = composed.up;
+        camFwd = composed.forward;
+        viewProj = composed.vp;
+        fovTanHalf = Math.tan(Math.max(0.2, xrFrust.fovYRad) * 0.5);
+        effAspect = xrFrust.aspect;
+      } else {
+        const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.25, 2400.0);
+        const look = mat4LookAt(pose.eye, pose.target, pose.up);
+        camRight = look.right;
+        camUp = look.up;
+        camFwd = look.fwd;
+        viewProj = mat4Mul(proj, look.mat);
+      }
       lastViewProj = viewProj;
 
       const camera = {
         viewProj,
-        pos: pose.eye,
-        right: look.right,
-        up: look.up,
-        fwd: look.fwd,
-        aspect,
-        fovTanHalf: Math.tan(fovRad * 0.5),
+        pos: camEye,
+        right: camRight,
+        up: camUp,
+        fwd: camFwd,
+        aspect: effAspect,
+        fovTanHalf,
         timeSec: nowMs * 0.001,
         level: 4,
         log10SpanM: 2.0
@@ -8878,13 +9190,35 @@ export async function mountUlgUniversesDemo() {
       const magNorm = liveDipoleUt > 0.5 ? Math.min(1.55, Math.log10(1.0 + liveDipoleUt) / Math.log10(45.0)) : 0.0;
       const surfaceAuroraStrength = Number((magNorm * dynEnergyBoost * surfAtmoGate * surfLatFactor * solarWindFactor).toFixed(4));
       lastSurfaceAuroraStrength = surfaceAuroraStrength;
-      renderer.renderFrame({
+      const bIdSurf = physics.surfaceBodySpec?.id || catSurf[physics.planetaryBodyIndex]?.id || 'earth';
+      const deployedBufInfo = deployedMachines
+        ? deployedMachines.buildSurfaceRenderBuffer({
+          systemKey: getActiveSystemKey(),
+          bodyId: bIdSurf,
+          focusPos: pose.focusPos,
+          curvInv2R: s.env.hasSolidCrust ? (1.0 / (2.0 * s.env.tinyPlanetCurvatureRadiusM)) : 0.0
+        })
+        : { buffer: null, vertCount: 0 };
+
+      let mergedSurfLines = skyData.lines || null;
+      if (xrActiveOverlayLines && xrActiveOverlayLines.length >= 14) {
+        if (mergedSurfLines && mergedSurfLines.length > 0) {
+          const comb = new Float32Array(mergedSurfLines.length + xrActiveOverlayLines.length);
+          comb.set(mergedSurfLines, 0);
+          comb.set(xrActiveOverlayLines, mergedSurfLines.length);
+          mergedSurfLines = comb;
+        } else {
+          mergedSurfLines = xrActiveOverlayLines;
+        }
+      }
+
+      const surfaceRenderPayload = {
         camera,
         lightDir: surfLightDir,
         starLight: surfStarLight.vec4,
         spheres: skyData.spheres.length ? skyData.spheres : null,
         disks: skyData.disks.length ? skyData.disks : null,
-        lines: skyData.lines || null,
+        lines: mergedSurfLines,
         emSensor: emSensorState,
         surfaceScene: {
           terrainVertBuf: s.getResidentTerrainVertBuffer(),
@@ -8903,6 +9237,8 @@ export async function mountUlgUniversesDemo() {
           boulderVertCount: s.boulderVertCount || 0,
           vehicleVertBuf: s.getResidentVehicleVertBuffer(),
           vehicleVertCount: s.vehicleVertCount,
+          deployedMachineVertBuf: deployedBufInfo.buffer,
+          deployedMachineVertCount: deployedBufInfo.vertCount,
           fxVertBuf: s.getResidentFxVertBuffer?.(),
           fxVertCount: s.fxVertCount || 0,
           env: skyEnv,
@@ -8916,7 +9252,7 @@ export async function mountUlgUniversesDemo() {
           hotLight: surfHotLight
         },
         particleClouds: surfaceClouds,
-        stereoSbs: !xrEyeView && xrBridge.isStereoPreview,
+        stereoSbs: false,
         xrEyeTarget: xrEyeView,
         post: {
           bhUv: [0.5, 0.5],
@@ -8927,7 +9263,34 @@ export async function mountUlgUniversesDemo() {
           pixelSize,
           timeSec: nowMs * 0.001
         }
-      });
+      };
+
+      if (!xrEyeView && xrBridge.isStereoPreview) {
+        // True ±IPD Stereoscopic Side-by-Side Surface Rendering (replaces monoscopic double-blit!)
+        const halfW = Math.max(1, Math.floor(canvas.width * 0.5));
+        const eyePair = buildStereoSbsEyePair({
+          eye: camEye,
+          right: camRight,
+          up: camUp,
+          forward: camFwd,
+          fovYRad: fovRad,
+          aspect: Math.max(0.25, halfW / Math.max(1, canvas.height)),
+          ipdM: 0.14,
+          near: 0.25,
+          reversedZ: true
+        });
+        for (let ei = 0; ei < 2; ei += 1) {
+          const vpX = ei === 0 ? 0 : halfW;
+          const vpW = ei === 0 ? halfW : (canvas.width - halfW);
+          renderer.renderFrame({
+            ...surfaceRenderPayload,
+            camera: { ...camera, pos: eyePair[ei].eye, right: eyePair[ei].right, up: eyePair[ei].up, fwd: eyePair[ei].forward, viewProj: eyePair[ei].vp },
+            xrEyeTarget: { viewport: { x: vpX, y: 0, width: vpW, height: canvas.height }, preserve: ei > 0 }
+          });
+        }
+      } else {
+        renderer.renderFrame(surfaceRenderPayload);
+      }
       if (reticleCtx) {
         reticleCtx.clearRect(0, 0, lastCssW, lastCssH);
         // Subtle green holographic cockpit crosshair reticle in 1st-person UFO Cockpit View!
@@ -9012,31 +9375,69 @@ export async function mountUlgUniversesDemo() {
       look = mat4LookAt(eye, camTarget, [0, 1, 0]);
     }
     const fovRad = (48 * Math.PI) / 180;
-    const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.05, 520.0);
-    const viewProj = mat4Mul(proj, look.mat);
+    let spaceEye = eye;
+    let spaceRight = look.right;
+    let spaceUp = look.up;
+    let spaceFwd = look.fwd;
+    let viewProj;
+    let spaceFovTanHalf = Math.tan(fovRad * 0.5);
+    let spaceAspect = aspect;
+
+    if (xrEyeView && xrEyeView.projectionMatrix && xrEyeView.transform) {
+      const xrFrust = extractAsymmetricFrustumFromXrProjection(xrEyeView.projectionMatrix);
+      const composed = composeXrRigEyeTransform({
+        rigOrigin: xrEyeView.rigOrigin || eye,
+        rigQuat: xrEyeView.rigQuat || [0, 0, 0, 1],
+        rigScale: xrEyeView.rigScale || 1.0,
+        xrEyeView,
+        reversedZ: true,
+        nearOverride: 0.05
+      });
+      spaceEye = composed.eye;
+      spaceRight = composed.right;
+      spaceUp = composed.up;
+      spaceFwd = composed.forward;
+      viewProj = composed.vp;
+      spaceFovTanHalf = Math.tan(Math.max(0.2, xrFrust.fovYRad) * 0.5);
+      spaceAspect = xrFrust.aspect;
+    } else {
+      const proj = mat4PerspectiveWebGpu(fovRad, aspect, 0.05, 520.0);
+      viewProj = mat4Mul(proj, look.mat);
+    }
     lastViewProj = viewProj;
 
     const camera = {
       viewProj,
-      pos: eye,
-      right: look.right,
-      up: look.up,
-      fwd: look.fwd,
-      aspect,
-      fovTanHalf: Math.tan(fovRad * 0.5),
+      pos: spaceEye,
+      right: spaceRight,
+      up: spaceUp,
+      fwd: spaceFwd,
+      aspect: spaceAspect,
+      fovTanHalf: spaceFovTanHalf,
       timeSec: nowMs * 0.001,
       level: currentLevel,
       log10SpanM: log10ViewSpanM
     };
-    lastL4CamMeta = { pos: eye, right: look.right, up: look.up, fwd: look.fwd, fovTanHalf: Math.tan(fovRad * 0.5), aspect };
+    lastL4CamMeta = { pos: spaceEye, right: spaceRight, up: spaceUp, fwd: spaceFwd, fovTanHalf: spaceFovTanHalf, aspect: spaceAspect };
 
     const scenePayload = buildContinuousScenePayload(camera, nowMs * 0.001);
     scenePayload.cosmicMeshes = buildCosmicUfoMeshes(camera, nowMs * 0.001);
+    if (xrActiveOverlayLines && xrActiveOverlayLines.length >= 14) {
+      if (scenePayload.lines && scenePayload.lines.length > 0) {
+        const comb = new Float32Array(scenePayload.lines.length + xrActiveOverlayLines.length);
+        comb.set(scenePayload.lines, 0);
+        comb.set(xrActiveOverlayLines, scenePayload.lines.length);
+        scenePayload.lines = comb;
+      } else {
+        scenePayload.lines = xrActiveOverlayLines;
+      }
+    }
     scenePayload.emSensor = emSensorState;
     if (!xrEyeView && xrBridge.isStereoPreview) {
       // True Stereoscopic Side-by-Side VR Preview with real ±0.5 * IPD eye parallax!
       const halfW = Math.max(1, Math.floor(canvas.width * 0.5));
       const halfIpd = Math.max(0.08, camState.dist * 0.022);
+      const projSbs = mat4PerspectiveWebGpu(fovRad, Math.max(0.25, halfW / Math.max(1, canvas.height)), 0.05, 520.0);
       const renderStereoEye = (eyeSign, vpX, vpW, preserve) => {
         const ePos = [
           eye[0] + look.right[0] * (eyeSign * halfIpd),
@@ -9044,7 +9445,7 @@ export async function mountUlgUniversesDemo() {
           eye[2] + look.right[2] * (eyeSign * halfIpd)
         ];
         const eLook = mat4LookAt(ePos, camTarget, [0, 1, 0]);
-        const eCam = { ...camera, pos: ePos, right: eLook.right, up: eLook.up, fwd: eLook.fwd, viewProj: mat4Mul(proj, eLook.mat) };
+        const eCam = { ...camera, pos: ePos, right: eLook.right, up: eLook.up, fwd: eLook.fwd, viewProj: mat4Mul(projSbs, eLook.mat) };
         renderer.renderFrame({
           ...scenePayload,
           camera: eCam,
@@ -9065,6 +9466,8 @@ export async function mountUlgUniversesDemo() {
   function frame(nowMs) {
     if (disposed) return;
     rafId = requestAnimationFrame(frame);
+    // Yield desktop rAF render while native WebXR (`XRGPUBinding`) drives headset display cadence!
+    if (xrBridge.isNativeXr) return;
 
     const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
@@ -9254,6 +9657,23 @@ export async function mountUlgUniversesDemo() {
           probes: kardashev.state.probes.filter((pr) => (pr.systemKey || 'sol') === sysKeySurf),
           shieldFlash: kardashev.state.shieldFlash
         });
+        // Step deployed Workshop machines live on this planet's real gravity, terrain, temperature, wind & weapons!
+        if (physics.surfaceSession && deployedMachines.count > 0) {
+          const telNow = physics.surfaceTelemetry;
+          const tractorTgt = telNow?.tractorActive && Array.isArray(telNow?.ufoPos)
+            ? [telNow.ufoPos[0], Math.max(1.5, telNow.ufoPos[1] - 8), telNow.ufoPos[2]]
+            : null;
+          const beamHit = telNow?.activeBeam?.target || null;
+          deployedMachines.stepSurfaceMachines(dtSec, {
+            systemKey: sysKeySurf,
+            bodyId: bId,
+            surfaceSession: physics.surfaceSession,
+            climate: physics.surfaceClimate,
+            tractorTarget: tractorTgt,
+            laserHitPos: beamHit,
+            laserPowerW: spaceWeaponFiring ? spacePowerW : 0
+          });
+        }
         // Check if sustained high-power surface antimatter/weapons exceeded the body's binding energy!
         if (physics.surfaceTelemetry?.shatterTriggered && !shatterTransitionInFlight) {
           const sSpec = physics.surfaceBodySpec || cat[physics.planetaryBodyIndex];
@@ -9323,26 +9743,7 @@ export async function mountUlgUniversesDemo() {
       }
 
       if (ufoMultiplayer.isConnected) {
-        const cat = physics.getActiveSystemCatalog();
-        const bId = cat[physics.focusedSolarBodyIndex]?.id || 'earth';
-        const tel = physics.surfaceTelemetry;
-        ufoMultiplayer.broadcastLocalState({
-          level: currentLevel,
-          systemKey: getActiveSystemKey(),
-          log10SpanM: log10ViewSpanM,
-          useSol: physics.useSolReference,
-          seed: physics.seed,
-          bodyId: bId,
-          surfaceActive: physics.surfaceActive,
-          pos: physics.surfaceActive ? (tel?.ufoPos || tel?.roverPos || [0, 30, 0]) : [...lastLocalSpaceUfoPos],
-          yaw: physics.surfaceActive ? (tel?.ufoYaw ?? tel?.roverYaw ?? 0) : lastLocalSpaceUfoYaw,
-          pitch: physics.surfaceActive ? (tel?.ufoPitch || 0) : 0,
-          roll: physics.surfaceActive ? (tel?.ufoRoll || 0) : 0,
-          vertThrust: physics.surfaceActive ? (tel?.ufoVertThrust || 0) : 0,
-          tractorActive: physics.surfaceActive ? Boolean(tel?.tractorActive) : spaceTractorOn,
-          beam: physics.surfaceActive ? (tel?.activeBeam || null) : lastLocalSpaceBeam,
-          shieldFlash: kardashev.state.shieldFlash
-        });
+        broadcastCurrentMultiplayerState(false);
       }
     }
 
@@ -10175,9 +10576,7 @@ export async function mountUlgUniversesDemo() {
       return this.getState();
     },
     async toggleXr() {
-      await xrBridge.toggleXr((_t, eyeViews) => {
-        for (const ev of eyeViews) renderNow(performance.now(), ev);
-      });
+      await xrBridge.toggleXr(onUniversesXrFrame);
       renderNow(performance.now());
       return this.getState();
     },
@@ -10533,11 +10932,40 @@ export async function mountUlgUniversesDemo() {
           renderCargoInventory();
           syncSurfaceHud();
         }
+        if (physics.surfaceSession && deployedMachines.count > 0) {
+          const catNow = physics.getActiveSystemCatalog();
+          const bIdNow = physics.surfaceBodySpec?.id || catNow[physics.planetaryBodyIndex]?.id || 'earth';
+          const telNow = physics.surfaceTelemetry;
+          const tractorTgt = telNow?.tractorActive && Array.isArray(telNow?.ufoPos)
+            ? [telNow.ufoPos[0], Math.max(1.5, telNow.ufoPos[1] - 8), telNow.ufoPos[2]]
+            : null;
+          await deployedMachines.stepSurfaceMachines(1 / 60, {
+            systemKey: getActiveSystemKey(),
+            bodyId: bIdNow,
+            surfaceSession: physics.surfaceSession,
+            climate: physics.surfaceClimate,
+            tractorTarget: tractorTgt,
+            laserHitPos: telNow?.activeBeam?.target || null,
+            laserPowerW: spaceWeaponFiring ? spacePowerW : 0
+          });
+        }
       }
       syncGenesisHud();
+      if (ufoMultiplayer.isConnected) broadcastCurrentMultiplayerState(true);
       updateInspectorCard();
       return this.getState();
     },
+    openWorkshop: (opts = {}) => openWorkshopFromUniverses(opts),
+    closeWorkshop: () => workshopBridge.closeModal(),
+    isWorkshopOpen: () => workshopBridge.isOpen(),
+    deployWorkshopAssembly: (asm, opts = {}) => deployWorkshopAssemblyIntoWorld(asm, opts),
+    getDeployedMachines: () => deployedMachines.listMachines(),
+    getDeployedMachineVertCount: () => deployedMachines.lastVertCount,
+    claimDeployedMachine: (id) => deployedMachines.claimMachine(id),
+    removeDeployedMachine: (id) => deployedMachines.removeMachine(id),
+    getMultiplayerUi: () => mpUi,
+    getXrBridge: () => xrBridge,
+    getXrController: () => xrController,
     capturePng() {
       renderNow(performance.now());
       return canvas.toDataURL('image/png');
@@ -10550,6 +10978,9 @@ export async function mountUlgUniversesDemo() {
       window.removeEventListener('keyup', handleSurfaceKeyUp);
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
+      workshopBridge.dispose();
+      deployedMachines.dispose();
+      mpUi?.dispose?.();
       ufoMultiplayer.disconnect();
       void xrBridge.exitXr();
       entityPicker.dispose();

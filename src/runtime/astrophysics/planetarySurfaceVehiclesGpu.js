@@ -1870,22 +1870,65 @@ function buildRoverAndDroneMeshFloats(rover, drone, curvInv2R, refX, refZ, ufo =
   if (Array.isArray(extras.remoteUfos)) {
     for (const ru of extras.remoteUfos) {
       if (!Array.isArray(ru.pos)) continue;
-      appendIconicUfoGeometry(out, fxOut, {
-        pos: ru.pos,
-        yaw: ru.yaw || 0,
-        pitch: ru.pitch || 0,
-        roll: ru.roll || 0,
-        radius: UFO_RADIUS_M,
-        rimAngle: ufo?.rimAngle || 0,
-        vertThrust: ru.vertThrust || 0,
-        tractorActive: Boolean(ru.tractorActive),
-        tractorHeight: 24.0,
-        beam: ru.beam || null,
-        isCockpit: false,
-        isRemote: true,
-        shieldFlash: ru.shieldFlash || 0,
-        curvFn: applyCurv
-      });
+      const vm = ru.vehicleMode || 'ufo';
+      const pCol = Array.isArray(ru.colorRgb) && ru.colorRgb.length === 3 ? ru.colorRgb : [0.22, 0.85, 1.0];
+      if (vm === 'rover') {
+        const up = [0, 1, 0];
+        const yaw = ru.yaw || 0;
+        const fwd = [Math.sin(yaw), 0, Math.cos(yaw)];
+        const right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+        const base = applyCurv(ru.pos);
+        const rp = (rx, ry, rz) => [
+          base[0] + right[0] * rx + up[0] * ry + fwd[0] * rz,
+          base[1] + right[1] * rx + up[1] * ry + fwd[1] * rz,
+          base[2] + right[2] * rx + up[2] * ry + fwd[2] * rz
+        ];
+        pushOrientedBox(out, rp(0, 0.78, 0), right, up, fwd, 0.88, 0.34, 1.28, pCol, 0.12);
+        pushOrientedBox(out, rp(0, 1.15, -0.05), right, up, fwd, 0.92, 0.08, 1.30, [0.92, 0.95, 0.98], 0.0);
+        pushOrientedBox(out, rp(0, 1.65, 0.80), right, up, fwd, 0.28, 0.15, 0.20, pCol, 0.75);
+        for (const sx of [-1.18, 1.18]) {
+          for (const sz of [-1.15, 0.0, 1.15]) {
+            pushFrustumCylinder(out, rp(sx, 0.34, sz), right, up, fwd, 0.34, 0.34, 0.21, 8, [0.24, 0.26, 0.30], 0.0, 0.0, true);
+          }
+        }
+      } else if (vm === 'drone') {
+        const base = applyCurv(ru.pos);
+        const yaw = ru.yaw || 0;
+        const fwd = [Math.sin(yaw), 0, Math.cos(yaw)];
+        const right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+        const up = [0, 1, 0];
+        pushOrientedBox(out, base, right, up, fwd, 0.38, 0.26, 0.38, pCol, 0.45);
+        pushFrustumCylinder(out, [base[0], base[1] + 0.48, base[2]], up, right, fwd, 0.85, 0.85, 0.04, 10, [0.85, 0.92, 1.0], 0.25, 0.0, true);
+      } else if (vm === 'xr' && ru.xrAvatar?.headPos) {
+        const hp = applyCurv(ru.xrAvatar.headPos);
+        const yaw = ru.yaw || 0;
+        const fwd = [Math.sin(yaw), 0, Math.cos(yaw)];
+        const right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+        const up = [0, 1, 0];
+        pushOrientedBox(out, hp, right, up, fwd, 0.26, 0.18, 0.22, pCol, 0.65);
+        for (const handP of [ru.xrAvatar.leftPos, ru.xrAvatar.rightPos]) {
+          if (Array.isArray(handP) && handP.length === 3) {
+            pushOrientedBox(out, applyCurv(handP), right, up, fwd, 0.11, 0.11, 0.16, [0.95, 0.88, 0.45], 0.55);
+          }
+        }
+      } else {
+        appendIconicUfoGeometry(out, fxOut, {
+          pos: ru.pos,
+          yaw: ru.yaw || 0,
+          pitch: ru.pitch || 0,
+          roll: ru.roll || 0,
+          radius: UFO_RADIUS_M,
+          rimAngle: ufo?.rimAngle || 0,
+          vertThrust: ru.vertThrust || 0,
+          tractorActive: Boolean(ru.tractorActive),
+          tractorHeight: 24.0,
+          beam: ru.beam || null,
+          isCockpit: false,
+          isRemote: true,
+          shieldFlash: ru.shieldFlash || 0,
+          curvFn: applyCurv
+        });
+      }
     }
   }
   if (Array.isArray(extras.probes)) {
@@ -3458,39 +3501,24 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         const projMat = resolveDynamicsMaterial('W');
         const impactSpeedMS = Math.max(240, Math.hypot(m.vel[0], m.vel[1], m.vel[2]) * 18.0);
         const mgShock = evaluateMieGruneisenImpactShock({
-          projectile: deriveMieGruneisenShockParams({
-            bulkModulusPa: projMat.bulkModulusPa,
-            densityKgPerM3: projMat.rhoSolid,
-            pughRatio: projMat.pughRatio,
-            isMetal: true,
-            meltTempK: projMat.meltTempK,
-            boilTempK: projMat.boilTempK,
-            heatCapacityJPerKgK: projMat.cpJKgK
-          }),
-          target: deriveMieGruneisenShockParams({
-            bulkModulusPa: targetMat.bulkModulusPa,
-            densityKgPerM3: targetMat.rhoSolid,
-            pughRatio: targetMat.pughRatio,
-            isMetal: targetMat.isMetal,
-            meltTempK: targetMat.meltTempK,
-            boilTempK: targetMat.boilTempK,
-            heatCapacityJPerKgK: targetMat.cpJKgK
-          }),
-          impactVelocityMS: impactSpeedMS,
-          projectileMassKg: 1850,
+          impactorMat: projMat,
+          targetMat,
+          impactSpeedMS,
+          impactorMassKg: 1850,
           gravityMS2: Math.max(0.05, env.gravityMS2),
           ambientTempK: climate?.surfaceTempK ?? env.tempK
         });
         const scaledCraterR = Math.max(7.5, Math.min(34.0, mgShock.craterRadiusM));
         const scaledCraterD = Math.max(2.6, Math.min(11.0, mgShock.craterDepthM));
-        const shockTempK = Math.max(1850, Math.min(5800, mgShock.shockTempK));
+        const shockTempK = Math.max(1850, Math.min(5800, mgShock.peakTempK));
+        const shockPressureGPa = Number.isFinite(mgShock.peakShockGPa) ? mgShock.peakShockGPa : 0;
         const harv = deformMpm.applyBlastOrHeatStamp({
           kind: 1,
           pos: hitPos,
           radiusM: scaledCraterR,
           depthM: scaledCraterD,
           tempK: shockTempK,
-          melt: hitWaterOrIce ? 0.98 : Math.min(0.96, 0.55 + mgShock.shockPressureGPa * 0.015),
+          melt: hitWaterOrIce ? 0.98 : Math.min(0.96, 0.55 + shockPressureGPa * 0.015),
           char: 0.92,
           blastImpulse: 185000 * (scaledCraterR / 14.5),
           ejectaCount: 220,
@@ -3527,10 +3555,10 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         lastWeaponReaction = {
           weapon: 'missile',
           phaseState: shatterTriggered ? 'BINDING ENERGY EXCEEDED' : 'Mie-Grüneisen Shock Detonation',
-          shockPressureGPa: mgShock.shockPressureGPa,
+          shockPressureGPa,
           shockTempK,
           craterRadiusM: scaledCraterR,
-          reactionOutcome: `Mie-Grüneisen impact (${targetMatKey} · P_H=${mgShock.shockPressureGPa.toFixed(1)} GPa · T=${Math.round(shockTempK)} K · R=${scaledCraterR.toFixed(1)} m)`
+          reactionOutcome: `Mie-Grüneisen impact (${targetMatKey} · P_H=${shockPressureGPa.toFixed(1)} GPa · T=${Math.round(shockTempK)} K · R=${scaledCraterR.toFixed(1)} m)`
         };
       }
     }

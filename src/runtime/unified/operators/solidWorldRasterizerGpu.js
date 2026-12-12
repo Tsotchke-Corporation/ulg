@@ -7,7 +7,7 @@
 // Seebeck thermopower S, and exact SDF outward surface normal) directly onto
 // `SpatialWorld.solidVoxelBuf`, and clears `SpatialWorld.wrenchBuf` cleanly per step.
 //
-// ZERO demo-specific logic, ZERO role tags, strictly <= 6 storage buffers/stage, `@workgroup_size(4,4,4)` / `(64)`.
+// ZERO demo-specific logic, ZERO role tags, strictly <= 7 storage buffers/stage (Apple Metal safe), `@workgroup_size(4,4,4)` / `(64)`.
 
 import {
   UNIFIED_SOLID_VOXEL_WGSL,
@@ -17,6 +17,27 @@ import { WORKSHOP_MAT_ROW_WGSL } from '../workshopMaterialPhysics.js';
 import { LAW_SPATIAL_AUTHORITIES } from '../../sph/lawAdapterContract.js';
 
 export const ULG_SOLID_WORLD_RASTERIZER_OPERATOR_ID = 'unified-solid-world-rasterizer';
+
+const CLEAR_WRENCHES_WGSL = /* wgsl */ `
+struct ClearWrenchUniforms {
+  counts: vec4<u32>,
+  grid_dims: vec4<u32>,
+  domain_min: vec4<f32>,
+  spacing: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> ru: ClearWrenchUniforms;
+@group(0) @binding(1) var<storage, read_write> wrenches: array<atomic<u32>>;
+
+@compute @workgroup_size(64)
+fn clear_world_wrenches(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let total_words = ru.counts.x * ru.counts.w;
+  if (idx < total_words) {
+    atomicStore(&wrenches[idx], 0u);
+  }
+}
+`;
 
 const SOLID_WORLD_RASTER_WGSL = /* wgsl */ `
 ${WORKSHOP_MAT_ROW_WGSL}
@@ -34,7 +55,7 @@ struct SolidBodyState {
 };
 
 struct SolidSubPrimState {
-  lpos_shape: vec4<f32>,   // xyz = local pos in body frame, w = shapeId (0..7)
+  lpos_shape: vec4<f32>,   // xyz = local pos in body frame, w = shapeId (0..8)
   lquat: vec4<f32>,        // local quat in body frame
   scale_inner: vec4<f32>,  // xyz = half-extents (m), w = innerRadiusRatio
   sub_meta: vec4<f32>,     // x = bodyIdx, y = matIdx, z = teeth, w = cavityFillId (0..3)
@@ -42,11 +63,31 @@ struct SolidSubPrimState {
   state: vec4<f32>,        // x = tempK, y = initBodyAvgTempK, z = reserved, w = liveJMag
 };
 
+struct RasterMeshSubDesc {
+  counts: vec4<u32>,    // x = v_off, y = v_cnt, z = t_off, w = t_cnt
+  edge_meta: vec4<u32>, // x = e_off, y = e_cnt, z = body_idx, w = mat_idx
+  sphere_b: vec4<f32>,  // xyz = center in body frame, w = bound_r
+  mat_props: vec4<f32>, // x = youngs_norm, y = mu, z = restitution, w = k_cond
+};
+
+struct RasterMeshVert {
+  pos_sub: vec4<f32>,   // xyz = pos in body frame, w = f32(sub_idx)
+  nrm_body: vec4<f32>,  // xyz = Baerentzen-Aanaes angle-weighted vertex pseudonormal (body frame), w = f32(body_idx)
+};
+
+struct RasterMeshTri {
+  idx: vec4<u32>,       // x = i0, y = i1, z = i2, w = sub_idx
+  n_face: vec4<f32>,    // xyz = outward unit face normal
+  n_e01: vec4<f32>,     // xyz = edge (i0,i1) pseudonormal
+  n_e12: vec4<f32>,     // xyz = edge (i1,i2) pseudonormal
+  n_e20: vec4<f32>,     // xyz = edge (i2,i0) pseudonormal
+};
+
 struct RasterUniforms {
   counts: vec4<u32>,     // x = body_count, y = sub_count, z = mat_count, w = wrench_words
   grid_dims: vec4<u32>,  // x = nx, y = ny, z = nz, w = cell_count
   domain_min: vec4<f32>, // xyz = domain_min (m), w = t_amb (K)
-  spacing: vec4<f32>,    // xyz = dx, dy, dz (m), w = reserved
+  spacing: vec4<f32>,    // xyz = dx, dy, dz (m), w = has_custom_meshes (1.0/0.0)
 };
 
 const RASTER_PI: f32 = 3.14159265359;
@@ -189,15 +230,113 @@ fn sub_inside_cavity_local(lp: vec3<f32>, shape_id: u32, sc: vec3<f32>, inner_ra
 @group(0) @binding(2) var<storage, read> subs: array<SolidSubPrimState>;
 @group(0) @binding(3) var<storage, read> mats: array<WorkshopMatRow>;
 @group(0) @binding(4) var<storage, read_write> vox: array<UnifiedSolidVoxel>;
-@group(0) @binding(5) var<storage, read_write> wrenches: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> mesh_subs: array<RasterMeshSubDesc>;
+@group(0) @binding(6) var<storage, read> mesh_verts: array<RasterMeshVert>;
+@group(0) @binding(7) var<storage, read> mesh_tris: array<RasterMeshTri>;
 
-@compute @workgroup_size(64)
-fn clear_world_wrenches(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
-  let total_words = ru.counts.x * ru.counts.w;
-  if (idx < total_words) {
-    atomicStore(&wrenches[idx], 0u);
+// Exact Baerentzen-Aanaes (2005) closed-manifold signed distance + outward pseudonormal in body frame
+// for arbitrary custom Wings3D meshes (shapeId == 8u) — ZERO box approximations!
+fn mesh_signed_distance_local(p_body: vec3<f32>, si: u32) -> vec4<f32> {
+  if (si >= arrayLength(&mesh_subs)) {
+    return vec4<f32>(1.0e9, 0.0, 1.0, 0.0);
   }
+  let sd = mesh_subs[si];
+  let t_cnt = sd.counts.w;
+  if (t_cnt == 0u) {
+    return vec4<f32>(1.0e9, 0.0, 1.0, 0.0);
+  }
+  let t_off = sd.counts.z;
+  let max_t = min(t_off + t_cnt, arrayLength(&mesh_tris));
+  let v_lim = arrayLength(&mesh_verts);
+
+  var best_d2 = 1.0e18;
+  var best_q = vec3<f32>(0.0);
+  var best_n = vec3<f32>(0.0, 1.0, 0.0);
+
+  for (var ti = t_off; ti < max_t; ti = ti + 1u) {
+    let tr = mesh_tris[ti];
+    if (tr.idx.x >= v_lim || tr.idx.y >= v_lim || tr.idx.z >= v_lim) { continue; }
+    let va = mesh_verts[tr.idx.x];
+    let vb = mesh_verts[tr.idx.y];
+    let vc = mesh_verts[tr.idx.z];
+    let a = va.pos_sub.xyz;
+    let b = vb.pos_sub.xyz;
+    let c = vc.pos_sub.xyz;
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p_body - a;
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    var q = a;
+    var np = tr.n_face.xyz;
+    var d2_cur = 0.0;
+    if (d1 <= 0.0 && d2 <= 0.0) {
+      q = a;
+      np = va.nrm_body.xyz;
+      let dv = p_body - q;
+      d2_cur = dot(dv, dv);
+    } else {
+      let bp = p_body - b;
+      let d3 = dot(ab, bp);
+      let d4 = dot(ac, bp);
+      if (d3 >= 0.0 && d4 <= d3) {
+        q = b;
+        np = vb.nrm_body.xyz;
+        let dv = p_body - q;
+        d2_cur = dot(dv, dv);
+      } else {
+        let vc_v = d1 * d4 - d3 * d2;
+        if (vc_v <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+          let v_par = d1 / max(1.0e-12, d1 - d3);
+          q = a + ab * v_par;
+          np = tr.n_e01.xyz;
+          let dv = p_body - q;
+          d2_cur = dot(dv, dv);
+        } else {
+          let cp = p_body - c;
+          let d5 = dot(ab, cp);
+          let d6 = dot(ac, cp);
+          if (d6 >= 0.0 && d5 <= d6) {
+            q = c;
+            np = vc.nrm_body.xyz;
+            let dv = p_body - q;
+            d2_cur = dot(dv, dv);
+          } else {
+            let vb_v = d5 * d2 - d1 * d6;
+            if (vb_v <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+              let w_par = d2 / max(1.0e-12, d2 - d6);
+              q = a + ac * w_par;
+              np = tr.n_e20.xyz;
+              let dv = p_body - q;
+              d2_cur = dot(dv, dv);
+            } else {
+              let va_v = d3 * d6 - d5 * d4;
+              if (va_v <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+                let w_par = (d4 - d3) / max(1.0e-12, (d4 - d3) + (d5 - d6));
+                q = b + (c - b) * w_par;
+                np = tr.n_e12.xyz;
+                let dv = p_body - q;
+                d2_cur = dot(dv, dv);
+              } else {
+                let nf = tr.n_face.xyz;
+                let dn = dot(ap, nf);
+                q = p_body - nf * dn;
+                np = nf;
+                d2_cur = dn * dn;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (d2_cur < best_d2) {
+      best_d2 = d2_cur;
+      best_q = q;
+      best_n = np;
+    }
+  }
+  let sign_d = select(1.0, -1.0, dot(p_body - best_q, best_n) < 0.0);
+  return vec4<f32>(sign_d * sqrt(max(0.0, best_d2)), safe_norm3(best_n, vec3<f32>(0.0, 1.0, 0.0)));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -212,6 +351,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   var best_sub = -1;
   var best_mat = 0u;
   var best_shape = 0u;
+  var best_mesh_n_world = vec3<f32>(0.0, 1.0, 0.0);
+  var best_used_mesh_n = false;
   var cav_fill = 0.0;
   var in_hollow_bore = false;
   var carved_by_port = false;
@@ -269,7 +410,18 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wq = q_norm(q_mul(b.quat, s.lquat));
     let lp = q_rot_inv(wq, dp);
     let sid = u32(round(s.lpos_shape.w));
-    let d = sub_solid_sdf_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
+    var d = 1.0e9;
+    var mesh_n_world = vec3<f32>(0.0, 1.0, 0.0);
+    var used_mesh_sdf = false;
+    if (sid == 8u && ru.spacing.w > 0.5) {
+      let p_body = q_rot_inv(b.quat, p - b.pos_m.xyz);
+      let mhit = mesh_signed_distance_local(p_body, si);
+      d = mhit.x;
+      mesh_n_world = safe_norm3(q_rot(b.quat, mhit.yzw), vec3<f32>(0.0, 1.0, 0.0));
+      used_mesh_sdf = true;
+    } else {
+      d = sub_solid_sdf_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
+    }
 
     let in_cav_here = s.sub_meta.w > 0.5 && sub_inside_cavity_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
 
@@ -292,8 +444,16 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cand_max_d = select(0.50 * max_ds, max_ds + 0.005, is_hollow_vessel_wall);
     var wall_pad = select(half_cell, 0.008, in_fluid_channel);
     if (!carved_out && d <= cand_max_d) {
-      let n_loc = sub_solid_normal_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
-      let n_w = abs(q_rot(wq, n_loc));
+      let n_w = select(
+        abs(q_rot(wq, sub_solid_normal_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w))),
+        abs(mesh_n_world),
+        used_mesh_sdf
+      );
+      let n_loc = select(
+        sub_solid_normal_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w),
+        q_rot_inv(wq, mesh_n_world),
+        used_mesh_sdf
+      );
       let ds = max(1.0e-4, dot(n_w, ru.spacing.xyz));
       if (is_hollow_vessel_wall) {
         let t_rad = max(0.004, r_out_s - r_in_s);
@@ -340,6 +500,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
         best_sub = i32(si);
         best_mat = mid;
         best_shape = sid;
+        best_mesh_n_world = mesh_n_world;
+        best_used_mesh_n = used_mesh_sdf;
         // Bind magnetization & coil current strictly to the owning sub-primitive so cryogenic SC coils
         // never bleed MA/m^2 Ohmic Joule current across a sub-voxel vacuum gap into adjacent hot vessels!
         mag_sum = m_loc;
@@ -374,9 +536,13 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wp_best = b.pos_m.xyz + q_rot(b.quat, s_best.lpos_shape.xyz);
     let wq_best = q_norm(q_mul(b.quat, s_best.lquat));
     let lp_best = q_rot_inv(wq_best, p - wp_best);
-    let n_world_best = safe_norm3(
-      q_rot(wq_best, sub_solid_normal_local(lp_best, best_shape, s_best.scale_inner.xyz, s_best.scale_inner.w)),
-      vec3<f32>(0.0, 1.0, 0.0)
+    let n_world_best = select(
+      safe_norm3(
+        q_rot(wq_best, sub_solid_normal_local(lp_best, best_shape, s_best.scale_inner.xyz, s_best.scale_inner.w)),
+        vec3<f32>(0.0, 1.0, 0.0)
+      ),
+      best_mesh_n_world,
+      best_used_mesh_n
     );
     out_v.occ_ids = vec4<f32>(1.0, f32(best_body), f32(best_sub), f32(best_mat));
     out_v.vel_t = vec4<f32>(v_body, t_s);
@@ -400,6 +566,9 @@ export function createSolidWorldRasterizerOperator(world, {
   bodiesBuf,
   subsBuf,
   workshopMatBuf,
+  meshSubDescBuf = null,
+  meshVertsBuf = null,
+  meshTrisBuf = null,
   bodyCount = 0,
   subCount = 0,
   matCount = 1,
@@ -414,37 +583,72 @@ export function createSolidWorldRasterizerOperator(world, {
     size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
+  const ownedDummyBufs = [];
+  const makeDummyBuf = (suffix, size) => {
+    const b = device.createBuffer({
+      label: `${world.label}-solid-raster-dummy-${suffix}`,
+      size,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+    });
+    ownedDummyBufs.push(b);
+    return b;
+  };
+  const hasMeshBufs = Boolean(meshSubDescBuf && meshVertsBuf && meshTrisBuf);
+  const effMeshSubsBuf = meshSubDescBuf || makeDummyBuf('subs', 64);
+  const effMeshVertsBuf = meshVertsBuf || makeDummyBuf('verts', 64);
+  const effMeshTrisBuf = meshTrisBuf || makeDummyBuf('tris', 80);
+
+  const clearMod = device.createShaderModule({ label: `${world.label}-clear-wrenches-wgsl`, code: CLEAR_WRENCHES_WGSL });
   const mod = device.createShaderModule({ label: `${world.label}-solid-raster-wgsl`, code: SOLID_WORLD_RASTER_WGSL });
-  const bgl = device.createBindGroupLayout({
+
+  // Split clear_world_wrenches into a dedicated 1-storage-buffer layout so rasterize_solid_components
+  // stays strictly at 7 <= 8 storage buffers (Apple Metal safe) while binding exact mesh buffers!
+  const bglClear = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const bglRaster = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
     ]
   });
-  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
   const clearPipe = device.createComputePipeline({
     label: `${world.label}-clear-wrenches`,
-    layout,
-    compute: { module: mod, entryPoint: 'clear_world_wrenches' }
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglClear] }),
+    compute: { module: clearMod, entryPoint: 'clear_world_wrenches' }
   });
   const rasterPipe = device.createComputePipeline({
     label: `${world.label}-raster-solids`,
-    layout,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglRaster] }),
     compute: { module: mod, entryPoint: 'rasterize_solid_components' }
   });
-  const bg = device.createBindGroup({
-    layout: bgl,
+  const bgClear = device.createBindGroup({
+    layout: bglClear,
+    entries: [
+      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 1, resource: { buffer: world.wrenchBuf } }
+    ]
+  });
+  const bgRaster = device.createBindGroup({
+    layout: bglRaster,
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: bodiesBuf } },
       { binding: 2, resource: { buffer: subsBuf } },
       { binding: 3, resource: { buffer: workshopMatBuf } },
       { binding: 4, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 5, resource: { buffer: world.wrenchBuf } }
+      { binding: 5, resource: { buffer: effMeshSubsBuf } },
+      { binding: 6, resource: { buffer: effMeshVertsBuf } },
+      { binding: 7, resource: { buffer: effMeshTrisBuf } }
     ]
   });
 
@@ -466,7 +670,7 @@ export function createSolidWorldRasterizerOperator(world, {
   pF32[4] = grid.dx;
   pF32[5] = grid.dy;
   pF32[6] = grid.dz;
-  pF32[7] = 0.0;
+  pF32[7] = hasMeshBufs ? 1.0 : 0.0;
   device.queue.writeBuffer(paramsBuf, 0, pAb);
 
   let disposed = false;
@@ -481,20 +685,23 @@ export function createSolidWorldRasterizerOperator(world, {
         pF32[0] !== grid.domainMinM[0]
         || pF32[1] !== grid.domainMinM[1]
         || pF32[2] !== grid.domainMinM[2]
+        || pF32[3] !== world.ambientTempK
       ) {
         pF32[0] = grid.domainMinM[0];
         pF32[1] = grid.domainMinM[1];
         pF32[2] = grid.domainMinM[2];
+        pF32[3] = world.ambientTempK;
         device.queue.writeBuffer(paramsBuf, 0, pAb);
       }
     },
     encodeStep(encoder) {
       if (disposed || bodyCount <= 0 || subCount <= 0) return null;
       const pass = encoder.beginComputePass({ label: `${world.label}-solid-raster` });
-      pass.setBindGroup(0, bg);
       pass.setPipeline(clearPipe);
+      pass.setBindGroup(0, bgClear);
       pass.dispatchWorkgroups(Math.max(1, Math.ceil((bodyCount * 8) / 64)));
       pass.setPipeline(rasterPipe);
+      pass.setBindGroup(0, bgRaster);
       pass.dispatchWorkgroups(
         Math.ceil(grid.nx / 4),
         Math.ceil(grid.ny / 4),
@@ -507,6 +714,9 @@ export function createSolidWorldRasterizerOperator(world, {
       if (disposed) return;
       disposed = true;
       try { paramsBuf.destroy(); } catch {}
+      for (const b of ownedDummyBufs) {
+        try { b.destroy(); } catch {}
+      }
     }
   });
 }

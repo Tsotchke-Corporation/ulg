@@ -3,7 +3,7 @@
 //  + instant same-browser BroadcastChannel + optional custom WS relay, with Automatic Locked 1.0x Timescale!),
 // & Kardashev / Von Neumann Progression (`src/runtime/astrophysics/ufoMultiplayerMesh.js`)
 
-import { NodeKernel } from '../peercomputeCore.js';
+import { NodeKernel, SpatialTileLeaseBroker } from '../peercomputeCore.js';
 import { createRelaySignalingTransport } from '../../services/clientDerivationPeers.js';
 
 const DEFAULT_PEERCOMPUTE_RELAY_CONFIG_URL = 'https://secretworkshop.net/peercompute/config/relay-config.json';
@@ -54,8 +54,36 @@ const PEERCOMPUTE_SCHEDULER_PROFILE = Object.freeze({
   snapshotHz: 20,
   keepaliveMs: 1500,
   snapshotsRequireAuthority: false,
-  reliableEventTypes: ['ufo-hit', 'ufo-missile', 'ufo-crater-stamp', 'ufo-leave', 'cosmic-cache-put']
+  reliableEventTypes: [
+    'ufo-hit', 'ufo-missile', 'ufo-crater-stamp', 'ufo-leave', 'cosmic-cache-put',
+    'machine-spawn', 'machine-state', 'machine-remove', 'machine-claim', 'machine-sync-request'
+  ]
 });
+
+function slerpQuat(a, b, t) {
+  const ax = a[0] || 0, ay = a[1] || 0, az = a[2] || 0, aw = Number.isFinite(a[3]) ? a[3] : 1;
+  let bx = b[0] || 0, by = b[1] || 0, bz = b[2] || 0, bw = Number.isFinite(b[3]) ? b[3] : 1;
+  let dot = ax * bx + ay * by + az * bz + aw * bw;
+  if (dot < 0) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  let rx, ry, rz, rw;
+  if (dot > 0.9995) {
+    rx = ax + (bx - ax) * t;
+    ry = ay + (by - ay) * t;
+    rz = az + (bz - az) * t;
+    rw = aw + (bw - aw) * t;
+  } else {
+    const theta = Math.acos(clamp(dot, -1, 1));
+    const s = Math.sin(theta);
+    const w0 = Math.sin((1 - t) * theta) / s;
+    const w1 = Math.sin(t * theta) / s;
+    rx = ax * w0 + bx * w1;
+    ry = ay * w0 + by * w1;
+    rz = az * w0 + bz * w1;
+    rw = aw * w0 + bw * w1;
+  }
+  const l = Math.hypot(rx, ry, rz, rw) || 1;
+  return [rx / l, ry / l, rz / l, rw / l];
+}
 
 function getPeerIdFromMultiaddr(addr) {
   const s = String(addr || '');
@@ -163,15 +191,37 @@ export function buildUniverseShareUrl(baseHref, state = {}) {
 // =========================================================================
 export function createUfoMultiplayerMesh({
   peerId = null,
+  callsign = null,
+  colorRgb = null,
   onWeaponHitLocal = null,
   onRemoteMissile = null,
   onRemoteCraterStamp = null,
   onRemoteCosmicCacheEntry = null,
+  onRemoteMachineSpawn = null,
+  onRemoteMachineState = null,
+  onRemoteMachineRemove = null,
+  onRemoteMachineClaim = null,
+  onMachineSyncRequest = null,
   onStateChange = null
 } = {}) {
   const selfId = peerId || `ufo-${Math.random().toString(36).slice(2, 8)}`;
-  const remotePeers = new Map(); // peerId -> { peerId, state, lastSeenMs }
+  let selfCallsign = String(callsign || `Pilot-${selfId.slice(-4).toUpperCase()}`).slice(0, 24);
+  let selfColorRgb = Array.isArray(colorRgb) && colorRgb.length === 3
+    ? [clamp(Number(colorRgb[0]) || 0.25, 0, 1), clamp(Number(colorRgb[1]) || 0.92, 0, 1), clamp(Number(colorRgb[2]) || 0.72, 0, 1)]
+    : [0.22, 0.92, 0.72];
+
+  // Canonical PeerCompute SpatialTileLeaseBroker managing CAS ownership of deployed Workshop machines!
+  const machineLeaseBroker = new SpatialTileLeaseBroker({
+    name: `ulg-universes-machines:${selfId}`,
+    defaultTtlMs: 25_000,
+    maxTiles: 64
+  });
+  const machineLeases = new Map(); // machineId -> active SpatialTileLeaseBroker lease snapshot/token
+  const remoteMachines = new Map(); // machineId -> { id, ownerPeerId, leaseEpoch, assembly, anchorPos, systemKey, bodyId, bodyPoses, updatedAtMs }
+
+  const remotePeers = new Map(); // peerId -> { peerId, state, prevState, prevSeenMs, lastSeenMs }
   const PEER_STALE_MS = 12000;
+  const INTERP_DELAY_MS = 65;
   let roomId = null;
   let relayUrl = '';
   let transport = null;      // Optional custom WebSocket signaling relay transport
@@ -231,14 +281,91 @@ export function createUfoMultiplayerMesh({
     const now = Date.now();
 
     if (msg.type === 'ufo-state' && msg.from) {
+      const prevRec = remotePeers.get(msg.from);
+      const nextState = msg.state || {};
       remotePeers.set(msg.from, {
         peerId: msg.from,
-        state: msg.state || {},
+        state: nextState,
+        prevState: prevRec ? prevRec.state : nextState,
+        prevSeenMs: prevRec ? prevRec.lastSeenMs : now,
         lastSeenMs: now
       });
       // Synchronize canonical multiplayer epoch anchor to earliest peer clock so all players share one clock!
       if (Number.isFinite(msg.epochAnchorMs) && msg.epochAnchorMs < epochAnchorMs) {
         epochAnchorMs = msg.epochAnchorMs;
+      }
+    } else if (msg.type === 'machine-spawn' && msg.machine && msg.machine.id) {
+      const m = msg.machine;
+      const owner = String(m.ownerPeerId || msg.from);
+      const prevLease = machineLeases.get(m.id);
+      if (prevLease) {
+        try { machineLeaseBroker.releaseTile(prevLease, { reason: 'respawn' }); } catch {}
+        machineLeases.delete(m.id);
+      }
+      const acq = machineLeaseBroker.acquireTile({
+        tileId: `machine:${m.id}`,
+        peerId: owner,
+        ttlMs: 25_000,
+        metadata: { machineId: m.id, bodyId: m.bodyId || null }
+      });
+      if (acq?.ok && acq.lease) machineLeases.set(m.id, acq.lease);
+      remoteMachines.set(m.id, {
+        ...m,
+        ownerPeerId: owner,
+        updatedAtMs: now
+      });
+      if (typeof onRemoteMachineSpawn === 'function') {
+        onRemoteMachineSpawn(m, msg.from);
+      }
+    } else if (msg.type === 'machine-state' && msg.machineId && Array.isArray(msg.bodyPoses)) {
+      const rec = remoteMachines.get(msg.machineId);
+      if (rec) {
+        rec.prevBodyPoses = rec.bodyPoses || msg.bodyPoses;
+        rec.prevPoseMs = rec.updatedAtMs || now;
+        rec.bodyPoses = msg.bodyPoses;
+        rec.ownerPeerId = msg.from || rec.ownerPeerId;
+        rec.updatedAtMs = now;
+      }
+      if (typeof onRemoteMachineState === 'function') {
+        onRemoteMachineState(msg.machineId, msg.bodyPoses, msg.from, msg.leaseEpoch || 1);
+      }
+    } else if (msg.type === 'machine-remove' && msg.machineId) {
+      const prevLease = machineLeases.get(msg.machineId);
+      if (prevLease) {
+        try { machineLeaseBroker.releaseTile(prevLease, { reason: 'remote-removed' }); } catch {}
+        machineLeases.delete(msg.machineId);
+      }
+      remoteMachines.delete(msg.machineId);
+      if (typeof onRemoteMachineRemove === 'function') {
+        onRemoteMachineRemove(msg.machineId, msg.from);
+      }
+    } else if (msg.type === 'machine-claim' && msg.machineId && msg.from) {
+      const prevLease = machineLeases.get(msg.machineId);
+      if (prevLease && (msg.force || prevLease.peerId !== String(msg.from))) {
+        try { machineLeaseBroker.releaseTile(prevLease, { reason: 'remote-handover' }); } catch {}
+        machineLeases.delete(msg.machineId);
+      }
+      const leaseRes = machineLeaseBroker.acquireTile({
+        tileId: `machine:${msg.machineId}`,
+        peerId: String(msg.from),
+        ttlMs: 25_000,
+        metadata: { machineId: msg.machineId, leaseEpoch: msg.leaseEpoch || 1 }
+      });
+      if (leaseRes?.ok && leaseRes.lease) machineLeases.set(msg.machineId, leaseRes.lease);
+      const rec = remoteMachines.get(msg.machineId);
+      if (rec && (leaseRes?.ok || msg.force)) {
+        rec.ownerPeerId = msg.from;
+        rec.leaseEpoch = Number(msg.leaseEpoch) || ((rec.leaseEpoch || 1) + 1);
+      }
+      if (typeof onRemoteMachineClaim === 'function') {
+        onRemoteMachineClaim(msg.machineId, msg.from, msg.leaseEpoch || 1);
+      }
+    } else if (msg.type === 'machine-sync-request' && msg.from) {
+      if (latestLocalState) {
+        sendPacket({ type: 'ufo-state', state: latestLocalState });
+      }
+      if (typeof onMachineSyncRequest === 'function') {
+        onMachineSyncRequest(msg.from);
       }
     } else if (msg.type === 'ufo-hit' && (msg.targetPeerId === selfId || (pcPeerId && msg.targetPeerId === pcPeerId))) {
       shieldHitsTaken += 1;
@@ -263,7 +390,12 @@ export function createUfoMultiplayerMesh({
         onRemoteCosmicCacheEntry(msg.entry, msg.from);
       }
     } else if ((msg.type === 'ufo-leave' || msg.type === 'peer-disconnect') && (msg.from || msg.peerId)) {
-      remotePeers.delete(msg.from || msg.peerId);
+      const departedId = msg.from || msg.peerId;
+      remotePeers.delete(departedId);
+      try { machineLeaseBroker.evictPeer(departedId, { reason: 'peer-left' }); } catch {}
+      for (const [mid, lease] of machineLeases.entries()) {
+        if (lease?.peerId === departedId) machineLeases.delete(mid);
+      }
     }
     emitChange();
   }
@@ -453,6 +585,8 @@ export function createUfoMultiplayerMesh({
     } else {
       pcStatus = transport ? 'relay-online' : 'local-only';
     }
+    // Request existing deployed machines from peers already in this room!
+    sendPacket({ type: 'machine-sync-request' }, { reliable: true });
     emitChange();
     return getStatus();
   }
@@ -471,6 +605,11 @@ export function createUfoMultiplayerMesh({
     relayUrl = '';
     latestLocalState = null;
     remotePeers.clear();
+    remoteMachines.clear();
+    for (const lease of machineLeases.values()) {
+      try { machineLeaseBroker.releaseTile(lease, { reason: 'disconnect' }); } catch {}
+    }
+    machineLeases.clear();
     if (bc) { try { bc.close(); } catch {} bc = null; }
     if (transport) { try { transport.close(); } catch {} transport = null; }
     const oldNode = pcNode;
@@ -490,9 +629,25 @@ export function createUfoMultiplayerMesh({
     return getStatus();
   }
 
+  function setIdentity({ callsign: nextCallsign = null, colorRgb: nextColor = null } = {}) {
+    if (typeof nextCallsign === 'string' && nextCallsign.trim()) {
+      selfCallsign = nextCallsign.trim().slice(0, 24);
+    }
+    if (Array.isArray(nextColor) && nextColor.length === 3) {
+      selfColorRgb = [
+        clamp(Number(nextColor[0]) || 0.25, 0, 1),
+        clamp(Number(nextColor[1]) || 0.92, 0, 1),
+        clamp(Number(nextColor[2]) || 0.72, 0, 1)
+      ];
+    }
+    emitChange();
+  }
+
   function broadcastLocalState(localState, force = false) {
     if (!connected) return;
-    latestLocalState = localState ? { ...localState } : latestLocalState;
+    latestLocalState = localState
+      ? { callsign: selfCallsign, colorRgb: selfColorRgb, ...localState }
+      : latestLocalState;
     const now = Date.now();
     if (!force && now - lastBroadcastMs < 48) return;
     lastBroadcastMs = now;
@@ -504,6 +659,122 @@ export function createUfoMultiplayerMesh({
       try { pcNet.markStateDirty?.(); } catch {}
     }
     sendPacket({ type: 'ufo-state', state: latestLocalState });
+  }
+
+  function claimMachineLease(machineId, { force = false, leaseEpoch = 1 } = {}) {
+    if (!machineId) return { claimed: false, reason: 'missing-id' };
+    const tileId = `machine:${machineId}`;
+    const existingLease = machineLeases.get(machineId);
+    let res = null;
+    if (existingLease && existingLease.peerId === selfId) {
+      res = machineLeaseBroker.renewTile(existingLease, { ttlMs: 25_000 });
+    } else {
+      if (existingLease && force) {
+        try { machineLeaseBroker.releaseTile(existingLease, { reason: 'handover' }); } catch {}
+        machineLeases.delete(machineId);
+      }
+      res = machineLeaseBroker.acquireTile({
+        tileId,
+        peerId: selfId,
+        ttlMs: 25_000,
+        metadata: { machineId, leaseEpoch }
+      });
+    }
+    if (res?.ok && res.lease) {
+      machineLeases.set(machineId, res.lease);
+      if (connected) {
+        sendPacket({ type: 'machine-claim', machineId, leaseEpoch, force: Boolean(force) }, { reliable: true });
+      }
+    }
+    return { claimed: Boolean(res?.ok), lease: res?.lease || null, reason: res?.reason || null };
+  }
+
+  function renewMachineLease(machineId) {
+    if (!machineId) return false;
+    const existingLease = machineLeases.get(machineId);
+    if (!existingLease) return false;
+    try {
+      const r = machineLeaseBroker.renewTile(existingLease, { ttlMs: 25_000 });
+      if (r?.ok && r.lease) machineLeases.set(machineId, r.lease);
+      return Boolean(r?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function broadcastMachineSpawn(machineRecord) {
+    if (!connected || !machineRecord?.id) return false;
+    const prevLease = machineLeases.get(machineRecord.id);
+    if (prevLease) {
+      try { machineLeaseBroker.releaseTile(prevLease, { reason: 'respawn' }); } catch {}
+      machineLeases.delete(machineRecord.id);
+    }
+    const acq = machineLeaseBroker.acquireTile({
+      tileId: `machine:${machineRecord.id}`,
+      peerId: String(machineRecord.ownerPeerId || selfId),
+      ttlMs: 25_000,
+      metadata: { machineId: machineRecord.id, bodyId: machineRecord.bodyId || null }
+    });
+    if (acq?.ok && acq.lease) machineLeases.set(machineRecord.id, acq.lease);
+    return sendPacket({ type: 'machine-spawn', machine: machineRecord }, { reliable: true });
+  }
+
+  function broadcastMachineState(machineId, bodyPoses, leaseEpoch = 1) {
+    if (!connected || !machineId || !Array.isArray(bodyPoses)) return false;
+    return sendPacket({ type: 'machine-state', machineId, bodyPoses, leaseEpoch }, { reliable: false });
+  }
+
+  function broadcastMachineRemove(machineId) {
+    if (!connected || !machineId) return false;
+    remoteMachines.delete(machineId);
+    const existingLease = machineLeases.get(machineId);
+    if (existingLease) {
+      try { machineLeaseBroker.releaseTile(existingLease, { reason: 'removed' }); } catch {}
+      machineLeases.delete(machineId);
+    }
+    return sendPacket({ type: 'machine-remove', machineId }, { reliable: true });
+  }
+
+  function requestMachineSync() {
+    if (!connected) return false;
+    return sendPacket({ type: 'machine-sync-request' }, { reliable: true });
+  }
+
+  function getInterpolatedPeers(nowMs = Date.now()) {
+    const out = [];
+    for (const [id, entry] of remotePeers.entries()) {
+      if (nowMs - entry.lastSeenMs > PEER_STALE_MS) {
+        remotePeers.delete(id);
+        continue;
+      }
+      const cur = entry.state || {};
+      const prev = entry.prevState || cur;
+      const spanMs = Math.max(16, Math.min(250, entry.lastSeenMs - (entry.prevSeenMs || entry.lastSeenMs)));
+      const elapsed = Math.max(0, nowMs - entry.lastSeenMs);
+      const t = clamp(elapsed / Math.max(INTERP_DELAY_MS, spanMs), 0, 1);
+      const lerpPos = (Array.isArray(cur.pos) && cur.pos.length === 3 && Array.isArray(prev.pos) && prev.pos.length === 3)
+        ? [
+          prev.pos[0] + (cur.pos[0] - prev.pos[0]) * t + (cur.vel?.[0] || 0) * Math.min(0.08, elapsed * 0.001) * 0.35,
+          prev.pos[1] + (cur.pos[1] - prev.pos[1]) * t + (cur.vel?.[1] || 0) * Math.min(0.08, elapsed * 0.001) * 0.35,
+          prev.pos[2] + (cur.pos[2] - prev.pos[2]) * t + (cur.vel?.[2] || 0) * Math.min(0.08, elapsed * 0.001) * 0.35
+        ]
+        : (cur.pos || [0, 0, 0]);
+      const interpQuat = (Array.isArray(cur.quat) && cur.quat.length === 4 && Array.isArray(prev.quat) && prev.quat.length === 4)
+        ? slerpQuat(prev.quat, cur.quat, t)
+        : (cur.quat || null);
+      out.push({
+        peerId: id,
+        callsign: cur.callsign || `Pilot-${String(id).slice(-4).toUpperCase()}`,
+        colorRgb: cur.colorRgb || [0.3, 0.85, 1.0],
+        vehicleMode: cur.vehicleMode || 'ufo',
+        ...cur,
+        pos: lerpPos,
+        ...(interpQuat ? { quat: interpQuat } : {}),
+        lastSeenMs: entry.lastSeenMs
+      });
+    }
+    out.sort((a, b) => String(a.peerId).localeCompare(String(b.peerId)));
+    return out;
   }
 
   function sendWeaponHit(targetPeerId, { weapon = 'laser', damage = 8, wavelengthNm = 532 } = {}) {
@@ -541,9 +812,9 @@ export function createUfoMultiplayerMesh({
     return out;
   }
 
-  function getRemotePeersForContext({ level, bodyId, systemKey = null, surfaceActive } = {}) {
+  function getRemotePeersForContext({ level, bodyId, systemKey = null, surfaceActive, nowMs = Date.now() } = {}) {
     const out = [];
-    for (const peer of getAllRemotePeers()) {
+    for (const peer of getInterpolatedPeers(nowMs)) {
       const sameSystem = !systemKey || !peer.systemKey || peer.systemKey === systemKey;
       const sameSurface = Boolean(surfaceActive) && Boolean(peer.surfaceActive) && sameSystem && (!bodyId || peer.bodyId === bodyId);
       const sameSpace = !surfaceActive && !peer.surfaceActive && sameSystem && (level == null || peer.level === level);
@@ -560,6 +831,8 @@ export function createUfoMultiplayerMesh({
       : (transport ? 'peercompute-webrtc+bc' : (pcStatus === 'connecting' ? 'peercompute-connecting+bc' : (bc ? 'broadcast-channel' : 'offline')));
     return {
       selfId,
+      callsign: selfCallsign,
+      colorRgb: [...selfColorRgb],
       connected,
       roomId,
       relayUrl,
@@ -568,6 +841,7 @@ export function createUfoMultiplayerMesh({
       syncedEpochSec: connected ? (Date.now() - epochAnchorMs) * 0.001 : null,
       remotePeerCount: remotePeers.size,
       remotePeerIds: [...remotePeers.keys()],
+      remoteMachineCount: remoteMachines.size,
       transportKind,
       peerComputeStatus: pcStatus,
       peerComputePeerId: pcPeerId,
@@ -584,13 +858,22 @@ export function createUfoMultiplayerMesh({
   return Object.freeze({
     connect,
     disconnect,
+    setIdentity,
     broadcastLocalState,
     sendWeaponHit,
     broadcastMissileLaunch,
     broadcastCraterStamp,
     broadcastCosmicCacheEntry,
+    claimMachineLease,
+    renewMachineLease,
+    broadcastMachineSpawn,
+    broadcastMachineState,
+    broadcastMachineRemove,
+    requestMachineSync,
     getAllRemotePeers,
+    getInterpolatedPeers,
     getRemotePeersForContext,
+    getRemoteMachines: () => Array.from(remoteMachines.values()),
     getStatus,
     get isConnected() { return connected; },
     get timescaleLocked() { return connected; }

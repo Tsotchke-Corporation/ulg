@@ -7080,6 +7080,102 @@ export async function mountSphPhaseDemoOverlay({
       surfaceDrawMode: mode,
       residentAutoEnabled: initialResidentAutoEnabled
     });
+    const skipInitialMainThreadVisualRefreshForWorkerLane = Boolean(
+      studioManaged
+      && initialSchroederSimulationConfig.enabled
+      && initialWorkerOwnedResidentLaneReady
+      && workerOffscreenPresentationEnabled
+      && !residentSurfaceDrawDiagnosticModeExplicit
+    );
+    if (skipInitialMainThreadVisualRefreshForWorkerLane && initialPresentationPlan.required) {
+      residentPostStepPresentationGate = null;
+      overlay.__sphResidentPostStepPresentationGate = null;
+      residentNativeSurfaceCameraPresentationRecovery = null;
+      overlay.__sphNativeSurfaceCameraPresentationRecovery = null;
+      residentNativeSurfaceCameraPresentationRecoveryEpoch += 1;
+      residentNativeSurfaceCameraPresentationRecoveryContext = null;
+      residentNativeSurfaceLatePresentationRecoveryEpoch += 1;
+      residentNativeSurfaceLatePresentationRecovery = null;
+      overlay.__sphNativeSurfaceLatePresentationRecovery = null;
+      residentStartupPresentationHandoff = null;
+      overlay.__sphResidentStartupPresentationHandoff = null;
+      // Hold resident physics strictly during the fast upload/authority-host
+      // prerequisites (~10 ms) so synchronous callers cannot race ahead of
+      // sphParticleUpload, without compiling or drawing on GPU Device #1.
+      residentStartupPresentationGate = {
+        schema: 'peercompute.ulg.sph-native-surface-startup-presentation-gate.v0',
+        status: 'worker-lane-bootstrap-prereqs-pending',
+        active: true,
+        generation,
+        reason: 'awaiting particle buffer uploads and authority host before worker lane bootstrap',
+        updatedAtMs: performance.now()
+      };
+      overlay.__sphResidentStartupPresentationGate = residentStartupPresentationGate;
+      overlay.__mlsMpmResidentAutoSchedule = {
+        schema: 'peercompute.ulg.sph-demo-resident-auto-schedule.v0',
+        status: 'resident-auto-schedule-preparing-worker-lane-bootstrap',
+        residentAuto: Boolean(initialResidentAutoEnabled),
+        residentInitialVisualRefresh: false,
+        residentPhysicsOrder: initialPresentationPlan.residentPhysicsOrder,
+        generation,
+        updatedAtMs: performance.now()
+      };
+      updateResidentPerf({
+        residentStepsPerSchedule: currentResidentStepsPerSchedule(),
+        residentAutoScheduleStatus: 'resident-auto-schedule-preparing-worker-lane-bootstrap'
+      });
+      renderStatus();
+      updateWarningBanner();
+      const residentAuthorityHostPrerequisite = simulationRuntimeAdmission.ready
+        ? null
+        : startPeerComputeResidentAuthorityHost();
+      const prereqs = [
+        residentAuthorityHostPrerequisite,
+        scheduleSphGpuParticleUpload(),
+        scheduleMlsMpmGpuParticleUpload(),
+        scheduleSphThermalResponseGraphUpload()
+      ].filter(Boolean);
+      Promise.allSettled(prereqs).then(() => {
+        if (!overlay.isConnected || generation !== particleSyncGeneration) return;
+        residentStartupPresentationGate = null;
+        overlay.__sphResidentStartupPresentationGate = null;
+        completePendingBodyEnvelopePreview({
+          generation,
+          reason: 'worker-owned-studio-lane-skips-discarded-main-initial-refresh'
+        });
+        if (!simulationRuntimeAdmission.ready) {
+          const message = simulationRuntimeAdmission.reason
+            || 'resident authority host did not become ready for worker lane bootstrap';
+          overlay.__mlsMpmResidentAutoSchedule = {
+            ...(overlay.__mlsMpmResidentAutoSchedule || {}),
+            status: 'resident-worker-lane-bootstrap-blocked-by-runtime-prerequisite',
+            error: message,
+            updatedAtMs: performance.now()
+          };
+          renderStatus();
+          updateWarningBanner();
+          return;
+        }
+        overlay.__mlsMpmResidentAutoSchedule = {
+          ...(overlay.__mlsMpmResidentAutoSchedule || {}),
+          status: 'resident-auto-schedule-enabled-for-worker-lane-bootstrap',
+          residentAuto: Boolean(initialResidentAutoEnabled),
+          residentInitialVisualRefresh: false,
+          residentPhysicsOrder: initialPresentationPlan.residentPhysicsOrder,
+          updatedAtMs: performance.now()
+        };
+        updateResidentPerf({
+          residentStepsPerSchedule: currentResidentStepsPerSchedule(),
+          residentAutoScheduleStatus: 'resident-auto-schedule-enabled-for-worker-lane-bootstrap'
+        });
+        renderStatus();
+        updateWarningBanner();
+        if (initialPresentationPlan.scheduleResidentPhysics || studioManaged) {
+          startConfiguredResidentAutoplay();
+        }
+      });
+      return;
+    }
     if (initialPresentationPlan.nativeSurfaceConsumerRefresh) {
       residentPostStepPresentationGate = null;
       overlay.__sphResidentPostStepPresentationGate = residentPostStepPresentationGate;
@@ -7543,17 +7639,14 @@ export async function mountSphPhaseDemoOverlay({
       const twoLevelReactingCadence = Boolean(
         architectureInputs.schroederTwoLevel?.checked && lawInputs.reactions?.checked
       );
-      const authoritativeDynamicReactionLane = Boolean(
-        lawInputs.reactions?.checked
-        && String(reactionActivationPolicySelect.value || '').trim().toLowerCase() === 'authoritative'
-      );
+      const authoritativeDynamicReactionLane = isAuthoritativeDynamicReactionLaneActive();
       const adaptiveFloorSteps = Math.min(
         evidence.effectiveStepCount,
-        twoLevelReactingCadence ? 8 : (lawInputs.reactions?.checked ? 16 : 8)
+        twoLevelReactingCadence ? 8 : (authoritativeDynamicReactionLane ? 16 : 8)
       );
       const bootstrapFirstWorkerFrame = Boolean(
         adaptiveSyncCadenceEnabled
-        && !lawInputs.reactions?.checked
+        && !authoritativeDynamicReactionLane
         && evidence.workerLaneActive
         && !isWorkerOffscreenFirstFramePresented()
         && Number(frameCounters.lastResidentCompletionStepCount || 0) === 0
@@ -12520,6 +12613,21 @@ export async function mountSphPhaseDemoOverlay({
   // calls this coordinator, and playback starts only once both sides exist.
   // This prevents a normal preset from submitting one bootstrap schedule with
   // `playing === false` and then remaining forever on its t=0 body preview.
+  function isAuthoritativeDynamicReactionLaneActive() {
+    if (
+      !lawInputs.reactions?.checked
+      || String(reactionActivationPolicySelect.value || '').trim().toLowerCase() !== 'authoritative'
+    ) {
+      return false;
+    }
+    const reactionCount = Number(
+      scene.getSphReactionTable?.()?.reactionCount
+      ?? activeViewState?.reactionDiscovery?.reactions?.length
+      ?? 0
+    );
+    return Number.isFinite(reactionCount) && reactionCount > 0;
+  }
+
   let studioPausedBootstrapGeneration = -1;
   function startConfiguredResidentAutoplay({ force = false } = {}) {
     if (
@@ -12533,12 +12641,21 @@ export async function mountSphPhaseDemoOverlay({
       && Boolean(activeViewState)
       && studioPausedBootstrapGeneration !== particleSyncGeneration
     ) {
-      studioPausedBootstrapGeneration = particleSyncGeneration;
-      scheduleMlsMpmResidentSteps({
-        stepCount: 1,
+      // Authoritative dynamic-reaction lanes seal motionEnvelope.maxFutureSubsteps
+      // against predecessorTargetScheduleAuthority across consecutive schedules,
+      // so paused bootstrap must match the lane's authoritative cadence rather
+      // than hardcoding stepCount: 1. Only latch the generation once admission succeeds.
+      const pausedBootstrapStepCount = isAuthoritativeDynamicReactionLaneActive()
+        ? currentResidentStepsPerSchedule()
+        : 1;
+      const bootstrapPromise = scheduleMlsMpmResidentSteps({
+        stepCount: pausedBootstrapStepCount,
         continueFromResidentState: false,
         manualIntent: true
       });
+      if (bootstrapPromise) {
+        studioPausedBootstrapGeneration = particleSyncGeneration;
+      }
       return false;
     }
     const startup = resolveSphConfiguredAutoplayStartup({
@@ -13714,6 +13831,7 @@ export async function mountSphPhaseDemoOverlay({
         initialSchroederSimulationConfig.enabled
         && initialWorkerOwnedResidentLaneReady
         && mainDisplay?.explicit !== true
+        && !(offscreen?.displayOwner === 'main-native' && offscreen?.workerReady !== true)
       );
       const mainNativePublishedFrames = Number(candidateScheduler?.published || 0);
       const mainNativeVisualReady = Boolean(
@@ -13735,6 +13853,7 @@ export async function mountSphPhaseDemoOverlay({
         && (
           autoSchedule?.status === 'resident-initial-visual-refresh-complete'
           || autoSchedule?.status === 'resident-auto-schedule-enabled-after-initial-visual-refresh'
+          || autoSchedule?.status === 'resident-auto-schedule-enabled-for-worker-lane-bootstrap'
           || workerVisualReady
           || mainNativeVisualReady
         )
@@ -13744,15 +13863,52 @@ export async function mountSphPhaseDemoOverlay({
         && !pendingPreviewActive
         && startupGate?.active !== true
       );
-      const terminalExecutionError = Boolean(
-        autoSchedule?.status === 'resident-auto-schedule-stopped-terminal-error'
+      const offscreenStatusText = String(offscreen?.status || '');
+      const workerResidentStageStatus = String(
+        offscreen?.workerResidentStage?.status
+        ?? offscreen?.workerOffscreenResidentStage?.status
+        ?? ''
+      );
+      const terminalWorkerOffscreenError = Boolean(
+        /^worker-offscreen-presentation-(?:worker-error$|device-lost$|transfer-error$|blocked-|error$)/.test(offscreenStatusText)
+        || /^worker-offscreen-resident-(?:stage|schedule|isosurface-presentation)-.*(?:failed|timeout|error|lost)$/.test(offscreenStatusText)
+        || /^worker-offscreen-resident-(?:stage|schedule|isosurface-presentation)-.*(?:failed|timeout|error|lost)$/.test(workerResidentStageStatus)
+      );
+      const unsettledResidentStepsError = Boolean(
+        pendingMlsMpmResidentStepsSignature == null
+        && !workerVisualReady
+        && !mainNativeVisualReady
         && typeof overlay.__mlsMpmResidentStepsError === 'string'
         && overlay.__mlsMpmResidentStepsError.trim().length > 0
       );
-      const blocked = simulationRuntimeBlocked() || terminalExecutionError;
+      const terminalExecutionError = Boolean(
+        (
+          autoSchedule?.status === 'resident-auto-schedule-stopped-terminal-error'
+          && typeof overlay.__mlsMpmResidentStepsError === 'string'
+          && overlay.__mlsMpmResidentStepsError.trim().length > 0
+        )
+        || unsettledResidentStepsError
+      );
+      const blocked = simulationRuntimeBlocked() || terminalExecutionError || terminalWorkerOffscreenError;
       const blockedReason = simulationRuntimeBlocked()
         ? simulationRuntimeAdmission.reason
-        : (terminalExecutionError ? overlay.__mlsMpmResidentStepsError : null);
+        : (
+          terminalExecutionError
+            ? overlay.__mlsMpmResidentStepsError
+            : (
+              terminalWorkerOffscreenError
+                ? (offscreen?.error || offscreen?.reason || workerResidentStageStatus || offscreenStatusText)
+                : null
+            )
+        );
+      const residentStepsProgressStatus =
+        scene?.scene?.userData?.mlsMpmResidentStepsProgress?.status || null;
+      const residentScheduleElapsedMs = (
+        pendingMlsMpmResidentStepsSignature != null
+        && Number.isFinite(overlay.__mlsMpmResidentStepsPending?.startedAtMs)
+      )
+        ? Math.max(0, Math.round(performance.now() - overlay.__mlsMpmResidentStepsPending.startedAtMs))
+        : null;
       const residentStepCount = Number(
         lane?.laneCompletedStepTotal
         ?? residentRenderState?.surfaceDrawSourceResidentNextStep
@@ -13776,6 +13932,9 @@ export async function mountSphPhaseDemoOverlay({
         rebuildStatus,
         authorityHostStatus: authHost?.status || null,
         autoScheduleStatus: autoSchedule?.status || null,
+        residentStepsProgressStatus,
+        workerResidentStageStatus: workerResidentStageStatus || null,
+        residentScheduleElapsedMs,
         startupGateActive: startupGate?.active === true,
         pendingPreviewActive,
         workerReady: offscreen?.workerReady === true,

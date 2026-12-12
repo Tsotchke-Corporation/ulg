@@ -1234,16 +1234,17 @@ fn ppf_build_pair_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat_a = materials[min(u32(round(ba.info.x)), ppf.mat_count - 1u)];
   let margin = ppf.ghat + 0.025;
 
+  let dir_view = ss_dir_load_fast_view();
   for (var cz = cmin_a.z; cz <= cmax_a.z; cz = cz + 1) {
     for (var cy = cmin_a.y; cy <= cmax_a.y; cy = cy + 1) {
       for (var cx = cmin_a.x; cx <= cmax_a.x; cx = cx + 1) {
         let cell_c = vec3<i32>(cx, cy, cz);
-        let compact_cell = ss_dir_lookup_cell(cell_c);
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cell_c);
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
 
         for (var slot = rng.x; slot < rng.y; slot = slot + 1u) {
-          let ib = ss_dir_member_at(slot);
+          let ib = ss_dir_member_at_fast(dir_view, slot);
           // Canonical order ia < ib eliminates 50% of work & guarantees exact symmetry!
           if (ib <= ia) { continue; }
           let bb = bodies[ib];
@@ -1964,7 +1965,7 @@ ${MIE_GRUNEISEN_WGSL_SNIPPET}
 @group(0) @binding(0) var<uniform> ppf: PpfParams;
 @group(0) @binding(1) var<storage, read> materials: array<MaterialRow>;
 @group(0) @binding(2) var<storage, read> prev_bodies: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> body_accum: array<u32>;
+@group(0) @binding(3) var<storage, read_write> body_accum: array<u32>;
 @group(0) @binding(4) var<storage, read_write> bodies: array<HybridBody>;
 @group(0) @binding(5) var<storage, read_write> body_stats: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> world_parts: array<WorldPart>;
@@ -1975,15 +1976,24 @@ fn solve_sym3_gram_clamped(dx_raw: vec3<f32>, m_diag: vec3<f32>, m_off: vec3<f32
   return ppf_solve_sym3_gram_jacobi(dx_raw, m_diag.x, m_diag.y, m_diag.z, m_off.x, m_off.y, m_off.z, 1.0);
 }
 
+fn clear_body_accum_row(base: u32) {
+  for (var k = 0u; k < 20u; k = k + 1u) {
+    body_accum[base + k] = 0u;
+  }
+}
+
 @compute @workgroup_size(64)
 fn ppf_commit_bodies_iter(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
   if (bi >= ppf.body_count) { return; }
 
-  var b = bodies[bi];
-  if (b.thermo_scale.y <= 0.05 || b.pos_m.w <= 0.0) { return; }
-
   let base = bi * 20u;
+  var b = bodies[bi];
+  if (b.thermo_scale.y <= 0.05 || b.pos_m.w <= 0.0) {
+    clear_body_accum_row(base);
+    return;
+  }
+
   let m_diag = vec3<f32>(
     bitcast<f32>(body_accum[base + 6u]),
     bitcast<f32>(body_accum[base + 7u]),
@@ -2049,6 +2059,7 @@ fn ppf_commit_bodies_iter(@builtin(global_invocation_id) gid: vec3<u32>) {
     st0 = vec4<f32>(st0.xyz * 0.5, st0.w);
     body_stats[bi * 2u + 0u] = st0;
   }
+  clear_body_accum_row(base);
 }
 
 @compute @workgroup_size(64)
@@ -2212,12 +2223,18 @@ fn ppf_apply_restitution(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
   if (bi >= ppf.body_count) { return; }
 
-  var b = bodies[bi];
-  if (b.thermo_scale.y <= 0.05 || b.pos_m.w <= 0.0) { return; }
-
   let base = bi * 20u;
+  var b = bodies[bi];
+  if (b.thermo_scale.y <= 0.05 || b.pos_m.w <= 0.0) {
+    clear_body_accum_row(base);
+    return;
+  }
+
   let r_cnt = bitcast<f32>(body_accum[base + 6u]);
-  if (!(r_cnt > 0.5)) { return; }
+  if (!(r_cnt > 0.5)) {
+    clear_body_accum_row(base);
+    return;
+  }
 
   let dP = vec3<f32>(
     bitcast<f32>(body_accum[base + 0u]),
@@ -2229,6 +2246,7 @@ fn ppf_apply_restitution(@builtin(global_invocation_id) gid: vec3<u32>) {
     bitcast<f32>(body_accum[base + 4u]),
     bitcast<f32>(body_accum[base + 5u])
   );
+  clear_body_accum_row(base);
 
   let m = b.pos_m.w;
   let I_eff = body_eff_inertia(b);
@@ -2297,17 +2315,18 @@ fn ppf_solve_free_grains(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let cc = ss_dir_pos_to_cell_clamped(pi);
+  let dir_view = ss_dir_load_fast_view();
   var seen_b = array<i32, 8>(-1, -1, -1, -1, -1, -1, -1, -1);
   var seen_cnt = 0u;
 
   for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
     for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
       for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-        let compact_cell = ss_dir_lookup_cell(cc + vec3<i32>(dx, dy, dz));
+        let compact_cell = ss_dir_lookup_cell_fast(dir_view, cc + vec3<i32>(dx, dy, dz));
         if (compact_cell == SS_DIR_INVALID_CELL) { continue; }
-        let rng = ss_dir_cell_member_range(compact_cell);
+        let rng = ss_dir_cell_member_range_fast(dir_view, compact_cell);
         for (var slot = rng.x; slot < rng.y; slot = slot + 1u) {
-          let j = ss_dir_member_at(slot);
+          let j = ss_dir_member_at_fast(dir_view, slot);
           if (j == i) { continue; }
           let wp_j = world_parts_in[j];
           let reg_j = u32(round(wp_j.thermo.w));
@@ -2603,7 +2622,7 @@ export function createPpfContactSolverWebGpu(device, {
   });
 
   const buildPairPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-ppf2-build-pairs-sse1.v1',
+    cacheKey: 'ulg-ppf2-build-pairs-sse1.v2',
     label: `${label}-build-pairs`,
     code: PPF_BUILD_PAIR_CONTACTS_WGSL,
     entryPoint: 'ppf_build_pair_contacts',
@@ -2674,28 +2693,28 @@ export function createPpfContactSolverWebGpu(device, {
     computeBufferBinding(0, 'uniform'),
     computeBufferBinding(1, 'read-only-storage'),
     computeBufferBinding(2, 'read-only-storage'),
-    computeBufferBinding(3, 'read-only-storage'),
+    computeBufferBinding(3, 'storage'),
     computeBufferBinding(4, 'storage'),
     computeBufferBinding(5, 'storage'),
     computeBufferBinding(6, 'storage'),
     computeBufferBinding(7, 'read-only-storage')
   ];
   const commitBodiesPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-ppf2-commit-bodies-sse1.v1',
+    cacheKey: 'ulg-ppf2-commit-bodies-sse1.v2',
     label: `${label}-commit-bodies`,
     code: PPF_COMMIT_AND_RECOVER_WGSL,
     entryPoint: 'ppf_commit_bodies_iter',
     bindings: commitBindings
   });
   const recoverVelPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-ppf2-recover-vel-sse1.v1',
+    cacheKey: 'ulg-ppf2-recover-vel-sse1.v2',
     label: `${label}-recover-vel`,
     code: PPF_COMMIT_AND_RECOVER_WGSL,
     entryPoint: 'ppf_recover_velocity',
     bindings: commitBindings
   });
   const applyRestPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-ppf2-apply-rest-sse1.v1',
+    cacheKey: 'ulg-ppf2-apply-rest-sse1.v2',
     label: `${label}-apply-rest`,
     code: PPF_COMMIT_AND_RECOVER_WGSL,
     entryPoint: 'ppf_apply_restitution',
@@ -2703,7 +2722,7 @@ export function createPpfContactSolverWebGpu(device, {
   });
 
   const solveGrainsPipe = createCachedExplicitComputePipeline(device, {
-    cacheKey: 'ulg-ppf2-solve-grains-sse1.v1',
+    cacheKey: 'ulg-ppf2-solve-grains-sse1.v2',
     label: `${label}-solve-grains`,
     code: PPF_FREE_GRAINS_WGSL,
     entryPoint: 'ppf_solve_free_grains',
@@ -2924,10 +2943,10 @@ export function createPpfContactSolverWebGpu(device, {
       pass.dispatchWorkgroups(1);
 
       // 4. Ultra-lean indirect multi-iteration PeerCompute PPF cubic-barrier + friction + directional Gram-Jacobi loop!
+      // body_accum is zero-initialized on creation and cleared inline by commitBodiesPipe & applyRestPipe,
+      // eliminating (curIterations + 1) full serial GPU barriers per substep with bit-identical physics!
       for (let it = 0; it < curIterations; it += 1) {
         pass.setBindGroup(0, bgIter);
-        pass.setPipeline(clearAccumPipe.pipeline);
-        pass.dispatchWorkgroups(wgBody);
         pass.setPipeline(iterContactsPipe.pipeline);
         pass.dispatchWorkgroupsIndirect(indirectArgsBuf, 0);
 
@@ -2943,8 +2962,6 @@ export function createPpfContactSolverWebGpu(device, {
 
       // 5b. Exact Newton's-3rd-law globally energy-passive pairwise normal restitution pass (reuses bgIter, indirectArgsBuf & bgCommit!)
       pass.setBindGroup(0, bgIter);
-      pass.setPipeline(clearAccumPipe.pipeline);
-      pass.dispatchWorkgroups(wgBody);
       pass.setPipeline(countRestPipe.pipeline);
       pass.dispatchWorkgroupsIndirect(indirectArgsBuf, 0);
       pass.setPipeline(restContactsPipe.pipeline);
@@ -2956,16 +2973,13 @@ export function createPpfContactSolverWebGpu(device, {
 
     // 6. Dormant-early-out free solid grains (`reg == 2u`) vs exact analytic rigid bodies (`reg == 0u`)
     if (bodyCount > 0) {
-      const grainIters = Math.min(3, Math.max(1, Math.ceil(curIterations * 0.35)));
-      for (let gi = 0; gi < grainIters; gi += 1) {
-        pass.setBindGroup(0, bgSolveGrains);
-        pass.setPipeline(solveGrainsPipe.pipeline);
-        pass.dispatchWorkgroups(wgPart);
+      pass.setBindGroup(0, bgSolveGrains);
+      pass.setPipeline(solveGrainsPipe.pipeline);
+      pass.dispatchWorkgroups(wgPart);
 
-        pass.setBindGroup(0, bgCommitGrains);
-        pass.setPipeline(commitGrainsPipe.pipeline);
-        pass.dispatchWorkgroups(wgPart);
-      }
+      pass.setBindGroup(0, bgCommitGrains);
+      pass.setPipeline(commitGrainsPipe.pipeline);
+      pass.dispatchWorkgroups(wgPart);
     }
   }
 

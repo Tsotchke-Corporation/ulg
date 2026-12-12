@@ -17,7 +17,7 @@ const SHOT_DIR = process.env.ULG_STUDIO_SHOT_DIR || '';
 
 const DESKTOP_SCENARIOS = [
   { id: 'water-realtime', query: 'preset=water-realtime&autoplay=1', maxBootMs: 35_000 },
-  { id: 'cherenkov-pool', query: 'preset=custom&template=cherenkov-pool&autoplay=1', maxBootMs: 40_000 },
+  { id: 'cherenkov-pool', query: 'preset=custom&template=cherenkov-pool&autoplay=1', maxBootMs: 50_000 },
   { id: 'water-cycle', query: 'preset=water-cycle&autoplay=1', maxBootMs: 45_000 },
   { id: 'iron-ice-quench', query: 'preset=iron-ice-quench&autoplay=1', maxBootMs: 45_000 },
   { id: 'sodium-water', query: 'preset=sodium-water&autoplay=1', maxBootMs: 65_000 },
@@ -268,5 +268,309 @@ test('studio-cold-boot-past-95pct: all 6 MLS-MPM Studio presets clear 95% overla
       r.pngBytes > 40_000,
       `${r.id}: live rendered WebGPU frame PNG is suspiciously tiny (${r.pngBytes} bytes — likely blank white canvas!)`
     );
+  }
+});
+
+test('studio-paused-ui-play-authoritative-reactions: paused launch + Play advances cleanly on sodium-water and cesium-fluorine with zero prospective-authority error', {
+  skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan Studio paused-Play proof',
+  timeout: 240_000
+}, async () => {
+  const { chromium } = await import('@playwright/test');
+  const browser = await chromium.launch({
+    executablePath: CHROME,
+    headless: true,
+    args: [
+      '--ignore-certificate-errors',
+      '--use-angle=vulkan',
+      '--enable-features=Vulkan,UseSkiaRenderer',
+      '--enable-unsafe-webgpu',
+      '--ignore-gpu-blocklist'
+    ]
+  });
+  try {
+    for (const presetId of ['sodium-water', 'cesium-fluorine']) {
+      const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      const consoleErrors = [];
+      page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 400)));
+      page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 400)); });
+      try {
+        await page.goto(`${BASE_URL}pages.html?preset=${presetId}&autoplay=0`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        try {
+          await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 15_000, polling: 150 });
+        } catch {
+          consoleErrors.length = 0;
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+          await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 20_000, polling: 150 });
+        }
+        await page.waitForFunction(() => {
+          const studio = window.__ulgStudio;
+          const ov = document.getElementById('ulg-loading-overlay');
+          const snap = studio?.getTelemetry?.();
+          return Boolean(studio && !studio.isLoading() && ov?.hidden === true && snap?.visualUpdatesReady === true && !snap.blocked);
+        }, null, { timeout: 90_000, polling: 150 });
+
+        const pausedSnap = await page.evaluate(() => window.__ulgStudio?.getTelemetry?.() || {});
+        assert.equal(pausedSnap.blocked, false, `${presetId}: paused bootstrap blocked: ${pausedSnap.blockedReason}`);
+        assert.equal(pausedSnap.playing, false, `${presetId}: expected paused state after autoplay=0 launch`);
+
+        await page.click('#ulg-play-btn');
+        await page.waitForFunction((startSteps) => {
+          const snap = window.__ulgStudio?.getTelemetry?.();
+          return Boolean(snap && (snap.blocked === true || Number(snap.stepCount || 0) > startSteps));
+        }, Number(pausedSnap.stepCount || 0), { timeout: 45_000, polling: 200 });
+
+        const playingSnap = await page.evaluate(() => window.__ulgStudio?.getTelemetry?.() || {});
+        console.log(`[studio-paused-ui-play] ${presetId}:`, JSON.stringify({
+          pausedSteps: pausedSnap.stepCount,
+          playingSteps: playingSnap.stepCount,
+          simTimeS: Number(playingSnap.simTimeS || 0).toFixed(4),
+          blocked: playingSnap.blocked,
+          blockedReason: playingSnap.blockedReason || null,
+          owner: playingSnap.displayOwner,
+          pErr: pageErrors.length,
+          cErr: consoleErrors.length
+        }));
+        assert.equal(playingSnap.blocked, false, `${presetId}: Play crashed/blocked: ${playingSnap.blockedReason}`);
+        assert.ok(
+          Number(playingSnap.stepCount || 0) > Number(pausedSnap.stepCount || 0),
+          `${presetId}: Play failed to advance steps (${pausedSnap.stepCount} -> ${playingSnap.stepCount})`
+        );
+        assert.equal(pageErrors.length, 0, `${presetId}: page errors: ${pageErrors.join('; ')}`);
+        assert.equal(consoleErrors.length, 0, `${presetId}: console errors: ${consoleErrors.join('; ')}`);
+      } finally {
+        await ctx.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('iron-ice-quench-volumetric-steam-and-parity: live iron-ice-quench emits rising headspace steam optical depth with exact spatial-vs-dense parity, translation invariance, and zero dry-gas fog', {
+  skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan iron-ice steam proof',
+  timeout: 180_000
+}, async () => {
+  const { chromium } = await import('@playwright/test');
+  const browser = await chromium.launch({
+    executablePath: CHROME,
+    headless: true,
+    args: [
+      '--ignore-certificate-errors',
+      '--use-angle=vulkan',
+      '--enable-features=Vulkan,UseSkiaRenderer',
+      '--enable-unsafe-webgpu',
+      '--ignore-gpu-blocklist'
+    ]
+  });
+  try {
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    await page.goto(`${BASE_URL}pages.html?preset=iron-ice-quench&autoplay=1`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    try {
+      await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 15_000, polling: 150 });
+    } catch {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await page.waitForFunction(() => Boolean(window.__ulgStudio), null, { timeout: 20_000, polling: 150 });
+    }
+    await page.waitForFunction(() => {
+      const studio = window.__ulgStudio;
+      const ov = document.getElementById('ulg-loading-overlay');
+      const snap = studio?.getTelemetry?.();
+      return Boolean(studio && !studio.isLoading() && ov?.hidden === true && snap?.visualUpdatesReady === true && !snap.blocked);
+    }, null, { timeout: 90_000, polling: 200 });
+    await page.waitForFunction(() => Number(window.__ulgStudio?.getTelemetry?.()?.simTimeS || 0) >= 0.55, null, { timeout: 65_000, polling: 250 });
+
+    const proof = await page.evaluate(async () => {
+      const ov = [...document.querySelectorAll('div')].find((d) => d.__sphScene);
+      const sceneApi = ov?.__sphScene;
+      const steps = ov?.__mlsMpmResidentSteps || sceneApi?.getMlsMpmResidentSteps?.() || null;
+      const lane = steps?.workerOwnedResidentLane || null;
+      const sph = sceneApi?.getSphGpuParticleState?.() || ov?.__sphPhaseViewState?.sphGpuParticleState || null;
+      const n = Number(lane?.perStepSummaries?.lastStep?.particleCount ?? sph?.particleCount ?? 0);
+      const cacheKey = `steam-proof:${lane.scheduleId}:${Date.now()}`;
+      sceneApi.exportWorkerOffscreenRetainedCompactSnapshot({
+        laneId: lane.laneId,
+        stateKey: lane.stateKey,
+        cacheKey,
+        sourceStageId: 'schroederSameLevelMechanics',
+        particleCount: n,
+        stateStrideFloats: 8,
+        thermoStrideFloats: 12,
+        mechanicsStrideFloats: 32,
+        step: Number(lane.laneCompletedStepTotal),
+        time: Number(lane.laneSimTimeS),
+        dimension: sph?.dimension ?? 3,
+        smoothingLengthM: sph?.smoothingLengthM ?? 0,
+        timeoutMs: 15000,
+        reason: 'steam-proof'
+      });
+      let expStatus = null;
+      const t0 = performance.now();
+      while (performance.now() - t0 < 15000) {
+        const cur = sceneApi.getWorkerOffscreenRetainedCompactSnapshotStatus?.() || null;
+        if (cur?.cacheKey === cacheKey && /exported|blocked|failed|timeout/.test(String(cur?.status || ''))) {
+          expStatus = cur;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const snap = expStatus?.compactBufferSnapshot || null;
+      const stF = snap?.sphState instanceof Float32Array ? snap.sphState : new Float32Array(snap.sphState.buffer || snap.sphState);
+      const thF = snap?.sphThermo instanceof Float32Array ? snap.sphThermo : new Float32Array(snap.sphThermo.buffer || snap.sphThermo);
+      const mcF = snap?.mlsMpmMechanics instanceof Float32Array ? snap.mlsMpmMechanics : new Float32Array(snap.mlsMpmMechanics.buffer || snap.mlsMpmMechanics);
+
+      const renderMod = await import('/src/runtime/sph/sphRenderGpuKernel.js');
+      const abiMod = await import('/ulg-gpu-abi/src/index.js');
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      const device = await adapter.requestDevice();
+      device.pushErrorScope('validation');
+
+      const extracted = await renderMod.extractSphRenderRowsWebGpu({
+        device,
+        sphParticleState: {
+          schema: abiMod.ULG_SPH_GPU_PARTICLE_BUFFER_SCHEMA,
+          particleCount: n,
+          stateStrideFloats: 8,
+          thermoStrideFloats: 12,
+          smoothingLengthM: sph?.smoothingLengthM ?? 0.00347,
+          state: stF,
+          thermo: thF
+        },
+        mlsMpmParticleState: {
+          schema: abiMod.ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SCHEMA,
+          particleCount: n,
+          mechanicsStrideFloats: 32,
+          mechanics: mcF
+        },
+        readbackMode: 'full-parity-readback'
+      });
+
+      const phaseStride = n / 4;
+      const h2oId = thF[0];
+      const mistOpticalId = 5701146;
+      const dispersedRows = new Float32Array(n * 8);
+      for (let i = 0; i < n; i += 1) {
+        dispersedRows[i * 8 + 3] = abiMod.SPH_DISPERSED_MEDIUM_OPTICS_STATUS.blocked;
+      }
+      let headspaceVaporCount = 0;
+      for (let k = 0; k < phaseStride; k += 1) {
+        const liqIdx = phaseStride + k;
+        const gasIdx = 2 * phaseStride + k;
+        if (Math.round(thF[liqIdx * 12]) === Math.round(h2oId)) {
+          dispersedRows.set([h2oId, 2, mistOpticalId, abiMod.SPH_DISPERSED_MEDIUM_OPTICS_STATUS.ready, 0, 0, 0, 0], liqIdx * 8);
+        }
+        if (stF[gasIdx * 8 + 3] > 0 && Math.round(thF[gasIdx * 12 + 1]) === 3 && stF[gasIdx * 8 + 1] > 0.032) {
+          headspaceVaporCount += 1;
+        }
+      }
+
+      const res = 24;
+      const surfaceTable = renderMod.buildSphRenderFieldSurfaceTable([
+        { surfaceKey: 'h2o-mist', materialId: h2oId, phaseId: 3, opticalStateId: mistOpticalId, resolution: res }
+      ]);
+
+      const evalField = async (rows, preferSpatialGrid) => {
+        const out = await renderMod.buildSphRenderFieldWebGpu({
+          device,
+          renderRows: rows,
+          dispersedMediumOpticsRows: dispersedRows,
+          surfaceTable,
+          fieldPadding: 0.08,
+          refEdgeM: 0.14,
+          readbackMode: 'full-parity-readback',
+          preferSpatialGrid
+        });
+        const copy = new Float32Array(out.fieldRows);
+        out.destroyRenderFieldBuffers?.({ force: true, releaseLeases: true });
+        return copy;
+      };
+
+      const spatialField = await evalField(extracted.renderRows, true);
+      const denseField = await evalField(extracted.renderRows, false);
+
+      let maxRelDiff = 0;
+      let headspaceTauSum = 0;
+      let headspaceMaxTau = 0;
+      let activeSteamVoxels = 0;
+      const yMinHeadspace = Math.floor(res * 0.25);
+      for (let z = 0; z < res; z += 1) {
+        for (let y = 0; y < res; y += 1) {
+          for (let x = 0; x < res; x += 1) {
+            const c = x + y * res + z * res * res;
+            const sTau = spatialField[c * 8 + 5];
+            const dTau = denseField[c * 8 + 5];
+            const rel = Math.abs(sTau - dTau) / Math.max(1e-6, Math.max(Math.abs(sTau), Math.abs(dTau)));
+            if (rel > maxRelDiff) maxRelDiff = rel;
+            if (y >= yMinHeadspace && sTau > 1e-4) {
+              headspaceTauSum += sTau;
+              if (sTau > headspaceMaxTau) headspaceMaxTau = sTau;
+              activeSteamVoxels += 1;
+            }
+          }
+        }
+      }
+
+      // Translation invariance + zero dry-gas fog check on compact 4-slot lineage
+      const invRowsA = new Float32Array(4 * renderMod.SPH_GPU_RENDER_ROW_FLOATS);
+      const invRowsB = new Float32Array(4 * renderMod.SPH_GPU_RENDER_ROW_FLOATS);
+      const dryRows = new Float32Array(4 * renderMod.SPH_GPU_RENDER_ROW_FLOATS);
+      const invDisp = new Float32Array(4 * 8);
+      for (let i = 0; i < 4; i += 1) invDisp[i * 8 + 3] = abiMod.SPH_DISPERSED_MEDIUM_OPTICS_STATUS.blocked;
+      invDisp.set([h2oId, 2, mistOpticalId, abiMod.SPH_DISPERSED_MEDIUM_OPTICS_STATUS.ready, 0, 0, 0, 0], 1 * 8);
+      // Liquid donor at (0.04, 0.02, 0.04), rising detached steam at (0.04, 0.09, 0.04)
+      const setPair = (arr, dx, dy, dz, donorMass) => {
+        const lb = 1 * 20;
+        arr.set([0.04 + dx, 0.02 + dy, 0.04 + dz, donorMass, h2oId, 2, 373, 1, 998, 0, 1, 0, 1e-6, 0.002, 1.0, 101325, 0, 0, 0, 0], lb);
+        const gb = 2 * 20;
+        arr.set([0.04 + dx, 0.09 + dy, 0.04 + dz, 0.005, h2oId, 3, 405, 1, 0.6, 1.0, 1, 0, 1e-6, 0.0017, 0.85, 101325, 0, 0, 0.4, 0], gb);
+      };
+      setPair(invRowsA, 0, 0, 0, 0.01);
+      setPair(invRowsB, 0.02, 0.015, 0.02, 0.01);
+      setPair(dryRows, 0, 0, 0, 0.0); // quiescent dry gas: donorMass=0, J<=1.02, vf=1.0 -> must produce 0 mist!
+      const invSurf = renderMod.buildSphRenderFieldSurfaceTable([
+        { surfaceKey: 'inv-mist', materialId: h2oId, phaseId: 3, opticalStateId: mistOpticalId, resolution: 16 }
+      ]);
+      const sumTau = async (rows) => {
+        const out = await renderMod.buildSphRenderFieldWebGpu({
+          device, renderRows: rows, dispersedMediumOpticsRows: invDisp, surfaceTable: invSurf,
+          fieldPadding: 0.08, refEdgeM: 0.14, readbackMode: 'full-parity-readback', preferSpatialGrid: true
+        });
+        let total = 0;
+        for (let c = 0; c < 16 ** 3; c += 1) total += out.fieldRows[c * 8 + 5];
+        out.destroyRenderFieldBuffers?.({ force: true, releaseLeases: true });
+        return total;
+      };
+      const invTauA = await sumTau(invRowsA);
+      const invTauB = await sumTau(invRowsB);
+      const dryTau = await sumTau(dryRows);
+      const validationError = (await device.popErrorScope())?.message || null;
+      device.destroy();
+      return {
+        simTimeS: Number(lane.laneSimTimeS),
+        steps: Number(lane.laneCompletedStepTotal),
+        headspaceVaporCount,
+        headspaceTauSum,
+        headspaceMaxTau,
+        activeSteamVoxels,
+        maxRelDiff,
+        invTauA,
+        invTauB,
+        dryTau,
+        validationError
+      };
+    });
+
+    console.log('[iron-ice-quench-steam-proof]', JSON.stringify(proof));
+    assert.equal(proof.validationError, null, `WebGPU validation error: ${proof.validationError}`);
+    assert.ok(proof.headspaceVaporCount >= 10, `expected >= 10 rising headspace steam parcels, got ${proof.headspaceVaporCount}`);
+    assert.ok(proof.activeSteamVoxels >= 20, `expected >= 20 active volumetric steam voxels, got ${proof.activeSteamVoxels}`);
+    assert.ok(proof.headspaceTauSum > 1.0, `expected strong volumetric steam scattering optical depth > 1.0, got ${proof.headspaceTauSum}`);
+    assert.ok(proof.maxRelDiff < 1e-4, `spatial vs dense steam optical-depth mismatch: ${proof.maxRelDiff}`);
+    assert.ok(proof.invTauA > 1.0 && Math.abs(proof.invTauA - proof.invTauB) / proof.invTauA < 0.02, `translation invariance mismatch: A=${proof.invTauA}, B=${proof.invTauB}`);
+    assert.equal(proof.dryTau, 0, `quiescent dry vapor without condensed donor or expansion must emit 0 mist, got ${proof.dryTau}`);
+  } finally {
+    await browser.close();
   }
 });

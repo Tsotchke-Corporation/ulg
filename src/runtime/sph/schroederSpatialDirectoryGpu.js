@@ -249,6 +249,79 @@ fn ss_dir_cell_member_range(compact_cell: u32) -> vec2<u32> {
 fn ss_dir_member_at(member_pos: u32) -> u32 {
   return ${bufferName}[ss_dir_members_offset() + member_pos];
 }
+
+// Hoisted register-resident SSE1 + SST1 view: load ONCE before a 3x3x3 cell
+// neighbor loop to eliminate ~300 redundant global header reads per particle!
+struct SsDirFastView {
+  has_lut: u32,
+  lut_off: u32,
+  off_base: u32,
+  mem_base: u32,
+  tmin: vec3<i32>,
+  tdims: vec3<i32>,
+  chart_id: u32,
+  level: i32,
+};
+
+fn ss_dir_load_fast_view() -> SsDirFastView {
+  let aux = ss_dir_aux_offset();
+  let off_base = ss_dir_offsets_offset();
+  let mem_base = ss_dir_members_offset();
+  let has_lut = select(0u, 1u, (aux + 16u) <= arrayLength(&${bufferName}) && ${bufferName}[aux] == SS_TILE_AUX_MAGIC_U32);
+  if (has_lut != 0u) {
+    return SsDirFastView(
+      1u,
+      ${bufferName}[aux + 1u],
+      off_base,
+      mem_base,
+      vec3<i32>(
+        bitcast<i32>(${bufferName}[aux + 5u]),
+        bitcast<i32>(${bufferName}[aux + 6u]),
+        bitcast<i32>(${bufferName}[aux + 7u])
+      ),
+      vec3<i32>(
+        i32(${bufferName}[aux + 2u]),
+        i32(${bufferName}[aux + 3u]),
+        i32(${bufferName}[aux + 4u])
+      ),
+      ${bufferName}[aux + 8u],
+      bitcast<i32>(${bufferName}[aux + 9u])
+    );
+  }
+  return SsDirFastView(
+    0u,
+    0u,
+    off_base,
+    mem_base,
+    vec3<i32>(0),
+    vec3<i32>(0),
+    ${bufferName}[aux + 8u],
+    bitcast<i32>(${bufferName}[aux + 9u])
+  );
+}
+
+fn ss_dir_lookup_cell_fast(v: SsDirFastView, c: vec3<i32>) -> u32 {
+  if (v.has_lut != 0u) {
+    let rel = c - v.tmin;
+    if (rel.x < 0 || rel.y < 0 || rel.z < 0 || rel.x >= v.tdims.x || rel.y >= v.tdims.y || rel.z >= v.tdims.z) {
+      return SS_DIR_INVALID_CELL;
+    }
+    let lut_idx = (u32(rel.x) * u32(v.tdims.y) + u32(rel.y)) * u32(v.tdims.z) + u32(rel.z);
+    return ${bufferName}[v.lut_off + lut_idx];
+  }
+  return ss_dir_find_cell_exact(v.chart_id, v.level, c);
+}
+
+fn ss_dir_cell_member_range_fast(v: SsDirFastView, compact_cell: u32) -> vec2<u32> {
+  return vec2<u32>(
+    ${bufferName}[v.off_base + compact_cell],
+    ${bufferName}[v.off_base + compact_cell + 1u]
+  );
+}
+
+fn ss_dir_member_at_fast(v: SsDirFastView, member_pos: u32) -> u32 {
+  return ${bufferName}[v.mem_base + member_pos];
+}
 `;
 }
 
@@ -606,33 +679,40 @@ fn ss_dir_scan_add(
 }
 `;
 
-// Pass 4: Emit exact 48-word SSE1 header, sorted u32x5 cellKeys, CSR cellOffsets,
-// SST1 tile-LUT header, and O(1) tileToCompactCell LUT into the single `ss_dir` buffer!
-const SS_DIR_EMIT_WGSL = /* wgsl */ `
+// Pass 4 (Fused): Add block scan offsets, initialize tile cursors, AND emit exact
+// 48-word SSE1 header, sorted u32x5 cellKeys, CSR cellOffsets, SST1 tile-LUT header,
+// and O(1) tileToCompactCell LUT in ONE single GPU dispatch (6 storage buffers <= 7)!
+const SS_DIR_SCAN_ADD_AND_EMIT_WGSL = /* wgsl */ `
 ${SS_DIR_BUILD_PARAMS_WGSL}
 
 @group(0) @binding(0) var<uniform> p: SsDirBuildParams;
 @group(0) @binding(1) var<storage, read> tile_counts: array<u32>;
-@group(0) @binding(2) var<storage, read> tile_offsets: array<u32>;
-@group(0) @binding(3) var<storage, read> tile_ranks: array<u32>;
-@group(0) @binding(4) var<storage, read_write> ss_dir: array<u32>;
+@group(0) @binding(2) var<storage, read_write> out_offsets: array<u32>;
+@group(0) @binding(3) var<storage, read_write> out_ranks: array<u32>;
+@group(0) @binding(4) var<storage, read> block_sums: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read_write> tile_cursors: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> ss_dir: array<u32>;
 
-@compute @workgroup_size(64)
-fn ss_dir_emit_sse1(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let t = gid.x;
+fn ss_dir_finalize_tile(t: u32, add: vec2<u32>) {
   let total_tiles = p.tile_cell_count;
   if (t > total_tiles) { return; }
 
-  let unique_cells = tile_ranks[total_tiles];
-  let total_members = tile_offsets[total_tiles];
-  let overflow_cells = unique_cells > p.max_unique_cells;
-  let overflow_members = total_members > p.max_members;
-  let has_overflow = overflow_cells || overflow_members;
-  let safe_cells = min(unique_cells, p.max_unique_cells);
-  let safe_members = min(total_members, p.max_members);
+  let off = out_offsets[t] + add.x;
+  let rnk = out_ranks[t] + add.y;
+  out_offsets[t] = off;
+  out_ranks[t] = rnk;
+  atomicStore(&tile_cursors[t], off);
 
-  // Thread 0 writes the exact 48-word SCHROEDER_SPATIAL_EPOCH_DIRECTORY_ABI header + 16-word SST1 aux header!
-  if (t == 0u) {
+  // The sentinel thread (t == total_tiles) holds the exact global totals
+  // without an extra GPU barrier and writes the 48-word SSE1 + 16-word SST1 headers.
+  if (t == total_tiles) {
+    let unique_cells = rnk;
+    let total_members = off;
+    let overflow_cells = unique_cells > p.max_unique_cells;
+    let overflow_members = total_members > p.max_members;
+    let has_overflow = overflow_cells || overflow_members;
+    let safe_cells = min(unique_cells, p.max_unique_cells);
+    let safe_members = min(total_members, p.max_members);
     let status = select(
       ${SCHROEDER_SPATIAL_EPOCH_STATUS_READY | SCHROEDER_SPATIAL_EPOCH_STATUS_ADMITTED}u,
       ${SCHROEDER_SPATIAL_EPOCH_STATUS_FAIL_CLOSED | SCHROEDER_SPATIAL_EPOCH_STATUS_CAPACITY_OVERFLOW}u,
@@ -688,10 +768,8 @@ fn ss_dir_emit_sse1(@builtin(global_invocation_id) gid: vec3<u32>) {
     ss_dir[46u] = 1u;
     ss_dir[47u] = p.total_dir_words;
 
-    // CSR terminator offset: cellOffsets[unique_cells] = total_members
     ss_dir[p.offsets_offset_words + safe_cells] = safe_members;
 
-    // Embedded 16-word SST1 O(1) active-tile acceleration descriptor
     let aux = p.aux_offset_words;
     ss_dir[aux + 0u] = SS_TILE_AUX_MAGIC;
     ss_dir[aux + 1u] = p.tile_lut_offset_words;
@@ -709,26 +787,18 @@ fn ss_dir_emit_sse1(@builtin(global_invocation_id) gid: vec3<u32>) {
     ss_dir[aux + 13u] = bitcast<u32>(p.chart_origin_dx.w);
     ss_dir[aux + 14u] = bitcast<u32>(p.inv_dx_aabb.x);
     ss_dir[aux + 15u] = safe_members;
+    return;
   }
-
-  if (t >= total_tiles) { return; }
 
   let cnt = tile_counts[t];
-  if (cnt == 0u) {
+  if (cnt == 0u || rnk >= p.max_unique_cells) {
     ss_dir[p.tile_lut_offset_words + t] = SS_DIR_INVALID;
     return;
   }
 
-  let compact_cell = tile_ranks[t];
-  if (compact_cell >= p.max_unique_cells) {
-    ss_dir[p.tile_lut_offset_words + t] = SS_DIR_INVALID;
-    return;
-  }
+  ss_dir[p.tile_lut_offset_words + t] = rnk;
+  ss_dir[p.offsets_offset_words + rnk] = min(off, p.max_members);
 
-  ss_dir[p.tile_lut_offset_words + t] = compact_cell;
-  ss_dir[p.offsets_offset_words + compact_cell] = min(tile_offsets[t], p.max_members);
-
-  // Decode lexicographic tile index t = (ux * ny + uy) * nz + uz -> exact signed (cx, cy, cz)!
   let uz = t % p.tile_nz;
   let rem = t / p.tile_nz;
   let uy = rem % p.tile_ny;
@@ -737,12 +807,23 @@ fn ss_dir_emit_sse1(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cy = p.tile_min_y + i32(uy);
   let cz = p.tile_min_z + i32(uz);
 
-  let kbase = p.keys_offset_words + compact_cell * 5u;
+  let kbase = p.keys_offset_words + rnk * 5u;
   ss_dir[kbase + 0u] = p.chart_id;
   ss_dir[kbase + 1u] = ss_signed_order(p.level);
   ss_dir[kbase + 2u] = ss_signed_order(cx);
   ss_dir[kbase + 3u] = ss_signed_order(cy);
   ss_dir[kbase + 4u] = ss_signed_order(cz);
+}
+
+@compute @workgroup_size(256)
+fn ss_dir_scan_add_and_emit(
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let base = wid.x * 512u;
+  let add = select(vec2<u32>(0u), block_sums[wid.x], p.scan_blocks > 1u);
+  ss_dir_finalize_tile(base + lid.x, add);
+  ss_dir_finalize_tile(base + lid.x + 256u, add);
 }
 `;
 
@@ -854,22 +935,19 @@ function getOrCreateDirectoryPipelines(device) {
     entryPoint: 'ss_dir_scan_blocks',
     bindings: scanBindings
   });
-  const scanAddPipe = createCachedExplicitComputePipeline(device, {
-    label: 'ulg-ss-dir-scan-add',
-    code: SS_DIR_SCAN_WGSL,
-    entryPoint: 'ss_dir_scan_add',
-    bindings: scanBindings
-  });
-  const emitPipe = createCachedExplicitComputePipeline(device, {
-    label: 'ulg-ss-dir-emit-sse1',
-    code: SS_DIR_EMIT_WGSL,
-    entryPoint: 'ss_dir_emit_sse1',
+  const scanAddAndEmitPipe = createCachedExplicitComputePipeline(device, {
+    cacheKey: 'ulg-ss-dir-scan-add-and-emit.v1',
+    label: 'ulg-ss-dir-scan-add-and-emit',
+    code: SS_DIR_SCAN_ADD_AND_EMIT_WGSL,
+    entryPoint: 'ss_dir_scan_add_and_emit',
     bindings: [
       computeBufferBinding(0, 'uniform'),
       computeBufferBinding(1, 'read-only-storage'),
-      computeBufferBinding(2, 'read-only-storage'),
-      computeBufferBinding(3, 'read-only-storage'),
-      computeBufferBinding(4, 'storage')
+      computeBufferBinding(2, 'storage'),
+      computeBufferBinding(3, 'storage'),
+      computeBufferBinding(4, 'read-only-storage'),
+      computeBufferBinding(5, 'storage'),
+      computeBufferBinding(6, 'storage')
     ]
   });
   const binPipe = createCachedExplicitComputePipeline(device, {
@@ -891,8 +969,7 @@ function getOrCreateDirectoryPipelines(device) {
     countPipe,
     scanLocalPipe,
     scanBlocksPipe,
-    scanAddPipe,
-    emitPipe,
+    scanAddAndEmitPipe,
     binPipe
   });
   DIR_PIPELINE_CACHE.set(device, pipes);
@@ -1111,15 +1188,17 @@ export function createSchroederSpatialDirectoryBuilderGpu(device, {
       { binding: 6, resource: { buffer: tileCursorsBuf } }
     ]
   });
-  const bgEmit = createCachedExplicitBindGroup(device, {
-    layout: pipes.emitPipe.bindGroupLayout,
-    label: `${label}-bg-emit`,
+  const bgScanEmit = createCachedExplicitBindGroup(device, {
+    layout: pipes.scanAddAndEmitPipe.bindGroupLayout,
+    label: `${label}-bg-scan-emit`,
     entries: [
       { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: { buffer: tileCountsBuf } },
       { binding: 2, resource: { buffer: tileOffsetsBuf } },
       { binding: 3, resource: { buffer: tileRanksBuf } },
-      { binding: 4, resource: { buffer: directoryBuf } }
+      { binding: 4, resource: { buffer: blockSumsBuf } },
+      { binding: 5, resource: { buffer: tileCursorsBuf } },
+      { binding: 6, resource: { buffer: directoryBuf } }
     ]
   });
   const bgBin = createCachedExplicitBindGroup(device, {
@@ -1244,21 +1323,20 @@ export function createSchroederSpatialDirectoryBuilderGpu(device, {
       pass.dispatchWorkgroups(wgEntities);
     }
 
-    // 3. Dual-channel 2-level Blelloch exclusive scan (member offsets + compact cell ranks)
+    // 3. Dual-channel 2-level Blelloch exclusive scan (skip scanBlocks when single-block!)
     pass.setPipeline(pipes.scanLocalPipe.pipeline);
     pass.setBindGroup(0, bgScan);
     pass.dispatchWorkgroups(scanBlocks);
-    pass.setPipeline(pipes.scanBlocksPipe.pipeline);
-    pass.setBindGroup(0, bgScan);
-    pass.dispatchWorkgroups(1);
-    pass.setPipeline(pipes.scanAddPipe.pipeline);
-    pass.setBindGroup(0, bgScan);
-    pass.dispatchWorkgroups(scanBlocks);
+    if (scanBlocks > 1) {
+      pass.setPipeline(pipes.scanBlocksPipe.pipeline);
+      pass.setBindGroup(0, bgScan);
+      pass.dispatchWorkgroups(1);
+    }
 
-    // 4. Emit canonical 48-word SSE1 header, sorted u32x5 cellKeys, CSR cellOffsets, & SST1 tile LUT
-    pass.setPipeline(pipes.emitPipe.pipeline);
-    pass.setBindGroup(0, bgEmit);
-    pass.dispatchWorkgroups(wgTiles);
+    // 4. Fused scan-add + cursor init + canonical 48-word SSE1 / SST1 emission in ONE pass!
+    pass.setPipeline(pipes.scanAddAndEmitPipe.pipeline);
+    pass.setBindGroup(0, bgScanEmit);
+    pass.dispatchWorkgroups(scanBlocks);
 
     // 5. Bin entity indices into CSR cellMembers & entityToCell reverse map
     if (wgEntities > 0) {

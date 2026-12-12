@@ -678,3 +678,44 @@ test('Studio custom template deep links (?preset=custom&template=...) load exact
   assert.equal(reparsed.config.customTemplateId, 'cherenkov-pool');
   assert.equal(reparsed.config.bodies[1].isotope, 'Co-60');
 });
+
+test('Studio loading status surfaces live GPU compile stage and worker seed scopes ABI v2 with bounded concurrency', async () => {
+  const seedStatus = deriveSimulationLoadingStatus(
+    {
+      rebuildStatus: 'complete',
+      ready: true,
+      workerReady: true,
+      workerVisualReady: false,
+      visualUpdatesReady: false,
+      residentStepsProgressStatus: 'resident-steps-worker-lane-seed-submitted'
+    },
+    { elapsedMs: 6500, autoPlay: true, previousPercent: 70 }
+  );
+  assert.equal(seedStatus.ready, false);
+  assert.ok(seedStatus.percent <= 95);
+  assert.match(seedStatus.phase, /shaders|first visual frame/i);
+  assert.match(seedStatus.detail, /worker GPU.*\(6s\)/i);
+
+  const schedStatus = deriveSimulationLoadingStatus(
+    {
+      rebuildStatus: 'complete',
+      ready: true,
+      workerReady: true,
+      workerVisualReady: false,
+      visualUpdatesReady: false,
+      residentStepsProgressStatus: 'resident-steps-worker-lane-schedule-submitted'
+    },
+    { elapsedMs: 11200, autoPlay: true, previousPercent: seedStatus.percent }
+  );
+  assert.equal(schedStatus.ready, false);
+  assert.ok(schedStatus.percent <= 95);
+  assert.match(schedStatus.detail, /initial GPU physics schedule.*\(11s\)/i);
+
+  const [runnerSrc, workerSrc] = await Promise.all([
+    fs.readFile(path.resolve(process.cwd(), 'src/visualization/sphSceneWorkerLaneScheduleRunner.js'), 'utf8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/services/ulgMechanicsResidentStage.worker.js'), 'utf8')
+  ]);
+  assert.match(runnerSrc, /directoryAbiVersions:\s*\[2\]/);
+  assert.doesNotMatch(runnerSrc, /seedIncludeReactions\s*=\s*Boolean\([\s\S]{0,180}enableChemicalReactions\s*===\s*true/);
+  assert.match(workerSrc, /prewarmWorkerSchroederLaneComputePipelines\(device,\s*\{\s*prewarmScope:\s*blockingPrewarmScope,\s*maxConcurrency:\s*6\s*\}\)/);
+});

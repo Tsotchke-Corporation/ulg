@@ -69,6 +69,9 @@ test('buildSchroederDirectoryLookupWgsl emits SSE1 and SST1 magic and lookup hel
   assert.match(wgsl, new RegExp(`${SCHROEDER_TILE_AUX_MAGIC}u`));
   assert.match(wgsl, /fn ss_dir_find_cell_exact/);
   assert.match(wgsl, /fn ss_dir_lookup_cell/);
+  assert.match(wgsl, /struct SsDirFastView/);
+  assert.match(wgsl, /fn ss_dir_load_fast_view/);
+  assert.match(wgsl, /fn ss_dir_lookup_cell_fast/);
   assert.match(wgsl, /dir_buf\[/);
   assert.equal(SS_INGESTION_MODES.POINTS, 'points');
   assert.equal(SS_INGESTION_MODES.AABB_BODIES, 'aabb-bodies');

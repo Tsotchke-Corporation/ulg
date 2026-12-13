@@ -9,6 +9,7 @@
 // + fullscreen Schwarzschild lensing, Hyperdrive streaks, ACES tone-mapping, and Retro CRT).
 
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
+import { createWebGpuSpatialUiPanelRenderer } from '../runtime/shared/webxrSpatialUiPanel.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
 import { createFacetedShardGeometry } from '../visualization/ulgFacetedShardGeometry.js';
 
@@ -4728,6 +4729,12 @@ export function createUlgUniversesRenderer(device, canvas) {
     return pipe;
   }
   const postPipe = getPostPipe(presentFormat);
+  const spatialPanelRenderer = createWebGpuSpatialUiPanelRenderer(device, {
+    colorFormat: sceneFormat,
+    depthFormat,
+    reversedZ: true,
+    linearOutput: true
+  });
   let postBg = null;
 
   const cloudBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
@@ -4936,7 +4943,8 @@ export function createUlgUniversesRenderer(device, canvas) {
     emSensor = null,      // Optional `{ log10LambdaMin, log10LambdaMax, active, gain }` full-spectrum EM sensor window!
     post = {},
     stereoSbs = false,    // Optional Side-by-Side Stereo VR Preview split-eye post/viewport pass
-    xrEyeTarget = null    // Optional native WebXR WebGPU `{ colorView, depthView, viewport }`
+    xrEyeTarget = null,   // Optional native WebXR WebGPU `{ colorView, depthView, viewport }`
+    xrPanel = null        // Optional 3D Spatial Interactive VR Control Tablet
   }) {
     const rtW = xrEyeTarget?.viewport?.width ? Math.max(1, Math.round(xrEyeTarget.viewport.width)) : canvas.width;
     const rtH = xrEyeTarget?.viewport?.height ? Math.max(1, Math.round(xrEyeTarget.viewport.height)) : canvas.height;
@@ -5262,6 +5270,13 @@ export function createUlgUniversesRenderer(device, canvas) {
     postData[15] = emSensorVec[3];
     device.queue.writeBuffer(postUniformBuf, 0, postData);
 
+    const drawSpatialPanel = Boolean(
+      xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, camera.viewProj, {
+        reversedLogDepth: isSurfaceMode,
+        opacity: 0.96
+      })
+    );
+
     const enc = device.createCommandEncoder({ label: 'uv-frame-fused' });
     {
       const pass = enc.beginRenderPass({
@@ -5428,6 +5443,9 @@ export function createUlgUniversesRenderer(device, canvas) {
         pass.setVertexBuffer(0, cosmicFxBuf, 0, cosmicFxCount * 48);
         pass.draw(cosmicFxCount, 1, 0, 0);
       }
+      if (drawSpatialPanel) {
+        spatialPanelRenderer.recordDraw(pass);
+      }
       pass.end();
     }
 
@@ -5490,6 +5508,7 @@ export function createUlgUniversesRenderer(device, canvas) {
     depthTex?.destroy();
     bloomTexA?.destroy();
     bloomTexB?.destroy();
+    try { spatialPanelRenderer.dispose(); } catch {}
     for (const b of [
       camBuf, ...cloudCamBufs, auxCamBuf, astroVolCamBuf, floraCamBuf, spaceMeshCamBuf, postUniformBuf,
       bloomExtractUniformBuf, bloomBlurUniformBuf,

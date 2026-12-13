@@ -20,6 +20,7 @@ import {
   extractAsymmetricFrustumFromXrProjection
 } from '../runtime/shared/webxrWebGpuBridge.js';
 import { createWebXrInteractionController } from '../runtime/shared/webxrInteractionController.js';
+import { createSpatialUiPanelController } from '../runtime/shared/webxrSpatialUiPanel.js';
 import { createUniversesMultiplayerUi } from '../runtime/astrophysics/universesMultiplayerUi.js';
 import { createDeployedWorkshopMachineRuntime } from '../runtime/astrophysics/deployedWorkshopMachineRuntime.js';
 import { createUniversesSideWorkshopBridge } from '../runtime/unified/workshopAstrophysicsBridge.js';
@@ -933,12 +934,29 @@ export async function mountUlgUniversesDemo() {
   const kardashev = createKardashevProgressionState();
   const xrController = createWebXrInteractionController({
     radialItems: ['Land/Orbit', 'Scale +', 'Scale -', 'Vehicle', 'Tractor', 'Missile', 'Cockpit', 'Laser'],
-    rayLengthM: 14.0
+    rayLengthM: 18.0,
+    initialTurnMode: 'snap'
+  });
+  const xrPanel = createSpatialUiPanelController({
+    title: 'ULG UNIVERSES VR',
+    accentHex: '#38bdf8',
+    tabs: [
+      { id: 'scales', label: 'Scales (40 OOM)' },
+      { id: 'bodies', label: 'Targets' },
+      { id: 'craft', label: 'Craft & FX' },
+      { id: 'sensors', label: 'Sensors & VR' }
+    ],
+    initialOpen: true,
+    initialDockMode: 'floating',
+    defaultSideOffset: -0.18,
+    defaultDistanceM: 1.12,
+    defaultWidthM: 0.60
   });
   let xrActiveOverlayLines = null;
   let xrLastHeadAvatar = null;
   let lastXrFrameMs = 0;
   let xrTargetedBody = null;
+  let xrSpaceOffset = [0, 0, 0];
 
   function quatFromYaw(yawRad) {
     const h = (Number(yawRad) || 0) * 0.5;
@@ -972,6 +990,11 @@ export async function mountUlgUniversesDemo() {
         xrTopBtn.classList.toggle('active', st.active);
         xrTopBtn.textContent = st.active ? (st.mode === 'webxr-ar' ? '🥽 Exit AR' : '🥽 Exit XR') : '🥽 XR';
         xrTopBtn.title = st.statusText;
+      }
+      if (st.active) {
+        xrPanel.setOpen(true);
+        xrController.setRadialMenuOpen(true);
+        xrSpaceOffset = [0, 0, 0];
       }
     }
   });
@@ -4616,6 +4639,238 @@ export async function mountUlgUniversesDemo() {
   cockpitTopBtn?.addEventListener('click', () => toggleCockpitView());
   workshopTopBtn?.addEventListener('click', () => openWorkshopFromUniverses());
 
+  function buildUniversesXrPanelModel() {
+    const activeTab = xrPanel.getActiveTab();
+    const cat = physics.getActiveSystemCatalog?.() || [];
+    const focusBody = cat[physics.focusedSolarBodyIndex] || cat[0];
+    const scaleMeta = UNIVERSES_SCALES[currentLevel] || { shortName: `L${currentLevel}` };
+    const subtitle = physics.surfaceActive
+      ? `${focusBody?.name || 'Planet'} Surface • ${(physics.surfaceSession?.activeVehicle || 'ufo').toUpperCase()}`
+      : `L${currentLevel} ${scaleMeta.shortName || ''} • 10^${log10ViewSpanM.toFixed(1)} m`;
+    const statusLine = physics.surfaceActive
+      ? `Alt ${Math.round(physics.surfaceTelemetry?.ufoAltitudeM || 0)} m  •  EM: ${emSensorState.preset.toUpperCase()}  •  Weapon: ${spaceWeaponMode.toUpperCase()}`
+      : `Focus: ${focusBody?.name || 'Universe'}  •  EM: ${emSensorState.preset.toUpperCase()}  •  ${running ? `${timeScale}×` : 'PAUSED'}`;
+    const hoverHint = xrTargetedBody
+      ? `Target Lock: ${xrTargetedBody.name || xrTargetedBody.id} — Trigger to Focus, A to Land`
+      : '';
+
+    let buttons = [];
+    let columns = 4;
+    if (activeTab === 'scales') {
+      const scaleLabels = [
+        ['L0 Cosmic Web', '10^25 m'],
+        ['L1 Galaxy', '10^21 m'],
+        ['L2 Solar Sys', '10^12 m'],
+        ['L3 Star Core', '10^9 m'],
+        ['L4 Planet', '10^7 m'],
+        ['L5 Crystal MD', '10^-9 m'],
+        ['L6 Atom QM', '10^-10 m'],
+        ['L7 Nucleus', '10^-15 m']
+      ];
+      buttons = scaleLabels.map(([label, sub], idx) => ({
+        id: `scale:${idx}`,
+        label,
+        sublabel: sub,
+        active: !physics.surfaceActive && currentLevel === idx
+      }));
+      buttons.push(
+        {
+          id: 'act:land-toggle',
+          label: physics.surfaceActive ? 'Return to Orbit' : 'Land on Planet',
+          sublabel: physics.surfaceActive ? 'Launch to L4' : (focusBody?.name || 'Surface'),
+          tone: 'primary',
+          active: physics.surfaceActive
+        },
+        { id: 'act:zoom-in', label: 'Zoom In (+)', sublabel: '10× Closer' },
+        { id: 'act:zoom-out', label: 'Zoom Out (-)', sublabel: '10× Wider' },
+        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset VR View' }
+      );
+    } else if (activeTab === 'bodies') {
+      const bodyList = cat.slice(0, 10);
+      buttons = bodyList.map((b, idx) => ({
+        id: `body:${idx}`,
+        label: String(b.name || b.id || `Body ${idx}`).slice(0, 15),
+        sublabel: b.isStar ? 'Host Star' : `${Number(b.aAu || 0).toFixed(2)} AU`,
+        active: physics.focusedSolarBodyIndex === idx
+      }));
+      buttons.push(
+        {
+          id: 'act:land-toggle',
+          label: physics.surfaceActive ? 'Return to Orbit' : 'Land Here',
+          sublabel: focusBody?.name || 'Planet',
+          tone: 'primary'
+        },
+        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset View' }
+      );
+    } else if (activeTab === 'craft') {
+      const veh = physics.surfaceSession?.activeVehicle || 'ufo';
+      buttons = [
+        { id: 'veh:cycle', label: `Vehicle: ${veh.toUpperCase()}`, sublabel: 'UFO / Rover / Drone', active: physics.surfaceActive },
+        { id: 'veh:cockpit', label: 'Cockpit / Chase', sublabel: 'Camera View', active: Boolean(cosmicCockpitMode || physics.surfaceSession?.cameraMode === 'first-person') },
+        { id: 'wpn:laser', label: 'EM Laser', sublabel: 'Trigger Beam', active: spaceWeaponMode === 'laser' },
+        { id: 'wpn:tractor', label: 'Tractor Beam', sublabel: spaceTractorOn ? 'ACTIVE' : 'Standby', active: spaceTractorOn },
+        { id: 'wpn:missile', label: 'Launch Missile', sublabel: 'Ballistic', tone: 'danger' },
+        { id: 'wpn:antimatter', label: 'Antimatter', sublabel: '511 keV Beam', active: spaceWeaponMode === 'antimatter' },
+        { id: 'sim:pause', label: running ? 'Pause Sim' : 'Resume Sim', sublabel: running ? 'Live GPU' : 'Paused', active: running },
+        { id: 'sim:speed', label: `Time: ${timeScale}×`, sublabel: 'Cycle Speed' },
+        { id: 'act:land-toggle', label: physics.surfaceActive ? 'To Orbit' : 'Land UFO', sublabel: 'Surface Mode', tone: 'primary' },
+        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset VR View' },
+        { id: 'act:sol', label: 'Sol System', sublabel: 'Earth & Mars' },
+        { id: 'vr:turn', label: `Turn: ${xrController.getTurnMode() === 'snap' ? 'Snap 30°' : 'Smooth'}`, sublabel: 'Right Stick X' }
+      ];
+    } else {
+      const emKeys = [
+        ['vis', 'Human Visible', '380–750 nm'],
+        ['jwst', 'JWST Infrared', '1–20 μm'],
+        ['ir', 'Thermal IR', '3.5–25 μm'],
+        ['uv', 'UV / Aurora', '12–320 nm'],
+        ['xray', 'X-Ray / Gamma', '1 pm–6 nm'],
+        ['radio', '21cm Radio', '8 cm–6 m'],
+        ['cmb', 'CMB Microwave', '0.6–10 mm']
+      ];
+      buttons = emKeys.map(([key, label, sub]) => ({
+        id: `em:${key}`,
+        label,
+        sublabel: sub,
+        active: emSensorState.preset === key
+      }));
+      buttons.push(
+        { id: 'vr:turn', label: `Turn: ${xrController.getTurnMode() === 'snap' ? 'Snap 30°' : 'Smooth'}`, sublabel: 'Comfort Mode', active: xrController.getTurnMode() === 'snap' },
+        { id: 'vr:dock', label: `Dock: ${xrPanel.getDockMode() === 'wrist' ? 'Wrist' : 'Float'}`, sublabel: 'Panel Anchor', active: xrPanel.getDockMode() === 'wrist' },
+        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset VR Pose' },
+        { id: 'sim:pause', label: running ? 'Pause Sim' : 'Play Sim', sublabel: running ? 'Running' : 'Paused' },
+        { id: '__panel_exit__', label: 'Exit VR', sublabel: 'Back to 2D', tone: 'danger' }
+      );
+    }
+
+    return {
+      subtitle,
+      statusLine,
+      hoverHint,
+      footerHint: physics.surfaceActive
+        ? 'L-Stick: Fly (Head-Dir)  •  R-Stick: Snap Turn / Alt  •  Trigger: Laser  •  Grip: Tractor  •  Y: Menu'
+        : 'L-Stick: Fly  •  R-Stick: Snap Turn / Scale Zoom  •  Grip: Grab Space  •  2×Grip: 40-OOM Zoom  •  Y: Menu',
+      columns,
+      buttons
+    };
+  }
+
+  function handleUniversesXrPanelClick(clickedId, headInfo, rigScale) {
+    if (!clickedId) return;
+    xrController.pulseHaptic('right', 0.45, 20);
+    if (clickedId === '__panel_exit__') {
+      void xrBridge.exitXr();
+      return;
+    }
+    if (clickedId === '__panel_hide__') {
+      xrController.setRadialMenuOpen(false);
+      return;
+    }
+    if (clickedId.startsWith('scale:')) {
+      const lvl = Number(clickedId.slice(6));
+      if (Number.isInteger(lvl)) {
+        if (physics.surfaceActive) exitSurfaceViewUi();
+        xrSpaceOffset = [0, 0, 0];
+        void jumpToLevel(Math.max(0, Math.min(7, lvl)), true);
+      }
+      return;
+    }
+    if (clickedId.startsWith('body:')) {
+      const idx = Number(clickedId.slice(5));
+      if (Number.isInteger(idx)) {
+        if (physics.surfaceActive) exitSurfaceViewUi();
+        physics.setFocusedSolarBody(idx);
+        const spec = getFocusedSolarBodySpec();
+        if (spec) flyToLog10Span(idealBodyFramingLog10Span(spec));
+        xrSpaceOffset = [0, 0, 0];
+      }
+      return;
+    }
+    if (clickedId === 'act:land-toggle') {
+      if (physics.surfaceActive) {
+        exitSurfaceViewUi();
+      } else {
+        const cat = physics.getActiveSystemCatalog();
+        const landIdx = (physics.focusedSolarBodyIndex > 0 && !cat[physics.focusedSolarBodyIndex]?.isStar)
+          ? physics.focusedSolarBodyIndex
+          : physics.getDefaultPlanetIndex(cat);
+        xrSpaceOffset = [0, 0, 0];
+        void enterSurfaceViewUi({ bodyIndex: landIdx });
+      }
+      return;
+    }
+    if (clickedId === 'act:zoom-in') {
+      log10ViewSpanM = Math.max(LOG10_SPAN_MIN, log10ViewSpanM - 1.0);
+      return;
+    }
+    if (clickedId === 'act:zoom-out') {
+      log10ViewSpanM = Math.min(LOG10_SPAN_MAX, log10ViewSpanM + 1.0);
+      return;
+    }
+    if (clickedId === 'act:recenter') {
+      xrSpaceOffset = [0, 0, 0];
+      xrPanel.recenter(headInfo, rigScale, { centered: false });
+      return;
+    }
+    if (clickedId === 'act:sol') {
+      if (physics.surfaceActive) exitSurfaceViewUi();
+      void physics.setUseSolReference?.(true);
+      xrSpaceOffset = [0, 0, 0];
+      return;
+    }
+    if (clickedId === 'veh:cycle') {
+      if (physics.surfaceActive) cycleSurfaceVehicle();
+      return;
+    }
+    if (clickedId === 'veh:cockpit') {
+      toggleCockpitView();
+      return;
+    }
+    if (clickedId === 'wpn:laser') {
+      spaceWeaponMode = 'laser';
+      physics.setSurfaceWeaponConfig({ mode: 'laser' });
+      return;
+    }
+    if (clickedId === 'wpn:antimatter') {
+      spaceWeaponMode = 'antimatter';
+      physics.setSurfaceWeaponConfig({ mode: 'antimatter' });
+      return;
+    }
+    if (clickedId === 'wpn:tractor') {
+      spaceTractorOn = !spaceTractorOn;
+      physics.setSurfaceTractorBeam(spaceTractorOn);
+      return;
+    }
+    if (clickedId === 'wpn:missile') {
+      if (physics.surfaceActive) physics.launchSurfaceMissile({});
+      else launchSpaceMissile();
+      return;
+    }
+    if (clickedId === 'sim:pause') {
+      running = !running;
+      return;
+    }
+    if (clickedId === 'sim:speed') {
+      const speeds = [1, 5, 25, 100];
+      const idx = speeds.findIndex((s) => s > timeScale * 1.05);
+      timeScale = idx >= 0 ? speeds[idx] : speeds[0];
+      return;
+    }
+    if (clickedId.startsWith('em:')) {
+      const pKey = clickedId.slice(3);
+      const p = EM_SENSOR_PRESETS[pKey];
+      if (p) setEmSensorWindow(p.min, p.max, { active: p.active, preset: pKey });
+      return;
+    }
+    if (clickedId === 'vr:turn') {
+      xrController.setTurnMode(xrController.getTurnMode() === 'snap' ? 'smooth' : 'snap');
+      return;
+    }
+    if (clickedId === 'vr:dock') {
+      xrPanel.setDockMode(xrPanel.getDockMode() === 'wrist' ? 'floating' : 'wrist', headInfo, rigScale);
+    }
+  }
+
   function onUniversesXrFrame(_t, eyeViews, pose, frame, refSpace, xrSession) {
     if (disposed) return;
     const nowMs = performance.now();
@@ -4629,10 +4884,12 @@ export async function mountUlgUniversesDemo() {
     let rigOrigin = [0, 0, 0];
     let rigQuat = [0, 0, 0, 1];
     let rigScale = 1.0;
+    let surfRigYaw = 0;
     if (physics.surfaceActive && physics.surfaceSession) {
       const sp = physics.surfaceSession.getCameraPose();
       rigOrigin = [sp.eye[0], sp.eye[1] - floorOffsetY, sp.eye[2]];
-      rigQuat = quatFromYaw(yawFacingDir(sp.target[0] - sp.eye[0], sp.target[2] - sp.eye[2]));
+      surfRigYaw = yawFacingDir(sp.target[0] - sp.eye[0], sp.target[2] - sp.eye[2]);
+      rigQuat = quatFromYaw(surfRigYaw);
       rigScale = 1.0;
     } else if (ufoFlight.mode === 'ufo') {
       const up = ufoFlight.getSpaceCameraPose({ cockpit: true });
@@ -4646,20 +4903,47 @@ export async function mountUlgUniversesDemo() {
       const cy = Math.cos(camState.yaw), sy = Math.sin(camState.yaw);
       rigScale = Math.max(0.35, camState.dist * 0.14);
       const baseEye = [
-        camTarget[0] + camState.dist * cp * sy,
-        camTarget[1] + camState.dist * sp,
-        camTarget[2] + camState.dist * cp * cy
+        camTarget[0] + camState.dist * cp * sy + xrSpaceOffset[0],
+        camTarget[1] + camState.dist * sp + xrSpaceOffset[1],
+        camTarget[2] + camState.dist * cp * cy + xrSpaceOffset[2]
       ];
       rigOrigin = [baseEye[0], baseEye[1] - floorOffsetY * rigScale, baseEye[2]];
-      rigQuat = quatFromYaw(yawFacingDir(camTarget[0] - baseEye[0], camTarget[2] - baseEye[2]));
+      rigQuat = quatFromYaw(yawFacingDir(camTarget[0] - (baseEye[0] - xrSpaceOffset[0]), camTarget[2] - (baseEye[2] - xrSpaceOffset[2])));
     }
 
-    const snap = xrController.update(frame, refSpace, xrSession, { rigOrigin, rigQuat, rigScale });
-    const baseOverlayLines = xrController.buildXrOverlayGeometry({ rigScale })?.lines || null;
+    const snap = xrController.update(frame, refSpace, xrSession, {
+      rigOrigin,
+      rigQuat,
+      rigScale,
+      headPose: pose,
+      dtSec,
+      nowMs
+    });
 
-    // VR Right-Controller Laser Ray Picking in Space (L0-L5): highlight targeted planet/star/galaxy!
+    // Left Y toggles the labeled 3D Spatial VR Cosmic Tablet on/off!
+    if (snap.left.secondaryPressed) {
+      const nowOpen = xrPanel.toggleOpen(snap.head, rigScale);
+      xrController.setRadialMenuOpen(nowOpen);
+    }
+
+    // Update 3D Spatial VR Panel FIRST so panel clicks never leak into weapons or target locks!
+    const panelRes = xrPanel.update({
+      model: buildUniversesXrPanelModel(),
+      head: snap.head,
+      leftHand: snap.left,
+      rightHand: snap.right,
+      rigScale
+    });
+    if (panelRes.hoveredChanged) xrController.pulseHaptic('right', 0.16, 8);
+    if (panelRes.clickedId) {
+      handleUniversesXrPanelClick(panelRes.clickedId, snap.head, rigScale);
+    }
+
+    // VR Right-Controller Laser Ray Picking in Space (L0-L5) when NOT pointing at the VR tablet!
     xrTargetedBody = null;
-    if (!physics.surfaceActive && snap.right.rayOrigin && snap.right.rayDir) {
+    let targetHitDist = null;
+    let targetHitPos = null;
+    if (!panelRes.panelCapturedInput && !physics.surfaceActive && snap.right.rayOrigin && snap.right.rayDir) {
       const ro = snap.right.rayOrigin;
       const rd = snap.right.rayDir;
       const targets = physics.getTargetsForLevel(currentLevel, lastWorldScaleInfo) || [];
@@ -4674,9 +4958,20 @@ export async function mountUlgUniversesDemo() {
         if (perp <= pickR && perp / pickR < bestScore) {
           bestScore = perp / pickR;
           xrTargetedBody = t;
+          targetHitDist = Math.max(0.2, proj - (Number(t.radius) || 0.3));
+          targetHitPos = [ro[0] + rd[0] * targetHitDist, ro[1] + rd[1] * targetHitDist, ro[2] + rd[2] * targetHitDist];
         }
       }
     }
+
+    const baseOverlay = xrController.buildXrOverlayGeometry({
+      rigScale,
+      rightHitDist: panelRes.hit?.dist ?? targetHitDist,
+      rightHitPos: panelRes.hit?.worldPos ?? targetHitPos,
+      rightHitNormal: panelRes.hit?.normal ?? null,
+      hideRadialWheel: true
+    });
+    const baseOverlayLines = baseOverlay?.lines || null;
 
     if (xrTargetedBody && baseOverlayLines) {
       const extra = [];
@@ -4691,105 +4986,123 @@ export async function mountUlgUniversesDemo() {
 
     if (pose?.transform?.position) {
       xrLastHeadAvatar = {
-        headPos: [rigOrigin[0] + pose.transform.position.x * rigScale, rigOrigin[1] + pose.transform.position.y * rigScale, rigOrigin[2] + pose.transform.position.z * rigScale],
+        headPos: [...snap.head.pos],
         leftPos: snap.left.gripPos ? [...snap.left.gripPos] : null,
         rightPos: snap.right.gripPos ? [...snap.right.gripPos] : null
       };
     }
 
-    // Apply WebXR 6-DOF controllers & two-hand 41.75-OOM cosmic zoom!
-    if (snap.twoHand.active) {
-      if (physics.surfaceActive) {
-        physics.adjustSurfaceChaseDistance(1.0 / Math.max(0.6, Math.min(1.6, snap.twoHand.scaleRatio)));
-      } else {
-        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM - Math.log10(snap.twoHand.scaleRatio) * 1.6));
-      }
-    }
+    // Apply First-Class VR Locomotion, Comfort Snap-Turn & World-in-Hand 1H/2H Manipulation!
     if (physics.surfaceActive) {
+      // Head-relative UFO / Rover movement: pushing Left Stick forward ALWAYS flies where your headset is looking!
+      const rigFwd = [-Math.sin(surfRigYaw), 0, -Math.cos(surfRigYaw)];
+      const rigRgt = [Math.cos(surfRigYaw), 0, -Math.sin(surfRigYaw)];
+      const hFwd = snap.head.forwardFlat;
+      const hRgt = snap.head.rightFlat;
+      const sx = snap.left.thumbstick[0];
+      const sy = -snap.left.thumbstick[1]; // +1 = forward
+      const worldMoveX = hRgt[0] * sx + hFwd[0] * sy;
+      const worldMoveZ = hRgt[2] * sx + hFwd[2] * sy;
+      const localMoveX = worldMoveX * rigRgt[0] + worldMoveZ * rigRgt[2];
+      const localMoveY = worldMoveX * rigFwd[0] + worldMoveZ * rigFwd[2];
+
       physics.setSurfaceControls({
-        moveX: snap.left.thumbstick[0],
-        moveY: -snap.left.thumbstick[1],
-        jump: snap.right.primaryDown,
-        down: snap.left.squeezeDown,
+        moveX: Math.max(-1, Math.min(1, localMoveX)),
+        moveY: Math.max(-1, Math.min(1, localMoveY)),
+        jump: snap.right.primaryDown || snap.right.thumbstick[1] < -0.35,
+        down: snap.left.squeezeDown || snap.right.thumbstick[1] > 0.35,
         turbo: snap.left.triggerDown
       });
-      if (Math.abs(snap.right.thumbstick[0]) > 0.05 || Math.abs(snap.right.thumbstick[1]) > 0.05) {
-        physics.addSurfaceLookDelta(snap.right.thumbstick[0] * 0.045, -snap.right.thumbstick[1] * 0.032);
+      // Right Stick X: Comfort 30° Snap-Turn (or Smooth Turn)!
+      if (Math.abs(snap.turnDeltaYawRad) > 1e-5) {
+        physics.addSurfaceLookDelta(-snap.turnDeltaYawRad, 0);
       }
-      if (snap.right.triggerPressed) setFiringState(true);
-      else if (snap.right.triggerReleased) setFiringState(false);
-      if (snap.right.squeezePressed) {
-        spaceTractorOn = !spaceTractorOn;
-        physics.setSurfaceTractorBeam(spaceTractorOn);
-        xrController.pulseHaptic('right', 0.45, 20);
+      if (!panelRes.panelCapturedInput) {
+        if (snap.right.triggerPressed) setFiringState(true);
+        else if (snap.right.triggerReleased) setFiringState(false);
+        if (snap.right.squeezePressed) {
+          spaceTractorOn = !spaceTractorOn;
+          physics.setSurfaceTractorBeam(spaceTractorOn);
+          xrController.pulseHaptic('right', 0.45, 20);
+        }
+      } else if (snap.right.triggerReleased) {
+        setFiringState(false);
       }
       if (snap.right.secondaryPressed) {
         exitSurfaceViewUi();
         xrController.pulseHaptic('right', 0.45, 25);
       }
+      if (snap.twoHand.active) {
+        physics.adjustSurfaceChaseDistance(1.0 / Math.max(0.6, Math.min(1.6, snap.twoHand.scaleRatio)));
+      }
     } else {
-      if (Math.abs(snap.right.thumbstick[0]) > 0.05 || Math.abs(snap.right.thumbstick[1]) > 0.05) {
-        camState.yaw -= snap.right.thumbstick[0] * 0.04;
-        camState.pitch = Math.max(-0.42, Math.min(0.42, camState.pitch - snap.right.thumbstick[1] * 0.03));
+      // Space Mode:
+      //  - Left Stick: Head-relative 3D flight/strafe + zoom glide
+      //  - Right Stick X: 30° Comfort Snap-Turn (or Smooth)
+      //  - Right Stick Y: Smooth 41.75-OOM Cosmic Scale Zoom!
+      //  - 1-Hand Grip: World-in-Hand 3D grab-pan; 2-Hand Grip: 41.75-OOM pinch-zoom + rotate!
+      if (Math.abs(snap.left.thumbstick[0]) > 0.06 || Math.abs(snap.left.thumbstick[1]) > 0.06) {
+        const flySpeed = 4.2 * rigScale * dtSec;
+        const moveF = -snap.left.thumbstick[1] * flySpeed;
+        const moveR = snap.left.thumbstick[0] * flySpeed;
+        xrSpaceOffset[0] = Math.max(-40, Math.min(40, xrSpaceOffset[0] + snap.head.forward[0] * moveF + snap.head.rightFlat[0] * moveR));
+        xrSpaceOffset[1] = Math.max(-25, Math.min(25, xrSpaceOffset[1] + snap.head.forward[1] * moveF));
+        xrSpaceOffset[2] = Math.max(-40, Math.min(40, xrSpaceOffset[2] + snap.head.forward[2] * moveF + snap.head.rightFlat[2] * moveR));
+        // Also gently glide scale zoom when pushing left stick far forward/back so legacy single-stick zoom flows naturally!
+        if (Math.abs(snap.left.thumbstick[1]) > 0.25) {
+          log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.left.thumbstick[1] * 1.15 * dtSec));
+        }
       }
-      if (Math.abs(snap.left.thumbstick[1]) > 0.08) {
-        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.left.thumbstick[1] * 0.08));
+      if (Math.abs(snap.turnDeltaYawRad) > 1e-5) {
+        camState.yaw += snap.turnDeltaYawRad;
       }
-      if (snap.right.triggerPressed) setFiringState(true);
-      else if (snap.right.triggerReleased) setFiringState(false);
-      // Right Grip or A focuses ray-picked cosmic body; B or A on a planet lands directly in VR!
-      if ((snap.right.squeezePressed || snap.right.primaryPressed) && xrTargetedBody) {
-        if (Number.isInteger(xrTargetedBody.bodyIndex)) {
-          physics.setFocusedSolarBody(xrTargetedBody.bodyIndex);
-          if (snap.right.primaryPressed && xrTargetedBody.bodyIndex > 0) {
-            void enterSurfaceViewUi({ bodyIndex: xrTargetedBody.bodyIndex });
-          } else {
+      if (Math.abs(snap.right.thumbstick[1]) > 0.08) {
+        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.right.thumbstick[1] * 1.65 * dtSec));
+      }
+      if (!panelRes.panelCapturedInput && snap.worldGrab.active) {
+        xrSpaceOffset[0] = Math.max(-40, Math.min(40, xrSpaceOffset[0] + snap.worldGrab.deltaRigOrigin[0]));
+        xrSpaceOffset[1] = Math.max(-25, Math.min(25, xrSpaceOffset[1] + snap.worldGrab.deltaRigOrigin[1]));
+        xrSpaceOffset[2] = Math.max(-40, Math.min(40, xrSpaceOffset[2] + snap.worldGrab.deltaRigOrigin[2]));
+        if (snap.worldGrab.mode === 'two-hand') {
+          log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM - Math.log10(snap.worldGrab.scaleRatio) * 1.8));
+          camState.yaw += snap.worldGrab.deltaYaw;
+        }
+      }
+      if (!panelRes.panelCapturedInput) {
+        // Trigger on a hovered planet/star focuses it cleanly; Trigger on open space fires weapon!
+        if (snap.right.triggerPressed && xrTargetedBody) {
+          if (Number.isInteger(xrTargetedBody.bodyIndex)) {
+            physics.setFocusedSolarBody(xrTargetedBody.bodyIndex);
             const spec = getFocusedSolarBodySpec();
             if (spec) flyToLog10Span(idealBodyFramingLog10Span(spec));
+            xrSpaceOffset = [0, 0, 0];
+          } else if (Array.isArray(xrTargetedBody.pos)) {
+            camTarget = [...xrTargetedBody.pos];
+            xrSpaceOffset = [0, 0, 0];
           }
-        } else if (Array.isArray(xrTargetedBody.pos)) {
-          camTarget = [...xrTargetedBody.pos];
+          xrController.pulseHaptic('right', 0.45, 22);
+        } else if (snap.right.triggerPressed) {
+          setFiringState(true);
+        } else if (snap.right.triggerReleased) {
+          setFiringState(false);
         }
-        xrController.pulseHaptic('right', 0.5, 24);
-      } else if (snap.right.secondaryPressed && (currentLevel === 2 || currentLevel === 4)) {
-        const cat = physics.getActiveSystemCatalog();
-        const landIdx = (physics.focusedSolarBodyIndex > 0 && !cat[physics.focusedSolarBodyIndex]?.isStar)
-          ? physics.focusedSolarBodyIndex
-          : physics.getDefaultPlanetIndex(cat);
-        void enterSurfaceViewUi({ bodyIndex: landIdx });
-        xrController.pulseHaptic('right', 0.5, 25);
-      }
-    }
-
-    if (snap.radialSelectedItem) {
-      xrController.pulseHaptic('right', 0.5, 22);
-      const act = snap.radialSelectedItem;
-      if (act === 'Land/Orbit') {
-        if (physics.surfaceActive) exitSurfaceViewUi();
-        else {
+        // A button on a hovered planet lands immediately; B button lands on focused planet!
+        if (snap.right.primaryPressed && xrTargetedBody && Number.isInteger(xrTargetedBody.bodyIndex) && xrTargetedBody.bodyIndex > 0) {
+          physics.setFocusedSolarBody(xrTargetedBody.bodyIndex);
+          xrSpaceOffset = [0, 0, 0];
+          void enterSurfaceViewUi({ bodyIndex: xrTargetedBody.bodyIndex });
+          xrController.pulseHaptic('right', 0.55, 25);
+        } else if (snap.right.secondaryPressed && (currentLevel === 2 || currentLevel === 4)) {
           const cat = physics.getActiveSystemCatalog();
           const landIdx = (physics.focusedSolarBodyIndex > 0 && !cat[physics.focusedSolarBodyIndex]?.isStar)
             ? physics.focusedSolarBodyIndex
             : physics.getDefaultPlanetIndex(cat);
+          xrSpaceOffset = [0, 0, 0];
           void enterSurfaceViewUi({ bodyIndex: landIdx });
+          xrController.pulseHaptic('right', 0.55, 25);
         }
-      } else if (act === 'Scale +') {
-        void jumpToLevel(Math.max(0, currentLevel - 1), false);
-      } else if (act === 'Scale -') {
-        void jumpToLevel(Math.min(7, currentLevel + 1), false);
-      } else if (act === 'Vehicle' && physics.surfaceActive) {
-        cycleSurfaceVehicle();
-      } else if (act === 'Cockpit') {
-        toggleCockpitView();
-      } else if (act === 'Tractor') {
-        spaceTractorOn = !spaceTractorOn;
-        physics.setSurfaceTractorBeam(spaceTractorOn);
-      } else if (act === 'Missile') {
-        if (physics.surfaceActive) physics.launchSurfaceMissile({});
-        else launchSpaceMissile();
-      } else if (act === 'Laser') {
-        spaceWeaponMode = 'laser';
-        physics.setSurfaceWeaponConfig({ mode: 'laser' });
+      } else if (snap.right.triggerReleased) {
+        setFiringState(false);
       }
     }
 
@@ -4811,7 +5124,7 @@ export async function mountUlgUniversesDemo() {
 
     for (let i = 0; i < eyeViews.length; i += 1) {
       const ev = eyeViews[i];
-      renderNow(nowMs, { ...ev, rigOrigin, rigQuat, rigScale });
+      renderNow(nowMs, { ...ev, rigOrigin, rigQuat, rigScale, xrPanel: xrPanel.isOpen() ? xrPanel : null });
     }
   }
 
@@ -9374,6 +9687,7 @@ export async function mountUlgUniversesDemo() {
         particleClouds: surfaceClouds,
         stereoSbs: false,
         xrEyeTarget: xrEyeView,
+        xrPanel: xrEyeView?.xrPanel || null,
         post: {
           bhUv: [0.5, 0.5],
           bhStrength: 0,
@@ -9583,6 +9897,7 @@ export async function mountUlgUniversesDemo() {
     } else {
       scenePayload.stereoSbs = false;
       scenePayload.xrEyeTarget = xrEyeView;
+      scenePayload.xrPanel = xrEyeView?.xrPanel || null;
       renderer.renderFrame(scenePayload);
     }
     drawReticles(viewProj);
@@ -11091,6 +11406,7 @@ export async function mountUlgUniversesDemo() {
     getMultiplayerUi: () => mpUi,
     getXrBridge: () => xrBridge,
     getXrController: () => xrController,
+    getXrPanel: () => xrPanel,
     capturePng() {
       renderNow(performance.now());
       return canvas.toDataURL('image/png');

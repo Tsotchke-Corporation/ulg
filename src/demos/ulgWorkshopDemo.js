@@ -33,12 +33,14 @@ import {
   compileWorkshopAssembly,
   deleteTemplateFromStorageWithStatus,
   dropTemplateIntoAssembly,
+  eulerDegToQuat,
   finiteNumOpt,
   loadSavedTemplates,
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
   partitionPhysicalWeldGroups,
+  quatToEulerDeg,
   saveTemplateToStorageWithStatus,
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
@@ -55,6 +57,7 @@ import {
   createWorkshopRendererWebGpu,
   pickGizmoAxis,
   pickPartAtRay,
+  pickPartHitAtRay,
   projectRayOntoAxis
 } from './ulgWorkshopRenderer.js';
 import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
@@ -70,7 +73,13 @@ import {
   composeXrRigEyeTransform,
   createWebXrWebGpuBridge
 } from '../runtime/shared/webxrWebGpuBridge.js';
-import { createWebXrInteractionController } from '../runtime/shared/webxrInteractionController.js';
+import {
+  createWebXrInteractionController,
+  xrQuatInv,
+  xrQuatMul,
+  xrQuatNorm
+} from '../runtime/shared/webxrInteractionController.js';
+import { createSpatialUiPanelController } from '../runtime/shared/webxrSpatialUiPanel.js';
 import { createWorkshopSideAstrophysicsBridge } from '../runtime/unified/workshopAstrophysicsBridge.js';
 import {
   ESHKOL_LIVE_LAW_PANEL_SCHEMA,
@@ -1198,7 +1207,7 @@ export async function mountUlgWorkshopDemo() {
     }
   }, { signal: sig });
 
-  // First-Class Shared WebXR + WebGPU Tabletop Bridge & Controller/Hand Interaction
+  // First-Class Shared WebXR + WebGPU Tabletop Bridge, Spatial VR Control Tablet & 6-DOF Manipulation
   // Standing local-floor eyes (~1.6 m) land at world [0, 0.78, 1.45] — Quest 3's ideal 1.45 m focal plane!
   const xrRig = {
     origin: [0, -0.82, 1.45],
@@ -1207,10 +1216,31 @@ export async function mountUlgWorkshopDemo() {
   };
   const xrController = createWebXrInteractionController({
     radialItems: ['Body', 'Face', 'Edge', 'Vert', 'Extrude', 'Inset', 'Smooth', 'Sim'],
-    rayLengthM: 3.5
+    rayLengthM: 4.5,
+    initialTurnMode: 'snap'
+  });
+  const xrPanel = createSpatialUiPanelController({
+    title: 'ULG WORKSHOP VR',
+    accentHex: '#10b981',
+    tabs: [
+      { id: 'build', label: 'Build & CAD' },
+      { id: 'mats', label: 'Materials' },
+      { id: 'presets', label: 'Machines' },
+      { id: 'sim', label: 'Sim & VR' }
+    ],
+    initialOpen: true,
+    initialDockMode: 'floating',
+    defaultSideOffset: -0.18,
+    defaultDistanceM: 1.14,
+    defaultWidthM: 0.60
   });
   let xrActiveOverlay = null;
   let xrGrabDrag = null;
+  let xrGridSnap = false;
+  let xrSimTool = 1; // 1 = Poke/Pull, 2 = Heat Torch (3000K), 3 = Cryo Freeze (50K)
+  let xrLastFrameMs = 0;
+  let xrHoveredPartName = '';
+  let xrSimToolIndicator = null;
 
   const xrBridge = createWebXrWebGpuBridge(device, {
     onStateChange: (st) => {
@@ -1220,77 +1250,339 @@ export async function mountUlgWorkshopDemo() {
       btnWorkshopXr.textContent = st.active
         ? (st.mode === 'webxr-ar' ? '🥽 Exit AR' : (st.mode === 'webxr-native' ? '🥽 Exit VR' : '🥽 Exit SBS'))
         : '🥽 VR/AR';
-      if (st.active) showToast(`WebXR: ${st.statusText}`);
+      if (st.active) {
+        xrPanel.setOpen(true);
+        xrController.setRadialMenuOpen(true);
+        showToast(`WebXR: ${st.statusText}`);
+      }
     }
   });
 
-  function handleWorkshopXrInput(snap) {
-    // Two-hand tabletop scale & yaw rotation
-    if (snap.twoHand.active) {
-      xrRig.scale = Math.max(0.25, Math.min(4.0, xrRig.scale / Math.max(0.5, Math.min(2.0, snap.twoHand.scaleRatio))));
-      xrRig.yaw += snap.twoHand.deltaYaw;
+  function buildWorkshopXrPanelModel() {
+    const activeTab = xrPanel.getActiveTab();
+    const selPart = selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null;
+    const tel = session ? session.getTelemetry?.() : null;
+    const selMode = wingsCtrl.getSelectionMode();
+    const subtitle = mode === 'simulate'
+      ? `SIM ${simPlaying ? 'LIVE' : 'PAUSED'} • ${assembly.parts.length} parts`
+      : `BUILD (${selMode.toUpperCase()}) • ${assembly.parts.length} parts`;
+    const statusLine = mode === 'simulate' && tel
+      ? `Tmax ${Math.round(tel.maxTempK || 300)} K  •  Contacts ${tel.contactCount || 0}  •  Tool: ${xrSimTool === 2 ? 'Torch' : (xrSimTool === 3 ? 'Cryo' : 'Poke')}`
+      : (selPart
+        ? `Selected: ${selPart.name} (${selPart.isotope || selPart.material})  •  Grid Snap: ${xrGridSnap ? 'ON' : 'OFF'}`
+        : 'Point right laser at any part to 6-DOF grab & rotate, or click tablet buttons');
+    const hoverHint = xrHoveredPartName ? `Hovering: ${xrHoveredPartName} — Trigger to 6-DOF Grab & Rotate` : '';
+
+    let buttons = [];
+    let columns = 4;
+    if (activeTab === 'build') {
+      buttons = [
+        { id: 'add:Box', label: '+ Box', sublabel: 'Primitive' },
+        { id: 'add:Cylinder', label: '+ Cylinder', sublabel: 'Shaft/Wheel' },
+        { id: 'add:Sphere', label: '+ Sphere', sublabel: 'Ball' },
+        { id: 'add:Gear', label: '+ Gear', sublabel: '12-Tooth' },
+        { id: 'add:Tube', label: '+ Tube', sublabel: 'Hollow Bore' },
+        { id: 'add:Blade', label: '+ Blade', sublabel: 'Turbine' },
+        { id: 'sel:body', label: 'Body Mode', sublabel: 'Whole Part', active: selMode === 'body' },
+        { id: 'sel:face', label: 'Face Mode', sublabel: 'Wings3D', active: selMode === 'face' },
+        { id: 'op:extrude', label: 'Extrude', sublabel: 'Selected Face', disabled: !selPart },
+        { id: 'op:inset', label: 'Inset', sublabel: 'Selected Face', disabled: !selPart },
+        { id: 'op:smooth', label: 'Smooth', sublabel: 'Catmull-Clark', disabled: !selPart },
+        { id: 'act:snap', label: 'Grid Snap', sublabel: xrGridSnap ? '2.5 cm ON' : 'Free 6-DOF', active: xrGridSnap },
+        { id: 'act:dup', label: 'Duplicate', sublabel: 'Clone Part', disabled: !selPart },
+        { id: 'act:del', label: 'Delete', sublabel: 'Remove Part', tone: 'danger', disabled: !selPart },
+        { id: 'act:undo', label: 'Undo', sublabel: 'CAD History' },
+        { id: 'mode:toggle', label: mode === 'simulate' ? 'To Build' : 'Simulate!', sublabel: 'Run GPU Physics', tone: 'primary', active: mode === 'simulate' }
+      ];
+    } else if (activeTab === 'mats') {
+      const vrMats = [
+        ['Fe', 'Iron', 'Steel/Ferro'],
+        ['Al', 'Aluminum', 'Light Alloy'],
+        ['Cu', 'Copper', 'Conductor'],
+        ['Ti', 'Titanium', 'High-Strength'],
+        ['W', 'Tungsten', '3695K Armor'],
+        ['Au', 'Gold', 'Noble Metal'],
+        ['SiO2', 'Glass', 'Dielectric'],
+        ['H2O', 'Water/Ice', 'Thermal Fluid'],
+        ['Na', 'Sodium', 'Reactive'],
+        ['C', 'Graphite', 'Moderator'],
+        ['U-235', 'Uranium-235', 'Fissile Core'],
+        ['NdFeB', 'Neodymium', 'Strong Magnet']
+      ];
+      const curMat = selPart ? (selPart.isotope || selPart.material) : (selAddMat?.value || '');
+      buttons = vrMats.map(([sym, label, sub]) => ({
+        id: `mat:${sym}`,
+        label: `${sym} ${label}`,
+        sublabel: sub,
+        active: curMat === sym
+      }));
+    } else if (activeTab === 'presets') {
+      columns = 4;
+      buttons = presets.slice(0, 12).map((pr) => ({
+        id: `preset:${pr.id}`,
+        label: pr.name.replace(/\s*\(.*\)/, '').slice(0, 17),
+        sublabel: `${pr.parts.length} parts`,
+        active: assembly.id === pr.id
+      }));
+    } else {
+      const ovLabels = ['Fluid/Temp', 'EM/B-Field', 'Neutrons', 'Flux', 'Solid Only'];
+      buttons = [
+        { id: 'mode:build', label: 'Build CAD', sublabel: 'Edit Parts', active: mode === 'build' },
+        { id: 'mode:sim', label: 'Simulate', sublabel: 'Live GPU', tone: 'primary', active: mode === 'simulate' },
+        { id: 'sim:play', label: simPlaying ? 'Pause Sim' : 'Play Sim', sublabel: simPlaying ? 'Running' : 'Paused', active: simPlaying },
+        { id: 'sim:reset', label: 'Reset Sim', sublabel: 'Rebuild State' },
+        { id: 'tool:1', label: 'Poke / Pull', sublabel: 'Trigger Force', active: xrSimTool === 1 },
+        { id: 'tool:2', label: 'Heat Torch', sublabel: '3000K Melt', active: xrSimTool === 2 },
+        { id: 'tool:3', label: 'Cryo Freeze', sublabel: '50K Quench', active: xrSimTool === 3 },
+        { id: 'ov:cycle', label: 'Field View', sublabel: ovLabels[overlayMode] || 'Solid', active: overlayMode < 4 },
+        { id: 'vr:turn', label: `Turn: ${xrController.getTurnMode() === 'snap' ? 'Snap 30°' : 'Smooth'}`, sublabel: 'Right Stick X', active: xrController.getTurnMode() === 'snap' },
+        { id: 'vr:recenter', label: 'Recenter', sublabel: 'Reset Tabletop' },
+        { id: 'vr:scale1', label: 'Scale 1:1', sublabel: `${xrRig.scale.toFixed(2)}× Scale` },
+        { id: 'vr:deploy', label: 'Send to Space', sublabel: 'Universes World', tone: 'primary' }
+      ];
     }
-    // Left thumbstick moves rig along current yaw heading; right thumbstick orbits yaw & height!
-    if (Math.abs(snap.left.thumbstick[0]) > 0.05 || Math.abs(snap.left.thumbstick[1]) > 0.05) {
-      const cy = Math.cos(xrRig.yaw);
-      const sy = Math.sin(xrRig.yaw);
-      const lx = snap.left.thumbstick[0] * 0.025 * xrRig.scale;
-      const lz = snap.left.thumbstick[1] * 0.025 * xrRig.scale;
-      xrRig.origin[0] += lx * cy + lz * sy;
-      xrRig.origin[2] += -lx * sy + lz * cy;
+
+    return {
+      subtitle,
+      statusLine,
+      hoverHint,
+      footerHint: 'L-Stick: Walk  •  R-Stick: Turn / Height  •  Grip: Drag Table  •  2×Grip: Scale  •  Y: Menu',
+      columns,
+      buttons
+    };
+  }
+
+  function handleWorkshopXrPanelClick(clickedId, headInfo) {
+    if (!clickedId) return;
+    xrController.pulseHaptic('right', 0.45, 20);
+    if (clickedId === '__panel_exit__') {
+      void xrBridge.exitXr();
+      return;
     }
-    if (Math.abs(snap.right.thumbstick[0]) > 0.06) {
-      xrRig.yaw -= snap.right.thumbstick[0] * 0.035;
+    if (clickedId === '__panel_hide__') {
+      xrController.setRadialMenuOpen(false);
+      return;
     }
-    if (Math.abs(snap.right.thumbstick[1]) > 0.08) {
-      xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] - snap.right.thumbstick[1] * 0.02 * xrRig.scale));
+    if (clickedId.startsWith('add:')) {
+      addPrimitive(clickedId.slice(4));
+      return;
     }
-    // Diegetic wrist radial menu selection
-    if (snap.radialSelectedItem) {
-      xrController.pulseHaptic('right', 0.55, 25);
-      const act = snap.radialSelectedItem;
-      if (act === 'Body' || act === 'Face' || act === 'Edge' || act === 'Vert') {
-        setMode('build');
-        wingsCtrl.setSelectionMode(act === 'Vert' ? 'vertex' : act.toLowerCase());
-      } else if (act === 'Extrude') {
-        wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s.length ? s : [0], 0.08, 'normal'));
-      } else if (act === 'Inset') {
-        wingsCtrl.runImmediateOp('VR Inset', (m, s) => wingsFaceInset(m, s.length ? s : [0], 0.25, true));
-      } else if (act === 'Smooth') {
-        wingsCtrl.runImmediateOp('VR Catmull-Clark', (m) => wingsBodySmoothCatmullClark(m, 1));
-      } else if (act === 'Sim') {
-        setMode(mode === 'simulate' ? 'build' : 'simulate');
+    if (clickedId.startsWith('sel:')) {
+      setMode('build');
+      wingsCtrl.setSelectionMode(clickedId.slice(4));
+      return;
+    }
+    if (clickedId === 'op:extrude') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s.length ? s : [0], 0.08, 'normal'));
+      return;
+    }
+    if (clickedId === 'op:inset') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Inset', (m, s) => wingsFaceInset(m, s.length ? s : [0], 0.25, true));
+      return;
+    }
+    if (clickedId === 'op:smooth') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Catmull-Clark', (m) => wingsBodySmoothCatmullClark(m, 1));
+      return;
+    }
+    if (clickedId === 'act:snap') {
+      xrGridSnap = !xrGridSnap;
+      return;
+    }
+    if (clickedId === 'act:dup') {
+      btnDupPart?.click();
+      return;
+    }
+    if (clickedId === 'act:del') {
+      btnDeletePart?.click();
+      return;
+    }
+    if (clickedId === 'act:undo') {
+      wingsCtrl.undo?.();
+      return;
+    }
+    if (clickedId.startsWith('mat:')) {
+      const sym = clickedId.slice(4);
+      const isIso = sym.includes('-');
+      const baseMat = isIso ? sym.split('-')[0] : sym;
+      if (selAddMat) selAddMat.value = baseMat;
+      if (selectedIdx >= 0 && assembly.parts[selectedIdx]) {
+        assembly.parts[selectedIdx].material = baseMat;
+        assembly.parts[selectedIdx].isotope = isIso ? sym : null;
+        markAssemblyMutated({ restartIfSim: mode === 'simulate', refreshList: true, refreshInspector: true });
       }
       return;
     }
+    if (clickedId.startsWith('preset:')) {
+      const pid = clickedId.slice(7);
+      const found = presets.find((p) => p.id === pid);
+      if (found) loadAssembly(found);
+      return;
+    }
+    if (clickedId === 'mode:toggle') {
+      setMode(mode === 'simulate' ? 'build' : 'simulate');
+      return;
+    }
+    if (clickedId === 'mode:build') { setMode('build'); return; }
+    if (clickedId === 'mode:sim') { setMode('simulate'); return; }
+    if (clickedId === 'sim:play') {
+      if (mode !== 'simulate') setMode('simulate');
+      setSimPlayingUi(!simPlaying);
+      return;
+    }
+    if (clickedId === 'sim:reset') {
+      setMode('build');
+      setMode('simulate');
+      return;
+    }
+    if (clickedId.startsWith('tool:')) {
+      xrSimTool = Number(clickedId.slice(5)) || 1;
+      return;
+    }
+    if (clickedId === 'ov:cycle') {
+      overlayMode = (overlayMode + 1) % 5;
+      if (selOverlay) selOverlay.value = String(overlayMode);
+      return;
+    }
+    if (clickedId === 'vr:turn') {
+      xrController.setTurnMode(xrController.getTurnMode() === 'snap' ? 'smooth' : 'snap');
+      return;
+    }
+    if (clickedId === 'vr:recenter') {
+      xrRig.origin = [0, -0.82, 1.45];
+      xrRig.yaw = 0;
+      xrRig.scale = 1.0;
+      xrPanel.recenter(headInfo, xrRig.scale, { centered: false });
+      return;
+    }
+    if (clickedId === 'vr:scale1') {
+      xrRig.scale = 1.0;
+      return;
+    }
+    if (clickedId === 'vr:deploy') {
+      astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId });
+    }
+  }
+
+  function handleWorkshopXrInput(snap, panelRes, dtSec) {
+    // Sync Left Y toggle cleanly with the labeled 3D Spatial VR Tablet
+    if (snap.left.secondaryPressed) {
+      const nowOpen = xrPanel.toggleOpen(snap.head, xrRig.scale);
+      xrController.setRadialMenuOpen(nowOpen);
+    }
+
+    // Handle 3D VR Panel clicks first — never pass panel clicks through to gears or sim tools!
+    if (panelRes.hoveredChanged) {
+      xrController.pulseHaptic('right', 0.16, 8);
+    }
+    if (panelRes.clickedId) {
+      handleWorkshopXrPanelClick(panelRes.clickedId, snap.head);
+    }
+
+    // Head-relative Left-Stick walk/strafe around the workbench (natural VR locomotion!)
+    if (Math.abs(snap.left.thumbstick[0]) > 0.06 || Math.abs(snap.left.thumbstick[1]) > 0.06) {
+      const speed = 1.45 * xrRig.scale * Math.max(0.005, Math.min(0.05, dtSec));
+      const fwd = snap.head.forwardFlat;
+      const rgt = snap.head.rightFlat;
+      // Forward stick is negative Y on WebXR gamepad (-snap.left.thumbstick[1])
+      const moveF = -snap.left.thumbstick[1] * speed;
+      const moveR = snap.left.thumbstick[0] * speed;
+      xrRig.origin[0] += fwd[0] * moveF + rgt[0] * moveR;
+      xrRig.origin[2] += fwd[2] * moveF + rgt[2] * moveR;
+    }
+
+    // Right Stick X: 30° Comfort Snap-Turn (or Smooth Turn) around headset position!
+    if (Math.abs(snap.turnDeltaYawRad) > 1e-5) {
+      const hx = snap.head.pos[0], hz = snap.head.pos[2];
+      const dx = xrRig.origin[0] - hx, dz = xrRig.origin[2] - hz;
+      const c = Math.cos(snap.turnDeltaYawRad), s = Math.sin(snap.turnDeltaYawRad);
+      xrRig.origin[0] = hx + dx * c + dz * s;
+      xrRig.origin[2] = hz - dx * s + dz * c;
+      xrRig.yaw += snap.turnDeltaYawRad;
+    }
+
+    // Right Stick Y: Smooth workbench height adjustment
+    if (Math.abs(snap.right.thumbstick[1]) > 0.08) {
+      const vSpeed = 1.1 * xrRig.scale * Math.max(0.005, Math.min(0.05, dtSec));
+      xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] - snap.right.thumbstick[1] * vSpeed));
+    }
+
+    // World-in-Hand 1-Hand & 2-Hand Grab/Pan/Scale/Rotate (only when not dragging panel or part!)
+    if (!panelRes.panelCapturedInput && !xrGrabDrag && snap.worldGrab.active) {
+      xrRig.origin[0] += snap.worldGrab.deltaRigOrigin[0];
+      xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] + snap.worldGrab.deltaRigOrigin[1]));
+      xrRig.origin[2] += snap.worldGrab.deltaRigOrigin[2];
+      if (snap.worldGrab.mode === 'two-hand') {
+        xrRig.scale = Math.max(0.25, Math.min(4.0, xrRig.scale / Math.max(0.5, Math.min(2.0, snap.worldGrab.scaleRatio))));
+        xrRig.yaw += snap.worldGrab.deltaYaw;
+      }
+    }
+
+    // Panel captured the right laser — stop world raycast/grab cleanly!
+    xrHoveredPartName = '';
+    xrSimToolIndicator = null;
+    if (panelRes.panelCapturedInput) {
+      if (xrGrabDrag && !snap.right.triggerDown) xrGrabDrag = null;
+      return {
+        rightHitDist: panelRes.hit?.dist ?? null,
+        rightHitPos: panelRes.hit?.worldPos ?? null,
+        rightHitNormal: panelRes.hit?.normal ?? null
+      };
+    }
 
     const rHand = snap.right;
-    if (!rHand.connected || !rHand.rayOrigin || !rHand.rayDir) return;
+    if (!rHand.connected || !rHand.rayOrigin || !rHand.rayDir) {
+      return { rightHitDist: null, rightHitPos: null, rightHitNormal: null };
+    }
     const ray = { origin: rHand.rayOrigin, dir: rHand.rayDir };
+    const partHit = pickPartHitAtRay(ray, assembly.parts);
+    if (partHit.index >= 0 && assembly.parts[partHit.index]) {
+      const hp = assembly.parts[partHit.index];
+      xrHoveredPartName = `${hp.name} (${hp.isotope || hp.material})`;
+    }
 
     if (mode === 'build') {
       if (rHand.triggerPressed) {
         if (wingsCtrl.getSelectionMode() !== 'body' && wingsCtrl.pickSubElement(ray, { shiftKey: rHand.squeezeDown })) {
           xrController.pulseHaptic('right', 0.4, 18);
           xrGrabDrag = { kind: 'sub', startPos: [...(rHand.gripPos || rHand.rayOrigin)] };
-        } else {
-          const hitIdx = pickPartAtRay(ray, assembly.parts);
-          if (hitIdx >= 0) {
-            selectPartIndex(hitIdx, { multi: false });
-            wingsCtrl.onPartSelectionChanged();
-            xrController.pulseHaptic('right', 0.45, 22);
-            xrGrabDrag = { kind: 'part', idx: hitIdx, startHand: [...(rHand.gripPos || rHand.rayOrigin)], startPos: [...assembly.parts[hitIdx].pos] };
-          }
+        } else if (partHit.index >= 0) {
+          selectPartIndex(partHit.index, { multi: false });
+          wingsCtrl.onPartSelectionChanged();
+          xrController.pulseHaptic('right', 0.45, 22);
+          const pt = assembly.parts[partHit.index];
+          xrGrabDrag = {
+            kind: 'part',
+            idx: partHit.index,
+            startHandPos: [...(rHand.gripPos || rHand.rayOrigin)],
+            startHandQuat: xrQuatNorm(rHand.gripQuat || rHand.rayQuat || [0, 0, 0, 1]),
+            startPartPos: [...pt.pos],
+            startPartQuat: eulerDegToQuat(pt.rotDeg)
+          };
         }
       } else if (rHand.triggerDown && xrGrabDrag) {
         const curH = rHand.gripPos || rHand.rayOrigin;
         if (xrGrabDrag.kind === 'part' && assembly.parts[xrGrabDrag.idx]) {
           const pt = assembly.parts[xrGrabDrag.idx];
+          const snapStep = xrGridSnap ? 0.025 : 0;
+          const snapVal = (v) => (snapStep > 0 ? Math.round(v / snapStep) * snapStep : v);
           pt.pos = [
-            Math.max(-12, Math.min(12, xrGrabDrag.startPos[0] + (curH[0] - xrGrabDrag.startHand[0]))),
-            Math.max(0.02, Math.min(12, xrGrabDrag.startPos[1] + (curH[1] - xrGrabDrag.startHand[1]))),
-            Math.max(-12, Math.min(12, xrGrabDrag.startPos[2] + (curH[2] - xrGrabDrag.startHand[2])))
+            snapVal(Math.max(-12, Math.min(12, xrGrabDrag.startPartPos[0] + (curH[0] - xrGrabDrag.startHandPos[0])))),
+            snapVal(Math.max(0.02, Math.min(12, xrGrabDrag.startPartPos[1] + (curH[1] - xrGrabDrag.startHandPos[1])))),
+            snapVal(Math.max(-12, Math.min(12, xrGrabDrag.startPartPos[2] + (curH[2] - xrGrabDrag.startHandPos[2]))))
           ];
+          // True 6-DOF wrist rotation: apply hand orientation delta to grabbed part!
+          if (rHand.gripQuat || rHand.rayQuat) {
+            const curQ = xrQuatNorm(rHand.gripQuat || rHand.rayQuat);
+            const deltaQ = xrQuatNorm(xrQuatMul(curQ, xrQuatInv(xrGrabDrag.startHandQuat)));
+            const nextQ = xrQuatNorm(xrQuatMul(deltaQ, xrGrabDrag.startPartQuat));
+            const nextDeg = quatToEulerDeg(nextQ);
+            pt.rotDeg = xrGridSnap
+              ? nextDeg.map((d) => Math.round(d / 15) * 15)
+              : nextDeg.map((d) => Number(d.toFixed(1)));
+          }
           markAssemblyMutated({ refreshInspector: false });
         } else if (xrGrabDrag.kind === 'sub' && selectedIdx >= 0 && assembly.parts[selectedIdx]?.customMesh) {
           const dVec = [curH[0] - xrGrabDrag.startPos[0], curH[1] - xrGrabDrag.startPos[1], curH[2] - xrGrabDrag.startPos[2]];
@@ -1310,44 +1602,84 @@ export async function mountUlgWorkshopDemo() {
       } else if (rHand.triggerReleased) {
         xrGrabDrag = null;
       }
-      // Primary button (A) in XR quickly extrudes selected face!
+      // Primary button (A) quickly extrudes selected face; Secondary (B) toggles Simulate!
       if (rHand.primaryPressed && wingsCtrl.getSelectionMode() === 'face' && wingsCtrl.getSubSelection().length > 0) {
         wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s, 0.06, 'normal'));
         xrController.pulseHaptic('right', 0.65, 30);
+      } else if (rHand.secondaryPressed) {
+        setMode('simulate');
+        xrController.pulseHaptic('right', 0.45, 22);
       }
     } else if (mode === 'simulate' && session) {
+      if (rHand.secondaryPressed) {
+        setMode('build');
+        xrController.pulseHaptic('right', 0.45, 22);
+      }
+      const aimDist = partHit.index >= 0 ? partHit.dist : 1.5 * xrRig.scale;
+      const hitPos = partHit.point || [
+        ray.origin[0] + ray.dir[0] * aimDist,
+        Math.max(0.05, ray.origin[1] + ray.dir[1] * aimDist),
+        ray.origin[2] + ray.dir[2] * aimDist
+      ];
       if (rHand.triggerDown) {
-        const hitPos = [
-          ray.origin[0] + ray.dir[0] * 1.4,
-          Math.max(0.05, ray.origin[1] + ray.dir[1] * 1.4),
-          ray.origin[2] + ray.dir[2] * 1.4
-        ];
-        const toolCode = rHand.squeezeDown ? 2 : 1;
+        const toolCode = xrSimTool;
+        xrSimToolIndicator = { code: toolCode, pos: hitPos };
         session.setInteraction({
           mode: toolCode,
           bodyIdx: -2,
           pos: hitPos,
-          strength: toolCode === 2 ? 1.5e6 : 65,
-          radius: 0.55
+          strength: toolCode === 2 ? 1.8e6 : (toolCode === 3 ? -1.4e6 : 75),
+          radius: 0.48
         });
       } else if (rHand.triggerReleased) {
         session.setInteraction(null);
       }
     }
+
+    return {
+      rightHitDist: partHit.index >= 0 ? partHit.dist : null,
+      rightHitPos: partHit.point,
+      rightHitNormal: null
+    };
   }
 
-  function onWorkshopXrFrame(_time, eyeViews, _pose, frame, refSpace, xrSession) {
+  function onWorkshopXrFrame(_time, eyeViews, pose, frame, refSpace, xrSession) {
     if (disposed || deviceLost) return;
+    const nowMs = performance.now();
+    const dtSec = xrLastFrameMs > 0 ? Math.max(1 / 180, Math.min(1 / 20, (nowMs - xrLastFrameMs) * 0.001)) : (1 / 72);
+    xrLastFrameMs = nowMs;
+
     const floorFixY = (eyeViews?.[0]?.refSpaceType === 'local' || eyeViews?.[0]?.refSpaceType === 'viewer') ? 1.55 : 0.0;
     const effRigOrigin = [xrRig.origin[0], xrRig.origin[1] + floorFixY, xrRig.origin[2]];
     const rigQuat = [0, Math.sin(xrRig.yaw * 0.5), 0, Math.cos(xrRig.yaw * 0.5)];
     const snap = xrController.update(frame, refSpace, xrSession, {
       rigOrigin: effRigOrigin,
       rigQuat,
+      rigScale: xrRig.scale,
+      headPose: pose,
+      dtSec,
+      nowMs
+    });
+
+    const panelRes = xrPanel.update({
+      model: buildWorkshopXrPanelModel(),
+      head: snap.head,
+      leftHand: snap.left,
+      rightHand: snap.right,
       rigScale: xrRig.scale
     });
-    handleWorkshopXrInput(snap);
-    xrActiveOverlay = xrController.buildXrOverlayGeometry({ rigScale: xrRig.scale });
+    const rayFeedback = handleWorkshopXrInput(snap, panelRes, dtSec);
+    // Re-read potentially updated rig origin/yaw after locomotion/snap-turn for zero-lag stereo rendering!
+    const finalRigOrigin = [xrRig.origin[0], xrRig.origin[1] + floorFixY, xrRig.origin[2]];
+    const finalRigQuat = [0, Math.sin(xrRig.yaw * 0.5), 0, Math.cos(xrRig.yaw * 0.5)];
+
+    xrActiveOverlay = xrController.buildXrOverlayGeometry({
+      rigScale: xrRig.scale,
+      rightHitDist: rayFeedback.rightHitDist,
+      rightHitPos: rayFeedback.rightHitPos,
+      rightHitNormal: rayFeedback.rightHitNormal,
+      hideRadialWheel: true
+    });
 
     const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
     const activeSubIdx = mode === 'build' && selectedIdx >= 0
@@ -1360,8 +1692,8 @@ export async function mountUlgWorkshopDemo() {
     for (let i = 0; i < eyeViews.length; i += 1) {
       const ev = eyeViews[i];
       const composed = composeXrRigEyeTransform({
-        rigOrigin: effRigOrigin,
-        rigQuat,
+        rigOrigin: finalRigOrigin,
+        rigQuat: finalRigQuat,
         rigScale: xrRig.scale,
         xrEyeView: ev,
         reversedZ: false,
@@ -1375,11 +1707,12 @@ export async function mountUlgWorkshopDemo() {
         selectedSubIdx: activeSubIdx,
         gizmoPos,
         gizmoHoverAxis: -1,
-        toolIndicator: null,
+        toolIndicator: xrSimToolIndicator,
         overlayMode,
         lightTheme: isLightThemeNow(),
         wingsOverlay: wingsOv,
         xrOverlay: xrActiveOverlay,
+        xrPanel: xrPanel.isOpen() ? xrPanel : null,
         xrEyeView: {
           ...ev,
           eye: composed.eye,
@@ -2310,6 +2643,7 @@ export async function mountUlgWorkshopDemo() {
     getWingsController: () => wingsCtrl,
     getXrBridge: () => xrBridge,
     getXrController: () => xrController,
+    getXrPanel: () => xrPanel,
     deployToWorld: () => astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId }),
     getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
     getEshkolLawPanel: () => eshkolLawPanel,

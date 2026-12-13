@@ -16,6 +16,11 @@ import {
 } from '../src/runtime/shared/webxrWebGpuBridge.js';
 
 import { createWebXrInteractionController } from '../src/runtime/shared/webxrInteractionController.js';
+import {
+  computeSpatialPanelPose,
+  createSpatialUiPanelController,
+  raycastSpatialPanel
+} from '../src/runtime/shared/webxrSpatialUiPanel.js';
 
 function makeOpenGlAsymmetricProj(tanL, tanR, tanB, tanT, near, far) {
   const m = new Float32Array(16);
@@ -416,4 +421,118 @@ test('Asymmetric WebXR frustum_xy sky/volume ray reconstruction matches exact co
     assert.ok(Math.abs(px - nx) < 1e-4 && Math.abs(py - ny) < 1e-4,
       `Asymmetric ray at NDC (${nx},${ny}) reprojected to (${px.toFixed(5)},${py.toFixed(5)})`);
   }
+});
+
+test('3D Spatial VR UI Panel: pose faces viewer right-side-up, raycast clicks tabs & buttons, and top bar drags', () => {
+  const pose = computeSpatialPanelPose({
+    dockMode: 'floating',
+    headPos: [0, 1.6, 0],
+    headForwardFlat: [0, 0, -1],
+    headRightFlat: [1, 0, 0],
+    rigScale: 1.0,
+    sideOffset: 0.0,
+    distanceM: 1.0,
+    dropM: 0.0,
+    widthM: 0.8
+  });
+  // Panel center at (0, 1.6, -1.0), facing +Z toward viewer, right = +X, up = +Y!
+  assert.ok(Math.abs(pose.center[2] - (-1.0)) < 1e-5);
+  assert.ok(pose.right[0] > 0.99, `Panel right must be +X, got ${pose.right}`);
+  assert.ok(pose.up[1] > 0.99, `Panel up must be +Y, got ${pose.up}`);
+  assert.ok(pose.normal[2] > 0.99, `Panel normal must face viewer (+Z), got ${pose.normal}`);
+
+  const centerHit = raycastSpatialPanel(pose, [0, 1.6, 0], [0, 0, -1]);
+  assert.ok(centerHit && centerHit.hit);
+  assert.ok(Math.abs(centerHit.dist - 1.0) < 1e-4);
+  assert.ok(Math.abs(centerHit.u - 0.5) < 1e-4);
+  assert.ok(Math.abs(centerHit.v - 0.5) < 1e-4);
+
+  const miss = raycastSpatialPanel(pose, [0, 1.6, 0], [1, 0, 0]);
+  assert.equal(miss, null);
+
+  // Interactive tab switch + button click via real 3D raycast
+  const ctrl = createSpatialUiPanelController({
+    title: 'TEST VR',
+    tabs: [{ id: 'a', label: 'Tab A' }, { id: 'b', label: 'Tab B' }],
+    initialOpen: true,
+    defaultSideOffset: 0.0,
+    defaultDistanceM: 1.0,
+    defaultWidthM: 0.8
+  });
+  const head = { pos: [0, 1.6, 0], forwardFlat: [0, 0, -1], rightFlat: [1, 0, 0] };
+  const model = {
+    tabs: [{ id: 'a', label: 'Tab A' }, { id: 'b', label: 'Tab B' }],
+    buttons: [{ id: 'btn:go', label: 'Go' }, { id: 'btn:stop', label: 'Stop' }]
+  };
+  ctrl.update({ model, head, rigScale: 1.0 });
+  const tabB = ctrl.getHitboxes().find((b) => b.id === '__tab__:b');
+  assert.ok(tabB, 'Tab B hitbox must exist');
+  const pPose = ctrl.getPose();
+  const targetU = tabB.x + tabB.w * 0.5;
+  const targetV = tabB.y + tabB.h * 0.5;
+  const targetPt = [
+    pPose.center[0] + pPose.right[0] * ((targetU - 0.5) * pPose.width) + pPose.up[0] * ((0.5 - targetV) * pPose.height),
+    pPose.center[1] + pPose.right[1] * ((targetU - 0.5) * pPose.width) + pPose.up[1] * ((0.5 - targetV) * pPose.height),
+    pPose.center[2] + pPose.right[2] * ((targetU - 0.5) * pPose.width) + pPose.up[2] * ((0.5 - targetV) * pPose.height)
+  ];
+  const dirLen = Math.hypot(targetPt[0], targetPt[1] - 1.6, targetPt[2]);
+  const rDir = [targetPt[0] / dirLen, (targetPt[1] - 1.6) / dirLen, targetPt[2] / dirLen];
+  const res = ctrl.update({
+    model,
+    head,
+    rightHand: { connected: true, rayOrigin: [0, 1.6, 0], rayDir: rDir, triggerPressed: true, triggerDown: true },
+    rigScale: 1.0
+  });
+  assert.equal(res.panelCapturedInput, true);
+  assert.equal(res.clickedId, '__tab__:b');
+  assert.equal(ctrl.getActiveTab(), 'b');
+});
+
+test('createWebXrInteractionController comfort 30-deg snap-turn hysteresis & rig-local 1-hand worldGrab', () => {
+  const ctrl = createWebXrInteractionController({ initialTurnMode: 'snap' });
+  let rStickX = 0.85;
+  let lSqueeze = true;
+  let lPos = { x: -0.2, y: 1.2, z: -0.3 };
+  const sess = {
+    inputSources: [
+      {
+        handedness: 'left',
+        targetRaySpace: 'l-ray',
+        gripSpace: 'l-grip',
+        gamepad: {
+          axes: [0, 0, 0, 0],
+          buttons: [{ pressed: false, value: 0 }, { get pressed() { return lSqueeze; }, get value() { return lSqueeze ? 1 : 0; } }]
+        }
+      },
+      {
+        handedness: 'right',
+        targetRaySpace: 'r-ray',
+        gripSpace: 'r-grip',
+        gamepad: {
+          get axes() { return [0, 0, rStickX, 0]; },
+          buttons: [{ pressed: false, value: 0 }, { pressed: false, value: 0 }]
+        }
+      }
+    ]
+  };
+  const frame = {
+    getPose: (sp) => ({ transform: { position: sp.startsWith('l-') ? lPos : { x: 0.2, y: 1.2, z: -0.3 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } })
+  };
+
+  // Frame 1: Right stick +0.85 triggers exact -30 deg snap turn
+  const s1 = ctrl.update(frame, {}, sess, { rigScale: 1.0, nowMs: 100 });
+  assert.ok(Math.abs(s1.turnDeltaYawRad - (-Math.PI / 6)) < 1e-5);
+  // Frame 2 (50ms later, still held): hysteresis prevents double-snap!
+  lPos = { x: -0.1, y: 1.2, z: -0.3 }; // Hand moved +0.10m right -> worldGrab shifts rigOrigin -0.10m X!
+  const s2 = ctrl.update(frame, {}, sess, { rigScale: 1.0, nowMs: 150 });
+  assert.equal(s2.turnDeltaYawRad, 0, 'Snap turn must not re-fire before release or repeat cooldown');
+  assert.equal(s2.worldGrab.active, true);
+  assert.equal(s2.worldGrab.mode, 'one-hand');
+  assert.ok(Math.abs(s2.worldGrab.deltaRigOrigin[0] - (-0.1)) < 1e-5, `Expected -0.1m X world grab, got ${s2.worldGrab.deltaRigOrigin}`);
+  // Return stick to center then push left -> snaps +30 deg!
+  rStickX = 0.0;
+  ctrl.update(frame, {}, sess, { rigScale: 1.0, nowMs: 200 });
+  rStickX = -0.85;
+  const s4 = ctrl.update(frame, {}, sess, { rigScale: 1.0, nowMs: 220 });
+  assert.ok(Math.abs(s4.turnDeltaYawRad - (Math.PI / 6)) < 1e-5);
 });

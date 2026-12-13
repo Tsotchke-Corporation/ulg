@@ -34,6 +34,7 @@ import {
   buildWingsRenderBuffers,
   raycastWingsMeshLocal
 } from '../runtime/unified/workshopWingsMeshEngine.js';
+import { createWebGpuSpatialUiPanelRenderer } from '../runtime/shared/webxrSpatialUiPanel.js';
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
@@ -1517,6 +1518,12 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const xrBlitPl = device.createPipelineLayout({ bindGroupLayouts: [xrBlitBgl] });
   const xrBlitUniformBuf = device.createBuffer({ size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
   const xrBlitPipeByFormat = new Map();
+  const spatialPanelRenderer = createWebGpuSpatialUiPanelRenderer(device, {
+    colorFormat: format,
+    depthFormat: 'depth24plus',
+    reversedZ: false,
+    linearOutput: false
+  });
   function getXrBlitPipe(targetFmt) {
     const fmt = targetFmt || format;
     let pipe = xrBlitPipeByFormat.get(fmt);
@@ -1589,6 +1596,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     lightTheme = false,
     wingsOverlay = null,
     xrOverlay = null,
+    xrPanel = null,
     xrEyeView = null
   }) {
     if (disposed) return;
@@ -1902,10 +1910,11 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Wings3D/WebXR Overlays
+    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + 3D Spatial VR Panel + Solid 3D Axis Gizmo / Tool Reticle + Wings3D/WebXR Overlays
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
     const hasOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
-    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasOverlays) {
+    const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
+    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasOverlays || drawSpatialPanel) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -1939,18 +1948,6 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           pass3.drawIndexed(d.mesh.drawCount, d.count, 0, 0, d.first);
         }
       }
-      if (ovFaceGpu && ovFaceVertCount > 0) {
-        pass3.setPipeline(overlayFacePipe);
-        pass3.setBindGroup(0, bgOverlayFace);
-        pass3.setVertexBuffer(0, ovFaceGpu);
-        pass3.draw(ovFaceVertCount);
-      }
-      if (ovLineGpu && ovLineVertCount > 0) {
-        pass3.setPipeline(overlayLinePipe);
-        pass3.setBindGroup(0, bgOverlayLine);
-        pass3.setVertexBuffer(0, ovLineGpu);
-        pass3.draw(ovLineVertCount);
-      }
       if (!session && gizmoPos) {
         pass3.setPipeline(gizmoPipe);
         pass3.setBindGroup(0, bgGizmo);
@@ -1964,6 +1961,21 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setVertexBuffer(0, reticleMesh.vb);
         pass3.setIndexBuffer(reticleMesh.ib, 'uint16');
         pass3.drawIndexed(reticleMesh.drawCount);
+      }
+      if (drawSpatialPanel) {
+        spatialPanelRenderer.recordDraw(pass3);
+      }
+      if (ovFaceGpu && ovFaceVertCount > 0) {
+        pass3.setPipeline(overlayFacePipe);
+        pass3.setBindGroup(0, bgOverlayFace);
+        pass3.setVertexBuffer(0, ovFaceGpu);
+        pass3.draw(ovFaceVertCount);
+      }
+      if (ovLineGpu && ovLineVertCount > 0) {
+        pass3.setPipeline(overlayLinePipe);
+        pass3.setBindGroup(0, bgOverlayLine);
+        pass3.setVertexBuffer(0, ovLineGpu);
+        pass3.draw(ovLineVertCount);
       }
       pass3.end();
     }
@@ -2005,6 +2017,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { depthTex?.destroy(); } catch {}
     try { xrEyeColorTex?.destroy(); } catch {}
     try { xrBlitUniformBuf?.destroy(); } catch {}
+    try { spatialPanelRenderer.dispose(); } catch {}
     depthTex = null;
     const destroyed = new Set();
     for (const m of [...baseMeshes, ...gearMeshCache.values(), ...customMeshGpuMap.values(), gizmoMesh, reticleMesh]) {
@@ -2112,7 +2125,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   return bestT;
 }
 
-export function pickPartAtRay(ray, parts = []) {
+export function pickPartHitAtRay(ray, parts = []) {
   let bestIdx = -1;
   let bestT = Infinity;
   for (let i = 0; i < parts.length; i += 1) {
@@ -2180,5 +2193,20 @@ export function pickPartAtRay(ray, parts = []) {
       bestIdx = i;
     }
   }
-  return bestIdx;
+  if (bestIdx < 0 || !Number.isFinite(bestT)) {
+    return { index: -1, dist: Infinity, point: null };
+  }
+  return {
+    index: bestIdx,
+    dist: bestT,
+    point: [
+      ray.origin[0] + ray.dir[0] * bestT,
+      ray.origin[1] + ray.dir[1] * bestT,
+      ray.origin[2] + ray.dir[2] * bestT
+    ]
+  };
+}
+
+export function pickPartAtRay(ray, parts = []) {
+  return pickPartHitAtRay(ray, parts).index;
 }

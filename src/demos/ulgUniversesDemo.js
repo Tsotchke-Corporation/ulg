@@ -951,9 +951,10 @@ export async function mountUlgUniversesDemo() {
     ],
     initialOpen: true,
     initialDockMode: 'floating',
-    defaultSideOffset: -0.18,
-    defaultDistanceM: 1.12,
-    defaultWidthM: 0.60
+    defaultSideOffset: -0.48,
+    defaultDistanceM: 1.04,
+    defaultDropM: 0.30,
+    defaultWidthM: 0.54
   });
   let xrActiveOverlayLines = null;
   let xrLastHeadAvatar = null;
@@ -3243,10 +3244,14 @@ export async function mountUlgUniversesDemo() {
       // UFO -> Beam Down Rover (with yellow tractor beam!) -> Deploy Drone -> Return to UFO!
       next = cur === 'ufo' ? 'rover' : (cur === 'rover' ? 'drone' : 'ufo');
     }
+    if (next !== 'ufo' && spaceTractorOn) {
+      spaceTractorOn = false;
+      physics.setSurfaceTractorBeam(false);
+    }
     physics.setSurfaceVehicle(next);
     syncSurfaceHud();
     syncWeaponControlsUi();
-    renderNow(performance.now());
+    if (!xrBridge.isNativeXr) renderNow(performance.now());
   }
 
   function toggleCockpitView() {
@@ -3258,7 +3263,7 @@ export async function mountUlgUniversesDemo() {
       cosmicCockpitMode = !cosmicCockpitMode;
     }
     syncWeaponControlsUi();
-    renderNow(performance.now());
+    if (!xrBridge.isNativeXr) renderNow(performance.now());
   }
 
   function syncSurfaceHud() {
@@ -3553,12 +3558,15 @@ export async function mountUlgUniversesDemo() {
     });
     physics.setSurfaceTractorBeam(spaceTractorOn);
     if (cosmicCockpitMode) physics.setSurfaceCameraMode('first-person');
+    if (xrBridge.isNativeXr && xrPanel.getDockMode() === 'floating') {
+      xrPanel.requestRecenter();
+    }
     selectDefaultTarget();
     syncScaleChrome();
     syncSurfaceHud();
     syncWeaponControlsUi();
     updateInspectorCard();
-    renderNow(performance.now());
+    if (!xrBridge.isNativeXr) renderNow(performance.now());
     return physics.surfaceTelemetry;
   }
 
@@ -3567,15 +3575,23 @@ export async function mountUlgUniversesDemo() {
     if (!physics.surfaceActive) return;
     document.body.classList.remove('surface-active');
     pickedSurfaceOrganism = null;
+    spaceTractorOn = false;
+    spaceWeaponFiring = false;
+    physics.setSurfaceTractorBeam(false);
+    physics.setSurfaceWeaponFire({ firing: false });
     physics.exitSurfaceView();
     const spec = physics.getActiveSystemCatalog()[physics.planetaryBodyIndex] || REAL_SOLAR_SYSTEM_CATALOG[3];
     currentLevel = 4;
     log10ViewSpanM = idealPlanetaryFramingLog10Span(spec);
     orientCameraToSunlitPhase(physics.planetaryBodyIndex);
+    if (xrBridge.isNativeXr && xrPanel.getDockMode() === 'floating') {
+      xrPanel.requestRecenter();
+    }
     syncScaleChrome();
     syncSurfaceHud();
+    syncWeaponControlsUi();
     updateInspectorCard();
-    renderNow(performance.now());
+    if (!xrBridge.isNativeXr) renderNow(performance.now());
   }
 
   // ---- Physics-Aware 40-OOM Guided Tour Controller (`U8` · Coalescence-First SPH + Creature Abduction) ----
@@ -4652,9 +4668,12 @@ export async function mountUlgUniversesDemo() {
     const subtitle = physics.surfaceActive
       ? `${focusBody?.name || 'Planet'} Surface • ${(physics.surfaceSession?.activeVehicle || 'ufo').toUpperCase()}`
       : `L${currentLevel} ${scaleMeta.shortName || ''} • 10^${log10ViewSpanM.toFixed(1)} m`;
+    const surfTel = physics.surfaceTelemetry;
+    const surfSpd = Math.round(Number(surfTel?.ufoSpeedMS ?? surfTel?.roverSpeedMS ?? surfTel?.droneSpeedMS ?? 0));
+    const surfG = Number(physics.surfaceSession?.env?.gravityMS2 || 9.81).toFixed(1);
     const statusLine = physics.surfaceActive
-      ? `Alt ${Math.round(physics.surfaceTelemetry?.ufoAltitudeM || 0)} m  •  EM: ${emSensorState.preset.toUpperCase()}  •  Weapon: ${spaceWeaponMode.toUpperCase()}`
-      : `Focus: ${focusBody?.name || 'Universe'}  •  EM: ${emSensorState.preset.toUpperCase()}  •  ${running ? `${timeScale}×` : 'PAUSED'}`;
+      ? `Alt ${Math.round(surfTel?.ufoAltitudeM || 0)}m • ${surfSpd}m/s • g=${surfG} • ${spaceWeaponMode.toUpperCase()}`
+      : `Focus: ${focusBody?.name || 'Universe'} • EM:${emSensorState.preset.toUpperCase()} • ${running ? `${timeScale}×` : 'PAUSED'}`;
     const hoverHint = xrTargetedBody
       ? `Target Lock: ${xrTargetedBody.name || xrTargetedBody.id} — Trigger to Focus, A to Land`
       : '';
@@ -4688,7 +4707,7 @@ export async function mountUlgUniversesDemo() {
         },
         { id: 'act:zoom-in', label: 'Zoom In (+)', sublabel: '10× Closer' },
         { id: 'act:zoom-out', label: 'Zoom Out (-)', sublabel: '10× Wider' },
-        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset VR View' }
+        { id: 'act:new-seed', label: 'New Cosmos', sublabel: 'Random Seed' }
       );
     } else if (activeTab === 'bodies') {
       const bodyList = cat.slice(0, 10);
@@ -4719,7 +4738,7 @@ export async function mountUlgUniversesDemo() {
         { id: 'sim:pause', label: running ? 'Pause Sim' : 'Resume Sim', sublabel: running ? 'Live GPU' : 'Paused', active: running },
         { id: 'sim:speed', label: `Time: ${timeScale}×`, sublabel: 'Cycle Speed' },
         { id: 'act:land-toggle', label: physics.surfaceActive ? 'To Orbit' : 'Land UFO', sublabel: 'Surface Mode', tone: 'primary' },
-        { id: 'act:recenter', label: 'Recenter', sublabel: 'Reset VR View' },
+        { id: 'act:probe', label: 'Deploy Probe', sublabel: `Fleet: ${kardashev.state.totalProbeCount || 0}` },
         { id: 'act:sol', label: 'Sol System', sublabel: 'Earth & Mars' },
         { id: 'vr:turn', label: `Turn: ${xrController.getTurnMode() === 'snap' ? 'Snap 30°' : 'Smooth'}`, sublabel: 'Right Stick X' }
       ];
@@ -4752,9 +4771,10 @@ export async function mountUlgUniversesDemo() {
       subtitle,
       statusLine,
       hoverHint,
+      scaleProgress: (log10ViewSpanM - LOG10_SPAN_MIN) / Math.max(1e-4, LOG10_SPAN_MAX - LOG10_SPAN_MIN),
       footerHint: physics.surfaceActive
         ? 'L-Stick: Fly (Head-Dir)  •  R-Stick: Snap Turn / Alt  •  Trigger: Laser  •  Grip: Tractor  •  Y: Menu'
-        : 'L-Stick: Fly  •  R-Stick: Snap Turn / Scale Zoom  •  Grip: Grab Space  •  2×Grip: 40-OOM Zoom  •  Y: Menu',
+        : 'L-Stick: 3D Fly  •  R-Stick: Snap Turn / 40-OOM Zoom  •  Grip: Grab Space  •  2×Grip: Pinch Zoom  •  Y: Menu',
       columns,
       buttons
     };
@@ -4812,13 +4832,38 @@ export async function mountUlgUniversesDemo() {
     }
     if (clickedId === 'act:zoom-out') {
       flyTargetLog10 = null;
-      log10ViewSpanM = Math.min(LOG10_SPAN_MAX, log10ViewSpanM + 1.0);
+      const xrSpanMax = Math.min(LOG10_SPAN_MAX, UNIVERSES_SCALES[0].log10SpanM + 0.25);
+      log10ViewSpanM = Math.min(xrSpanMax, log10ViewSpanM + 1.0);
       void warmVisibleLevels(log10ViewSpanM);
       return;
     }
     if (clickedId === 'act:recenter') {
       xrSpaceOffset = [0, 0, 0];
       xrPanel.recenter(headInfo, rigScale, { centered: false });
+      return;
+    }
+    if (clickedId === 'act:new-seed') {
+      if (physics.surfaceActive) exitSurfaceViewUi();
+      bigBangFlash = 0.7;
+      xrSpaceOffset = [0, 0, 0];
+      physics.setSeed((physics.seed + 7919) >>> 0);
+      void physics.initCosmicWeb().then(() => {
+        if (physics.galaxyEngine) void physics.initGalaxy();
+        if (physics.solarEngine) void physics.initSolarSystem();
+        selectDefaultTarget();
+      });
+      return;
+    }
+    if (clickedId === 'act:probe') {
+      const cat = physics.getActiveSystemCatalog();
+      const bId = cat[physics.focusedSolarBodyIndex]?.id || 'earth';
+      syncKardashevSystemContext();
+      kardashev.deployVonNeumannProbe({
+        bodyId: bId,
+        systemKey: getActiveSystemKey(),
+        starPosGal: physics.activeStarSite?.posGal || physics.galaxyFocusPos || [4.8, 0.04, 2.1],
+        orbitRadius: 1.8 + Math.random() * 1.4
+      });
       return;
     }
     if (clickedId === 'act:sol') {
@@ -5032,30 +5077,48 @@ export async function mountUlgUniversesDemo() {
       }
     } else {
       // Space Mode:
-      //  - Left Stick: Head-relative 3D flight/strafe + zoom glide
+      //  - Left Stick: Pure head-relative 3D flight/strafe (zero accidental scale drift + planet surface clearance!)
       //  - Right Stick X: 30° Comfort Snap-Turn (or Smooth)
-      //  - Right Stick Y: Smooth 41.75-OOM Cosmic Scale Zoom!
+      //  - Right Stick Y: Progressive Smooth 41.75-OOM Cosmic Scale Zoom!
       //  - 1-Hand Grip: World-in-Hand 3D grab-pan; 2-Hand Grip: 41.75-OOM pinch-zoom + rotate!
       if (Math.abs(snap.left.thumbstick[0]) > 0.06 || Math.abs(snap.left.thumbstick[1]) > 0.06) {
-        const flySpeed = 4.2 * rigScale * dtSec;
+        const flySpeed = 3.6 * rigScale * dtSec;
         const moveF = -snap.left.thumbstick[1] * flySpeed;
         const moveR = snap.left.thumbstick[0] * flySpeed;
-        xrSpaceOffset[0] = Math.max(-40, Math.min(40, xrSpaceOffset[0] + snap.head.forward[0] * moveF + snap.head.rightFlat[0] * moveR));
-        xrSpaceOffset[1] = Math.max(-25, Math.min(25, xrSpaceOffset[1] + snap.head.forward[1] * moveF));
-        xrSpaceOffset[2] = Math.max(-40, Math.min(40, xrSpaceOffset[2] + snap.head.forward[2] * moveF + snap.head.rightFlat[2] * moveR));
-        // Also gently glide scale zoom when pushing left stick far forward/back so legacy single-stick zoom flows naturally!
-        if (Math.abs(snap.left.thumbstick[1]) > 0.25) {
-          flyTargetLog10 = null;
-          log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.left.thumbstick[1] * 1.15 * dtSec));
-          xrSpanChanged = true;
+        let nx = Math.max(-40, Math.min(40, xrSpaceOffset[0] + snap.head.forward[0] * moveF + snap.head.rightFlat[0] * moveR));
+        let ny = Math.max(-25, Math.min(25, xrSpaceOffset[1] + snap.head.forward[1] * moveF));
+        let nz = Math.max(-40, Math.min(40, xrSpaceOffset[2] + snap.head.forward[2] * moveF + snap.head.rightFlat[2] * moveR));
+        // Prevent flying straight inside the solid globe of a planet or star at L3/L4!
+        if (currentLevel === 4 || currentLevel === 3) {
+          const xrPitchC = Math.max(-0.42, Math.min(0.42, camState.pitch)) * 0.28;
+          const cpC = Math.cos(xrPitchC), spC = Math.sin(xrPitchC);
+          const cyC = Math.cos(camState.yaw), syC = Math.sin(camState.yaw);
+          const relX = camState.dist * cpC * syC + nx;
+          const relY = camState.dist * spC + ny;
+          const relZ = camState.dist * cpC * cyC + nz;
+          const distFromCenter = Math.hypot(relX, relY, relZ);
+          const minClearance = Math.max(7.2, camState.dist * 0.48);
+          if (distFromCenter < minClearance && distFromCenter > 1e-4) {
+            const push = minClearance / distFromCenter;
+            nx = relX * push - camState.dist * cpC * syC;
+            ny = relY * push - camState.dist * spC;
+            nz = relZ * push - camState.dist * cpC * cyC;
+          }
         }
+        xrSpaceOffset[0] = nx;
+        xrSpaceOffset[1] = ny;
+        xrSpaceOffset[2] = nz;
       }
       if (Math.abs(snap.turnDeltaYawRad) > 1e-5) {
         camState.yaw += snap.turnDeltaYawRad;
       }
+      const xrSpanMax = Math.min(LOG10_SPAN_MAX, UNIVERSES_SCALES[0].log10SpanM + 0.25);
       if (Math.abs(snap.right.thumbstick[1]) > 0.08) {
         flyTargetLog10 = null;
-        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + snap.right.thumbstick[1] * 1.65 * dtSec));
+        const sy = snap.right.thumbstick[1];
+        const mag = Math.abs(sy);
+        const zoomRate = (2.2 + 6.4 * mag * mag) * Math.sign(sy);
+        log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(xrSpanMax, log10ViewSpanM + zoomRate * dtSec));
         xrSpanChanged = true;
       }
       if (!panelRes.panelCapturedInput && snap.worldGrab.active) {
@@ -5064,7 +5127,7 @@ export async function mountUlgUniversesDemo() {
         xrSpaceOffset[2] = Math.max(-40, Math.min(40, xrSpaceOffset[2] + snap.worldGrab.deltaRigOrigin[2]));
         if (snap.worldGrab.mode === 'two-hand') {
           flyTargetLog10 = null;
-          log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM - Math.log10(snap.worldGrab.scaleRatio) * 1.8));
+          log10ViewSpanM = Math.max(LOG10_SPAN_MIN, Math.min(xrSpanMax, log10ViewSpanM - Math.log10(snap.worldGrab.scaleRatio) * 1.8));
           camState.yaw += snap.worldGrab.deltaYaw;
           xrSpanChanged = true;
         }
@@ -5119,6 +5182,9 @@ export async function mountUlgUniversesDemo() {
         xrSpanChanged = true;
       }
       if (xrSpanChanged) {
+        if (log10ViewSpanM > 18.0 && !physics.cosmoEngine) {
+          void physics.initCosmicWeb();
+        }
         void warmVisibleLevels(log10ViewSpanM);
       }
 
@@ -9786,25 +9852,14 @@ export async function mountUlgUniversesDemo() {
         })
         : { buffer: null, vertCount: 0 };
 
-      let mergedSurfLines = skyData.lines || null;
-      if (xrActiveOverlayLines && xrActiveOverlayLines.length >= 14) {
-        if (mergedSurfLines && mergedSurfLines.length > 0) {
-          const comb = new Float32Array(mergedSurfLines.length + xrActiveOverlayLines.length);
-          comb.set(mergedSurfLines, 0);
-          comb.set(xrActiveOverlayLines, mergedSurfLines.length);
-          mergedSurfLines = comb;
-        } else {
-          mergedSurfLines = xrActiveOverlayLines;
-        }
-      }
-
       const surfaceRenderPayload = {
         camera,
         lightDir: surfLightDir,
         starLight: surfStarLight.vec4,
         spheres: skyData.spheres.length ? skyData.spheres : null,
         disks: skyData.disks.length ? skyData.disks : null,
-        lines: mergedSurfLines,
+        lines: skyData.lines || null,
+        xrLines: xrEyeView ? xrActiveOverlayLines : null,
         emSensor: emSensorState,
         surfaceScene: {
           terrainVertBuf: s.getResidentTerrainVertBuffer(),
@@ -10012,16 +10067,7 @@ export async function mountUlgUniversesDemo() {
 
     const scenePayload = buildContinuousScenePayload(camera, nowMs * 0.001);
     scenePayload.cosmicMeshes = buildCosmicUfoMeshes(camera, nowMs * 0.001);
-    if (xrActiveOverlayLines && xrActiveOverlayLines.length >= 14) {
-      if (scenePayload.lines && scenePayload.lines.length > 0) {
-        const comb = new Float32Array(scenePayload.lines.length + xrActiveOverlayLines.length);
-        comb.set(scenePayload.lines, 0);
-        comb.set(xrActiveOverlayLines, scenePayload.lines.length);
-        scenePayload.lines = comb;
-      } else {
-        scenePayload.lines = xrActiveOverlayLines;
-      }
-    }
+    scenePayload.xrLines = xrEyeView ? xrActiveOverlayLines : null;
     scenePayload.emSensor = emSensorState;
     if (!xrEyeView && xrBridge.isStereoPreview) {
       // True parallel off-axis Stereoscopic Side-by-Side VR Preview (zero toe-in vertical parallax!)

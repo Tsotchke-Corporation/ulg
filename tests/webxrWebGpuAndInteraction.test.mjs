@@ -674,5 +674,5 @@ test('3D Spatial VR UI Panel: rig-local anchoring stays invariant across flights
     head: hWrist,
     leftHand: { connected: true, gripLocalPos: [-0.25, 1.25, -0.35], gripLocalQuat: [0, 0, 0, 1] }
   });
-  assert.ok(wristPose && Math.abs(wristPose.width - 0.60 * 0.62 * 3.0) < 1e-3, 'Wrist pose must scale cleanly in syncWorldPose');
+  assert.ok(wristPose && Math.abs(wristPose.width - 0.60 * 0.40 * 3.0) < 1e-3, 'Wrist pose must scale cleanly in syncWorldPose');
 });

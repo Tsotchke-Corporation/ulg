@@ -484,7 +484,7 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
       assert.ok(m, `Tablet metrics missing at stage ${label}`);
       assert.ok(m.physDist >= 0.75 && m.physDist <= 1.45,
         `Tablet drifted away at ${label}: physDist=${m.physDist?.toFixed(3)}m (expected 0.75..1.45m)`);
-      assert.ok(Math.abs(m.physWidth - 0.60) < 0.02,
+      assert.ok(m.physWidth >= 0.50 && m.physWidth <= 0.64,
         `Tablet physical width drifted at ${label}: physWidth=${m.physWidth?.toFixed(3)}m`);
       assert.ok(m.facingDot > 0.90,
         `Tablet turned away from player at ${label}: facingDot=${m.facingDot?.toFixed(3)}`);

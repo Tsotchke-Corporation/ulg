@@ -1853,6 +1853,7 @@ function buildRoverAndDroneMeshFloats(rover, drone, curvInv2R, refX, refZ, ufo =
       tractorActive: Boolean(extras.tractorActive),
       tractorHeight: extras.tractorHeight ?? 26.0,
       tractorGroundPos: extras.tractorGroundPos || null,
+      tractorAlphaMul: extras.tractorAlphaMul ?? 1.0,
       beam: extras.activeBeam || null,
       isCockpit: Boolean(extras.isUfoCockpit),
       isRemote: false,
@@ -2625,7 +2626,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         rover.up = sup.normal;
         rover.onGround = true;
         rover.deployed = true;
-        tractorAutoTimerS = 2.4;
+        tractorAutoTimerS = 0.9;
       }
       activeVehicle = 'rover';
       rover.visible = true;
@@ -2645,7 +2646,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
         drone.pos = [srcPos[0], deployY, srcPos[2]];
         drone.vel = [0, env.droneFlightCapable ? 3.2 : 0.0, 0];
         drone.yaw = rover.deployed ? rover.yaw : ufo.yaw;
-        tractorAutoTimerS = 2.0;
+        tractorAutoTimerS = 0.8;
       }
     } else if (mode === 'ufo') {
       activeVehicle = 'ufo';
@@ -3167,11 +3168,11 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
     const cy = Math.cos(baseYaw);
 
     if (cameraMode === 'first-person') {
-      // True inside-the-emerald-glass-dome 3D Cockpit View (or Rover Mastcam-Z / Drone nose cam)!
-      const eyeH = isUfo ? 3.15 : (isDrone ? 0.55 : 2.28);
-      const fwdOff = isUfo ? 2.65 : 0.55;
+      // Unobstructed panoramic Cockpit / Mastcam-Z / Drone nose cam cleanly clear of chassis geometry!
+      const eyeH = isUfo ? 3.35 : (isDrone ? 0.72 : 2.58);
+      const fwdOff = isUfo ? 3.20 : (isDrone ? 0.95 : 1.28);
       const eye = [vehPos[0] + sy * fwdOff, vehPos[1] + eyeH, vehPos[2] + cy * fwdOff];
-      const target = [eye[0] + sy * cp * 32.0, eye[1] - sp * 32.0 - (isUfo ? 2.8 : 0), eye[2] + cy * cp * 32.0];
+      const target = [eye[0] + sy * cp * 32.0, eye[1] - sp * 32.0 - (isUfo ? 2.4 : 0), eye[2] + cy * cp * 32.0];
       return { eye, target, up: [0, 1, 0], focusPos: vehPos };
     }
     // Dynamic 3rd-person chase camera properly framed for our 60-foot (18.3 m) UFO or 2.8 m Rover!
@@ -3717,6 +3718,7 @@ export function createPlanetarySurfaceSessionWebGpu(device, {
       tractorActive,
       tractorHeight,
       tractorGroundPos,
+      tractorAlphaMul: (activeVehicle !== 'ufo' && cameraMode === 'first-person') ? 0.22 : (activeVehicle !== 'ufo' ? 0.45 : 1.0),
       activeBeam,
       isUfoCockpit: activeVehicle === 'ufo' && cameraMode === 'first-person',
       shieldFlash: externalShieldFlash,

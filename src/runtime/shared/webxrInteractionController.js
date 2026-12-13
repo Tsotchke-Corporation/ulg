@@ -502,10 +502,11 @@ export function createWebXrInteractionController({
           ? [0.22, 0.92, 1.0, 0.95]
           : (isLeft ? [0.34, 0.82, 0.98, 0.88] : [0.28, 0.96, 0.72, 0.92]));
 
-      // Hit-clamped laser pointer (stops cleanly at the VR panel, gear, or planet!)
-      if (h.rayOrigin && h.rayDir) {
+      // Hit-clamped laser pointer: keep right hand crisp & active; show left ray only when actively grabbing/firing!
+      const showRay = !isLeft || leftHitDist !== null || h.squeezeDown || h.triggerDown;
+      if (showRay && h.rayOrigin && h.rayDir) {
         const customHit = isLeft ? leftHitDist : rightHitDist;
-        const maxLen = isLeft ? Math.min(rayLengthM * 0.45, 1.6) * s : rayLengthM * s;
+        const maxLen = isLeft ? Math.min(rayLengthM * 0.35, 1.1) * s : rayLengthM * s;
         const len = Number.isFinite(customHit) && customHit > 0.01 ? Math.min(maxLen, customHit) : maxLen;
         const end = [
           h.rayOrigin[0] + h.rayDir[0] * len,

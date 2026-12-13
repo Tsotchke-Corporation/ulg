@@ -16,8 +16,8 @@
 
 import { xrQuatRotateVec } from './webxrWebGpuBridge.js';
 
-export const SPATIAL_PANEL_TEX_W = 1024;
-export const SPATIAL_PANEL_TEX_H = 640;
+export const SPATIAL_PANEL_TEX_W = 1280;
+export const SPATIAL_PANEL_TEX_H = 800;
 export const SPATIAL_PANEL_ASPECT = SPATIAL_PANEL_TEX_W / SPATIAL_PANEL_TEX_H; // 1.6
 
 const GPU_BUF = Object.freeze({ UNIFORM: 0x0040, COPY_DST: 0x0008 });
@@ -114,9 +114,9 @@ export function computeSpatialPanelPose({
 } = {}) {
   const s = Math.max(1e-3, Number(rigScale) || 1.0);
   if (dockMode === 'wrist' && Array.isArray(leftGripPos) && Array.isArray(leftGripQuat)) {
-    const wM = widthM * 0.62 * s;
+    const wM = widthM * 0.40 * s;
     const hM = wM / SPATIAL_PANEL_ASPECT;
-    const uLift = xrQuatRotateVec(leftGripQuat, [0, 0.13 * s, -0.04 * s]);
+    const uLift = xrQuatRotateVec(leftGripQuat, [0.13 * s, 0.14 * s, -0.04 * s]);
     const center = v3Add(leftGripPos, uLift);
     const toHead = v3Norm(v3Sub(headPos, center), [0, 0, 1]);
     const worldUp = [0, 1, 0];
@@ -188,6 +188,7 @@ export function createSpatialUiPanelController({
   initialDockMode = 'floating',
   defaultSideOffset = -0.32,
   defaultDistanceM = 0.94,
+  defaultDropM = 0.22,
   defaultWidthM = 0.64
 } = {}) {
   let open = Boolean(initialOpen);
@@ -317,8 +318,8 @@ export function createSpatialUiPanelController({
         return { item: b, isGrabBar: false };
       }
     }
-    // Top-left header region (u < 0.61, v <= 0.125) is the physical grab-and-move handle!
-    if (v <= 0.125 && u <= 0.61) {
+    // Top-left header region (u <= 0.61, v <= 0.140) is the physical grab-and-move handle!
+    if (v <= 0.140 && u <= 0.61) {
       return { item: null, isGrabBar: true };
     }
     return { item: null, isGrabBar: false };
@@ -350,6 +351,7 @@ export function createSpatialUiPanelController({
       rigScale: 1.0,
       sideOffset: centered ? 0.0 : defaultSideOffset,
       distanceM: defaultDistanceM,
+      dropM: defaultDropM,
       widthM: defaultWidthM
     });
     currentPose = transformSpatialPanelPoseToWorld(localPose, lastRig);
@@ -539,11 +541,11 @@ export function createSpatialUiPanelController({
           clickedId = h.item.id;
         } else if (h.item.id === '__panel_dock__') {
           dockMode = dockMode === 'wrist' ? 'floating' : 'wrist';
-          if (dockMode === 'floating') recenter(head, s, { centered: true });
+          if (dockMode === 'floating') recenter(head, s, { centered: false });
           clickedId = h.item.id;
         } else if (h.item.id === '__panel_recenter__') {
           dockMode = 'floating';
-          recenter(head, s, { centered: true });
+          recenter(head, s, { centered: false });
           clickedId = h.item.id;
         } else if (h.item.id === '__panel_hide__') {
           open = false;
@@ -559,7 +561,7 @@ export function createSpatialUiPanelController({
       hoverUv = null;
     }
 
-    const paintKey = `${open}|${dockMode}|${activeTabId}|${lastModel.subtitle}|${lastModel.statusLine}|${lastModel.hoverHint}|${hitboxes.map((b) => `${b.id}:${b.label}:${b.active ? 1 : 0}:${b.disabled ? 1 : 0}`).join(',')}`;
+    const paintKey = `${open}|${dockMode}|${activeTabId}|${lastModel.subtitle}|${lastModel.statusLine}|${lastModel.hoverHint}|${Number.isFinite(lastModel.scaleProgress) ? lastModel.scaleProgress.toFixed(3) : ''}|${hitboxes.map((b) => `${b.id}:${b.label}:${b.active ? 1 : 0}:${b.disabled ? 1 : 0}`).join(',')}`;
     if (paintKey !== lastPaintKey) {
       lastPaintKey = paintKey;
       dirty = true;
@@ -592,20 +594,21 @@ export function createSpatialUiPanelController({
       ctx.closePath();
     };
 
-    // Main translucent glass chassis
-    roundRect(4, 4, W - 8, H - 8, 28);
+    // Main translucent glass chassis (scaled cleanly for crisp 1280x800 VR legibility!)
+    const sc = W / 1024;
+    roundRect(5 * sc, 5 * sc, W - 10 * sc, H - 10 * sc, 28 * sc);
     const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-    bgGrad.addColorStop(0, 'rgba(10, 18, 32, 0.94)');
-    bgGrad.addColorStop(1, 'rgba(7, 12, 22, 0.96)');
+    bgGrad.addColorStop(0, 'rgba(9, 17, 31, 0.94)');
+    bgGrad.addColorStop(1, 'rgba(6, 11, 21, 0.97)');
     ctx.fillStyle = bgGrad;
     ctx.fill();
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3.5 * sc;
     ctx.strokeStyle = hoverGrabBar ? '#fbbf24' : accentHex;
     ctx.stroke();
 
     // Header grab-bar background
-    roundRect(12, 10, W - 24, 66, 18);
-    ctx.fillStyle = hoverGrabBar ? 'rgba(251, 191, 36, 0.22)' : 'rgba(22, 36, 62, 0.92)';
+    roundRect(12 * sc, 10 * sc, W - 24 * sc, 68 * sc, 18 * sc);
+    ctx.fillStyle = hoverGrabBar ? 'rgba(251, 191, 36, 0.26)' : 'rgba(20, 34, 60, 0.94)';
     ctx.fill();
 
     // Grab-handle dots + App Title
@@ -613,33 +616,60 @@ export function createSpatialUiPanelController({
     for (let r = 0; r < 2; r += 1) {
       for (let c = 0; c < 3; c += 1) {
         ctx.beginPath();
-        ctx.arc(32 + c * 9, 36 + r * 11, 2.6, 0, Math.PI * 2);
+        ctx.arc((30 + c * 9) * sc, (36 + r * 11) * sc, 2.8 * sc, 0, Math.PI * 2);
         ctx.fill();
       }
     }
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 28px system-ui, -apple-system, sans-serif';
+    ctx.font = `800 ${Math.round(28 * sc)}px system-ui, -apple-system, sans-serif`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(title, 66, 43);
+    ctx.fillText(hoverGrabBar ? 'MOVE CONSOLE (HOLD TRIGGER)' : title, 64 * sc, 44 * sc);
 
-    if (lastModel.subtitle) {
+    if (!hoverGrabBar && lastModel.subtitle) {
       ctx.fillStyle = accentHex;
-      ctx.font = '700 19px monospace';
-      ctx.fillText(String(lastModel.subtitle).slice(0, 26), 344, 43);
+      ctx.font = `700 ${Math.round(18 * sc)}px monospace`;
+      ctx.fillText(String(lastModel.subtitle).slice(0, 24), 348 * sc, 44 * sc);
     }
 
-    // Live telemetry / hover status strip (v in [0.125..0.185])
-    roundRect(22, 82, W - 44, 36, 10);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+    // Live telemetry / hover status strip (v in [0.125..0.185]) + optional 40-OOM Scale Ladder bar!
+    roundRect(22 * sc, 83 * sc, W - 44 * sc, 37 * sc, 10 * sc);
+    ctx.fillStyle = 'rgba(13, 21, 38, 0.96)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+    ctx.lineWidth = 2.0 * sc;
     ctx.stroke();
-    ctx.fillStyle = lastModel.hoverHint ? '#fde68a' : '#e2e8f0';
-    ctx.font = '700 19px monospace';
+    const hasScaleBar = Number.isFinite(lastModel.scaleProgress) && !lastModel.hoverHint;
+    ctx.fillStyle = lastModel.hoverHint ? '#fde68a' : '#f1f5f9';
+    ctx.font = `700 ${Math.round(19.5 * sc)}px monospace`;
     ctx.textAlign = 'left';
-    ctx.fillText(String(lastModel.hoverHint || lastModel.statusLine || 'Ready — point right laser & pull trigger').slice(0, 72), 36, 100);
+    ctx.fillText(
+      String(lastModel.hoverHint || lastModel.statusLine || 'Point right laser & pull trigger').slice(0, hasScaleBar ? 48 : 74),
+      36 * sc,
+      102 * sc
+    );
+    if (hasScaleBar) {
+      const p = Math.max(0, Math.min(1, Number(lastModel.scaleProgress)));
+      const barX = 685 * sc;
+      const barW = 248 * sc;
+      const barY = 98 * sc;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = `700 ${Math.round(14 * sc)}px monospace`;
+      ctx.textAlign = 'right';
+      ctx.fillText('10⁻¹⁵', barX - 8 * sc, 102 * sc);
+      ctx.textAlign = 'left';
+      ctx.fillText('10²⁵m', barX + barW + 8 * sc, 102 * sc);
+      roundRect(barX, barY, barW, 8 * sc, 4 * sc);
+      ctx.fillStyle = 'rgba(51, 65, 85, 0.9)';
+      ctx.fill();
+      roundRect(barX, barY, Math.max(8 * sc, barW * p), 8 * sc, 4 * sc);
+      ctx.fillStyle = accentHex;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(barX + barW * p, barY + 4 * sc, 6.5 * sc, 0, Math.PI * 2);
+      ctx.fillStyle = '#fef08a';
+      ctx.fill();
+    }
 
     // Draw all header buttons, tabs, and main action buttons
     for (const b of hitboxes) {
@@ -650,67 +680,67 @@ export function createSpatialUiPanelController({
       const isHover = b.id === hoverItemId;
       const isFlash = b.id === clickFlashId;
 
-      roundRect(bx, by, bw, bh, b.kind === 'header' ? 12 : 16);
+      roundRect(bx, by, bw, bh, (b.kind === 'header' ? 12 : 16) * sc);
       if (isFlash) {
         ctx.fillStyle = '#f59e0b';
       } else if (b.disabled) {
         ctx.fillStyle = 'rgba(30, 41, 59, 0.48)';
       } else if (b.tone === 'danger') {
-        ctx.fillStyle = isHover ? 'rgba(239, 68, 68, 0.94)' : 'rgba(153, 27, 27, 0.86)';
+        ctx.fillStyle = isHover ? 'rgba(239, 68, 68, 0.96)' : 'rgba(153, 27, 27, 0.88)';
       } else if (b.tone === 'primary') {
-        ctx.fillStyle = isHover ? 'rgba(16, 185, 129, 0.96)' : (b.active ? 'rgba(5, 150, 105, 0.96)' : 'rgba(6, 95, 70, 0.90)');
+        ctx.fillStyle = isHover ? 'rgba(16, 185, 129, 0.98)' : (b.active ? 'rgba(5, 150, 105, 0.96)' : 'rgba(6, 95, 70, 0.92)');
       } else if (b.active) {
-        ctx.fillStyle = isHover ? accentHex : 'rgba(14, 116, 144, 0.95)';
+        ctx.fillStyle = isHover ? accentHex : 'rgba(14, 116, 144, 0.96)';
       } else {
-        ctx.fillStyle = isHover ? 'rgba(51, 65, 85, 0.98)' : 'rgba(22, 34, 54, 0.94)';
+        ctx.fillStyle = isHover ? 'rgba(51, 65, 85, 0.98)' : 'rgba(22, 34, 54, 0.95)';
       }
       ctx.fill();
 
-      ctx.lineWidth = isHover || b.active ? 3.2 : 1.8;
+      ctx.lineWidth = (isHover || b.active ? 3.5 : 2.0) * sc;
       ctx.strokeStyle = isHover
         ? '#fde68a'
-        : (b.active ? '#e0f2fe' : (b.tone === 'danger' ? 'rgba(248, 113, 113, 0.72)' : 'rgba(148, 163, 184, 0.42)'));
+        : (b.active ? '#e0f2fe' : (b.tone === 'danger' ? 'rgba(248, 113, 113, 0.78)' : 'rgba(148, 163, 184, 0.48)'));
       ctx.stroke();
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = b.disabled ? '#64748b' : (isFlash ? '#0f172a' : '#f8fafc');
       if (b.sublabel && b.kind === 'button') {
-        ctx.font = '800 23px system-ui, -apple-system, sans-serif';
-        ctx.fillText(String(b.label).slice(0, 16), bx + bw * 0.5, by + bh * 0.37);
-        ctx.fillStyle = b.active ? '#e0f2fe' : '#cbd5e1';
-        ctx.font = '700 16px monospace';
-        ctx.fillText(String(b.sublabel).slice(0, 19), bx + bw * 0.5, by + bh * 0.72);
+        ctx.font = `900 ${Math.round(25.5 * sc)}px system-ui, -apple-system, sans-serif`;
+        ctx.fillText(String(b.label).slice(0, 16), bx + bw * 0.5, by + bh * 0.36);
+        ctx.fillStyle = b.active ? '#f0f9ff' : '#e2e8f0';
+        ctx.font = `700 ${Math.round(17.5 * sc)}px monospace`;
+        ctx.fillText(String(b.sublabel).slice(0, 19), bx + bw * 0.5, by + bh * 0.74);
       } else {
-        const fontPx = b.kind === 'header' ? 20 : 23;
-        ctx.font = `800 ${fontPx}px system-ui, -apple-system, sans-serif`;
+        const fontPx = Math.round((b.kind === 'header' ? 22 : 25) * sc);
+        ctx.font = `900 ${fontPx}px system-ui, -apple-system, sans-serif`;
         ctx.fillText(String(b.label).slice(0, 16), bx + bw * 0.5, by + bh * 0.52);
       }
     }
 
     // Bottom VR Controls Cheat-Sheet Footer
-    roundRect(22, H - 56, W - 44, 40, 10);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    roundRect(22 * sc, H - 56 * sc, W - 44 * sc, 40 * sc, 10 * sc);
+    ctx.fillStyle = 'rgba(13, 21, 38, 0.95)';
     ctx.fill();
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = '700 17px monospace';
+    ctx.font = `700 ${Math.round(17.5 * sc)}px monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(lastModel.footerHint || '').slice(0, 88), W * 0.5, H - 36);
+    ctx.fillText(String(lastModel.footerHint || '').slice(0, 92), W * 0.5, H - 36 * sc);
 
     // Crisp live laser pointer cursor dot directly on the tablet surface!
     if (hoverUv) {
       const cx = hoverUv[0] * W;
       const cy = hoverUv[1] * H;
       ctx.beginPath();
-      ctx.arc(cx, cy, 13, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+      ctx.arc(cx, cy, 14 * sc, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.30)';
       ctx.fill();
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.8 * sc;
       ctx.strokeStyle = '#fef08a';
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 5.0 * sc, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
     }
@@ -723,6 +753,7 @@ export function createSpatialUiPanelController({
     syncWorldPose,
     paintToCanvas,
     recenter,
+    requestRecenter: () => { needsRecenter = true; dirty = true; },
     getLocalPose: () => localPose,
     isOpen: () => open,
     setOpen: (v, headInfo = null, rigScale = 1.0) => {
@@ -810,8 +841,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (s.a < 0.02) { discard; }
   var rgb = s.rgb;
   if (u.up.w > 0.5) {
-    // Decode sRGB canvas texture to linear HDR for Universes ACES+sRGB post-process pass!
-    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.12;
+    // Decode sRGB canvas texture to linear for HDR or sRGB-encoded WebGPU targets!
+    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
   }
   return vec4<f32>(rgb, s.a * clamp(u.flags.y, 0.1, 1.0));
 }
@@ -855,8 +886,8 @@ export function createWebGpuSpatialUiPanelRenderer(device, {
   const uniformScratch = new Float32Array(32);
 
   const mod = device.createShaderModule({ label: 'ulg-xr-spatial-panel-wgsl', code: SPATIAL_PANEL_WGSL });
-  const pipe = device.createRenderPipeline({
-    label: 'ulg-xr-spatial-panel-pipe',
+  const pipeDesc = {
+    label: `ulg-xr-spatial-panel-pipe-${colorFormat}`,
     layout: 'auto',
     vertex: { module: mod, entryPoint: 'vs_main' },
     fragment: {
@@ -870,13 +901,16 @@ export function createWebGpuSpatialUiPanelRenderer(device, {
         }
       }]
     },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: {
+    primitive: { topology: 'triangle-list', cullMode: 'none' }
+  };
+  if (depthFormat) {
+    pipeDesc.depthStencil = {
       format: depthFormat,
       depthWriteEnabled: true,
       depthCompare: reversedZ ? 'greater-equal' : 'less-equal'
-    }
-  });
+    };
+  }
+  const pipe = device.createRenderPipeline(pipeDesc);
   const bg = device.createBindGroup({
     layout: pipe.getBindGroupLayout(0),
     entries: [

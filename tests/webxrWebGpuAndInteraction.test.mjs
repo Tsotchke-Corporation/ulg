@@ -676,3 +676,25 @@ test('3D Spatial VR UI Panel: rig-local anchoring stays invariant across flights
   });
   assert.ok(wristPose && Math.abs(wristPose.width - 0.60 * 0.40 * 3.0) < 1e-3, 'Wrist pose must scale cleanly in syncWorldPose');
 });
+
+test('VR spatial tablet action confirmation banner and 3D proximity/bimanual/simTool overlay geometry', () => {
+  const panel = createSpatialUiPanelController({
+    title: 'TEST VR',
+    tabs: [{ id: 'a', label: 'A' }]
+  });
+  assert.equal(panel.getBanner(), '');
+  panel.showBanner('✓ Extruded +80 mm', 'success', 2000);
+  assert.equal(panel.getBanner(), '✓ Extruded +80 mm');
+  assert.equal(panel.isDirty(), true);
+
+  const ctrl = createWebXrInteractionController({ rayLengthM: 4.0 });
+  const ov = ctrl.buildXrOverlayGeometry({
+    rigScale: 1.0,
+    proximitySphere: { center: [0.1, 0.3, 0.1], radius: 0.07, active: true },
+    bimanualRing: { leftPos: [-0.3, 1.2, -0.3], rightPos: [0.3, 1.2, -0.3] },
+    simToolFx: { mode: 2, origin: [0.2, 1.2, -0.3], hitPos: [0.0, 0.3, 0.0], timeSec: 1.5 },
+    hideRadialWheel: true
+  });
+  assert.ok(ov && ov.lines.length > 0 && ov.lines.length % 14 === 0, 'Overlay lines must be valid 7-float segment pairs');
+  assert.ok(ov && ov.tris.length > 0 && ov.tris.length % 21 === 0, 'Volumetric simToolFx cones must emit valid 7-float triangles');
+});

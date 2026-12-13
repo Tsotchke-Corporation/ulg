@@ -204,6 +204,9 @@ export function createSpatialUiPanelController({
   let hoverUv = null;
   let clickFlashId = null;
   let clickFlashFrames = 0;
+  let bannerText = '';
+  let bannerTone = 'success';
+  let bannerExpireMs = 0;
   let dirty = true;
   let lastPaintKey = '';
   let lastModel = {
@@ -417,6 +420,10 @@ export function createSpatialUiPanelController({
         clickFlashId = null;
         dirty = true;
       }
+    }
+    if (bannerText && performance.now() >= bannerExpireMs) {
+      bannerText = '';
+      dirty = true;
     }
 
     const s = Math.max(1e-4, Number(rigScale) || 1.0);
@@ -639,15 +646,33 @@ export function createSpatialUiPanelController({
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
     ctx.lineWidth = 2.0 * sc;
     ctx.stroke();
-    const hasScaleBar = Number.isFinite(lastModel.scaleProgress) && !lastModel.hoverHint;
-    ctx.fillStyle = lastModel.hoverHint ? '#fde68a' : '#f1f5f9';
-    ctx.font = `700 ${Math.round(19.5 * sc)}px monospace`;
-    ctx.textAlign = 'left';
-    ctx.fillText(
-      String(lastModel.hoverHint || lastModel.statusLine || 'Point right laser & pull trigger').slice(0, hasScaleBar ? 48 : 74),
-      36 * sc,
-      102 * sc
-    );
+    const hasBanner = Boolean(bannerText);
+    const hasScaleBar = Number.isFinite(lastModel.scaleProgress) && !lastModel.hoverHint && !hasBanner;
+    if (hasBanner) {
+      roundRect(22 * sc, 83 * sc, W - 44 * sc, 37 * sc, 10 * sc);
+      ctx.fillStyle = bannerTone === 'danger'
+        ? 'rgba(153, 27, 27, 0.96)'
+        : (bannerTone === 'warn' ? 'rgba(146, 64, 14, 0.96)' : 'rgba(6, 95, 70, 0.96)');
+      ctx.fill();
+      ctx.strokeStyle = bannerTone === 'danger'
+        ? '#fca5a5'
+        : (bannerTone === 'warn' ? '#fde68a' : '#34d399');
+      ctx.lineWidth = 2.4 * sc;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${Math.round(20 * sc)}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.fillText(String(bannerText).slice(0, 72), 38 * sc, 102 * sc);
+    } else {
+      ctx.fillStyle = lastModel.hoverHint ? '#fde68a' : '#f1f5f9';
+      ctx.font = `700 ${Math.round(19.5 * sc)}px monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        String(lastModel.hoverHint || lastModel.statusLine || 'Point right laser & pull trigger').slice(0, hasScaleBar ? 48 : 74),
+        36 * sc,
+        102 * sc
+      );
+    }
     if (hasScaleBar) {
       const p = Math.max(0, Math.min(1, Number(lastModel.scaleProgress)));
       const barX = 685 * sc;
@@ -791,6 +816,13 @@ export function createSpatialUiPanelController({
     setActiveTab: (id) => { activeTabId = String(id || activeTabId); dirty = true; },
     getPose: () => currentPose,
     getHitboxes: () => hitboxes,
+    showBanner: (text, tone = 'success', durationMs = 2400) => {
+      bannerText = String(text || '').trim();
+      bannerTone = tone || 'success';
+      bannerExpireMs = performance.now() + Math.max(400, Number(durationMs) || 2400);
+      dirty = true;
+    },
+    getBanner: () => bannerText,
     isDirty: () => dirty,
     markDirty: () => { dirty = true; }
   };

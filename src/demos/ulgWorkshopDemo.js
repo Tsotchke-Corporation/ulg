@@ -62,11 +62,39 @@ import {
 } from './ulgWorkshopRenderer.js';
 import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
 import {
+  cloneWingsMesh,
   convertWorkshopPartToWingsMesh,
-  wingsFaceExtrude,
-  wingsFaceInset,
+  wingsBodyFreezeVirtualMirror,
+  wingsBodyHollow,
+  wingsBodyPutOnGround,
   wingsBodySmoothCatmullClark,
-  wingsTransformSelection
+  wingsBodyVirtualMirror,
+  wingsEdgeBevel,
+  wingsEdgeCircularise,
+  wingsEdgeConnect,
+  wingsEdgeDissolve,
+  wingsEdgeLoopCut,
+  wingsEdgeSetHardness,
+  wingsEdgeSlide,
+  wingsFaceBevel,
+  wingsFaceBridge,
+  wingsFaceBump,
+  wingsFaceDissolve,
+  wingsFaceExtrude,
+  wingsFaceFlatten,
+  wingsFaceInset,
+  wingsFaceIntrude,
+  wingsGrowSelection,
+  wingsSelectEdgeLoop,
+  wingsSelectEdgeRing,
+  wingsShrinkSelection,
+  wingsTransformSelection,
+  wingsVertexBevel,
+  wingsVertexConnect,
+  wingsVertexDissolve,
+  wingsVertexInflate,
+  wingsVertexTighten,
+  wingsVertexWeld
 } from '../runtime/unified/workshopWingsMeshEngine.js';
 import {
   buildStereoSbsEyePair,
@@ -1211,9 +1239,10 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   // First-Class Shared WebXR + WebGPU Tabletop Bridge, Spatial VR Control Tablet & 6-DOF Manipulation
-  // Standing local-floor eyes (~1.6 m) land at world [0, 0.78, 1.45] — Quest 3's ideal 1.45 m focal plane!
+  // Standing local-floor eyes (~1.6 m) land at world [0, 0.82, 1.85] so even multi-meter machines
+  // (Motor Cart, Steam Engine, Gear Bench) frame cleanly at comfortable tabletop distance!
   const xrRig = {
-    origin: [0, -0.82, 1.45],
+    origin: [0, -0.78, 1.85],
     yaw: 0,
     scale: 1.0
   };
@@ -1226,20 +1255,26 @@ export async function mountUlgWorkshopDemo() {
     title: 'ULG WORKSHOP VR',
     accentHex: '#10b981',
     tabs: [
-      { id: 'build', label: 'Build & CAD' },
+      { id: 'build', label: 'Sculpt & CAD' },
       { id: 'mats', label: 'Materials' },
       { id: 'presets', label: 'Machines' },
       { id: 'sim', label: 'Sim & VR' }
     ],
     initialOpen: true,
     initialDockMode: 'floating',
-    defaultSideOffset: -0.18,
-    defaultDistanceM: 1.14,
-    defaultWidthM: 0.60
+    defaultSideOffset: -0.50,
+    defaultDistanceM: 0.98,
+    defaultDropM: 0.28,
+    defaultWidthM: 0.54
   });
   let xrActiveOverlay = null;
   let xrGrabDrag = null;
+  let xrModalDrag = null; // Interactive 6-DOF Wings3D modal drag session (`wings_drag.erl`)
+  let xrAxisLock = 'normal'; // 'normal' | 'x' | 'y' | 'z'
   let xrGridSnap = false;
+  let xrTweakMode = 'move'; // 'move' | 'move_normal' | 'scale' | 'relax'
+  let xrProximitySphere = null;
+  let xrBimanualRing = null;
   let xrSimTool = 1; // 1 = Poke/Pull, 2 = Heat Torch (3000K), 3 = Cryo Freeze (50K)
   let xrLastFrameMs = 0;
   let xrHoveredPartName = '';
@@ -1262,64 +1297,327 @@ export async function mountUlgWorkshopDemo() {
     }
   });
 
+  function resolveVrAxisVisual(axisName, normalWorld) {
+    if (axisName === 'x') return { dir: [1, 0, 0], color: [1.0, 0.30, 0.30, 0.96] };
+    if (axisName === 'y') return { dir: [0, 1, 0], color: [0.24, 0.96, 0.44, 0.96] };
+    if (axisName === 'z') return { dir: [0, 0, 1], color: [0.30, 0.68, 1.0, 0.96] };
+    return { dir: normalWorld || [0, 1, 0], color: [0.24, 0.96, 1.0, 0.96] };
+  }
+
+  function applyVrModalValue(val) {
+    if (!xrModalDrag) return;
+    const pt = assembly.parts[xrModalDrag.idx];
+    if (!pt) return;
+    const clamped = Math.max(xrModalDrag.minVal, Math.min(xrModalDrag.maxVal, val));
+    const snapped = xrGridSnap && xrModalDrag.snapStep > 0
+      ? Math.round(clamped / xrModalDrag.snapStep) * xrModalDrag.snapStep
+      : clamped;
+    xrModalDrag.currentVal = snapped;
+    const res = xrModalDrag.applyFn(xrModalDrag.baseMesh, xrModalDrag.baseSel, snapped, xrModalDrag.axisLock);
+    if (res?.mesh) {
+      pt.customMesh = res.mesh;
+      if (Array.isArray(res.selection)) wingsCtrl.setSubSelection(res.selection);
+      markAssemblyMutated({ refreshInspector: false, refreshList: false });
+    }
+    wingsCtrl.setVrModalVisual?.({
+      active: true,
+      originWorld: xrModalDrag.originWorld,
+      axisDirWorld: xrModalDrag.axisDirWorld,
+      axisName: xrModalDrag.axisLock,
+      deltaM: xrModalDrag.unit === 'm' ? snapped : snapped * 0.25,
+      color: xrModalDrag.axisColor
+    });
+  }
+
+  function commitVrModalOp({ silent = false } = {}) {
+    if (!xrModalDrag) return false;
+    const lbl = xrModalDrag.label;
+    const val = xrModalDrag.currentVal;
+    const unit = xrModalDrag.unit;
+    xrModalDrag = null;
+    wingsCtrl.setVrModalVisual?.(null);
+    markAssemblyMutated({ refreshInspector: true, refreshList: true });
+    if (!silent) {
+      const disp = unit === 'm' ? `${(val * 1000).toFixed(0)} mm` : val.toFixed(2);
+      showToast(`Applied ${lbl} (${disp})`);
+      xrPanel.showBanner?.(`✓ Applied ${lbl} (${disp})`, 'success', 2200);
+    }
+    return true;
+  }
+
+  function cancelVrModalOp() {
+    if (!xrModalDrag) return false;
+    const lbl = xrModalDrag.label;
+    const pt = assembly.parts[xrModalDrag.idx];
+    if (pt) {
+      pt.customMesh = cloneWingsMesh(xrModalDrag.baseMesh);
+      wingsCtrl.setSubSelection(xrModalDrag.baseSel);
+    }
+    xrModalDrag = null;
+    wingsCtrl.setVrModalVisual?.(null);
+    markAssemblyMutated({ refreshInspector: true, refreshList: true });
+    showToast('Cancelled VR modal drag.');
+    xrPanel.showBanner?.(`Cancelled ${lbl}`, 'warn', 1800);
+    return true;
+  }
+
+  function startVrModalOp({
+    label,
+    unit = 'm',
+    initialVal = 0.06,
+    minVal = -0.60,
+    maxVal = 0.60,
+    snapStep = 0.005,
+    sensitivity = 1.0,
+    axisOverride = null,
+    applyFn
+  }) {
+    commitVrModalOp({ silent: true });
+    setMode('build');
+    const pt = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+    if (!pt) return false;
+    const mesh = wingsCtrl.ensureEditableMesh(pt, { silent: true });
+    if (!mesh) return false;
+    const curSel = wingsCtrl.getSubSelection();
+    const baseSel = curSel.length > 0 ? [...curSel] : [0];
+    wingsCtrl.pushUndoSnapshot?.(`VR ${label}`);
+    const frame = wingsCtrl.getSubSelectionWorldFrame?.() || { center: [...pt.pos], normal: [0, 1, 0] };
+    const axName = axisOverride || xrAxisLock || 'normal';
+    const axVis = resolveVrAxisVisual(axName, frame.normal);
+    const snap = xrController.getSnapshot();
+    const startH = snap?.right?.gripPos ? [...snap.right.gripPos] : (snap?.right?.rayOrigin ? [...snap.right.rayOrigin] : [0, 1.3, 0]);
+    xrModalDrag = {
+      idx: selectedIdx,
+      label,
+      unit,
+      axisLock: axName,
+      axisDirWorld: axVis.dir,
+      axisColor: axVis.color,
+      originWorld: [...frame.center],
+      startHandPos: startH,
+      baseMesh: cloneWingsMesh(mesh),
+      baseSel,
+      initialVal,
+      currentVal: initialVal,
+      minVal,
+      maxVal,
+      snapStep,
+      sensitivity,
+      applyFn
+    };
+    applyVrModalValue(initialVal);
+    xrController.pulseHaptic('right', 0.45, 20);
+    return true;
+  }
+
+  function clearAssemblyForVr() {
+    cancelVrModalOp();
+    flushActiveInspectorEdit();
+    setMode('build');
+    wingsCtrl.pushUndoSnapshot?.('Clear Workbench');
+    assembly = normalizeWorkshopAssembly({
+      id: 'custom-vr-bench',
+      name: 'Custom VR Assembly',
+      environment: assembly.environment || 'earth-lab',
+      parts: []
+    });
+    selectedIdx = -1;
+    prevSelectedIdx = -1;
+    multiSelected.clear();
+    wingsCtrl.onPartSelectionChanged();
+    markAssemblyMutated({ refreshList: true, refreshInspector: true });
+    showToast('Cleared workbench — ready to sculpt!');
+  }
+
   function buildWorkshopXrPanelModel() {
     const activeTab = xrPanel.getActiveTab();
     const selPart = selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null;
     const tel = session ? session.getTelemetry?.() : null;
     const selMode = wingsCtrl.getSelectionMode();
+    const subSelCount = wingsCtrl.getSubSelection().length;
+    const hasMesh = Boolean(selPart);
+    const hasMirror = Boolean(selPart?.customMesh?.virtualMirrorPlane);
     const subtitle = mode === 'simulate'
       ? `SIM ${simPlaying ? 'LIVE' : 'PAUSED'} • ${assembly.parts.length} parts`
-      : `BUILD (${selMode.toUpperCase()}) • ${assembly.parts.length} parts`;
-    const statusLine = mode === 'simulate' && tel
-      ? `Tmax ${Math.round(tel.maxTempK || 300)} K  •  Contacts ${tel.contactCount || 0}  •  Tool: ${xrSimTool === 2 ? 'Torch' : (xrSimTool === 3 ? 'Cryo' : 'Poke')}`
-      : (selPart
-        ? `Selected: ${selPart.name} (${selPart.isotope || selPart.material})  •  Grid Snap: ${xrGridSnap ? 'ON' : 'OFF'}`
-        : 'Point right laser at any part to 6-DOF grab & rotate, or click tablet buttons');
-    const hoverHint = xrHoveredPartName ? `Hovering: ${xrHoveredPartName} — Trigger to 6-DOF Grab & Rotate` : '';
+      : `WINGS3D ${selMode.toUpperCase()} • ${assembly.parts.length} parts${subSelCount > 0 ? ` • ${subSelCount} sel` : ''}`;
+    const tweakNames = { move: 'Free 3D', move_normal: 'Normal', scale: 'Scale', relax: 'Relax' };
+    const axisLabels = { normal: 'NORMAL', x: 'X-AXIS', y: 'Y-AXIS', z: 'Z-AXIS' };
+    const modalValTxt = xrModalDrag
+      ? (xrModalDrag.unit === 'm'
+        ? `${xrModalDrag.currentVal >= 0 ? '+' : ''}${(xrModalDrag.currentVal * 1000).toFixed(0)} mm`
+        : `${xrModalDrag.currentVal.toFixed(2)}`)
+      : '';
+    const magSt = wingsCtrl.getMagnetState?.() || { enabled: false, radius: 0.22, profile: 'bell' };
+    const magLabel = magSt.enabled ? `Mag: ${magSt.profile.toUpperCase()}` : 'Magnet: OFF';
+    const magSub = magSt.enabled ? `r=${Math.round(magSt.radius * 100)} cm` : 'Soft Falloff';
+    const ovNames = ['Fluid/Temp', 'EM/B-Field', 'Neutrons', 'Flux', 'Solid'];
+    const moltenKg = Number(tel?.moltenMassKg || tel?.mpmMoltenKg || 0);
+    const keJ = Number(tel?.totalKeJ ?? tel?.kineticEnergyJ ?? 0);
+    const solidTempK = Math.round(Number(tel?.maxSolidTempK ?? tel?.maxTempK ?? 300));
+    const statusLine = xrBimanualRing
+      ? `BIMANUAL TURNTABLE  •  Scale ${xrRig.scale.toFixed(2)}×  •  Yaw ${Math.round((xrRig.yaw * 180) / Math.PI)}°  •  Spread hands to zoom`
+      : (xrModalDrag
+        ? `MODAL: ${xrModalDrag.label}  Δ=${modalValTxt}  •  ${axisLabels[xrModalDrag.axisLock] || 'NORMAL'}  •  Move Hand, Trigger=Apply, B=Cancel`
+        : (mode === 'simulate' && tel
+          ? `Tmax ${solidTempK}K • Contacts ${tel.contactCount || 0}${moltenKg > 0.05 ? ` • Melt ${moltenKg.toFixed(1)}kg` : ` • KE ${keJ.toFixed(1)}J`} • ${ovNames[overlayMode] || 'Solid'}`
+          : (selPart
+            ? `Selected: ${selPart.name} (${selPart.isotope || selPart.material})  •  ${selMode === 'body' ? `Snap: ${xrGridSnap ? '25mm' : 'Free'}` : `${subSelCount} ${selMode}(s) • ${magSt.enabled ? `Mag:${magSt.profile.toUpperCase()} ${Math.round(magSt.radius * 100)}cm` : `Tweak:${tweakNames[xrTweakMode]}`}`}`
+            : 'Workbench empty — tap + Box / + Gear / + Sphere to sculpt from first principles')));
+    const hoveredSub = wingsCtrl.getHoverHit?.();
+    const hoverHint = xrModalDrag
+      ? `Live 6-DOF Wings3D Drag active (${modalValTxt}) — Pull/Push Right Hand, Trigger to Apply, B to Cancel`
+      : (hoveredSub && selMode !== 'body'
+        ? `Hover ${selMode.toUpperCase()} #${hoveredSub.faceIdx ?? hoveredSub.edgeIdx ?? hoveredSub.vertIdx} — Hold Trigger & Move Hand to Direct Tweak (${tweakNames[xrTweakMode]})`
+        : (xrHoveredPartName
+          ? `Hovering: ${xrHoveredPartName} — ${selMode === 'body' ? 'Trigger to 6-DOF Grab' : `Trigger to Pick & Direct Tweak ${selMode}`}`
+          : ''));
 
     let buttons = [];
     let columns = 4;
     if (activeTab === 'build') {
-      buttons = [
-        { id: 'add:Box', label: '+ Box', sublabel: 'Primitive' },
-        { id: 'add:Cylinder', label: '+ Cylinder', sublabel: 'Shaft/Wheel' },
-        { id: 'add:Sphere', label: '+ Sphere', sublabel: 'Ball' },
-        { id: 'add:Gear', label: '+ Gear', sublabel: '12-Tooth' },
-        { id: 'add:Tube', label: '+ Tube', sublabel: 'Hollow Bore' },
-        { id: 'add:Blade', label: '+ Blade', sublabel: 'Turbine' },
-        { id: 'sel:body', label: 'Body Mode', sublabel: 'Whole Part', active: selMode === 'body' },
-        { id: 'sel:face', label: 'Face Mode', sublabel: 'Wings3D', active: selMode === 'face' },
-        { id: 'op:extrude', label: 'Extrude', sublabel: 'Selected Face', disabled: !selPart },
-        { id: 'op:inset', label: 'Inset', sublabel: 'Selected Face', disabled: !selPart },
-        { id: 'op:smooth', label: 'Smooth', sublabel: 'Catmull-Clark', disabled: !selPart },
-        { id: 'act:snap', label: 'Grid Snap', sublabel: xrGridSnap ? '2.5 cm ON' : 'Free 6-DOF', active: xrGridSnap },
-        { id: 'act:dup', label: 'Duplicate', sublabel: 'Clone Part', disabled: !selPart },
-        { id: 'act:del', label: 'Delete', sublabel: 'Remove Part', tone: 'danger', disabled: !selPart },
-        { id: 'act:undo', label: 'Undo', sublabel: 'CAD History' },
-        { id: 'mode:toggle', label: mode === 'simulate' ? 'To Build' : 'Simulate!', sublabel: 'Run GPU Physics', tone: 'primary', active: mode === 'simulate' }
-      ];
+      // Row 1: When live Wings3D Modal Drag is active, pin Confirm / Cancel / Axis / Snap right at the top!
+      const modeRow = xrModalDrag
+        ? [
+          { id: 'modal:apply', label: '✓ Apply', sublabel: `${modalValTxt}`, tone: 'primary', active: true },
+          { id: 'modal:cancel', label: '✕ Cancel', sublabel: 'Restore Mesh', tone: 'danger' },
+          { id: 'axis:cycle', label: `Axis: ${axisLabels[xrAxisLock]}`, sublabel: 'Constraint', active: true },
+          { id: 'act:snap', label: 'Snap 5mm', sublabel: xrGridSnap ? 'ON' : 'Free', active: xrGridSnap }
+        ]
+        : [
+          { id: 'sel:body', label: 'Body', sublabel: 'Whole Part', active: selMode === 'body' },
+          { id: 'sel:face', label: 'Face', sublabel: 'Polygons', active: selMode === 'face' },
+          { id: 'sel:edge', label: 'Edge', sublabel: 'Loops/Bevel', active: selMode === 'edge' },
+          { id: 'sel:vertex', label: 'Vertex', sublabel: 'Points', active: selMode === 'vertex' }
+        ];
+      if (selMode === 'face') {
+        buttons = [
+          ...modeRow,
+          { id: 'op:extrude', label: 'Extrude', sublabel: '6-DOF Pull', tone: 'primary', disabled: !hasMesh },
+          { id: 'op:inset', label: 'Inset', sublabel: '6-DOF Ring', disabled: !hasMesh },
+          { id: 'op:face-bevel', label: 'Bevel', sublabel: '6-DOF Chamfer', disabled: !hasMesh },
+          { id: 'op:bridge', label: 'Bridge', sublabel: 'Join 2 Faces', disabled: !hasMesh || subSelCount < 2 },
+          { id: 'op:bump', label: 'Bump', sublabel: '6-DOF Pad', disabled: !hasMesh },
+          { id: 'op:intrude', label: 'Intrude', sublabel: 'Hollow Shell', disabled: !hasMesh },
+          { id: 'axis:cycle', label: `Axis: ${axisLabels[xrAxisLock]}`, sublabel: 'Pull Dir', active: xrAxisLock !== 'normal' },
+          { id: 'op:mirror-face', label: hasMirror ? 'Freeze Sym' : 'Mirror Face', sublabel: hasMirror ? 'Weld Halves' : 'Live Sym Plane', active: hasMirror, disabled: !hasMesh },
+          { id: 'mag:cycle', label: magLabel, sublabel: magSub, active: magSt.enabled },
+          { id: 'tweak:cycle', label: `Tweak: ${tweakNames[xrTweakMode]}`, sublabel: 'Hold Trigger', active: true },
+          { id: 'op:smooth', label: 'Smooth CC', sublabel: 'Subdivide', disabled: !hasMesh },
+          { id: 'act:undo', label: 'Undo', sublabel: 'CAD History' }
+        ];
+      } else if (selMode === 'edge') {
+        buttons = [
+          ...modeRow,
+          { id: 'op:loop-sel', label: 'Edge Loop', sublabel: 'Select Loop', tone: 'primary', disabled: !hasMesh },
+          { id: 'op:ring-sel', label: 'Edge Ring', sublabel: 'Select Ring', disabled: !hasMesh },
+          { id: 'op:loop-cut', label: 'Loop Cut', sublabel: 'Split Loop', disabled: !hasMesh },
+          { id: 'op:edge-bevel', label: 'Bevel Edge', sublabel: 'Chamfer', disabled: !hasMesh },
+          { id: 'op:edge-connect', label: 'Connect', sublabel: 'Split Ring', disabled: !hasMesh },
+          { id: 'op:edge-slide', label: 'Slide', sublabel: 'Shift Edge', disabled: !hasMesh },
+          { id: 'op:circularise', label: 'Circularise', sublabel: 'Round Loop', disabled: !hasMesh },
+          { id: 'op:hard-edge', label: 'Hard Crease', sublabel: 'Sharp Edge', disabled: !hasMesh },
+          { id: 'mag:cycle', label: magLabel, sublabel: magSub, active: magSt.enabled },
+          { id: 'tweak:cycle', label: `Tweak: ${tweakNames[xrTweakMode]}`, sublabel: 'Hold Trigger', active: true },
+          { id: 'act:wire', label: 'Wireframe', sublabel: wingsCtrl.isWireframeEnabled() ? 'ON' : 'OFF', active: wingsCtrl.isWireframeEnabled() },
+          { id: 'act:undo', label: 'Undo', sublabel: 'CAD History' }
+        ];
+      } else if (selMode === 'vertex') {
+        buttons = [
+          ...modeRow,
+          { id: 'op:vert-connect', label: 'Connect', sublabel: 'Split Face', tone: 'primary', disabled: !hasMesh },
+          { id: 'op:vert-bevel', label: 'Bevel Vert', sublabel: 'Facet Corner', disabled: !hasMesh },
+          { id: 'op:vert-weld', label: 'Weld', sublabel: 'Merge Near', disabled: !hasMesh },
+          { id: 'op:vert-tighten', label: 'Tighten', sublabel: 'Relax Mesh', disabled: !hasMesh },
+          { id: 'op:vert-inflate', label: 'Inflate', sublabel: 'Push Normal', disabled: !hasMesh },
+          { id: 'op:vert-dissolve', label: 'Dissolve', sublabel: 'Clean Vert', tone: 'danger', disabled: !hasMesh },
+          { id: 'mag:cycle', label: magLabel, sublabel: magSub, active: magSt.enabled },
+          { id: 'tweak:cycle', label: `Tweak: ${tweakNames[xrTweakMode]}`, sublabel: 'Hold Trigger', active: true },
+          { id: 'mag:rad', label: `Mag R ${Math.round(magSt.radius * 100)}cm`, sublabel: 'Cycle Falloff R', active: magSt.enabled },
+          { id: 'act:wire', label: 'Wireframe', sublabel: wingsCtrl.isWireframeEnabled() ? 'ON' : 'OFF', active: wingsCtrl.isWireframeEnabled() },
+          { id: 'act:undo', label: 'Undo', sublabel: 'CAD History' },
+          { id: 'mode:toggle', label: mode === 'simulate' ? 'To Build' : 'Simulate!', sublabel: 'GPU Physics', tone: 'primary', active: mode === 'simulate' }
+        ];
+      } else {
+        buttons = [
+          ...modeRow,
+          { id: 'add:Box', label: '+ Box', sublabel: 'Cube Block' },
+          { id: 'add:Cylinder', label: '+ Cylinder', sublabel: 'Shaft/Wheel' },
+          { id: 'add:Sphere', label: '+ Sphere', sublabel: 'Ball' },
+          { id: 'add:Gear', label: '+ Gear', sublabel: '12-Tooth' },
+          { id: 'add:Tube', label: '+ Tube', sublabel: 'Hollow Bore' },
+          { id: 'add:Blade', label: '+ Blade', sublabel: 'Turbine' },
+          { id: 'op:smooth', label: 'Smooth CC', sublabel: 'Catmull-Clark', disabled: !hasMesh },
+          { id: 'op:mirror-x', label: hasMirror ? 'Freeze Sym' : 'Mirror X', sublabel: hasMirror ? 'Commit Mirror' : 'Symmetry', active: hasMirror, disabled: !hasMesh },
+          { id: 'act:snap', label: 'Grid Snap', sublabel: xrGridSnap ? '25mm ON' : 'Free 6-DOF', active: xrGridSnap },
+          { id: 'act:dup', label: 'Duplicate', sublabel: 'Clone Part', disabled: !hasMesh },
+          { id: 'act:clear', label: 'New Empty', sublabel: 'Clear Bench', tone: 'danger' },
+          { id: 'mode:toggle', label: mode === 'simulate' ? 'To Build' : 'Simulate!', sublabel: 'Run GPU Physics', tone: 'primary', active: mode === 'simulate' }
+        ];
+      }
     } else if (activeTab === 'mats') {
       const vrMats = [
-        ['Fe', 'Iron', 'Steel/Ferro'],
+        ['Fe', 'Iron', 'Ferro Steel'],
         ['Al', 'Aluminum', 'Light Alloy'],
         ['Cu', 'Copper', 'Conductor'],
-        ['Ti', 'Titanium', 'High-Strength'],
+        ['Ti', 'Titanium', 'Aerospace'],
         ['W', 'Tungsten', '3695K Armor'],
         ['Au', 'Gold', 'Noble Metal'],
         ['SiO2', 'Glass', 'Dielectric'],
-        ['H2O', 'Water/Ice', 'Thermal Fluid'],
+        ['H2O', 'Water/Ice', 'Thermal'],
         ['Na', 'Sodium', 'Reactive'],
-        ['C', 'Graphite', 'Moderator'],
-        ['U-235', 'Uranium-235', 'Fissile Core'],
+        ['Li', 'Lithium', 'Fusion/Cell'],
+        ['U', 'Uranium', 'Actinide'],
         ['NdFeB', 'Neodymium', 'Strong Magnet']
       ];
-      const curMat = selPart ? (selPart.isotope || selPart.material) : (selAddMat?.value || '');
+      const curBaseMat = selPart ? selPart.material : (selAddMat?.value || 'Fe');
+      const curIso = selPart ? (selPart.isotope || null) : (selAddIsotope?.value || null);
+      const isoList = listWorkshopIsotopesForMaterial(curBaseMat) || [];
       buttons = vrMats.map(([sym, label, sub]) => ({
         id: `mat:${sym}`,
         label: `${sym} ${label}`,
         sublabel: sub,
-        active: curMat === sym
+        active: curBaseMat === sym
       }));
+      // Row 4: Dynamic Gate 1-2 Isotope Picker populated directly from ULG's nuclear catalog for the active element!
+      if (isoList.length > 0) {
+        const sortedIsos = [...isoList].sort((a, b) => {
+          const prio = (x) => {
+            const k = String(x.isotope || '');
+            if (k === 'U-235' || k === 'Pu-239' || k === 'Li-6' || k === 'Co-60' || k === 'H-2' || k === 'H-3') return 0;
+            if (k === 'U-238' || k === 'B-10' || k === 'Fe-56' || k === 'Cu-63') return 1;
+            return x.fissile ? 1 : (x.absorber ? 2 : 3);
+          };
+          return prio(a) - prio(b);
+        });
+        const isoButtons = sortedIsos.slice(0, 4).map((iso) => {
+          const isoKey = typeof iso === 'string' ? iso : (iso.isotope || iso.symbol || String(iso));
+          const subTag = typeof iso === 'object' && iso ? (iso.roleHint || iso.detail || `${curBaseMat} Isotope`) : `${curBaseMat} Isotope`;
+          return {
+            id: `iso:${isoKey}`,
+            label: isoKey.slice(0, 14),
+            sublabel: curIso === isoKey ? 'Active Isotope' : String(subTag).slice(0, 15),
+            tone: 'primary',
+            active: curIso === isoKey
+          };
+        });
+        while (isoButtons.length < 4) {
+          const extra = [
+            { id: 'mat:U-235', label: 'U-235 Fissile', sublabel: 'Reactor Core', active: curIso === 'U-235' },
+            { id: 'mat:Co-60', label: 'Co-60 Gamma', sublabel: 'Cherenkov', active: curIso === 'Co-60' },
+            { id: 'mat:Li-6', label: 'Li-6 Breeder', sublabel: 'Tritium Fuel', active: curIso === 'Li-6' },
+            { id: 'mat:C', label: 'C Graphite', sublabel: 'Moderator', active: curBaseMat === 'C' }
+          ][isoButtons.length];
+          isoButtons.push(extra);
+        }
+        buttons.push(...isoButtons);
+      } else {
+        buttons.push(
+          { id: 'mat:U-235', label: 'U-235 Fissile', sublabel: 'Reactor Core', active: curIso === 'U-235' },
+          { id: 'mat:Co-60', label: 'Co-60 Gamma', sublabel: 'Cherenkov', active: curIso === 'Co-60' },
+          { id: 'mat:Li-6', label: 'Li-6 Breeder', sublabel: 'Tritium Fuel', active: curIso === 'Li-6' },
+          { id: 'mat:C', label: 'C Graphite', sublabel: 'Moderator', active: curBaseMat === 'C' }
+        );
+      }
     } else if (activeTab === 'presets') {
       columns = 4;
       buttons = presets.slice(0, 12).map((pr) => ({
@@ -1367,8 +1665,47 @@ export async function mountUlgWorkshopDemo() {
       xrController.setRadialMenuOpen(false);
       return;
     }
+    if (clickedId === 'modal:apply') {
+      commitVrModalOp();
+      return;
+    }
+    if (clickedId === 'modal:cancel') {
+      cancelVrModalOp();
+      return;
+    }
+    if (clickedId === 'axis:cycle') {
+      const order = ['normal', 'x', 'y', 'z'];
+      xrAxisLock = order[(order.indexOf(xrAxisLock) + 1) % order.length];
+      if (xrModalDrag) {
+        const frame = wingsCtrl.getSubSelectionWorldFrame?.() || { normal: [0, 1, 0] };
+        const axVis = resolveVrAxisVisual(xrAxisLock, frame.normal);
+        xrModalDrag.axisLock = xrAxisLock;
+        xrModalDrag.axisDirWorld = axVis.dir;
+        xrModalDrag.axisColor = axVis.color;
+        applyVrModalValue(xrModalDrag.currentVal);
+      }
+      return;
+    }
+    // Auto-commit any live modal preview cleanly before running the next command!
+    if (xrModalDrag && clickedId !== 'act:snap') {
+      commitVrModalOp({ silent: true });
+    }
     if (clickedId.startsWith('add:')) {
       addPrimitive(clickedId.slice(4));
+      return;
+    }
+    if (clickedId === 'sel:grow') {
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh) {
+        wingsCtrl.setSubSelection(wingsGrowSelection(p.customMesh, wingsCtrl.getSelectionMode(), wingsCtrl.getSubSelection()));
+      }
+      return;
+    }
+    if (clickedId === 'sel:shrink') {
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh) {
+        wingsCtrl.setSubSelection(wingsShrinkSelection(p.customMesh, wingsCtrl.getSelectionMode(), wingsCtrl.getSubSelection()));
+      }
       return;
     }
     if (clickedId.startsWith('sel:')) {
@@ -1377,18 +1714,261 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     if (clickedId === 'op:extrude') {
-      setMode('build');
-      wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s.length ? s : [0], 0.08, 'normal'));
+      startVrModalOp({
+        label: 'Extrude',
+        unit: 'm',
+        initialVal: 0.08,
+        minVal: -0.45,
+        maxVal: 0.55,
+        snapStep: 0.005,
+        sensitivity: 1.15,
+        applyFn: (m, s, v, ax) => wingsFaceExtrude(m, s, v, ax)
+      });
       return;
     }
     if (clickedId === 'op:inset') {
+      startVrModalOp({
+        label: 'Inset',
+        unit: 'frac',
+        initialVal: 0.25,
+        minVal: 0.04,
+        maxVal: 0.85,
+        snapStep: 0.02,
+        sensitivity: 1.6,
+        applyFn: (m, s, v) => wingsFaceInset(m, s, v, true)
+      });
+      return;
+    }
+    if (clickedId === 'op:face-bevel') {
+      startVrModalOp({
+        label: 'Face Bevel',
+        unit: 'm',
+        initialVal: 0.025,
+        minVal: 0.004,
+        maxVal: 0.14,
+        snapStep: 0.002,
+        sensitivity: 0.35,
+        applyFn: (m, s, v) => wingsFaceBevel(m, s, v)
+      });
+      return;
+    }
+    if (clickedId === 'op:bridge') {
       setMode('build');
-      wingsCtrl.runImmediateOp('VR Inset', (m, s) => wingsFaceInset(m, s.length ? s : [0], 0.25, true));
+      wingsCtrl.runImmediateOp('VR Bridge', (m, s) => wingsFaceBridge(m, s));
+      return;
+    }
+    if (clickedId === 'op:bump') {
+      startVrModalOp({
+        label: 'Bump',
+        unit: 'm',
+        initialVal: 0.05,
+        minVal: -0.25,
+        maxVal: 0.35,
+        snapStep: 0.005,
+        sensitivity: 1.0,
+        applyFn: (m, s, v) => wingsFaceBump(m, s, v)
+      });
+      return;
+    }
+    if (clickedId === 'op:intrude') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Intrude', (m, s) => wingsFaceIntrude(m, s.length ? s : [0], 0.04));
+      return;
+    }
+    if (clickedId === 'op:face-flatten') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Flatten', (m, s) => wingsFaceFlatten(m, s.length ? s : [0], 'normal'));
+      return;
+    }
+    if (clickedId === 'op:face-dissolve') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Face Dissolve', (m, s) => wingsFaceDissolve(m, s.length ? s : [0]));
+      return;
+    }
+    if (clickedId === 'op:loop-sel') {
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh) {
+        const cur = wingsCtrl.getSubSelection();
+        wingsCtrl.setSubSelection(wingsSelectEdgeLoop(p.customMesh, cur));
+      }
+      return;
+    }
+    if (clickedId === 'op:ring-sel') {
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh) {
+        const cur = wingsCtrl.getSubSelection();
+        wingsCtrl.setSubSelection(wingsSelectEdgeRing(p.customMesh, cur));
+      }
+      return;
+    }
+    if (clickedId === 'op:loop-cut') {
+      startVrModalOp({
+        label: 'Loop Cut',
+        unit: 'frac',
+        initialVal: 0.50,
+        minVal: 0.12,
+        maxVal: 0.88,
+        snapStep: 0.05,
+        sensitivity: 1.4,
+        applyFn: (m, s, v) => wingsEdgeLoopCut(m, s, v)
+      });
+      return;
+    }
+    if (clickedId === 'op:edge-bevel') {
+      startVrModalOp({
+        label: 'Edge Bevel',
+        unit: 'm',
+        initialVal: 0.02,
+        minVal: 0.003,
+        maxVal: 0.12,
+        snapStep: 0.002,
+        sensitivity: 0.30,
+        applyFn: (m, s, v) => wingsEdgeBevel(m, s, Math.max(0.003, v))
+      });
+      return;
+    }
+    if (clickedId === 'op:edge-connect') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Edge Connect', (m, s) => wingsEdgeConnect(m, s, 0.5));
+      return;
+    }
+    if (clickedId === 'op:edge-slide') {
+      startVrModalOp({
+        label: 'Edge Slide',
+        unit: 'frac',
+        initialVal: 0.15,
+        minVal: -0.85,
+        maxVal: 0.85,
+        snapStep: 0.05,
+        sensitivity: 1.8,
+        applyFn: (m, s, v) => wingsEdgeSlide(m, s, v)
+      });
+      return;
+    }
+    if (clickedId === 'op:circularise') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Circularise', (m, s) => wingsEdgeCircularise(m, s, 1.0));
+      return;
+    }
+    if (clickedId === 'op:hard-edge') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Hard Crease', (m, s) => wingsEdgeSetHardness(m, s, true));
+      return;
+    }
+    if (clickedId === 'op:edge-dissolve') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Edge Dissolve', (m, s) => wingsEdgeDissolve(m, s));
+      return;
+    }
+    if (clickedId === 'op:vert-connect') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Vertex Connect', (m, s) => wingsVertexConnect(m, s));
+      return;
+    }
+    if (clickedId === 'op:vert-bevel') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Vertex Bevel', (m, s) => wingsVertexBevel(m, s.length ? s : [0], 0.025));
+      return;
+    }
+    if (clickedId === 'op:vert-weld') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Vertex Weld', (m, s) => wingsVertexWeld(m, s, 0.05));
+      return;
+    }
+    if (clickedId === 'op:vert-tighten') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Tighten', (m, s) => wingsVertexTighten(m, s, 0.35));
+      return;
+    }
+    if (clickedId === 'op:vert-inflate') {
+      startVrModalOp({
+        label: 'Inflate',
+        unit: 'm',
+        initialVal: 0.03,
+        minVal: -0.15,
+        maxVal: 0.25,
+        snapStep: 0.005,
+        sensitivity: 0.6,
+        applyFn: (m, s, v) => wingsVertexInflate(m, s, v)
+      });
+      return;
+    }
+    if (clickedId === 'op:vert-dissolve') {
+      setMode('build');
+      wingsCtrl.runImmediateOp('VR Vertex Dissolve', (m, s) => wingsVertexDissolve(m, s));
       return;
     }
     if (clickedId === 'op:smooth') {
       setMode('build');
       wingsCtrl.runImmediateOp('VR Catmull-Clark', (m) => wingsBodySmoothCatmullClark(m, 1));
+      return;
+    }
+    if (clickedId === 'op:mirror-face') {
+      setMode('build');
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh?.virtualMirrorPlane) {
+        wingsCtrl.runImmediateOp('VR Freeze Mirror', (m) => wingsBodyFreezeVirtualMirror(m));
+        xrPanel.showBanner?.('✓ Mirror Frozen into Watertight Solid!', 'success', 2400);
+      } else {
+        const curSel = wingsCtrl.getSubSelection();
+        wingsCtrl.runImmediateOp('VR Mirror Face', (m) => wingsBodyVirtualMirror(m, curSel.length ? curSel[0] : 'x'));
+        xrPanel.showBanner?.('✓ Live Virtual Mirror Symmetry Plane ON', 'success', 2200);
+      }
+      return;
+    }
+    if (clickedId === 'op:mirror-x') {
+      setMode('build');
+      const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+      if (p?.customMesh?.virtualMirrorPlane) {
+        wingsCtrl.runImmediateOp('VR Freeze Mirror', (m) => wingsBodyFreezeVirtualMirror(m));
+        xrPanel.showBanner?.('✓ Mirror Frozen into Watertight Solid!', 'success', 2400);
+      } else {
+        wingsCtrl.runImmediateOp('VR Virtual Mirror X', (m) => wingsBodyVirtualMirror(m, 'x'));
+        xrPanel.showBanner?.('✓ Live X-Symmetry Mirror Plane ON', 'success', 2200);
+      }
+      return;
+    }
+    if (clickedId === 'op:hollow') {
+      startVrModalOp({
+        label: 'Hollow Shell',
+        unit: 'm',
+        initialVal: 0.025,
+        minVal: 0.008,
+        maxVal: 0.08,
+        snapStep: 0.005,
+        sensitivity: 0.25,
+        applyFn: (m, _s, v) => wingsBodyHollow(m, Math.max(0.006, v))
+      });
+      return;
+    }
+    if (clickedId === 'mag:cycle') {
+      const m = wingsCtrl.cycleMagnetMode?.();
+      xrPanel.showBanner?.(
+        m?.enabled ? `✓ Magnet Soft-Selection: ${m.profile.toUpperCase()} (r=${Math.round(m.radius * 100)} cm)` : 'Magnet Soft-Selection OFF',
+        m?.enabled ? 'success' : 'warn',
+        2000
+      );
+      return;
+    }
+    if (clickedId === 'mag:rad') {
+      const cur = wingsCtrl.getMagnetState?.() || { enabled: false, radius: 0.22, profile: 'dome' };
+      const steps = [0.16, 0.26, 0.38, 0.55];
+      const nextR = steps.find((r) => r > cur.radius + 0.02) || steps[0];
+      wingsCtrl.setMagnetState?.({ enabled: true, radius: nextR });
+      xrPanel.showBanner?.(`✓ Magnet Radius: ${Math.round(nextR * 100)} cm`, 'success', 1800);
+      return;
+    }
+    if (clickedId === 'tweak:cycle') {
+      const order = ['move', 'move_normal', 'scale', 'relax'];
+      xrTweakMode = order[(order.indexOf(xrTweakMode) + 1) % order.length];
+      return;
+    }
+    if (clickedId === 'act:wire') {
+      wingsCtrl.setWireframeEnabled(!wingsCtrl.isWireframeEnabled());
+      return;
+    }
+    if (clickedId === 'act:clear') {
+      clearAssemblyForVr();
       return;
     }
     if (clickedId === 'act:snap') {
@@ -1405,6 +1985,21 @@ export async function mountUlgWorkshopDemo() {
     }
     if (clickedId === 'act:undo') {
       wingsCtrl.undo?.();
+      xrPanel.showBanner?.('↶ Undo Applied', 'warn', 1600);
+      return;
+    }
+    if (clickedId.startsWith('iso:')) {
+      const isoKey = clickedId.slice(4);
+      const baseMat = selectedIdx >= 0 && assembly.parts[selectedIdx]
+        ? assembly.parts[selectedIdx].material
+        : (selAddMat?.value || isoKey.split('-')[0]);
+      const normIso = normalizeWorkshopIsotopeForMaterial(baseMat, isoKey);
+      if (selAddIsotope && normIso) selAddIsotope.value = normIso;
+      if (selectedIdx >= 0 && assembly.parts[selectedIdx]) {
+        assembly.parts[selectedIdx].isotope = normIso;
+        markAssemblyMutated({ restartIfSim: mode === 'simulate', refreshList: true, refreshInspector: true });
+      }
+      xrPanel.showBanner?.(`✓ Isotope Assigned: ${normIso || isoKey}`, 'success', 2200);
       return;
     }
     if (clickedId.startsWith('mat:')) {
@@ -1412,17 +2007,24 @@ export async function mountUlgWorkshopDemo() {
       const isIso = sym.includes('-');
       const baseMat = isIso ? sym.split('-')[0] : sym;
       if (selAddMat) selAddMat.value = baseMat;
+      const normIso = isIso ? normalizeWorkshopIsotopeForMaterial(baseMat, sym) : null;
+      if (selAddIsotope) selAddIsotope.value = normIso || '';
       if (selectedIdx >= 0 && assembly.parts[selectedIdx]) {
         assembly.parts[selectedIdx].material = baseMat;
-        assembly.parts[selectedIdx].isotope = isIso ? sym : null;
+        assembly.parts[selectedIdx].isotope = normIso;
         markAssemblyMutated({ restartIfSim: mode === 'simulate', refreshList: true, refreshInspector: true });
       }
+      xrPanel.showBanner?.(`✓ Material Assigned: ${normIso || baseMat}`, 'success', 2000);
       return;
     }
     if (clickedId.startsWith('preset:')) {
       const pid = clickedId.slice(7);
       const found = presets.find((p) => p.id === pid);
-      if (found) loadAssembly(found);
+      if (found) {
+        cancelVrModalOp();
+        wingsCtrl.setSelectionMode('body');
+        loadAssembly(found);
+      }
       return;
     }
     if (clickedId === 'mode:toggle') {
@@ -1455,7 +2057,7 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     if (clickedId === 'vr:recenter') {
-      xrRig.origin = [0, -0.82, 1.45];
+      xrRig.origin = [0, -0.78, 1.85];
       xrRig.yaw = 0;
       xrRig.scale = 1.0;
       xrPanel.recenter(headInfo, xrRig.scale, { centered: false });
@@ -1466,7 +2068,12 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     if (clickedId === 'vr:deploy') {
-      astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId });
+      const res = astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId });
+      if (res?.ok) {
+        xrPanel.showBanner?.(`✓ Deployed "${assembly.name}" to Space World!`, 'success', 2600);
+      } else {
+        xrPanel.showBanner?.('Add at least 1 part before deploying!', 'danger', 2200);
+      }
     }
   }
 
@@ -1513,7 +2120,15 @@ export async function mountUlgWorkshopDemo() {
       xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] - snap.right.thumbstick[1] * vSpeed));
     }
 
+    // Left X button: instant zero-look-away Undo in Build mode!
+    if (mode === 'build' && snap.left.primaryPressed) {
+      if (xrModalDrag) cancelVrModalOp();
+      else wingsCtrl.undo?.();
+      xrController.pulseHaptic('left', 0.35, 16);
+    }
+
     // World-in-Hand 1-Hand & 2-Hand Grab/Pan/Scale/Rotate (only when not dragging panel or part!)
+    xrBimanualRing = null;
     if (!panelRes.panelCapturedInput && !xrGrabDrag && snap.worldGrab.active) {
       xrRig.origin[0] += snap.worldGrab.deltaRigOrigin[0];
       xrRig.origin[1] = Math.max(-2.5, Math.min(2.5, xrRig.origin[1] + snap.worldGrab.deltaRigOrigin[1]));
@@ -1521,13 +2136,21 @@ export async function mountUlgWorkshopDemo() {
       if (snap.worldGrab.mode === 'two-hand') {
         xrRig.scale = Math.max(0.25, Math.min(4.0, xrRig.scale / Math.max(0.5, Math.min(2.0, snap.worldGrab.scaleRatio))));
         xrRig.yaw += snap.worldGrab.deltaYaw;
+        if (snap.left.gripPos && snap.right.gripPos) {
+          xrBimanualRing = {
+            leftPos: [...snap.left.gripPos],
+            rightPos: [...snap.right.gripPos]
+          };
+        }
       }
     }
 
     // Panel captured the right laser — stop world raycast/grab cleanly!
     xrHoveredPartName = '';
     xrSimToolIndicator = null;
+    xrProximitySphere = null;
     if (panelRes.panelCapturedInput) {
+      wingsCtrl.setVrTweakVisual?.(null);
       if (xrGrabDrag && !snap.right.triggerDown) xrGrabDrag = null;
       return {
         rightHitDist: panelRes.hit?.dist ?? null,
@@ -1538,6 +2161,7 @@ export async function mountUlgWorkshopDemo() {
 
     const rHand = snap.right;
     if (!rHand.connected || !rHand.rayOrigin || !rHand.rayDir) {
+      wingsCtrl.setVrTweakVisual?.(null);
       return { rightHitDist: null, rightHitPos: null, rightHitNormal: null };
     }
     const ray = { origin: rHand.rayOrigin, dir: rHand.rayDir };
@@ -1548,10 +2172,72 @@ export async function mountUlgWorkshopDemo() {
     }
 
     if (mode === 'build') {
+      // Interactive 6-DOF Wings3D Modal Drag (`wings_drag.erl`): right-hand movement drives live extrusion/bevel/inset!
+      if (xrModalDrag) {
+        const curH = rHand.gripPos || rHand.rayOrigin;
+        const dH = [
+          curH[0] - xrModalDrag.startHandPos[0],
+          curH[1] - xrModalDrag.startHandPos[1],
+          curH[2] - xrModalDrag.startHandPos[2]
+        ];
+        const ax = xrModalDrag.axisDirWorld;
+        const proj = dH[0] * ax[0] + dH[1] * ax[1] + dH[2] * ax[2];
+        const sideDelta = (Math.abs(proj) > 1e-4 ? proj : (dH[1] + dH[0] * 0.5));
+        applyVrModalValue(xrModalDrag.initialVal + sideDelta * xrModalDrag.sensitivity);
+        if (rHand.triggerPressed) {
+          commitVrModalOp();
+          xrController.pulseHaptic('right', 0.55, 22);
+        } else if (rHand.secondaryPressed) {
+          cancelVrModalOp();
+          xrController.pulseHaptic('right', 0.35, 16);
+        }
+        return {
+          rightHitDist: partHit.index >= 0 ? partHit.dist : null,
+          rightHitPos: partHit.point,
+          rightHitNormal: null
+        };
+      }
+
+      const selMode = wingsCtrl.getSelectionMode();
+      const proxRad = 0.16 * xrRig.scale;
+      let proxHit = null;
+      if (selMode !== 'body' && !xrGrabDrag) {
+        // Dual-Modality Wings3D + Gravity Sketch Smart Hover:
+        // 1) Proximity Grab-Sphere around the right sculpting hand when reaching directly into the mesh
+        // 2) Precision laser hover highlight when sculpting at tabletop distance!
+        if (rHand.gripPos) {
+          proxHit = wingsCtrl.updateHoverSubElementPoint?.(rHand.gripPos, proxRad) || null;
+        }
+        if (proxHit) {
+          xrProximitySphere = { center: [...rHand.gripPos], radius: proxRad * 0.42, active: rHand.triggerDown };
+        } else {
+          wingsCtrl.updateHoverSubElement?.(ray);
+        }
+      } else if (selMode === 'body') {
+        wingsCtrl.updateHoverSubElement?.(ray);
+      }
+
       if (rHand.triggerPressed) {
-        if (wingsCtrl.getSelectionMode() !== 'body' && wingsCtrl.pickSubElement(ray, { shiftKey: rHand.squeezeDown })) {
-          xrController.pulseHaptic('right', 0.4, 18);
-          xrGrabDrag = { kind: 'sub', startPos: [...(rHand.gripPos || rHand.rayOrigin)] };
+        const pickedSub = selMode !== 'body' && (
+          (proxHit && rHand.gripPos && wingsCtrl.pickSubElementByPoint?.(rHand.gripPos, proxRad, { shiftKey: rHand.squeezeDown }))
+          || wingsCtrl.pickSubElement(ray, { shiftKey: rHand.squeezeDown })
+        );
+        if (pickedSub && selectedIdx >= 0 && assembly.parts[selectedIdx]?.customMesh) {
+          xrController.pulseHaptic('right', 0.42, 18);
+          wingsCtrl.pushUndoSnapshot?.(`VR Tweak (${xrTweakMode})`);
+          const pt = assembly.parts[selectedIdx];
+          const frame = wingsCtrl.getSubSelectionWorldFrame?.() || { center: [...pt.pos], normal: [0, 1, 0], normalLocal: [0, 1, 0] };
+          xrGrabDrag = {
+            kind: 'sub',
+            idx: selectedIdx,
+            viaProximity: Boolean(proxHit),
+            startPos: [...(rHand.gripPos || rHand.rayOrigin)],
+            startCenterWorld: [...frame.center],
+            startNormalWorld: [...frame.normal],
+            startNormalLocal: [...frame.normalLocal],
+            baseMesh: cloneWingsMesh(pt.customMesh),
+            baseSel: wingsCtrl.getSubSelection()
+          };
         } else if (partHit.index >= 0) {
           selectPartIndex(partHit.index, { multi: false });
           wingsCtrl.onPartSelectionChanged();
@@ -1577,6 +2263,7 @@ export async function mountUlgWorkshopDemo() {
             snapVal(Math.max(0.02, Math.min(12, xrGrabDrag.startPartPos[1] + (curH[1] - xrGrabDrag.startHandPos[1])))),
             snapVal(Math.max(-12, Math.min(12, xrGrabDrag.startPartPos[2] + (curH[2] - xrGrabDrag.startHandPos[2]))))
           ];
+          wingsCtrl.setVrSnapGuides?.({ pos: [...pt.pos] });
           // True 6-DOF wrist rotation: apply hand orientation delta to grabbed part!
           if (rHand.gripQuat || rHand.rayQuat) {
             const curQ = xrQuatNorm(rHand.gripQuat || rHand.rayQuat);
@@ -1588,28 +2275,147 @@ export async function mountUlgWorkshopDemo() {
               : nextDeg.map((d) => Number(d.toFixed(1)));
           }
           markAssemblyMutated({ refreshInspector: false });
-        } else if (xrGrabDrag.kind === 'sub' && selectedIdx >= 0 && assembly.parts[selectedIdx]?.customMesh) {
-          const dVec = [curH[0] - xrGrabDrag.startPos[0], curH[1] - xrGrabDrag.startPos[1], curH[2] - xrGrabDrag.startPos[2]];
-          if (Math.hypot(...dVec) > 0.005) {
+        } else if (xrGrabDrag.kind === 'sub' && selectedIdx === xrGrabDrag.idx && assembly.parts[selectedIdx]?.customMesh) {
+          const dWorld = [curH[0] - xrGrabDrag.startPos[0], curH[1] - xrGrabDrag.startPos[1], curH[2] - xrGrabDrag.startPos[2]];
+          const dMag = Math.hypot(dWorld[0], dWorld[1], dWorld[2]);
+          if (xrGrabDrag.viaProximity && rHand.gripPos) {
+            xrProximitySphere = { center: [...rHand.gripPos], radius: proxRad * 0.45, active: true };
+          }
+          if (dMag > 0.002) {
             const pt = assembly.parts[selectedIdx];
-            const res = wingsTransformSelection(pt.customMesh, {
-              mode: wingsCtrl.getSelectionMode(),
-              selection: wingsCtrl.getSubSelection(),
-              op: 'move',
-              deltaVec: dVec
-            });
-            pt.customMesh = res.mesh;
-            xrGrabDrag.startPos = [...curH];
-            markAssemblyMutated({ refreshInspector: false });
+            const partQ = eulerDegToQuat(pt.rotDeg);
+            const invPartQ = [-partQ[0], -partQ[1], -partQ[2], partQ[3]];
+            const qx = (q, v) => {
+              const tx = 2 * (q[1] * v[2] - q[2] * v[1]);
+              const ty = 2 * (q[2] * v[0] - q[0] * v[2]);
+              const tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+              return [v[0] + q[3] * tx + (q[1] * tz - q[2] * ty), v[1] + q[3] * ty + (q[2] * tx - q[0] * tz), v[2] + q[3] * tz + (q[0] * ty - q[1] * tx)];
+            };
+            const dLocal = qx(invPartQ, dWorld);
+            const activeMagnet = wingsCtrl.getMagnetState?.() || null;
+            let res;
+            if (xrTweakMode === 'move_normal') {
+              const nW = xrGrabDrag.startNormalWorld;
+              const proj = dWorld[0] * nW[0] + dWorld[1] * nW[1] + dWorld[2] * nW[2];
+              const snappedProj = xrGridSnap ? Math.round(proj / 0.025) * 0.025 : proj;
+              res = wingsTransformSelection(xrGrabDrag.baseMesh, {
+                mode: selMode,
+                selection: xrGrabDrag.baseSel,
+                op: 'move',
+                axis: 'normal',
+                amount: snappedProj,
+                magnet: activeMagnet
+              });
+              wingsCtrl.setVrTweakVisual?.({
+                active: true,
+                startWorld: xrGrabDrag.startCenterWorld,
+                curWorld: [
+                  xrGrabDrag.startCenterWorld[0] + nW[0] * snappedProj,
+                  xrGrabDrag.startCenterWorld[1] + nW[1] * snappedProj,
+                  xrGrabDrag.startCenterWorld[2] + nW[2] * snappedProj
+                ]
+              });
+            } else if (xrTweakMode === 'scale') {
+              const sAmt = Math.max(-0.85, Math.min(2.5, (dWorld[0] + dWorld[1]) * 3.2));
+              res = wingsTransformSelection(xrGrabDrag.baseMesh, {
+                mode: selMode,
+                selection: xrGrabDrag.baseSel,
+                op: 'scale',
+                axis: 'uniform',
+                amount: sAmt,
+                magnet: activeMagnet
+              });
+              wingsCtrl.setVrTweakVisual?.({
+                active: true,
+                startWorld: xrGrabDrag.startCenterWorld,
+                curWorld: [xrGrabDrag.startCenterWorld[0] + dWorld[0], xrGrabDrag.startCenterWorld[1] + dWorld[1], xrGrabDrag.startCenterWorld[2] + dWorld[2]]
+              });
+            } else if (xrTweakMode === 'relax') {
+              const amt = Math.max(0.0, Math.min(1.0, dMag * 2.5));
+              res = wingsVertexTighten(xrGrabDrag.baseMesh, xrGrabDrag.baseSel, amt);
+              wingsCtrl.setVrTweakVisual?.({
+                active: true,
+                startWorld: xrGrabDrag.startCenterWorld,
+                curWorld: [xrGrabDrag.startCenterWorld[0] + dWorld[0], xrGrabDrag.startCenterWorld[1] + dWorld[1], xrGrabDrag.startCenterWorld[2] + dWorld[2]]
+              });
+            } else {
+              const snapD = xrGridSnap ? dLocal.map((v) => Math.round(v / 0.025) * 0.025) : dLocal;
+              res = wingsTransformSelection(xrGrabDrag.baseMesh, {
+                mode: selMode,
+                selection: xrGrabDrag.baseSel,
+                op: 'move',
+                deltaVec: snapD,
+                magnet: activeMagnet
+              });
+              wingsCtrl.setVrTweakVisual?.({
+                active: true,
+                startWorld: xrGrabDrag.startCenterWorld,
+                curWorld: [xrGrabDrag.startCenterWorld[0] + dWorld[0], xrGrabDrag.startCenterWorld[1] + dWorld[1], xrGrabDrag.startCenterWorld[2] + dWorld[2]]
+              });
+            }
+            if (res?.mesh) {
+              pt.customMesh = res.mesh;
+              markAssemblyMutated({ refreshInspector: false });
+            }
           }
         }
       } else if (rHand.triggerReleased) {
+        wingsCtrl.setVrTweakVisual?.(null);
+        wingsCtrl.setVrSnapGuides?.(null);
+        if (xrGrabDrag?.kind === 'sub') {
+          markAssemblyMutated({ refreshInspector: true, refreshList: false });
+        }
         xrGrabDrag = null;
+      } else {
+        wingsCtrl.setVrTweakVisual?.(null);
+        wingsCtrl.setVrSnapGuides?.(null);
       }
-      // Primary button (A) quickly extrudes selected face; Secondary (B) toggles Simulate!
-      if (rHand.primaryPressed && wingsCtrl.getSelectionMode() === 'face' && wingsCtrl.getSubSelection().length > 0) {
-        wingsCtrl.runImmediateOp('VR Extrude', (m, s) => wingsFaceExtrude(m, s, 0.06, 'normal'));
-        xrController.pulseHaptic('right', 0.65, 30);
+      // Zero-look-away mode-aware Right A quick-sculpt button; Right B toggles Simulate!
+      if (rHand.primaryPressed) {
+        if (selMode === 'face') {
+          startVrModalOp({
+            label: 'Extrude',
+            unit: 'm',
+            initialVal: 0.06,
+            minVal: -0.45,
+            maxVal: 0.55,
+            snapStep: 0.005,
+            sensitivity: 1.15,
+            applyFn: (m, s, v, ax) => wingsFaceExtrude(m, s, v, ax)
+          });
+        } else if (selMode === 'edge') {
+          const p = selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+          const curSel = wingsCtrl.getSubSelection();
+          if (p?.customMesh && curSel.length === 1) {
+            wingsCtrl.setSubSelection(wingsSelectEdgeLoop(p.customMesh, curSel));
+            xrController.pulseHaptic('right', 0.45, 20);
+          } else {
+            startVrModalOp({
+              label: 'Edge Bevel',
+              unit: 'm',
+              initialVal: 0.02,
+              minVal: 0.003,
+              maxVal: 0.12,
+              snapStep: 0.002,
+              sensitivity: 0.30,
+              applyFn: (m, s, v) => wingsEdgeBevel(m, s, Math.max(0.003, v))
+            });
+          }
+        } else if (selMode === 'vertex') {
+          startVrModalOp({
+            label: 'Vertex Bevel',
+            unit: 'm',
+            initialVal: 0.025,
+            minVal: 0.004,
+            maxVal: 0.12,
+            snapStep: 0.002,
+            sensitivity: 0.30,
+            applyFn: (m, s, v) => wingsVertexBevel(m, s, Math.max(0.004, v))
+          });
+        } else {
+          wingsCtrl.runImmediateOp('VR Catmull-Clark', (m) => wingsBodySmoothCatmullClark(m, 1));
+          xrController.pulseHaptic('right', 0.55, 24);
+        }
       } else if (rHand.secondaryPressed) {
         setMode('simulate');
         xrController.pulseHaptic('right', 0.45, 22);
@@ -1714,6 +2520,16 @@ export async function mountUlgWorkshopDemo() {
       rightHitDist: finalRightHitDist,
       rightHitPos: finalRightHitPos,
       rightHitNormal: finalRightHitNormal,
+      proximitySphere: xrProximitySphere,
+      bimanualRing: xrBimanualRing,
+      simToolFx: (mode === 'simulate' && xrSimToolIndicator && snap.right.rayOrigin)
+        ? {
+          mode: xrSimToolIndicator.code,
+          origin: [...snap.right.rayOrigin],
+          hitPos: [...xrSimToolIndicator.pos],
+          timeSec: nowMs * 0.001
+        }
+        : null,
       hideRadialWheel: true
     });
 
@@ -1721,7 +2537,9 @@ export async function mountUlgWorkshopDemo() {
     const activeSubIdx = mode === 'build' && selectedIdx >= 0
       ? compiledPreview.subPrims.findIndex((s) => s.partIndex === selectedIdx)
       : -1;
-    const gizmoPos = mode === 'build' && selectedIdx >= 0 && selectedIdx < assembly.parts.length
+    // Show the large 3D Body X/Y/Z axis gizmo ONLY in Body mode so Face/Edge/Vertex sculpting is completely unobstructed!
+    const gizmoPos = mode === 'build' && wingsCtrl.getSelectionMode() === 'body'
+      && selectedIdx >= 0 && selectedIdx < assembly.parts.length
       ? assembly.parts[selectedIdx].pos
       : null;
 
@@ -2686,6 +3504,7 @@ export async function mountUlgWorkshopDemo() {
     getEshkolLawPanel: () => eshkolLawPanel,
     getTelemetry: () => (session ? session.getTelemetry() : null),
     setMode,
+    clearAssembly: clearAssemblyForVr,
     loadPreset: (id) => {
       const f = presets.find((p) => p.id === id);
       if (f) loadAssembly(f);

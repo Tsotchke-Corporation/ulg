@@ -929,6 +929,55 @@ export function raycastWingsMeshLocal(mesh, rayOrigLocal, rayDirLocal, mode = 'f
   return bestFaceHit;
 }
 
+/**
+ * Gravity Sketch + Wings3D proximity Grab-Sphere picker in mesh-local space.
+ * Finds the closest vertex, edge, or face within `radiusM` of a 3D controller tip.
+ */
+export function pickWingsSubElementByPointLocal(mesh, ptLocal, mode = 'vertex', radiusM = 0.16) {
+  if (!mesh || !Array.isArray(ptLocal) || ptLocal.length < 3) return null;
+  const r = Math.max(0.02, Number(radiusM) || 0.16);
+  const topo = buildWingedTopology(mesh);
+  if (mode === 'vertex') {
+    let best = null;
+    for (let vi = 0; vi < topo.verts.length; vi += 1) {
+      const d = vDist(topo.verts[vi], ptLocal);
+      if (d <= r && (!best || d < best.dist)) {
+        best = { mode: 'vertex', vertIdx: vi, dist: d, point: topo.verts[vi] };
+      }
+    }
+    return best;
+  }
+  if (mode === 'edge') {
+    let best = null;
+    for (let ei = 0; ei < topo.edges.length; ei += 1) {
+      const e = topo.edges[ei];
+      const a = topo.verts[e.v0];
+      const b = topo.verts[e.v1];
+      const ab = vSub(b, a);
+      const abLen2 = vDot(ab, ab);
+      const t = abLen2 > 1e-12 ? Math.max(0, Math.min(1, vDot(vSub(ptLocal, a), ab) / abLen2)) : 0;
+      const closest = vAdd(a, vScale(ab, t));
+      const d = vDist(closest, ptLocal);
+      if (d <= r && (!best || d < best.dist)) {
+        best = { mode: 'edge', edgeKey: e.key, edgeIdx: ei, dist: d, point: closest };
+      }
+    }
+    return best;
+  }
+  if (mode === 'face') {
+    let best = null;
+    for (let fi = 0; fi < topo.faces.length; fi += 1) {
+      const c = topo.faceCenters[fi];
+      const d = vDist(c, ptLocal);
+      if (d <= r * 1.25 && (!best || d < best.dist)) {
+        best = { mode: 'face', faceIdx: fi, dist: d, point: c, normal: topo.faceNormals[fi] };
+      }
+    }
+    return best;
+  }
+  return null;
+}
+
 // ---- Complete Wings3D Primitives + Workshop Primitive Converter ----
 
 export function createWingsPrimitive(kind = 'Cube', params = {}) {
@@ -1446,17 +1495,24 @@ export function wingsSelectSimilar(mesh, mode, selection = []) {
   return [...selection];
 }
 
-// ---- Shared Transform + Magnet Soft-Selection ----
+// ---- Shared Transform + Magnet Soft-Selection (`wings_magnet.erl` exact 4 falloff curves) ----
 
-function magnetFalloff(dist, radius, profile = 'bell') {
+export const WINGS_MAGNET_PROFILES = Object.freeze(['dome', 'bell', 'straight', 'spike']);
+
+export function evaluateWingsMagnetFalloff(dist, radius, profile = 'bell') {
   if (dist <= 0) return 1;
   if (radius <= EPS || dist >= radius) return 0;
   const t = dist / radius;
-  if (profile === 'straight') return 1 - t;
-  if (profile === 'dome') return Math.sqrt(Math.max(0, 1 - t * t));
-  if (profile === 'spike') return (1 - t) * (1 - t);
-  // Default bell (cosine smoothstep)
+  const u = 1 - t;
+  if (profile === 'straight') return u;
+  if (profile === 'dome') return Math.sin(u * Math.PI * 0.5);
+  if (profile === 'spike') return u * u;
+  // Bell: sin^2((1 - t) * pi / 2) === 0.5 * (1 + cos(pi * t))
   return 0.5 * (1 + Math.cos(Math.PI * t));
+}
+
+function magnetFalloff(dist, radius, profile = 'bell') {
+  return evaluateWingsMagnetFalloff(dist, radius, profile);
 }
 
 function collectSelectionVerticesAndNormal(topo, mode, selection) {
@@ -2835,7 +2891,23 @@ export function wingsBodySmoothCatmullClark(mesh, iterations = 1) {
 
 export function wingsBodyVirtualMirror(mesh, faceId = 0) {
   const out = cloneWingsMesh(mesh);
-  const fi = Math.max(0, Math.min(out.faces.length - 1, faceId | 0));
+  let fi = 0;
+  if (typeof faceId === 'string') {
+    const key = faceId.trim().toLowerCase();
+    const targetDir = key === 'x' || key === '-x'
+      ? [-1, 0, 0]
+      : (key === '+x' ? [1, 0, 0]
+        : (key === 'y' || key === '-y' ? [0, -1, 0]
+          : (key === '+y' ? [0, 1, 0] : (key === '+z' ? [0, 0, 1] : [0, 0, -1]))));
+    let bestDot = -Infinity;
+    for (let i = 0; i < out.faces.length; i += 1) {
+      const { normal } = computeFaceNormalAndCenter(out.verts, out.faces[i]);
+      const dp = vDot(normal, targetDir);
+      if (dp > bestDot) { bestDot = dp; fi = i; }
+    }
+  } else {
+    fi = Math.max(0, Math.min(out.faces.length - 1, faceId | 0));
+  }
   const { center, normal } = computeFaceNormalAndCenter(out.verts, out.faces[fi]);
   out.virtualMirrorPlane = { normal, d: vDot(normal, center), faceIdx: fi };
   return { mesh: out, selection: [fi], mode: 'face', description: 'Virtual Mirror Created' };

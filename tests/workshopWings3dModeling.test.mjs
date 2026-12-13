@@ -8,12 +8,15 @@ import fs from 'node:fs';
 
 import {
   ULG_WINGS_MESH_SCHEMA,
+  WINGS_MAGNET_PROFILES,
   WINGS_PRIMITIVE_KINDS,
   buildWingedTopology,
   buildWingsRenderBuffers,
   computeWingsMeshMassProperties,
   convertWorkshopPartToWingsMesh,
   createWingsPrimitive,
+  evaluateWingsMagnetFalloff,
+  pickWingsSubElementByPointLocal,
   raycastWingsMeshLocal,
   sanitizeWingsMesh,
   triangulateWingsMeshForCollision,
@@ -284,4 +287,36 @@ test('solidWorldRasterizerGpu enforces exact Baerentzen-Aanaes mesh_signed_dista
   const storageDecls = rasterChunk.match(/var<storage,/g) || [];
   assert.ok(storageDecls.length <= 7, `rasterize_solid_components must stay <= 7 storage buffers, found ${storageDecls.length}`);
   assert.equal(storageDecls.length, 7, 'rasterize_solid_components binds exact 7 storage buffers (bodies, subs, mats, vox, mesh_subs, mesh_verts, mesh_tris)');
+});
+
+test('Wings3D Erlang 4-curve magnet falloff, VR proximity Grab-Sphere picker, and axis-aligned virtual mirror', () => {
+  assert.deepEqual([...WINGS_MAGNET_PROFILES], ['dome', 'bell', 'straight', 'spike']);
+  for (const prof of WINGS_MAGNET_PROFILES) {
+    assert.equal(evaluateWingsMagnetFalloff(0, 0.5, prof), 1);
+    assert.equal(evaluateWingsMagnetFalloff(0.5, 0.5, prof), 0);
+    assert.equal(evaluateWingsMagnetFalloff(0.9, 0.5, prof), 0);
+  }
+  const midDome = evaluateWingsMagnetFalloff(0.25, 0.5, 'dome');
+  const midBell = evaluateWingsMagnetFalloff(0.25, 0.5, 'bell');
+  const midStraight = evaluateWingsMagnetFalloff(0.25, 0.5, 'straight');
+  const midSpike = evaluateWingsMagnetFalloff(0.25, 0.5, 'spike');
+  assert.ok(Math.abs(midDome - Math.SQRT1_2) < 1e-6, `dome(0.5) should equal sin(pi/4), got ${midDome}`);
+  assert.ok(Math.abs(midBell - 0.5) < 1e-6, `bell(0.5) should equal 0.5, got ${midBell}`);
+  assert.ok(Math.abs(midStraight - 0.5) < 1e-6, `straight(0.5) should equal 0.5, got ${midStraight}`);
+  assert.ok(Math.abs(midSpike - 0.25) < 1e-6, `spike(0.5) should equal 0.25, got ${midSpike}`);
+  assert.ok(midDome > midBell && midBell > midSpike);
+
+  const cube = createWingsPrimitive('Cube', { sx: 0.14, sy: 0.14, sz: 0.14 });
+  const vHit = pickWingsSubElementByPointLocal(cube, [0.13, 0.13, 0.13], 'vertex', 0.08);
+  assert.ok(vHit && vHit.mode === 'vertex' && Number.isInteger(vHit.vertIdx));
+  const eHit = pickWingsSubElementByPointLocal(cube, [0.14, 0.0, 0.14], 'edge', 0.08);
+  assert.ok(eHit && eHit.mode === 'edge' && typeof eHit.edgeKey === 'string');
+  const fHit = pickWingsSubElementByPointLocal(cube, [0.0, 0.0, 0.15], 'face', 0.08);
+  assert.ok(fHit && fHit.mode === 'face' && Number.isInteger(fHit.faceIdx));
+  assert.equal(pickWingsSubElementByPointLocal(cube, [2.0, 2.0, 2.0], 'vertex', 0.08), null);
+
+  // Axis-aligned wingsBodyVirtualMirror('x') picks the -X face cleanly!
+  const mirX = wingsBodyVirtualMirror(cube, 'x').mesh;
+  assert.ok(mirX.virtualMirrorPlane, 'Virtual mirror plane must be populated');
+  assert.ok(mirX.virtualMirrorPlane.normal[0] < -0.95, `Expected -X normal, got ${JSON.stringify(mirX.virtualMirrorPlane.normal)}`);
 });

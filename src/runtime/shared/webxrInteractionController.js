@@ -459,6 +459,9 @@ export function createWebXrInteractionController({
     rightHitDist = null,
     rightHitPos = null,
     rightHitNormal = null,
+    proximitySphere = null,
+    bimanualRing = null,
+    simToolFx = null,
     hideRadialWheel = false
   } = {}) {
     const lines = [];
@@ -583,6 +586,117 @@ export function createWebXrInteractionController({
       const hitDist = Number.isFinite(rightHitDist) ? rightHitDist : 1.0 * s;
       const rad = Math.max(0.012 * s, Math.min(0.065 * s, hitDist * 0.018));
       pushRing(rightHitPos, uA, vA, rad, 14, retCol);
+    }
+
+    // Gravity Sketch-inspired 3D Proximity Grab-Sphere around the right sculpting hand!
+    if (proximitySphere && Array.isArray(proximitySphere.center) && proximitySphere.radius > 1e-4) {
+      const c = proximitySphere.center;
+      const r = proximitySphere.radius;
+      const pCol = proximitySphere.color || (proximitySphere.active ? [1.0, 0.74, 0.14, 0.92] : [0.22, 0.98, 0.78, 0.80]);
+      pushRing(c, [1, 0, 0], [0, 1, 0], r, 20, pCol);
+      pushRing(c, [1, 0, 0], [0, 0, 1], r, 20, pCol);
+      pushRing(c, [0, 1, 0], [0, 0, 1], r, 20, [pCol[0], pCol[1], pCol[2], pCol[3] * 0.8]);
+      // Subtle center pinpoint bead
+      const b = r * 0.18;
+      pushLine([c[0] - b, c[1], c[2]], [c[0] + b, c[1], c[2]], pCol[0], pCol[1], pCol[2], 1.0);
+      pushLine([c[0], c[1] - b, c[2]], [c[0], c[1] + b, c[2]], pCol[0], pCol[1], pCol[2], 1.0);
+      pushLine([c[0], c[1], c[2] - b], [c[0], c[1], c[2] + b], pCol[0], pCol[1], pCol[2], 1.0);
+    }
+
+    // Gravity Sketch-inspired 2-Hand Bimanual Turntable & Pinch-Scale Ring connecting Left <-> Right grips!
+    if (bimanualRing && Array.isArray(bimanualRing.leftPos) && Array.isArray(bimanualRing.rightPos)) {
+      const lp = bimanualRing.leftPos;
+      const rp = bimanualRing.rightPos;
+      const mid = [(lp[0] + rp[0]) * 0.5, (lp[1] + rp[1]) * 0.5, (lp[2] + rp[2]) * 0.5];
+      const span = Math.max(0.05 * s, Math.hypot(rp[0] - lp[0], rp[1] - lp[1], rp[2] - lp[2]));
+      const ringCol = bimanualRing.color || [0.24, 0.96, 0.84, 0.92];
+      const chordCol = [1.0, 0.84, 0.24, 0.96];
+      pushLine(lp, rp, chordCol[0], chordCol[1], chordCol[2], chordCol[3]);
+      pushRing(mid, [1, 0, 0], [0, 0, 1], span * 0.5, 28, ringCol);
+      // 8 turntable compass ticks around the bimanual ring
+      for (let k = 0; k < 8; k += 1) {
+        const ang = (k / 8) * Math.PI * 2;
+        const rIn = span * 0.44;
+        const rOut = span * 0.56;
+        pushLine(
+          [mid[0] + Math.cos(ang) * rIn, mid[1], mid[2] + Math.sin(ang) * rIn],
+          [mid[0] + Math.cos(ang) * rOut, mid[1], mid[2] + Math.sin(ang) * rOut],
+          chordCol[0], chordCol[1], chordCol[2], 0.92
+        );
+      }
+    }
+
+    // Volumetric 3D Simulation Tool & Weapon Beam FX (Torch Flame Cone, Cryo Plume, Impulse Vector, EM/Antimatter Beam)
+    if (simToolFx && Array.isArray(simToolFx.origin) && Array.isArray(simToolFx.hitPos)) {
+      const o = simToolFx.origin;
+      const h = simToolFx.hitPos;
+      const dv = [h[0] - o[0], h[1] - o[1], h[2] - o[2]];
+      const dist = Math.hypot(dv[0], dv[1], dv[2]);
+      if (dist > 0.02) {
+        const dir = [dv[0] / dist, dv[1] / dist, dv[2] / dist];
+        const refUp = Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const uRaw = [
+          refUp[1] * dir[2] - refUp[2] * dir[1],
+          refUp[2] * dir[0] - refUp[0] * dir[2],
+          refUp[0] * dir[1] - refUp[1] * dir[0]
+        ];
+        const ul = Math.hypot(uRaw[0], uRaw[1], uRaw[2]) || 1;
+        const uA = [uRaw[0] / ul, uRaw[1] / ul, uRaw[2] / ul];
+        const vA = [
+          dir[1] * uA[2] - dir[2] * uA[1],
+          dir[2] * uA[0] - dir[0] * uA[2],
+          dir[0] * uA[1] - dir[1] * uA[0]
+        ];
+        const mode = simToolFx.mode;
+        const phase = Number(simToolFx.timeSec) || 0;
+        const pulse = 1.0 + 0.14 * Math.sin(phase * 18.0);
+        const outerCol = mode === 2
+          ? [1.0, 0.36, 0.06, 0.34] // 3000K Heat Torch outer crimson-orange flame
+          : (mode === 3
+            ? [0.24, 0.86, 1.0, 0.32] // 50K Cryo Freeze outer frost plume
+            : (mode === 'antimatter'
+              ? [0.96, 0.24, 0.88, 0.36]
+              : (mode === 'laser' ? [0.20, 0.82, 1.0, 0.36] : [0.22, 0.96, 0.56, 0.30])));
+        const coreCol = mode === 2
+          ? [1.0, 0.94, 0.52, 0.72] // White-gold torch core
+          : (mode === 3
+            ? [0.82, 0.98, 1.0, 0.70]
+            : (mode === 'antimatter'
+              ? [1.0, 0.82, 1.0, 0.78]
+              : (mode === 'laser' ? [0.78, 0.98, 1.0, 0.76] : [0.68, 1.0, 0.82, 0.68])));
+        const rStart = 0.012 * s;
+        const rEndOuter = (mode === 2 || mode === 3 ? 0.115 : 0.055) * s * pulse;
+        const rEndCore = rEndOuter * 0.44;
+        const segs = 12;
+        const ringPt = (c, rad, ang) => [
+          c[0] + (uA[0] * Math.cos(ang) + vA[0] * Math.sin(ang)) * rad,
+          c[1] + (uA[1] * Math.cos(ang) + vA[1] * Math.sin(ang)) * rad,
+          c[2] + (uA[2] * Math.cos(ang) + vA[2] * Math.sin(ang)) * rad
+        ];
+        for (let k = 0; k < segs; k += 1) {
+          const a0 = (k / segs) * Math.PI * 2;
+          const a1 = ((k + 1) / segs) * Math.PI * 2;
+          // Outer volumetric cone
+          const s0 = ringPt(o, rStart, a0), s1 = ringPt(o, rStart, a1);
+          const e0 = ringPt(h, rEndOuter, a0), e1 = ringPt(h, rEndOuter, a1);
+          pushTri(s0, e0, e1, outerCol[0], outerCol[1], outerCol[2], outerCol[3]);
+          pushTri(s0, e1, s1, outerCol[0], outerCol[1], outerCol[2], outerCol[3]);
+          // Inner bright plasma/cryo core cone
+          const cs0 = ringPt(o, rStart * 0.45, a0), cs1 = ringPt(o, rStart * 0.45, a1);
+          const ce0 = ringPt(h, rEndCore, a0), ce1 = ringPt(h, rEndCore, a1);
+          pushTri(cs0, ce0, ce1, coreCol[0], coreCol[1], coreCol[2], coreCol[3]);
+          pushTri(cs0, ce1, cs1, coreCol[0], coreCol[1], coreCol[2], coreCol[3]);
+          // Crisp bright plasma rib lines (visible on both tri+line and line-only XR renderers!)
+          if ((k & 1) === 0) {
+            pushLine(s0, e0, outerCol[0], outerCol[1], outerCol[2], 0.90);
+            pushLine(cs0, ce0, coreCol[0], coreCol[1], coreCol[2], 0.98);
+          }
+        }
+        pushLine(o, h, coreCol[0], coreCol[1], coreCol[2], 1.0);
+        // Impact shock rings around hitPos
+        pushRing(h, uA, vA, rEndOuter * 1.15, 20, [coreCol[0], coreCol[1], coreCol[2], 0.92]);
+        pushRing(h, uA, vA, rEndOuter * 0.62, 16, [outerCol[0], outerCol[1], outerCol[2], 0.96]);
+      }
     }
 
     // Optional legacy wrist wheel (hidden automatically when the labeled 3D Spatial VR Tablet is active!)

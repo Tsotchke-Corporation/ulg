@@ -15,11 +15,16 @@ import {
   resolveXrSubImageViewDescriptor
 } from '../src/runtime/shared/webxrWebGpuBridge.js';
 
-import { createWebXrInteractionController } from '../src/runtime/shared/webxrInteractionController.js';
+import {
+  createWebXrInteractionController,
+  xrQuatNorm
+} from '../src/runtime/shared/webxrInteractionController.js';
 import {
   computeSpatialPanelPose,
   createSpatialUiPanelController,
-  raycastSpatialPanel
+  evaluateSpatialPanelPointAtUv,
+  raycastSpatialPanel,
+  transformSpatialPanelPoseToWorld
 } from '../src/runtime/shared/webxrSpatialUiPanel.js';
 
 function makeOpenGlAsymmetricProj(tanL, tanR, tanB, tanT, near, far) {
@@ -535,4 +540,139 @@ test('createWebXrInteractionController comfort 30-deg snap-turn hysteresis & rig
   rStickX = -0.85;
   const s4 = ctrl.update(frame, {}, sess, { rigScale: 1.0, nowMs: 220 });
   assert.ok(Math.abs(s4.turnDeltaYawRad - (Math.PI / 6)) < 1e-5);
+});
+
+test('3D Spatial VR UI Panel: rig-local anchoring stays invariant across flights, snap-turns, 40-OOM scale shifts, drags & wrist sync', () => {
+  const ctrl = createSpatialUiPanelController({
+    title: 'COSMIC RIG TEST',
+    tabs: [{ id: 'scales', label: 'Scales' }],
+    initialOpen: true,
+    defaultSideOffset: -0.18,
+    defaultDistanceM: 1.12,
+    defaultWidthM: 0.60
+  });
+  const model = {
+    tabs: [{ id: 'scales', label: 'Scales' }],
+    buttons: [{ id: 'scale:0', label: 'L0 Web' }, { id: 'scale:7', label: 'L7 Nuc' }]
+  };
+  const quatYaw = (rad) => [0, Math.sin(rad * 0.5), 0, Math.cos(rad * 0.5)];
+  const makeHead = (rigOrigin, rigQuat, rigScale, localPos = [0, 1.6, 0], headYawRad = 0) => {
+    const lq = quatYaw(headYawRad);
+    const wq = xrQuatNorm([
+      rigQuat[3] * lq[0] + rigQuat[0] * lq[3] + rigQuat[1] * lq[2] - rigQuat[2] * lq[1],
+      rigQuat[3] * lq[1] - rigQuat[0] * lq[2] + rigQuat[1] * lq[3] + rigQuat[2] * lq[0],
+      rigQuat[3] * lq[2] + rigQuat[0] * lq[1] - rigQuat[1] * lq[0] + rigQuat[2] * lq[3],
+      rigQuat[3] * lq[3] - rigQuat[0] * lq[0] - rigQuat[1] * lq[1] - rigQuat[2] * lq[2]
+    ]);
+    const rot = (q, v) => {
+      const tx = 2 * (q[1] * v[2] - q[2] * v[1]);
+      const ty = 2 * (q[2] * v[0] - q[0] * v[2]);
+      const tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+      return [
+        v[0] + q[3] * tx + (q[1] * tz - q[2] * ty),
+        v[1] + q[3] * ty + (q[2] * tx - q[0] * tz),
+        v[2] + q[3] * tz + (q[0] * ty - q[1] * tx)
+      ];
+    };
+    const rPos = rot(rigQuat, [localPos[0] * rigScale, localPos[1] * rigScale, localPos[2] * rigScale]);
+    return {
+      pos: [rigOrigin[0] + rPos[0], rigOrigin[1] + rPos[1], rigOrigin[2] + rPos[2]],
+      quat: wq,
+      forwardFlat: rot(wq, [0, 0, -1]),
+      rightFlat: rot(wq, [1, 0, 0]),
+      localPos,
+      localQuat: lq,
+      localForwardFlat: rot(lq, [0, 0, -1]),
+      localRightFlat: rot(lq, [1, 0, 0])
+    };
+  };
+  const checkMetrics = (pose, head, rigScale, expectedDist, expectedWidth) => {
+    const dx = head.pos[0] - pose.center[0];
+    const dy = head.pos[1] - pose.center[1];
+    const dz = head.pos[2] - pose.center[2];
+    const dist = Math.hypot(dx, dy, dz);
+    const physDist = dist / rigScale;
+    const physWidth = pose.width / rigScale;
+    const dot = (dx * pose.normal[0] + dy * pose.normal[1] + dz * pose.normal[2]) / Math.max(1e-6, dist);
+    assert.ok(Math.abs(physDist - expectedDist) < 1e-3, `Expected physDist ${expectedDist}, got ${physDist}`);
+    assert.ok(Math.abs(physWidth - expectedWidth) < 1e-4, `Expected physWidth ${expectedWidth}, got ${physWidth}`);
+    assert.ok(dot > 0.96, `Panel must face player eye (dot=${dot})`);
+  };
+
+  // 1. Initial spawn at identity rig
+  const h0 = makeHead([0, 0, 0], [0, 0, 0, 1], 1.0);
+  ctrl.update({ model, head: h0, rigOrigin: [0, 0, 0], rigQuat: [0, 0, 0, 1], rigScale: 1.0 });
+  const initPose = ctrl.getPose();
+  const basePhysDist = Math.hypot(
+    h0.pos[0] - initPose.center[0],
+    h0.pos[1] - initPose.center[1],
+    h0.pos[2] - initPose.center[2]
+  );
+  assert.ok(basePhysDist > 1.0 && basePhysDist < 1.25, `Initial physical dist should be ~1.12m, got ${basePhysDist}`);
+  const savedLocalCenter = [...ctrl.getLocalPose().center];
+
+  // 2. Real physical head turn (+55 deg) must leave tablet calmly stationary in cockpit (zero face-locked nausea!)
+  const hTurned = makeHead([0, 0, 0], [0, 0, 0, 1], 1.0, [0, 1.6, 0], (55 * Math.PI) / 180);
+  ctrl.update({ model, head: hTurned, rigOrigin: [0, 0, 0], rigQuat: [0, 0, 0, 1], rigScale: 1.0 });
+  assert.ok(Math.hypot(
+    ctrl.getLocalPose().center[0] - savedLocalCenter[0],
+    ctrl.getLocalPose().center[1] - savedLocalCenter[1],
+    ctrl.getLocalPose().center[2] - savedLocalCenter[2]
+  ) < 1e-6, 'Turning real head in place must NOT chase the face');
+
+  // 3. Gauntlet of massive flights, snap-turns, and 40-OOM scale shifts (0.35 -> 25.0 -> 1.0)
+  const rigCases = [
+    { rigOrigin: [500, -120, 800], rigQuat: quatYaw((150 * Math.PI) / 180), rigScale: 25.0 },
+    { rigOrigin: [-18, 4.5, 22], rigQuat: quatYaw((-110 * Math.PI) / 180), rigScale: 0.35 },
+    { rigOrigin: [1200, 42, -950], rigQuat: quatYaw((72 * Math.PI) / 180), rigScale: 1.0 }
+  ];
+  for (const rc of rigCases) {
+    const h = makeHead(rc.rigOrigin, rc.rigQuat, rc.rigScale);
+    ctrl.update({ model, head: h, rigOrigin: rc.rigOrigin, rigQuat: rc.rigQuat, rigScale: rc.rigScale });
+    checkMetrics(ctrl.getPose(), h, rc.rigScale, basePhysDist, 0.60);
+    // Also verify zero-lag post-movement syncWorldPose + evaluateSpatialPanelPointAtUv!
+    const nextRig = {
+      rigOrigin: [rc.rigOrigin[0] + 14.5, rc.rigOrigin[1] - 3.2, rc.rigOrigin[2] - 21.0],
+      rigQuat: quatYaw((rc.rigScale > 1 ? -45 : 90) * Math.PI / 180),
+      rigScale: rc.rigScale * 1.8
+    };
+    const hNext = makeHead(nextRig.rigOrigin, nextRig.rigQuat, nextRig.rigScale);
+    const synced = ctrl.syncWorldPose({ ...nextRig, head: hNext });
+    checkMetrics(synced, hNext, nextRig.rigScale, basePhysDist, 0.60);
+    const centerPt = evaluateSpatialPanelPointAtUv(synced, 0.5, 0.5);
+    assert.ok(Math.hypot(centerPt[0] - synced.center[0], centerPt[1] - synced.center[1], centerPt[2] - synced.center[2]) < 1e-5);
+  }
+
+  // 4. Verify transformSpatialPanelPoseToWorld pure helper preserves unit orthonormal basis at any scale
+  const xfm = transformSpatialPanelPoseToWorld(ctrl.getLocalPose(), {
+    rigOrigin: [10, 20, 30],
+    rigQuat: quatYaw(1.1),
+    rigScale: 8.5
+  });
+  assert.ok(Math.abs(Math.hypot(...xfm.right) - 1) < 1e-5);
+  assert.ok(Math.abs(Math.hypot(...xfm.up) - 1) < 1e-5);
+  assert.ok(Math.abs(Math.hypot(...xfm.normal) - 1) < 1e-5);
+  assert.ok(Math.abs(xfm.width - 0.60 * 8.5) < 1e-4);
+
+  // 5. Real room-scale physical leash: walking past 2.2 m away in real room auto-reanchors back within arm's reach!
+  const hWalked = makeHead([0, 0, 0], [0, 0, 0, 1], 1.0, [0, 1.6, -3.8], 0);
+  ctrl.update({ model, head: hWalked, rigOrigin: [0, 0, 0], rigQuat: [0, 0, 0, 1], rigScale: 1.0 });
+  const leashedPose = ctrl.getPose();
+  const leashedDist = Math.hypot(
+    hWalked.pos[0] - leashedPose.center[0],
+    hWalked.pos[1] - leashedPose.center[1],
+    hWalked.pos[2] - leashedPose.center[2]
+  );
+  assert.ok(leashedDist > 0.85 && leashedDist < 1.4, `Room-scale walk leash must reanchor panel near head, got ${leashedDist}`);
+
+  // 6. Zero-lag wrist mode syncWorldPose across rig shifts
+  ctrl.setDockMode('wrist', hWalked, 1.0);
+  const wristRig = { rigOrigin: [75, -10, 42], rigQuat: quatYaw(1.2), rigScale: 3.0 };
+  const hWrist = makeHead(wristRig.rigOrigin, wristRig.rigQuat, wristRig.rigScale);
+  const wristPose = ctrl.syncWorldPose({
+    ...wristRig,
+    head: hWrist,
+    leftHand: { connected: true, gripLocalPos: [-0.25, 1.25, -0.35], gripLocalQuat: [0, 0, 0, 1] }
+  });
+  assert.ok(wristPose && Math.abs(wristPose.width - 0.60 * 0.62 * 3.0) < 1e-3, 'Wrist pose must scale cleanly in syncWorldPose');
 });

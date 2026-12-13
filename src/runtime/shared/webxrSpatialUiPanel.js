@@ -38,6 +38,62 @@ function v3Norm(a, fallback = [0, 0, 1]) {
   const l = Math.hypot(a[0], a[1], a[2]);
   return l > 1e-6 ? [a[0] / l, a[1] / l, a[2] / l] : [...fallback];
 }
+function qNorm(q) {
+  if (!Array.isArray(q) || q.length < 4) return [0, 0, 0, 1];
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  return l > 1e-8 ? [q[0] / l, q[1] / l, q[2] / l, q[3] / l] : [0, 0, 0, 1];
+}
+function qInv(q) {
+  const n = qNorm(q);
+  return [-n[0], -n[1], -n[2], n[3]];
+}
+function qMul(a, b) {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+  ];
+}
+
+/**
+ * Evaluate a 3D world point on a spatial panel quad at normalized panel UV `(u, v)`.
+ */
+export function evaluateSpatialPanelPointAtUv(pose, u, v) {
+  if (!pose || !pose.center || !pose.right || !pose.up) return null;
+  const dx = (Number(u) - 0.5) * pose.width;
+  const dy = (0.5 - Number(v)) * pose.height;
+  return [
+    pose.center[0] + pose.right[0] * dx + pose.up[0] * dy,
+    pose.center[1] + pose.right[1] * dx + pose.up[1] * dy,
+    pose.center[2] + pose.right[2] * dx + pose.up[2] * dy
+  ];
+}
+
+/**
+ * Transform a rig-local (`refSpace` physical-meter) panel pose into current 3D world space
+ * using the active player rig `(rigOrigin, rigQuat, rigScale)`.
+ * Keeps the tablet rock-solid in physical arm's-reach meters across ALL movements, snap-turns,
+ * world grabs, planetary landings, and 41.75-OOM scale shifts — without head-locked nausea!
+ */
+export function transformSpatialPanelPoseToWorld(localPose, {
+  rigOrigin = [0, 0, 0],
+  rigQuat = [0, 0, 0, 1],
+  rigScale = 1.0
+} = {}) {
+  if (!localPose) return null;
+  const s = Math.max(1e-4, Number(rigScale) || 1.0);
+  const q = qNorm(rigQuat);
+  const off = xrQuatRotateVec(q, [localPose.center[0] * s, localPose.center[1] * s, localPose.center[2] * s]);
+  return {
+    center: [rigOrigin[0] + off[0], rigOrigin[1] + off[1], rigOrigin[2] + off[2]],
+    right: xrQuatRotateVec(q, localPose.right),
+    up: xrQuatRotateVec(q, localPose.up),
+    normal: xrQuatRotateVec(q, localPose.normal),
+    width: localPose.width * s,
+    height: localPose.height * s
+  };
+}
 
 /**
  * Compute an ergonomic 3D world-space panel pose (`center`, `right`, `up`, `normal`, `width`, `height`)
@@ -137,7 +193,9 @@ export function createSpatialUiPanelController({
   let open = Boolean(initialOpen);
   let dockMode = initialDockMode === 'wrist' ? 'wrist' : 'floating';
   let activeTabId = tabs[0]?.id || 'main';
+  let localPose = null; // Rig-local physical-meter pose (persists seamlessly through moves/turns/40-OOM shifts!)
   let currentPose = null;
+  let lastRig = { rigOrigin: [0, 0, 0], rigQuat: [0, 0, 0, 1], rigScale: 1.0 };
   let needsRecenter = true;
   let grabDrag = null; // { dist, localOff }
   let hoverItemId = null;
@@ -266,18 +324,72 @@ export function createSpatialUiPanelController({
     return { item: null, isGrabBar: false };
   }
 
-  function recenter(headInfo, rigScale = 1.0, { centered = false } = {}) {
-    currentPose = computeSpatialPanelPose({
+  function getLocalHeadBasis(headInfo) {
+    const pos = Array.isArray(headInfo?.localPos)
+      ? headInfo.localPos
+      : (Array.isArray(headInfo?.pos) ? headInfo.pos : [0, 1.5, 0]);
+    const forwardFlat = Array.isArray(headInfo?.localForwardFlat)
+      ? headInfo.localForwardFlat
+      : (Array.isArray(headInfo?.forwardFlat) ? headInfo.forwardFlat : [0, 0, -1]);
+    const rightFlat = Array.isArray(headInfo?.localRightFlat)
+      ? headInfo.localRightFlat
+      : (Array.isArray(headInfo?.rightFlat) ? headInfo.rightFlat : [1, 0, 0]);
+    return { pos, forwardFlat, rightFlat };
+  }
+
+  function recenter(headInfo, rigScale = 1.0, { centered = false, rigOrigin = null, rigQuat = null } = {}) {
+    if (Array.isArray(rigOrigin)) lastRig.rigOrigin = [...rigOrigin];
+    if (Array.isArray(rigQuat)) lastRig.rigQuat = qNorm(rigQuat);
+    if (Number.isFinite(rigScale) && rigScale > 0) lastRig.rigScale = Math.max(1e-4, rigScale);
+    const lh = getLocalHeadBasis(headInfo);
+    localPose = computeSpatialPanelPose({
       dockMode: 'floating',
-      headPos: headInfo?.pos || [0, 1.5, 0],
-      headForwardFlat: headInfo?.forwardFlat || [0, 0, -1],
-      headRightFlat: headInfo?.rightFlat || [1, 0, 0],
-      rigScale,
+      headPos: lh.pos,
+      headForwardFlat: lh.forwardFlat,
+      headRightFlat: lh.rightFlat,
+      rigScale: 1.0,
       sideOffset: centered ? 0.0 : defaultSideOffset,
       distanceM: defaultDistanceM,
       widthM: defaultWidthM
     });
+    currentPose = transformSpatialPanelPoseToWorld(localPose, lastRig);
     needsRecenter = false;
+  }
+
+  function syncWorldPose({
+    rigOrigin = null,
+    rigQuat = null,
+    rigScale = null,
+    head = null,
+    leftHand = null
+  } = {}) {
+    if (Array.isArray(rigOrigin)) lastRig.rigOrigin = [...rigOrigin];
+    if (Array.isArray(rigQuat)) lastRig.rigQuat = qNorm(rigQuat);
+    if (Number.isFinite(rigScale) && rigScale > 0) lastRig.rigScale = Math.max(1e-4, rigScale);
+    if (!open) return null;
+    if (dockMode === 'wrist' && leftHand?.connected && (leftHand.gripPos || leftHand.gripLocalPos) && (leftHand.gripQuat || leftHand.gripLocalQuat)) {
+      const s = lastRig.rigScale;
+      const gPos = Array.isArray(leftHand.gripLocalPos)
+        ? v3Add(lastRig.rigOrigin, v3Scale(xrQuatRotateVec(lastRig.rigQuat, leftHand.gripLocalPos), s))
+        : leftHand.gripPos;
+      const gQuat = Array.isArray(leftHand.gripLocalQuat)
+        ? qNorm(qMul(lastRig.rigQuat, leftHand.gripLocalQuat))
+        : leftHand.gripQuat;
+      const hPos = Array.isArray(head?.localPos)
+        ? v3Add(lastRig.rigOrigin, v3Scale(xrQuatRotateVec(lastRig.rigQuat, head.localPos), s))
+        : (head?.pos || [0, 1.5, 0]);
+      currentPose = computeSpatialPanelPose({
+        dockMode: 'wrist',
+        headPos: hPos,
+        leftGripPos: gPos,
+        leftGripQuat: gQuat,
+        rigScale: s,
+        widthM: defaultWidthM
+      });
+    } else if (localPose) {
+      currentPose = transformSpatialPanelPoseToWorld(localPose, lastRig);
+    }
+    return currentPose;
   }
 
   function update({
@@ -285,6 +397,8 @@ export function createSpatialUiPanelController({
     head = null,
     leftHand = null,
     rightHand = null,
+    rigOrigin = null,
+    rigQuat = null,
     rigScale = 1.0
   } = {}) {
     if (model) {
@@ -303,6 +417,11 @@ export function createSpatialUiPanelController({
       }
     }
 
+    const s = Math.max(1e-4, Number(rigScale) || 1.0);
+    if (Array.isArray(rigOrigin)) lastRig.rigOrigin = [...rigOrigin];
+    if (Array.isArray(rigQuat)) lastRig.rigQuat = qNorm(rigQuat);
+    lastRig.rigScale = s;
+
     if (!open) {
       hoverItemId = null;
       hoverGrabBar = false;
@@ -311,7 +430,6 @@ export function createSpatialUiPanelController({
       return { open: false, pose: null, hit: null, clickedId: null, hoveredChanged: false, panelCapturedInput: false };
     }
 
-    const s = Math.max(1e-3, Number(rigScale) || 1.0);
     if (dockMode === 'wrist' && leftHand?.connected && leftHand.gripPos && leftHand.gripQuat) {
       currentPose = computeSpatialPanelPose({
         dockMode: 'wrist',
@@ -322,43 +440,68 @@ export function createSpatialUiPanelController({
         widthM: defaultWidthM
       });
       grabDrag = null;
-    } else if (!currentPose || needsRecenter) {
-      recenter(head, s, { centered: false });
     } else {
-      // Keep floating panel scaled proportionally if rigScale changed significantly (e.g. 2-hand zoom!)
-      const targetW = defaultWidthM * s;
-      const targetH = targetW / SPATIAL_PANEL_ASPECT;
-      if (Math.abs(currentPose.width - targetW) > 1e-3) {
-        const hp = head?.pos || [0, 1.5, 0];
-        const ratio = targetW / Math.max(1e-4, currentPose.width);
-        const rel = v3Sub(currentPose.center, hp);
-        currentPose = {
-          ...currentPose,
-          center: v3Add(hp, v3Scale(rel, ratio)),
-          width: targetW,
-          height: targetH
-        };
+      if (!localPose || needsRecenter) {
+        recenter(head, s, { centered: false });
+      } else {
+        // Real room-scale physical leash: if the user physically walks > 2.2 m away in their room,
+        // bring the floating tablet smoothly back within comfortable arm's reach!
+        const lh = getLocalHeadBasis(head);
+        const physDist = Math.hypot(
+          lh.pos[0] - localPose.center[0],
+          lh.pos[1] - localPose.center[1],
+          lh.pos[2] - localPose.center[2]
+        );
+        if (physDist > 2.2) {
+          recenter(head, s, { centered: false });
+        } else {
+          currentPose = transformSpatialPanelPoseToWorld(localPose, lastRig);
+        }
       }
     }
 
-    // Active drag of the floating panel's top grab bar
+    // Active drag of the floating panel's top grab bar (persisted in rig-local physical meters!)
     if (grabDrag && rightHand?.connected && rightHand.rayOrigin && rightHand.rayDir) {
       if (rightHand.triggerDown || rightHand.squeezeDown) {
-        const newCenter = v3Add(
+        const newWorldCenter = v3Add(
           v3Add(rightHand.rayOrigin, v3Scale(rightHand.rayDir, grabDrag.dist)),
           grabDrag.offset
         );
-        const hp = head?.pos || [0, 1.5, 0];
-        const toHead = v3Norm(v3Sub(hp, newCenter), [0, 0, 1]);
-        const right = v3Norm(v3Cross([0, 1, 0], toHead), currentPose.right);
-        const up = v3Norm(v3Cross(toHead, right), [0, 1, 0]);
-        const normal = v3Norm(v3Cross(right, up), toHead);
-        currentPose = { ...currentPose, center: newCenter, right, up, normal };
+        const qInvRig = qInv(lastRig.rigQuat);
+        const relRig = v3Sub(newWorldCenter, lastRig.rigOrigin);
+        let locCenter = v3Scale(xrQuatRotateVec(qInvRig, relRig), 1.0 / s);
+        const lh = getLocalHeadBasis(head);
+        const fromHead = v3Sub(locCenter, lh.pos);
+        const fDist = Math.hypot(fromHead[0], fromHead[1], fromHead[2]);
+        if (fDist > 2.0 || fDist < 0.42) {
+          const clamped = Math.max(0.42, Math.min(2.0, fDist || 1.0));
+          locCenter = v3Add(lh.pos, v3Scale(v3Norm(fromHead, lh.forwardFlat), clamped));
+        }
+        const toHeadLoc = v3Norm(v3Sub(lh.pos, locCenter), [0, 0, 1]);
+        const rLoc = v3Norm(v3Cross([0, 1, 0], toHeadLoc), localPose?.right || [1, 0, 0]);
+        const uLoc = v3Norm(v3Cross(toHeadLoc, rLoc), [0, 1, 0]);
+        const nLoc = v3Norm(v3Cross(rLoc, uLoc), toHeadLoc);
+        localPose = {
+          center: locCenter,
+          right: rLoc,
+          up: uLoc,
+          normal: nLoc,
+          width: defaultWidthM,
+          height: defaultWidthM / SPATIAL_PANEL_ASPECT
+        };
+        currentPose = transformSpatialPanelPoseToWorld(localPose, lastRig);
         hoverGrabBar = true;
         return {
           open: true,
           pose: currentPose,
-          hit: { hit: true, dist: grabDrag.dist, worldPos: v3Add(rightHand.rayOrigin, v3Scale(rightHand.rayDir, grabDrag.dist)), normal, u: 0.3, v: 0.06 },
+          hit: {
+            hit: true,
+            dist: grabDrag.dist,
+            worldPos: v3Add(rightHand.rayOrigin, v3Scale(rightHand.rayDir, grabDrag.dist)),
+            normal: currentPose.normal,
+            u: 0.3,
+            v: 0.06
+          },
           clickedId: null,
           hoveredChanged: false,
           panelCapturedInput: true
@@ -577,8 +720,10 @@ export function createSpatialUiPanelController({
 
   return {
     update,
+    syncWorldPose,
     paintToCanvas,
     recenter,
+    getLocalPose: () => localPose,
     isOpen: () => open,
     setOpen: (v, headInfo = null, rigScale = 1.0) => {
       const next = Boolean(v);

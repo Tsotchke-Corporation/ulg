@@ -79,7 +79,10 @@ import {
   xrQuatMul,
   xrQuatNorm
 } from '../runtime/shared/webxrInteractionController.js';
-import { createSpatialUiPanelController } from '../runtime/shared/webxrSpatialUiPanel.js';
+import {
+  createSpatialUiPanelController,
+  evaluateSpatialPanelPointAtUv
+} from '../runtime/shared/webxrSpatialUiPanel.js';
 import { createWorkshopSideAstrophysicsBridge } from '../runtime/unified/workshopAstrophysicsBridge.js';
 import {
   ESHKOL_LIVE_LAW_PANEL_SCHEMA,
@@ -1251,6 +1254,7 @@ export async function mountUlgWorkshopDemo() {
         ? (st.mode === 'webxr-ar' ? '🥽 Exit AR' : (st.mode === 'webxr-native' ? '🥽 Exit VR' : '🥽 Exit SBS'))
         : '🥽 VR/AR';
       if (st.active) {
+        xrPanel.setOpen(false);
         xrPanel.setOpen(true);
         xrController.setRadialMenuOpen(true);
         showToast(`WebXR: ${st.statusText}`);
@@ -1666,18 +1670,50 @@ export async function mountUlgWorkshopDemo() {
       head: snap.head,
       leftHand: snap.left,
       rightHand: snap.right,
+      rigOrigin: effRigOrigin,
+      rigQuat,
       rigScale: xrRig.scale
     });
     const rayFeedback = handleWorkshopXrInput(snap, panelRes, dtSec);
-    // Re-read potentially updated rig origin/yaw after locomotion/snap-turn for zero-lag stereo rendering!
+    // Re-read potentially updated rig origin/yaw/scale after locomotion/snap-turn/world-grab
+    // and sync controllers, lasers, AND the 3D spatial VR tablet into zero-lag unison!
     const finalRigOrigin = [xrRig.origin[0], xrRig.origin[1] + floorFixY, xrRig.origin[2]];
     const finalRigQuat = [0, Math.sin(xrRig.yaw * 0.5), 0, Math.cos(xrRig.yaw * 0.5)];
+    xrController.resyncRig({
+      rigOrigin: finalRigOrigin,
+      rigQuat: finalRigQuat,
+      rigScale: xrRig.scale
+    });
+    xrPanel.syncWorldPose({
+      rigOrigin: finalRigOrigin,
+      rigQuat: finalRigQuat,
+      rigScale: xrRig.scale,
+      head: snap.head,
+      leftHand: snap.left
+    });
+
+    let finalRightHitDist = rayFeedback.rightHitDist;
+    let finalRightHitPos = rayFeedback.rightHitPos;
+    let finalRightHitNormal = rayFeedback.rightHitNormal;
+    if (panelRes.hit) {
+      const syncedPose = xrPanel.getPose();
+      const syncedPos = syncedPose ? evaluateSpatialPanelPointAtUv(syncedPose, panelRes.hit.u, panelRes.hit.v) : null;
+      if (syncedPos && snap.right.rayOrigin) {
+        finalRightHitPos = syncedPos;
+        finalRightHitDist = Math.hypot(
+          syncedPos[0] - snap.right.rayOrigin[0],
+          syncedPos[1] - snap.right.rayOrigin[1],
+          syncedPos[2] - snap.right.rayOrigin[2]
+        );
+        finalRightHitNormal = syncedPose.normal;
+      }
+    }
 
     xrActiveOverlay = xrController.buildXrOverlayGeometry({
       rigScale: xrRig.scale,
-      rightHitDist: rayFeedback.rightHitDist,
-      rightHitPos: rayFeedback.rightHitPos,
-      rightHitNormal: rayFeedback.rightHitNormal,
+      rightHitDist: finalRightHitDist,
+      rightHitPos: finalRightHitPos,
+      rightHitNormal: finalRightHitNormal,
       hideRadialWheel: true
     });
 
@@ -2644,6 +2680,7 @@ export async function mountUlgWorkshopDemo() {
     getXrBridge: () => xrBridge,
     getXrController: () => xrController,
     getXrPanel: () => xrPanel,
+    getXrRig: () => ({ rigOrigin: [...xrRig.origin], rigYaw: xrRig.yaw, rigScale: xrRig.scale }),
     deployToWorld: () => astroBridge.deployAssemblyToWorld(assembly, { editMachineId: embeddedEditMachineId }),
     getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
     getEshkolLawPanel: () => eshkolLawPanel,

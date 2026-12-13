@@ -64,9 +64,12 @@ function emptyHandState(handedness) {
     rayOrigin: null,
     rayDir: null,
     rayQuat: null,
+    rayLocalOrigin: null,
+    rayLocalQuat: null,
     gripPos: null,
     gripLocalPos: null,
     gripQuat: null,
+    gripLocalQuat: null,
     trigger: 0,
     triggerDown: false,
     triggerPressed: false,
@@ -114,7 +117,11 @@ export function createWebXrInteractionController({
       right: [1, 0, 0],
       up: [0, 1, 0],
       forwardFlat: [0, 0, -1],
-      rightFlat: [1, 0, 0]
+      rightFlat: [1, 0, 0],
+      localPos: [0, 1.5, 0],
+      localQuat: [0, 0, 0, 1],
+      localForwardFlat: [0, 0, -1],
+      localRightFlat: [1, 0, 0]
     },
     left: emptyHandState('left'),
     right: emptyHandState('right'),
@@ -148,6 +155,8 @@ export function createWebXrInteractionController({
       next.rayOrigin = rayW.pos;
       next.rayDir = rayW.dir;
       next.rayQuat = rayW.quat;
+      next.rayLocalOrigin = rayW.localPos;
+      next.rayLocalQuat = rayW.localQuat;
     }
 
     const gripPose = src.gripSpace ? frame.getPose(src.gripSpace, refSpace) : null;
@@ -156,10 +165,12 @@ export function createWebXrInteractionController({
       next.gripPos = gripW.pos;
       next.gripLocalPos = gripW.localPos;
       next.gripQuat = gripW.quat;
+      next.gripLocalQuat = gripW.localQuat;
     } else if (rayW) {
       next.gripPos = [...rayW.pos];
       next.gripLocalPos = [...rayW.localPos];
       next.gripQuat = [...rayW.quat];
+      next.gripLocalQuat = [...rayW.localQuat];
     }
 
     // Standard XR Gamepad inputs (Quest Touch Plus: buttons 0=trigger, 1=grip, 4=A/X, 5=B/Y; axes[2,3]=thumbstick)
@@ -197,7 +208,13 @@ export function createWebXrInteractionController({
         const jp = frame.getJointPose(jSpace, refSpace);
         const jw = transformPoseToWorld(jp, rigOrigin, rigQuat, rigScale);
         if (jw) {
-          next.handJoints.push({ name: jn, pos: jw.pos, radius: (jp.radius || 0.008) * Math.max(1e-4, rigScale) });
+          next.handJoints.push({
+            name: jn,
+            pos: jw.pos,
+            localPos: jw.localPos,
+            localRadius: jp.radius || 0.008,
+            radius: (jp.radius || 0.008) * Math.max(1e-4, rigScale)
+          });
           if (jn === 'thumb-tip') thumbPos = jw.pos;
           if (jn === 'index-finger-tip') indexPos = jw.pos;
         }
@@ -240,7 +257,7 @@ export function createWebXrInteractionController({
     const s = Math.max(1e-4, Number(rigScale) || 1.0);
     const qRig = xrQuatNorm(rigQuat);
 
-    // Track true 6-DOF world headset basis for natural head-relative locomotion & panel spawning!
+    // Track true 6-DOF world AND rig-local headset basis for head-relative locomotion & cockpit-anchored UI!
     const hW = headPose?.transform ? transformPoseToWorld(headPose, rigOrigin, qRig, s) : null;
     const head = hW
       ? {
@@ -250,7 +267,11 @@ export function createWebXrInteractionController({
         right: hW.right,
         up: hW.up,
         forwardFlat: normalizeFlatXZ(hW.dir, xrQuatRotateVec(qRig, [0, 0, -1])),
-        rightFlat: normalizeFlatXZ(hW.right, xrQuatRotateVec(qRig, [1, 0, 0]))
+        rightFlat: normalizeFlatXZ(hW.right, xrQuatRotateVec(qRig, [1, 0, 0])),
+        localPos: hW.localPos,
+        localQuat: hW.localQuat,
+        localForwardFlat: normalizeFlatXZ(xrQuatRotateVec(hW.localQuat, [0, 0, -1]), [0, 0, -1]),
+        localRightFlat: normalizeFlatXZ(xrQuatRotateVec(hW.localQuat, [1, 0, 0]), [1, 0, 0])
       }
       : {
         pos: [rigOrigin[0], rigOrigin[1] + 1.5 * s, rigOrigin[2]],
@@ -259,7 +280,11 @@ export function createWebXrInteractionController({
         right: xrQuatRotateVec(qRig, [1, 0, 0]),
         up: [0, 1, 0],
         forwardFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [0, 0, -1]), [0, 0, -1]),
-        rightFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [1, 0, 0]), [1, 0, 0])
+        rightFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [1, 0, 0]), [1, 0, 0]),
+        localPos: [0, 1.5, 0],
+        localQuat: [0, 0, 0, 1],
+        localForwardFlat: [0, 0, -1],
+        localRightFlat: [1, 0, 0]
       };
 
     const left = emptyHandState('left');
@@ -588,8 +613,78 @@ export function createWebXrInteractionController({
     return { lines: new Float32Array(lines), tris: new Float32Array(tris) };
   }
 
+  /**
+   * Re-project the current frame's head, controller rays/grips, and hand joints from their
+   * rig-local `refSpace` poses into an updated post-movement `(rigOrigin, rigQuat, rigScale)`
+   * so lasers, controller meshes, and spatial tablets render with zero 1-frame lag after
+   * locomotion, snap-turns, world grabs, landings, or 40-OOM scale shifts.
+   */
+  function resyncRig({
+    rigOrigin = [0, 0, 0],
+    rigQuat = [0, 0, 0, 1],
+    rigScale = 1.0
+  } = {}) {
+    const s = Math.max(1e-4, Number(rigScale) || 1.0);
+    const qRig = xrQuatNorm(rigQuat);
+    lastSnapshot.rigQuat = qRig;
+    const projectPoint = (lp) => {
+      const r = xrQuatRotateVec(qRig, [lp[0] * s, lp[1] * s, lp[2] * s]);
+      return [rigOrigin[0] + r[0], rigOrigin[1] + r[1], rigOrigin[2] + r[2]];
+    };
+
+    const h = lastSnapshot.head;
+    if (h && Array.isArray(h.localPos) && Array.isArray(h.localQuat)) {
+      const hq = xrQuatNorm(xrQuatMul(qRig, h.localQuat));
+      const hDir = xrQuatRotateVec(hq, [0, 0, -1]);
+      const hRgt = xrQuatRotateVec(hq, [1, 0, 0]);
+      const hUp = xrQuatRotateVec(hq, [0, 1, 0]);
+      h.pos = projectPoint(h.localPos);
+      h.quat = hq;
+      h.forward = hDir;
+      h.right = hRgt;
+      h.up = hUp;
+      h.forwardFlat = normalizeFlatXZ(hDir, xrQuatRotateVec(qRig, [0, 0, -1]));
+      h.rightFlat = normalizeFlatXZ(hRgt, xrQuatRotateVec(qRig, [1, 0, 0]));
+    }
+
+    for (const hand of [lastSnapshot.left, lastSnapshot.right]) {
+      if (!hand || !hand.connected) continue;
+      if (Array.isArray(hand.rayLocalOrigin) && Array.isArray(hand.rayLocalQuat)) {
+        const rq = xrQuatNorm(xrQuatMul(qRig, hand.rayLocalQuat));
+        hand.rayOrigin = projectPoint(hand.rayLocalOrigin);
+        hand.rayQuat = rq;
+        hand.rayDir = xrQuatRotateVec(rq, [0, 0, -1]);
+      }
+      if (Array.isArray(hand.gripLocalPos) && Array.isArray(hand.gripLocalQuat)) {
+        hand.gripPos = projectPoint(hand.gripLocalPos);
+        hand.gripQuat = xrQuatNorm(xrQuatMul(qRig, hand.gripLocalQuat));
+      }
+      if (Array.isArray(hand.handJoints) && hand.handJoints.length > 0) {
+        let thumbPos = null;
+        let indexPos = null;
+        for (const j of hand.handJoints) {
+          if (Array.isArray(j.localPos)) {
+            j.pos = projectPoint(j.localPos);
+            j.radius = (j.localRadius || 0.008) * s;
+            if (j.name === 'thumb-tip') thumbPos = j.pos;
+            if (j.name === 'index-finger-tip') indexPos = j.pos;
+          }
+        }
+        if (thumbPos && indexPos) {
+          hand.pinchPos = [
+            0.5 * (thumbPos[0] + indexPos[0]),
+            0.5 * (thumbPos[1] + indexPos[1]),
+            0.5 * (thumbPos[2] + indexPos[2])
+          ];
+        }
+      }
+    }
+    return lastSnapshot;
+  }
+
   return {
     update,
+    resyncRig,
     pulseHaptic,
     buildXrOverlayGeometry,
     getSnapshot: () => lastSnapshot,

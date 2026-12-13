@@ -249,8 +249,29 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
       await helpers.waitXrFrames(xrBridge, 8);
       const stSpace0 = xrBridge.getState();
 
-      // 1A. Verify 3D Spatial VR Cosmic Tablet is visible, hoverable & clickable in Space VR!
+      // 1A. Verify 3D Spatial VR Cosmic Tablet is visible, hoverable, clickable, AND stays
+      // rock-solid at physical arm's reach through flights, snap-turns, 40-OOM scale shifts & landings!
+      const measureTablet = () => {
+        const pose = xrPanel.getPose();
+        const snap = xrCtrl.getSnapshot();
+        const rig = demo.getXrRig();
+        if (!pose || !snap?.head?.pos || !rig) return null;
+        const dx = snap.head.pos[0] - pose.center[0];
+        const dy = snap.head.pos[1] - pose.center[1];
+        const dz = snap.head.pos[2] - pose.center[2];
+        const dist = Math.hypot(dx, dy, dz);
+        const s = Math.max(1e-4, rig.rigScale || 1.0);
+        return {
+          physDist: dist / s,
+          physWidth: pose.width / s,
+          facingDot: (dx * pose.normal[0] + dy * pose.normal[1] + dz * pose.normal[2]) / Math.max(1e-6, dist),
+          rigScale: s,
+          level: demo.getState().level
+        };
+      };
+
       const panelOpenOnEnter = xrPanel.isOpen();
+      const tabletMetricsInit = measureTablet();
       helpers.aimRightHandAtPanelItem(q3, xrPanel, xrCtrl, 'scale:2');
       await helpers.waitXrFrames(xrBridge, 4);
       const spWithTablet = helpers.captureIwerStereo(q3, { bgLumaThresh: 35, wantPng });
@@ -259,10 +280,45 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
       const clickedL2 = await helpers.clickPanelItem(q3, xrBridge, xrPanel, xrCtrl, 'scale:2');
       await helpers.waitXrFrames(xrBridge, 6);
       const levelAfterL2Click = demo.getState().level;
+      const tabletMetricsAfterL2 = measureTablet();
+
+      // Fly with Left Stick + perform two +30 deg Comfort Snap-Turns while in Space VR!
+      q3.controllers.left.updateAxes('thumbstick', 0.65, -0.85);
+      await helpers.waitXrFrames(xrBridge, 10);
+      q3.controllers.left.updateAxes('thumbstick', 0, 0);
+      for (let st = 0; st < 2; st += 1) {
+        q3.controllers.right.updateAxes('thumbstick', 0.90, 0);
+        await helpers.waitXrFrames(xrBridge, 3);
+        q3.controllers.right.updateAxes('thumbstick', 0, 0);
+        await helpers.waitXrFrames(xrBridge, 3);
+      }
+      const tabletMetricsAfterFlyTurn = measureTablet();
+
+      // AFTER flying and snap-turning, laser-click `L0 Cosmic Web` right on the tablet!
+      const clickedL0AfterMove = await helpers.clickPanelItem(q3, xrBridge, xrPanel, xrCtrl, 'scale:0');
+      await helpers.waitXrFrames(xrBridge, 8);
+      const levelAfterL0Click = demo.getState().level;
+      const tabletMetricsAtL0 = measureTablet();
+      const spL0TabletAfterMove = helpers.captureIwerStereo(q3, { bgLumaThresh: 20, wantPng });
+
+      // Fly & snap-turn AGAIN in L0 Cosmic Web, then jump 40 OOM to `L7 Nucleus`!
+      q3.controllers.left.updateAxes('thumbstick', -0.75, -0.70);
+      await helpers.waitXrFrames(xrBridge, 8);
+      q3.controllers.left.updateAxes('thumbstick', 0, 0);
+      q3.controllers.right.updateAxes('thumbstick', -0.90, 0);
+      await helpers.waitXrFrames(xrBridge, 3);
+      q3.controllers.right.updateAxes('thumbstick', 0, 0);
+      await helpers.waitXrFrames(xrBridge, 3);
+      const clickedL7AfterMove = await helpers.clickPanelItem(q3, xrBridge, xrPanel, xrCtrl, 'scale:7');
+      await helpers.waitXrFrames(xrBridge, 8);
+      const levelAfterL7Click = demo.getState().level;
+      const tabletMetricsAtL7 = measureTablet();
+
       // Click `L4 Planet` to return cleanly to Earth!
       await helpers.clickPanelItem(q3, xrBridge, xrPanel, xrCtrl, 'scale:4');
-      await helpers.waitXrFrames(xrBridge, 6);
+      await helpers.waitXrFrames(xrBridge, 8);
       const levelAfterL4Click = demo.getState().level;
+      const tabletMetricsBackL4 = measureTablet();
 
       // Toggle VR Tablet OFF with Left Y button for clean planet centroid 6-DOF head-tracking sweep!
       q3.controllers.left.updateButtonValue('y-button', 1.0);
@@ -308,12 +364,26 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
       await demo.setUseSolReference(true);
       await demo.enterSurfaceView({ bodyIndex: 'mars' });
       helpers.setQuestHeadPose(q3, [0, 1.6, 0], 0, 0, 0);
-      // Open VR Tablet via Left Y on Mars Surface!
+      // Open VR Tablet via Left Y on Mars Surface, fly UFO + snap-turn, and verify tablet stays with player!
       q3.controllers.left.updateButtonValue('y-button', 1.0);
       await helpers.waitXrFrames(xrBridge, 3);
       q3.controllers.left.updateButtonValue('y-button', 0.0);
       await helpers.waitXrFrames(xrBridge, 8);
       const marsWithTablet = helpers.captureIwerStereo(q3, { bgLumaThresh: 20, wantPng });
+      const tabletMetricsMarsInit = measureTablet();
+
+      q3.controllers.left.updateAxes('thumbstick', 0.45, -0.90);
+      await helpers.waitXrFrames(xrBridge, 12);
+      q3.controllers.left.updateAxes('thumbstick', 0, 0);
+      for (let st = 0; st < 2; st += 1) {
+        q3.controllers.right.updateAxes('thumbstick', 0.90, 0);
+        await helpers.waitXrFrames(xrBridge, 3);
+        q3.controllers.right.updateAxes('thumbstick', 0, 0);
+        await helpers.waitXrFrames(xrBridge, 3);
+      }
+      await helpers.waitXrFrames(xrBridge, 4);
+      const tabletMetricsMarsAfterUfoFly = measureTablet();
+      const marsTabletAfterFly = helpers.captureIwerStereo(q3, { bgLumaThresh: 20, wantPng });
 
       // Hide tablet & sweep Mars pitch down/up + yaw left + laser fire
       q3.controllers.left.updateButtonValue('y-button', 1.0);
@@ -346,11 +416,24 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
         panelOpenOnEnter,
         clickedL2,
         levelAfterL2Click,
+        clickedL0AfterMove,
+        levelAfterL0Click,
+        clickedL7AfterMove,
+        levelAfterL7Click,
         levelAfterL4Click,
         panelClosedAfterY,
+        tabletMetricsInit,
+        tabletMetricsAfterL2,
+        tabletMetricsAfterFlyTurn,
+        tabletMetricsAtL0,
+        tabletMetricsAtL7,
+        tabletMetricsBackL4,
+        tabletMetricsMarsInit,
+        tabletMetricsMarsAfterUfoFly,
         spanBefore,
         spanAfterZoom,
         spWithTablet,
+        spL0TabletAfterMove,
         spCenter,
         spYawLeft,
         spYawRight,
@@ -358,6 +441,7 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
         spPitchDown,
         spTranslate,
         marsWithTablet,
+        marsTabletAfterFly,
         marsCenter,
         marsLookDown,
         marsLookUp,
@@ -368,7 +452,9 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
     if (SHOT_DIR) {
       await saveB64Png('00-uv-space-vr-tablet', uvIwer.spWithTablet?.png);
       await saveB64Png('01-uv-space-center', uvIwer.spCenter?.png);
+      await saveB64Png('02-uv-l0-tablet-after-move-turn', uvIwer.spL0TabletAfterMove?.png);
       await saveB64Png('08-uv-mars-vr-tablet', uvIwer.marsWithTablet?.png);
+      await saveB64Png('09-uv-mars-tablet-after-ufo-fly', uvIwer.marsTabletAfterFly?.png);
     }
 
     assert.equal(uvIwer.mode, 'webxr-native');
@@ -377,8 +463,32 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
     assert.equal(uvIwer.panelOpenOnEnter, true, 'Universes 3D VR tablet must open automatically on VR entry');
     assert.equal(uvIwer.clickedL2, true);
     assert.equal(uvIwer.levelAfterL2Click, 2, 'Laser-clicking L2 Solar Sys on 3D VR tablet MUST jump to Level 2');
+    assert.equal(uvIwer.clickedL0AfterMove, true, 'Tablet MUST remain laser-clickable after Left-Stick flight + 2x snap-turns');
+    assert.equal(uvIwer.levelAfterL0Click, 0, 'Laser-clicking L0 Cosmic Web after moving & snap-turning MUST jump to Level 0');
+    assert.equal(uvIwer.clickedL7AfterMove, true, 'Tablet MUST remain laser-clickable after L0 flight + snap-turn');
+    assert.equal(uvIwer.levelAfterL7Click, 7, 'Laser-clicking L7 Nucleus after 40-OOM jump MUST jump to Level 7');
     assert.equal(uvIwer.levelAfterL4Click, 4, 'Laser-clicking L4 Planet on 3D VR tablet MUST return to Level 4');
     assert.equal(uvIwer.panelClosedAfterY, true, 'Left Y button MUST close the 3D VR tablet');
+
+    // Assert rig-local tablet persistence at EVERY stage across flights, snap-turns, 40-OOM scale jumps & Mars UFO flight!
+    for (const [label, m] of [
+      ['init', uvIwer.tabletMetricsInit],
+      ['afterL2', uvIwer.tabletMetricsAfterL2],
+      ['afterFlyTurn', uvIwer.tabletMetricsAfterFlyTurn],
+      ['atL0', uvIwer.tabletMetricsAtL0],
+      ['atL7', uvIwer.tabletMetricsAtL7],
+      ['backL4', uvIwer.tabletMetricsBackL4],
+      ['marsInit', uvIwer.tabletMetricsMarsInit],
+      ['marsAfterUfoFly', uvIwer.tabletMetricsMarsAfterUfoFly]
+    ]) {
+      assert.ok(m, `Tablet metrics missing at stage ${label}`);
+      assert.ok(m.physDist >= 0.75 && m.physDist <= 1.45,
+        `Tablet drifted away at ${label}: physDist=${m.physDist?.toFixed(3)}m (expected 0.75..1.45m)`);
+      assert.ok(Math.abs(m.physWidth - 0.60) < 0.02,
+        `Tablet physical width drifted at ${label}: physWidth=${m.physWidth?.toFixed(3)}m`);
+      assert.ok(m.facingDot > 0.90,
+        `Tablet turned away from player at ${label}: facingDot=${m.facingDot?.toFixed(3)}`);
+    }
 
     assert.ok(uvIwer.spCenter.leftLit > 1500 && uvIwer.spCenter.rightLit > 1500);
     assert.ok(uvIwer.spCenter.diffPx > 250);
@@ -548,7 +658,16 @@ test('Meta Quest 3 Official IWER E2E: 3D Spatial VR Tablets, Stereo Rendering, 6
       universes: {
         panelOpenOnEnter: uvIwer.panelOpenOnEnter,
         levelAfterL2Click: uvIwer.levelAfterL2Click,
+        levelAfterL0Click: uvIwer.levelAfterL0Click,
+        levelAfterL7Click: uvIwer.levelAfterL7Click,
         levelAfterL4Click: uvIwer.levelAfterL4Click,
+        tabletPhysDistRange: [
+          uvIwer.tabletMetricsInit,
+          uvIwer.tabletMetricsAfterFlyTurn,
+          uvIwer.tabletMetricsAtL0,
+          uvIwer.tabletMetricsAtL7,
+          uvIwer.tabletMetricsMarsAfterUfoFly
+        ].map((m) => Number(m.physDist.toFixed(3))),
         panelClosedAfterY: uvIwer.panelClosedAfterY,
         spanDelta: Number((uvIwer.spanAfterZoom - uvIwer.spanBefore).toFixed(3)),
         spaceL: uvIwer.spCenter.leftLit,

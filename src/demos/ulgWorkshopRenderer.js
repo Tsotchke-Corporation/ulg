@@ -1432,6 +1432,20 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
   });
+  // Post-scene depth-less XR overlay pipelines (VR controllers, lasers, cursor dot) rendered AFTER
+  // the spatial VR tablet so lasers and cursors sit crisply IN FRONT OF the UI tablet and workbench!
+  const xrOverlayLinePipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: overlayMod, entryPoint: 'vs_overlay', buffers: overlayVbLayout },
+    fragment: { module: overlayMod, entryPoint: 'fs_overlay', targets: [{ format, blend: overlayBlend }] },
+    primitive: { topology: 'line-list' }
+  });
+  const xrOverlayFacePipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: overlayMod, entryPoint: 'vs_overlay', buffers: overlayVbLayout },
+    fragment: { module: overlayMod, entryPoint: 'fs_overlay', targets: [{ format, blend: overlayBlend }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' }
+  });
   const bgOverlayLine = device.createBindGroup({
     layout: overlayLinePipe.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
@@ -1440,15 +1454,27 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     layout: overlayFacePipe.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
   });
+  const bgXrOverlayLine = device.createBindGroup({
+    layout: xrOverlayLinePipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
+  });
+  const bgXrOverlayFace = device.createBindGroup({
+    layout: xrOverlayFacePipe.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }]
+  });
   let overlayLineBuf = null;
   let overlayLineCap = 0;
   let overlayFaceBuf = null;
   let overlayFaceCap = 0;
+  let xrOverlayLineBuf = null;
+  let xrOverlayLineCap = 0;
+  let xrOverlayFaceBuf = null;
+  let xrOverlayFaceCap = 0;
 
-  function uploadOverlayBuf(isLine, data) {
+  function uploadOverlayBuf(slot, data) {
     if (!data || data.byteLength === 0) return null;
     const needed = Math.max(256, Math.ceil(data.byteLength / 256) * 256);
-    if (isLine) {
+    if (slot === 'wings-line') {
       if (!overlayLineBuf || overlayLineCap < needed) {
         try { overlayLineBuf?.destroy(); } catch {}
         overlayLineCap = needed * 2;
@@ -1461,17 +1487,43 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       device.queue.writeBuffer(overlayLineBuf, 0, data);
       return overlayLineBuf;
     }
-    if (!overlayFaceBuf || overlayFaceCap < needed) {
-      try { overlayFaceBuf?.destroy(); } catch {}
-      overlayFaceCap = needed * 2;
-      overlayFaceBuf = device.createBuffer({
-        label: 'ulg-ws-overlay-faces',
-        size: overlayFaceCap,
+    if (slot === 'wings-face') {
+      if (!overlayFaceBuf || overlayFaceCap < needed) {
+        try { overlayFaceBuf?.destroy(); } catch {}
+        overlayFaceCap = needed * 2;
+        overlayFaceBuf = device.createBuffer({
+          label: 'ulg-ws-overlay-faces',
+          size: overlayFaceCap,
+          usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+        });
+      }
+      device.queue.writeBuffer(overlayFaceBuf, 0, data);
+      return overlayFaceBuf;
+    }
+    if (slot === 'xr-line') {
+      if (!xrOverlayLineBuf || xrOverlayLineCap < needed) {
+        try { xrOverlayLineBuf?.destroy(); } catch {}
+        xrOverlayLineCap = needed * 2;
+        xrOverlayLineBuf = device.createBuffer({
+          label: 'ulg-ws-xr-overlay-lines',
+          size: xrOverlayLineCap,
+          usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
+        });
+      }
+      device.queue.writeBuffer(xrOverlayLineBuf, 0, data);
+      return xrOverlayLineBuf;
+    }
+    if (!xrOverlayFaceBuf || xrOverlayFaceCap < needed) {
+      try { xrOverlayFaceBuf?.destroy(); } catch {}
+      xrOverlayFaceCap = needed * 2;
+      xrOverlayFaceBuf = device.createBuffer({
+        label: 'ulg-ws-xr-overlay-faces',
+        size: xrOverlayFaceCap,
         usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST
       });
     }
-    device.queue.writeBuffer(overlayFaceBuf, 0, data);
-    return overlayFaceBuf;
+    device.queue.writeBuffer(xrOverlayFaceBuf, 0, data);
+    return xrOverlayFaceBuf;
   }
 
   let depthTex = null;
@@ -1520,7 +1572,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const xrBlitPipeByFormat = new Map();
   const spatialPanelRenderer = createWebGpuSpatialUiPanelRenderer(device, {
     colorFormat: format,
-    depthFormat: 'depth24plus',
+    depthFormat: null,
     reversedZ: false,
     linearOutput: false
   });
@@ -1701,35 +1753,21 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       device.queue.writeBuffer(drawListBuf, 0, drawOrderScratch.buffer, 0, writeOff * 4);
     }
 
-    // Combine Wings3D & WebXR 3D overlay line/triangle streams cleanly
-    let mergedLines = null;
-    let mergedTris = null;
-    const wLines = wingsOverlay?.lines;
-    const xLines = xrOverlay?.lines;
-    if (wLines?.length && xLines?.length) {
-      mergedLines = new Float32Array(wLines.length + xLines.length);
-      mergedLines.set(wLines, 0);
-      mergedLines.set(xLines, wLines.length);
-    } else if (wLines?.length) {
-      mergedLines = wLines;
-    } else if (xLines?.length) {
-      mergedLines = xLines;
-    }
-    const wTris = wingsOverlay?.tris;
-    const xTris = xrOverlay?.tris;
-    if (wTris?.length && xTris?.length) {
-      mergedTris = new Float32Array(wTris.length + xTris.length);
-      mergedTris.set(wTris, 0);
-      mergedTris.set(xTris, wTris.length);
-    } else if (wTris?.length) {
-      mergedTris = wTris;
-    } else if (xTris?.length) {
-      mergedTris = xTris;
-    }
-    const ovLineGpu = uploadOverlayBuf(true, mergedLines);
-    const ovFaceGpu = uploadOverlayBuf(false, mergedTris);
-    const ovLineVertCount = mergedLines ? (mergedLines.length / 7) : 0;
-    const ovFaceVertCount = mergedTris ? (mergedTris.length / 7) : 0;
+    // Keep depth-tested Wings3D mesh overlays (wireframe/faces/edges/verts) separate from
+    // post-scene XR UI overlays (controller shells + hit-clamped lasers) so the VR tablet
+    // is never occluded behind gears/carts and lasers always render crisply IN FRONT OF the tablet!
+    const wLines = wingsOverlay?.lines || null;
+    const wTris = wingsOverlay?.tris || null;
+    const xLines = xrOverlay?.lines || null;
+    const xTris = xrOverlay?.tris || null;
+    const ovLineGpu = uploadOverlayBuf('wings-line', wLines);
+    const ovFaceGpu = uploadOverlayBuf('wings-face', wTris);
+    const ovLineVertCount = wLines ? (wLines.length / 7) : 0;
+    const ovFaceVertCount = wTris ? (wTris.length / 7) : 0;
+    const xrOvLineGpu = uploadOverlayBuf('xr-line', xLines);
+    const xrOvFaceGpu = uploadOverlayBuf('xr-face', xTris);
+    const xrOvLineVertCount = xLines ? (xLines.length / 7) : 0;
+    const xrOvFaceVertCount = xTris ? (xTris.length / 7) : 0;
 
     // Pack FrameUniforms (256 B)
     const ab = new ArrayBuffer(256);
@@ -1910,11 +1948,12 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + 3D Spatial VR Panel + Solid 3D Axis Gizmo / Tool Reticle + Wings3D/WebXR Overlays
+    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Depth-Tested Wings3D Overlays
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
-    const hasOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
+    const hasWingsOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
+    const hasXrOverlays = xrOvLineVertCount > 0 || xrOvFaceVertCount > 0;
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
-    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasOverlays || drawSpatialPanel) {
+    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -1962,9 +2001,6 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setIndexBuffer(reticleMesh.ib, 'uint16');
         pass3.drawIndexed(reticleMesh.drawCount);
       }
-      if (drawSpatialPanel) {
-        spatialPanelRenderer.recordDraw(pass3);
-      }
       if (ovFaceGpu && ovFaceVertCount > 0) {
         pass3.setPipeline(overlayFacePipe);
         pass3.setBindGroup(0, bgOverlayFace);
@@ -1978,6 +2014,30 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.draw(ovLineVertCount);
       }
       pass3.end();
+    }
+
+    // Render Pass 4: Post-Scene Crisp Stereo VR Control Tablet + Front-of-Tablet XR Controllers & Lasers (never buried behind solid machines!)
+    if (drawSpatialPanel || hasXrOverlays) {
+      const pass4 = enc.beginRenderPass({
+        colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }]
+      });
+      applyVpRect(pass4);
+      if (drawSpatialPanel) {
+        spatialPanelRenderer.recordDraw(pass4);
+      }
+      if (xrOvFaceGpu && xrOvFaceVertCount > 0) {
+        pass4.setPipeline(xrOverlayFacePipe);
+        pass4.setBindGroup(0, bgXrOverlayFace);
+        pass4.setVertexBuffer(0, xrOvFaceGpu);
+        pass4.draw(xrOvFaceVertCount);
+      }
+      if (xrOvLineGpu && xrOvLineVertCount > 0) {
+        pass4.setPipeline(xrOverlayLinePipe);
+        pass4.setBindGroup(0, bgXrOverlayLine);
+        pass4.setVertexBuffer(0, xrOvLineGpu);
+        pass4.draw(xrOvLineVertCount);
+      }
+      pass4.end();
     }
 
     if (useXrOffscreenBlit && xrBlitBg) {
@@ -2030,6 +2090,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     customMeshGpuMap.clear();
     try { overlayLineBuf?.destroy(); } catch {}
     try { overlayFaceBuf?.destroy(); } catch {}
+    try { xrOverlayLineBuf?.destroy(); } catch {}
+    try { xrOverlayFaceBuf?.destroy(); } catch {}
     for (const b of [drawListBuf, frameUniformBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }

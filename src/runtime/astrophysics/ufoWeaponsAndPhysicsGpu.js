@@ -388,6 +388,7 @@ export function appendIconicUfoGeometry(opaqueOut, fxOut, {
   tractorActive = false,
   tractorHeight = 24.0,
   tractorGroundPos = null,
+  tractorAlphaMul = 1.0,
   beam = null, // { targetPos, rgb, radius, isAntimatter }
   isCockpit = false,
   isRemote = false,
@@ -494,14 +495,15 @@ export function appendIconicUfoGeometry(opaqueOut, fxOut, {
     const rA = normalize3(cross3(axN, Math.abs(axN[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]));
     const rB = normalize3(cross3(axN, rA));
     const mid = [(beamTop[0] + beamBot[0]) * 0.5, (beamTop[1] + beamBot[1]) * 0.5, (beamTop[2] + beamBot[2]) * 0.5];
-    // Outer soft golden cone + brighter inner core cone + animated tractor pulse rings!
-    pushFrustumMesh(fxOut, mid, axN, rA, rB, rBot, rTop, axisLen * 0.5, 24, [1.0, 0.88, 0.20], 0.34, 6.0, 0, false);
-    pushFrustumMesh(fxOut, mid, axN, rA, rB, rBot * 0.52, rTop * 0.60, axisLen * 0.5, 18, [1.0, 0.96, 0.55], 0.42, 6.0, 0, false);
+    // Soft holographic translucent golden tractor beam + animated pulse rings (never white-outs Rover/Cockpit!)
+    const tFade = clamp(Number(tractorAlphaMul) || 1.0, 0.08, 1.0);
+    pushFrustumMesh(fxOut, mid, axN, rA, rB, rBot, rTop, axisLen * 0.5, 24, [1.0, 0.88, 0.24], 0.11 * tFade, 6.0, 0, false);
+    pushFrustumMesh(fxOut, mid, axN, rA, rB, rBot * 0.52, rTop * 0.60, axisLen * 0.5, 18, [1.0, 0.95, 0.58], 0.15 * tFade, 6.0, 0, false);
     for (let k = 0; k < 3; k += 1) {
       const f = ((rimAngle * 0.32 + k / 3) % 1 + 1) % 1;
       const rp = [beamBot[0] + axisV[0] * f, beamBot[1] + axisV[1] * f, beamBot[2] + axisV[2] * f];
       const rr = rBot * (1 - f) + rTop * f;
-      pushFrustumMesh(fxOut, rp, axN, rA, rB, rr * 1.03, rr * 0.97, 0.25 * s, 20, [1.0, 0.94, 0.38], 0.56, 6.0, 0, false);
+      pushFrustumMesh(fxOut, rp, axN, rA, rB, rr * 1.03, rr * 0.97, 0.22 * s, 20, [1.0, 0.94, 0.42], 0.28 * tFade, 6.0, 0, false);
     }
   }
 

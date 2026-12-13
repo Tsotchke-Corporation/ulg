@@ -18,6 +18,7 @@ import {
   convertWorkshopPartToWingsMesh,
   createWingsPrimitive,
   makeEdgeKey,
+  pickWingsSubElementByPointLocal,
   raycastWingsMeshLocal,
   triangulateFace,
   wingsBodyAutoSmooth,
@@ -141,7 +142,10 @@ export function createWorkshopWingsController({
   let tweakEnabled = false;
 
   let subSelection = [];     // array of faceIdx (number), edgeKey (string), or vertIdx (number)
-  let hoverHit = null;       // { mode, faceIdx?, edgeKey?, vertIdx? }
+  let hoverHit = null;       // { mode, faceIdx?, edgeKey?, vertIdx?, point? }
+  let vrTweakVisual = null;  // { startWorld, curWorld, modeLabel, active }
+  let vrModalVisual = null;  // { active, originWorld, axisDirWorld, axisName, deltaM, color }
+  let vrSnapGuides = null;   // { pos: [x,y,z], alignedX, alignedZ }
   let modalOp = null;        // { label, unit, scalePerPx, initialVal, currentVal, baseMesh, baseSel, applyFn, startX, startY, numericOpen }
 
   const undoStack = [];
@@ -846,15 +850,102 @@ export function createWorkshopWingsController({
   function updateHoverSubElement(ray) {
     if (!isBuildMode() || selMode === 'body' || modalOp) {
       hoverHit = null;
-      return;
+      return null;
     }
     const p = currentPart();
     if (!p || p.shape !== 'CustomMesh' || !p.customMesh) {
       hoverHit = null;
-      return;
+      return null;
     }
     const { ro, rd } = worldToLocalRay(p, ray);
-    hoverHit = raycastWingsMeshLocal(p.customMesh, ro, rd, selMode, 0.035);
+    hoverHit = raycastWingsMeshLocal(p.customMesh, ro, rd, selMode, 0.048);
+    return hoverHit;
+  }
+
+  function updateHoverSubElementPoint(worldPos, radiusM = 0.16) {
+    if (!isBuildMode() || selMode === 'body' || modalOp || !Array.isArray(worldPos)) {
+      hoverHit = null;
+      return null;
+    }
+    const p = currentPart();
+    if (!p || p.shape !== 'CustomMesh' || !p.customMesh) {
+      hoverHit = null;
+      return null;
+    }
+    const q = eulerDegToQuat(p.rotDeg);
+    const invQ = quatConj(q);
+    const ptLocal = quatRotateVec(invQ, [
+      worldPos[0] - p.pos[0],
+      worldPos[1] - p.pos[1],
+      worldPos[2] - p.pos[2]
+    ]);
+    hoverHit = pickWingsSubElementByPointLocal(p.customMesh, ptLocal, selMode, radiusM);
+    return hoverHit;
+  }
+
+  function pickSubElementByPoint(worldPos, radiusM = 0.16, { shiftKey = false } = {}) {
+    const hit = updateHoverSubElementPoint(worldPos, radiusM);
+    if (!hit) return false;
+    const key = selMode === 'face' ? hit.faceIdx : (selMode === 'edge' ? hit.edgeKey : hit.vertIdx);
+    if (shiftKey) {
+      const idx = subSelection.indexOf(key);
+      if (idx >= 0) subSelection.splice(idx, 1);
+      else subSelection.push(key);
+    } else if (!subSelection.includes(key)) {
+      subSelection = [key];
+    }
+    syncToolbarUi();
+    return true;
+  }
+
+  function getSubSelectionWorldFrame() {
+    const p = currentPart();
+    if (!p || p.shape !== 'CustomMesh' || !p.customMesh) return null;
+    const topo = buildWingedTopology(p.customMesh);
+    const q = eulerDegToQuat(p.rotDeg);
+    const vSet = new Set();
+    let nSum = [0, 0, 0];
+    if (selMode === 'face') {
+      for (const fi of subSelection) {
+        const f = topo.faces[fi];
+        if (!f) continue;
+        for (const vi of f) vSet.add(vi);
+        const fn = topo.faceNormals[fi];
+        nSum[0] += fn[0]; nSum[1] += fn[1]; nSum[2] += fn[2];
+      }
+    } else if (selMode === 'edge') {
+      for (const ek of subSelection) {
+        const e = topo.edgeMap.get(ek);
+        if (!e) continue;
+        vSet.add(e.v0); vSet.add(e.v1);
+        if (e.f0 >= 0) { const fn = topo.faceNormals[e.f0]; nSum[0] += fn[0]; nSum[1] += fn[1]; nSum[2] += fn[2]; }
+        if (e.f1 >= 0) { const fn = topo.faceNormals[e.f1]; nSum[0] += fn[0]; nSum[1] += fn[1]; nSum[2] += fn[2]; }
+      }
+    } else if (selMode === 'vertex') {
+      for (const vi of subSelection) {
+        if (vi < 0 || vi >= topo.verts.length) continue;
+        vSet.add(vi);
+        for (const fi of topo.vertFaces[vi]) {
+          const fn = topo.faceNormals[fi];
+          nSum[0] += fn[0]; nSum[1] += fn[1]; nSum[2] += fn[2];
+        }
+      }
+    }
+    if (vSet.size === 0) return null;
+    let cx = 0, cy = 0, cz = 0;
+    for (const vi of vSet) {
+      const wp = localToWorldPt(p, topo.verts[vi]);
+      cx += wp[0]; cy += wp[1]; cz += wp[2];
+    }
+    const inv = 1 / vSet.size;
+    const nLen = Math.hypot(nSum[0], nSum[1], nSum[2]);
+    const nLocal = nLen > 1e-6 ? [nSum[0] / nLen, nSum[1] / nLen, nSum[2] / nLen] : [0, 1, 0];
+    const nWorld = quatRotateVec(q, nLocal);
+    return {
+      center: [cx * inv, cy * inv, cz * inv],
+      normal: nWorld,
+      normalLocal: nLocal
+    };
   }
 
   function handleModalPointerMove(clientX, clientY) {
@@ -907,58 +998,153 @@ export function createWorkshopWingsController({
         }
       }
 
-      // 2. Selected / hovered Faces
-      const drawFaceHighlight = (fi, col) => {
+      // 2. Selected / hovered Faces (vivid amber fill + bright gold rim; hovered cyan-emerald!)
+      const drawFaceHighlight = (fi, fillCol, rimCol) => {
         if (fi < 0 || fi >= topo.faces.length) return;
         const nW = quatRotateVec(eulerDegToQuat(p.rotDeg), topo.faceNormals[fi]);
-        const lift = 0.0018;
-        const tris = triangulateFace(topo.verts, topo.faces[fi]);
+        const lift = 0.0024;
+        const fVerts = topo.faces[fi];
+        const tris = triangulateFace(topo.verts, fVerts);
         for (const [i0, i1, i2] of tris) {
           const a = [worldVerts[i0][0] + nW[0] * lift, worldVerts[i0][1] + nW[1] * lift, worldVerts[i0][2] + nW[2] * lift];
           const b = [worldVerts[i1][0] + nW[0] * lift, worldVerts[i1][1] + nW[1] * lift, worldVerts[i1][2] + nW[2] * lift];
           const c = [worldVerts[i2][0] + nW[0] * lift, worldVerts[i2][1] + nW[1] * lift, worldVerts[i2][2] + nW[2] * lift];
-          pushTri(a, b, c, col[0], col[1], col[2], col[3]);
+          pushTri(a, b, c, fillCol[0], fillCol[1], fillCol[2], fillCol[3]);
+        }
+        if (rimCol) {
+          const rLift = 0.0032;
+          for (let k = 0; k < fVerts.length; k += 1) {
+            const v0 = worldVerts[fVerts[k]];
+            const v1 = worldVerts[fVerts[(k + 1) % fVerts.length]];
+            pushLine(
+              [v0[0] + nW[0] * rLift, v0[1] + nW[1] * rLift, v0[2] + nW[2] * rLift],
+              [v1[0] + nW[0] * rLift, v1[1] + nW[1] * rLift, v1[2] + nW[2] * rLift],
+              rimCol[0], rimCol[1], rimCol[2], rimCol[3]
+            );
+          }
         }
       };
       if (selMode === 'face') {
-        for (const fi of subSelection) drawFaceHighlight(fi, [0.98, 0.56, 0.14, 0.45]);
+        for (const fi of subSelection) drawFaceHighlight(fi, [1.0, 0.56, 0.10, 0.56], [1.0, 0.88, 0.28, 1.0]);
         if (hoverHit && hoverHit.mode === 'face' && !subSelection.includes(hoverHit.faceIdx)) {
-          drawFaceHighlight(hoverHit.faceIdx, [0.32, 0.94, 0.72, 0.28]);
+          drawFaceHighlight(hoverHit.faceIdx, [0.22, 0.98, 0.78, 0.44], [0.45, 1.0, 0.90, 1.0]);
         }
       }
 
-      // 3. Selected / hovered Edges
+      // 3. Selected / hovered Edges (multi-offset glowing rails so 1px lines pop in VR stereo!)
+      const drawBoldEdge = (a, b, col, thick = 0.0022) => {
+        pushLine(a, b, col[0], col[1], col[2], col[3]);
+        for (const off of [[thick, 0, 0], [-thick, 0, 0], [0, thick, 0], [0, -thick, 0], [0, 0, thick]]) {
+          pushLine(
+            [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
+            [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
+            col[0], col[1], col[2], col[3] * 0.85
+          );
+        }
+      };
       if (selMode === 'edge') {
         for (const ek of subSelection) {
           const e = topo.edgeMap.get(ek);
           if (!e) continue;
-          pushLine(worldVerts[e.v0], worldVerts[e.v1], 1.0, 0.68, 0.12, 1.0);
+          drawBoldEdge(worldVerts[e.v0], worldVerts[e.v1], [1.0, 0.66, 0.10, 1.0], 0.0026);
         }
         if (hoverHit && hoverHit.mode === 'edge' && !subSelection.includes(hoverHit.edgeKey)) {
           const e = topo.edgeMap.get(hoverHit.edgeKey);
-          if (e) pushLine(worldVerts[e.v0], worldVerts[e.v1], 0.34, 0.96, 0.74, 1.0);
+          if (e) drawBoldEdge(worldVerts[e.v0], worldVerts[e.v1], [0.25, 0.98, 0.80, 1.0], 0.0022);
         }
       }
 
-      // 4. Vertices (crosshair octahedron ticks for every vertex in vertex mode, bright amber for selected)
+      // 4. Vertices (3D glowing octahedral diamonds + crosshair ticks for unmistakable VR readability!)
       if (selMode === 'vertex') {
         const selV = new Set(subSelection);
-        const drawVertMarker = (wp, sz, col) => {
-          pushLine([wp[0] - sz, wp[1], wp[2]], [wp[0] + sz, wp[1], wp[2]], col[0], col[1], col[2], col[3]);
-          pushLine([wp[0], wp[1] - sz, wp[2]], [wp[0], wp[1] + sz, wp[2]], col[0], col[1], col[2], col[3]);
-          pushLine([wp[0], wp[1], wp[2] - sz], [wp[0], wp[1], wp[2] + sz], col[0], col[1], col[2], col[3]);
+        const drawVertDiamond = (wp, sz, col, fillAlpha = 0.0) => {
+          const xp = [wp[0] + sz, wp[1], wp[2]], xm = [wp[0] - sz, wp[1], wp[2]];
+          const yp = [wp[0], wp[1] + sz, wp[2]], ym = [wp[0], wp[1] - sz, wp[2]];
+          const zp = [wp[0], wp[1], wp[2] + sz], zm = [wp[0], wp[1], wp[2] - sz];
+          pushLine(xm, xp, col[0], col[1], col[2], col[3]);
+          pushLine(ym, yp, col[0], col[1], col[2], col[3]);
+          pushLine(zm, zp, col[0], col[1], col[2], col[3]);
+          if (fillAlpha > 0.01) {
+            pushTri(yp, xp, zp, col[0], col[1], col[2], fillAlpha);
+            pushTri(yp, zp, xm, col[0], col[1], col[2], fillAlpha);
+            pushTri(yp, xm, zm, col[0], col[1], col[2], fillAlpha);
+            pushTri(yp, zm, xp, col[0], col[1], col[2], fillAlpha);
+            pushTri(ym, zp, xp, col[0], col[1], col[2], fillAlpha);
+            pushTri(ym, xm, zp, col[0], col[1], col[2], fillAlpha);
+            pushTri(ym, zm, xm, col[0], col[1], col[2], fillAlpha);
+            pushTri(ym, xp, zm, col[0], col[1], col[2], fillAlpha);
+          }
         };
         for (let vi = 0; vi < worldVerts.length; vi += 1) {
-          if (selV.has(vi)) drawVertMarker(worldVerts[vi], 0.018, [1.0, 0.62, 0.1, 1.0]);
+          if (selV.has(vi)) drawVertDiamond(worldVerts[vi], 0.017, [1.0, 0.68, 0.10, 1.0], 0.82);
           else if (hoverHit && hoverHit.mode === 'vertex' && hoverHit.vertIdx === vi) {
-            drawVertMarker(worldVerts[vi], 0.015, [0.34, 0.96, 0.74, 1.0]);
+            drawVertDiamond(worldVerts[vi], 0.015, [0.24, 0.98, 0.80, 1.0], 0.72);
           } else {
-            drawVertMarker(worldVerts[vi], 0.008, [0.85, 0.92, 1.0, 0.65]);
+            drawVertDiamond(worldVerts[vi], 0.0085, [0.85, 0.92, 1.0, 0.72], 0.32);
           }
         }
       }
 
-      // 5. Virtual Mirror plane translucent visual quad
+      // 4b. Active Direct VR Tweak displacement vector + origin/target rings
+      if (vrTweakVisual && vrTweakVisual.active && vrTweakVisual.startWorld && vrTweakVisual.curWorld) {
+        const s0 = vrTweakVisual.startWorld;
+        const s1 = vrTweakVisual.curWorld;
+        drawBoldEdge(s0, s1, [1.0, 0.88, 0.22, 1.0], 0.0024);
+        const r = 0.016;
+        for (let k = 0; k < 12; k += 1) {
+          const a0 = (k / 12) * Math.PI * 2;
+          const a1 = ((k + 1) / 12) * Math.PI * 2;
+          pushLine(
+            [s1[0] + Math.cos(a0) * r, s1[1] + Math.sin(a0) * r, s1[2]],
+            [s1[0] + Math.cos(a1) * r, s1[1] + Math.sin(a1) * r, s1[2]],
+            1.0, 0.86, 0.24, 0.95
+          );
+        }
+      }
+
+      // 4c. Active Interactive 6-DOF Wings3D Modal Drag Axis Guide Rail + Millimeter Scale Ticks!
+      if (vrModalVisual && vrModalVisual.active && vrModalVisual.originWorld && vrModalVisual.axisDirWorld) {
+        const o = vrModalVisual.originWorld;
+        const d = vrModalVisual.axisDirWorld;
+        const col = vrModalVisual.color || [0.24, 0.96, 1.0, 0.95];
+        const railLen = 0.55;
+        const pNeg = [o[0] - d[0] * railLen, o[1] - d[1] * railLen, o[2] - d[2] * railLen];
+        const pPos = [o[0] + d[0] * railLen, o[1] + d[1] * railLen, o[2] + d[2] * railLen];
+        drawBoldEdge(pNeg, pPos, col, 0.0020);
+        const refUp = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        const uRaw = [
+          refUp[1] * d[2] - refUp[2] * d[1],
+          refUp[2] * d[0] - refUp[0] * d[2],
+          refUp[0] * d[1] - refUp[1] * d[0]
+        ];
+        const ul = Math.hypot(uRaw[0], uRaw[1], uRaw[2]) || 1;
+        const uA = [uRaw[0] / ul, uRaw[1] / ul, uRaw[2] / ul];
+        const vA = [d[1] * uA[2] - d[2] * uA[1], d[2] * uA[0] - d[0] * uA[2], d[0] * uA[1] - d[1] * uA[0]];
+        for (let t = -0.40; t <= 0.401; t += 0.05) {
+          const major = Math.abs(Math.round(t * 10) - t * 10) < 0.05;
+          const tk = major ? 0.016 : 0.008;
+          const c = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+          pushLine(
+            [c[0] - uA[0] * tk, c[1] - uA[1] * tk, c[2] - uA[2] * tk],
+            [c[0] + uA[0] * tk, c[1] + uA[1] * tk, c[2] + uA[2] * tk],
+            col[0], col[1], col[2], major ? 0.92 : 0.55
+          );
+        }
+        const dm = Number(vrModalVisual.deltaM) || 0;
+        const curPt = [o[0] + d[0] * dm, o[1] + d[1] * dm, o[2] + d[2] * dm];
+        const rr = 0.022;
+        for (let k = 0; k < 12; k += 1) {
+          const a0 = (k / 12) * Math.PI * 2;
+          const a1 = ((k + 1) / 12) * Math.PI * 2;
+          pushLine(
+            [curPt[0] + (uA[0] * Math.cos(a0) + vA[0] * Math.sin(a0)) * rr, curPt[1] + (uA[1] * Math.cos(a0) + vA[1] * Math.sin(a0)) * rr, curPt[2] + (uA[2] * Math.cos(a0) + vA[2] * Math.sin(a0)) * rr],
+            [curPt[0] + (uA[0] * Math.cos(a1) + vA[0] * Math.sin(a1)) * rr, curPt[1] + (uA[1] * Math.cos(a1) + vA[1] * Math.sin(a1)) * rr, curPt[2] + (uA[2] * Math.cos(a1) + vA[2] * Math.sin(a1)) * rr],
+            1.0, 0.88, 0.22, 1.0
+          );
+        }
+      }
+
+      // 5. Virtual Mirror Symmetry Grid Plane + Live Holographic Mirrored Ghost Wireframe (`wings_mirror`)
       if (mesh.virtualMirrorPlane) {
         const { normal, d } = mesh.virtualMirrorPlane;
         const cLocal = [normal[0] * d, normal[1] * d, normal[2] * d];
@@ -975,15 +1161,92 @@ export function createWorkshopWingsController({
           normal[2] * uA[0] - normal[0] * uA[2],
           normal[0] * uA[1] - normal[1] * uA[0]
         ];
-        const r = 0.35;
-        const corners = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([uu, vv]) => localToWorldPt(p, [
+        const r = 0.44;
+        const planePt = (uu, vv) => localToWorldPt(p, [
           cLocal[0] + uA[0] * uu + vA[0] * vv,
           cLocal[1] + uA[1] * uu + vA[1] * vv,
           cLocal[2] + uA[2] * uu + vA[2] * vv
-        ]));
-        pushTri(corners[0], corners[1], corners[2], 0.25, 0.85, 1.0, 0.16);
-        pushTri(corners[0], corners[2], corners[3], 0.25, 0.85, 1.0, 0.16);
-        for (let i = 0; i < 4; i += 1) pushLine(corners[i], corners[(i + 1) % 4], 0.35, 0.9, 1.0, 0.85);
+        ]);
+        const corners = [planePt(-r, -r), planePt(r, -r), planePt(r, r), planePt(-r, r)];
+        pushTri(corners[0], corners[1], corners[2], 0.16, 0.88, 1.0, 0.20);
+        pushTri(corners[0], corners[2], corners[3], 0.16, 0.88, 1.0, 0.20);
+        for (let i = 0; i < 4; i += 1) {
+          drawBoldEdge(corners[i], corners[(i + 1) % 4], [0.28, 0.96, 1.0, 0.96], 0.0018);
+        }
+        // Crisp 6x6 symmetry grid inside the mirror plane
+        const gridN = 6;
+        for (let g = 1; g < gridN; g += 1) {
+          const t = -r + (g / gridN) * (2 * r);
+          const isMid = g === Math.floor(gridN / 2);
+          const al = isMid ? 0.65 : 0.34;
+          pushLine(planePt(t, -r), planePt(t, r), 0.28, 0.96, 1.0, al);
+          pushLine(planePt(-r, t), planePt(r, t), 0.28, 0.96, 1.0, al);
+        }
+        // Live Holographic Mirrored Ghost Wireframe reflected across (normal, d)!
+        const reflectLocal = (v) => {
+          const dist = v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2] - d;
+          return [
+            v[0] - 2 * dist * normal[0],
+            v[1] - 2 * dist * normal[1],
+            v[2] - 2 * dist * normal[2]
+          ];
+        };
+        const mirrorWorldVerts = topo.verts.map((v) => localToWorldPt(p, reflectLocal(v)));
+        for (let ei = 0; ei < topo.edges.length; ei += 1) {
+          const e = topo.edges[ei];
+          pushLine(mirrorWorldVerts[e.v0], mirrorWorldVerts[e.v1], 0.24, 0.94, 0.96, 0.58);
+        }
+      }
+
+      // 5b. Wings3D Magnet Soft-Selection 3D Blue-Violet Falloff Dome (`wings_magnet.erl`)
+      if (magnetEnabled && selMode !== 'body' && magnetRadius > 0.01) {
+        const frame = getSubSelectionWorldFrame();
+        const centerW = frame?.center || (hoverHit?.point ? localToWorldPt(p, hoverHit.point) : p.pos);
+        const r = magnetRadius;
+        const mCol = magnetProfile === 'spike'
+          ? [0.78, 0.42, 1.0, 0.92]
+          : (magnetProfile === 'straight'
+            ? [0.34, 0.78, 1.0, 0.90]
+            : (magnetProfile === 'dome' ? [0.22, 0.62, 1.0, 0.95] : [0.36, 0.56, 1.0, 0.95]));
+        const drawMagRing = (rad, plane, col) => {
+          const segs = 28;
+          for (let k = 0; k < segs; k += 1) {
+            const a0 = (k / segs) * Math.PI * 2;
+            const a1 = ((k + 1) / segs) * Math.PI * 2;
+            const pt = (ang) => {
+              const ca = Math.cos(ang) * rad, sa = Math.sin(ang) * rad;
+              if (plane === 0) return [centerW[0] + ca, centerW[1], centerW[2] + sa];
+              if (plane === 1) return [centerW[0] + ca, centerW[1] + sa, centerW[2]];
+              return [centerW[0], centerW[1] + ca, centerW[2] + sa];
+            };
+            pushLine(pt(a0), pt(a1), col[0], col[1], col[2], col[3]);
+          }
+        };
+        drawMagRing(r, 0, mCol);
+        drawMagRing(r, 1, mCol);
+        drawMagRing(r, 2, mCol);
+        // Inner 50% falloff reference ring
+        drawMagRing(r * 0.5, 0, [mCol[0], mCol[1], mCol[2], 0.48]);
+      }
+    }
+
+    // 5c. 3D Floor Plumb-Line & Axis Alignment Snap Guides when placing parts in Body mode!
+    if (vrSnapGuides && Array.isArray(vrSnapGuides.pos)) {
+      const gp = vrSnapGuides.pos;
+      const floorPt = [gp[0], 0.004, gp[2]];
+      pushLine(gp, floorPt, 0.30, 0.96, 0.78, 0.90);
+      const arm = 0.45;
+      pushLine([gp[0] - arm, 0.004, gp[2]], [gp[0] + arm, 0.004, gp[2]], 1.0, 0.42, 0.36, 0.72);
+      pushLine([gp[0], 0.004, gp[2] - arm], [gp[0], 0.004, gp[2] + arm], 0.36, 0.72, 1.0, 0.72);
+      const cr = 0.04;
+      for (let k = 0; k < 16; k += 1) {
+        const a0 = (k / 16) * Math.PI * 2;
+        const a1 = ((k + 1) / 16) * Math.PI * 2;
+        pushLine(
+          [gp[0] + Math.cos(a0) * cr, 0.004, gp[2] + Math.sin(a0) * cr],
+          [gp[0] + Math.cos(a1) * cr, 0.004, gp[2] + Math.sin(a1) * cr],
+          0.30, 0.98, 0.80, 0.95
+        );
       }
     }
 
@@ -1154,6 +1417,26 @@ export function createWorkshopWingsController({
     isWireframeEnabled: () => showWireframe,
     setWireframeEnabled: (v) => { showWireframe = Boolean(v); syncToolbarUi(); },
     isMagnetEnabled: () => magnetEnabled,
+    getMagnetState: () => ({ enabled: magnetEnabled, radius: magnetRadius, profile: magnetProfile }),
+    setMagnetState: ({ enabled, radius, profile } = {}) => {
+      if (enabled !== undefined) magnetEnabled = Boolean(enabled);
+      if (Number.isFinite(radius)) magnetRadius = Math.max(0.06, Math.min(1.20, Number(radius)));
+      if (profile && ['dome', 'bell', 'straight', 'spike'].includes(profile)) magnetProfile = profile;
+      syncToolbarUi();
+    },
+    cycleMagnetMode: () => {
+      const order = [null, 'dome', 'bell', 'straight', 'spike'];
+      const cur = magnetEnabled ? magnetProfile : null;
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      if (!next) {
+        magnetEnabled = false;
+      } else {
+        magnetEnabled = true;
+        magnetProfile = next;
+      }
+      syncToolbarUi();
+      return { enabled: magnetEnabled, radius: magnetRadius, profile: magnetProfile };
+    },
     getUndoDepth: () => undoStack.length,
     getRedoDepth: () => redoStack.length,
     pushUndoSnapshot,
@@ -1162,7 +1445,14 @@ export function createWorkshopWingsController({
     openContextMenu,
     hideContextMenu,
     pickSubElement,
+    pickSubElementByPoint,
     updateHoverSubElement,
+    updateHoverSubElementPoint,
+    getHoverHit: () => hoverHit,
+    getSubSelectionWorldFrame,
+    setVrTweakVisual: (v) => { vrTweakVisual = v || null; },
+    setVrModalVisual: (v) => { vrModalVisual = v || null; },
+    setVrSnapGuides: (v) => { vrSnapGuides = v || null; },
     handleModalPointerMove,
     commitModalOp,
     cancelModalOp,

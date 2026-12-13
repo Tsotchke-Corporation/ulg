@@ -64,9 +64,12 @@ function emptyHandState(handedness) {
     rayOrigin: null,
     rayDir: null,
     rayQuat: null,
+    rayLocalOrigin: null,
+    rayLocalQuat: null,
     gripPos: null,
     gripLocalPos: null,
     gripQuat: null,
+    gripLocalQuat: null,
     trigger: 0,
     triggerDown: false,
     triggerPressed: false,
@@ -114,7 +117,11 @@ export function createWebXrInteractionController({
       right: [1, 0, 0],
       up: [0, 1, 0],
       forwardFlat: [0, 0, -1],
-      rightFlat: [1, 0, 0]
+      rightFlat: [1, 0, 0],
+      localPos: [0, 1.5, 0],
+      localQuat: [0, 0, 0, 1],
+      localForwardFlat: [0, 0, -1],
+      localRightFlat: [1, 0, 0]
     },
     left: emptyHandState('left'),
     right: emptyHandState('right'),
@@ -148,6 +155,8 @@ export function createWebXrInteractionController({
       next.rayOrigin = rayW.pos;
       next.rayDir = rayW.dir;
       next.rayQuat = rayW.quat;
+      next.rayLocalOrigin = rayW.localPos;
+      next.rayLocalQuat = rayW.localQuat;
     }
 
     const gripPose = src.gripSpace ? frame.getPose(src.gripSpace, refSpace) : null;
@@ -156,10 +165,12 @@ export function createWebXrInteractionController({
       next.gripPos = gripW.pos;
       next.gripLocalPos = gripW.localPos;
       next.gripQuat = gripW.quat;
+      next.gripLocalQuat = gripW.localQuat;
     } else if (rayW) {
       next.gripPos = [...rayW.pos];
       next.gripLocalPos = [...rayW.localPos];
       next.gripQuat = [...rayW.quat];
+      next.gripLocalQuat = [...rayW.localQuat];
     }
 
     // Standard XR Gamepad inputs (Quest Touch Plus: buttons 0=trigger, 1=grip, 4=A/X, 5=B/Y; axes[2,3]=thumbstick)
@@ -197,7 +208,13 @@ export function createWebXrInteractionController({
         const jp = frame.getJointPose(jSpace, refSpace);
         const jw = transformPoseToWorld(jp, rigOrigin, rigQuat, rigScale);
         if (jw) {
-          next.handJoints.push({ name: jn, pos: jw.pos, radius: (jp.radius || 0.008) * Math.max(1e-4, rigScale) });
+          next.handJoints.push({
+            name: jn,
+            pos: jw.pos,
+            localPos: jw.localPos,
+            localRadius: jp.radius || 0.008,
+            radius: (jp.radius || 0.008) * Math.max(1e-4, rigScale)
+          });
           if (jn === 'thumb-tip') thumbPos = jw.pos;
           if (jn === 'index-finger-tip') indexPos = jw.pos;
         }
@@ -240,7 +257,7 @@ export function createWebXrInteractionController({
     const s = Math.max(1e-4, Number(rigScale) || 1.0);
     const qRig = xrQuatNorm(rigQuat);
 
-    // Track true 6-DOF world headset basis for natural head-relative locomotion & panel spawning!
+    // Track true 6-DOF world AND rig-local headset basis for head-relative locomotion & cockpit-anchored UI!
     const hW = headPose?.transform ? transformPoseToWorld(headPose, rigOrigin, qRig, s) : null;
     const head = hW
       ? {
@@ -250,7 +267,11 @@ export function createWebXrInteractionController({
         right: hW.right,
         up: hW.up,
         forwardFlat: normalizeFlatXZ(hW.dir, xrQuatRotateVec(qRig, [0, 0, -1])),
-        rightFlat: normalizeFlatXZ(hW.right, xrQuatRotateVec(qRig, [1, 0, 0]))
+        rightFlat: normalizeFlatXZ(hW.right, xrQuatRotateVec(qRig, [1, 0, 0])),
+        localPos: hW.localPos,
+        localQuat: hW.localQuat,
+        localForwardFlat: normalizeFlatXZ(xrQuatRotateVec(hW.localQuat, [0, 0, -1]), [0, 0, -1]),
+        localRightFlat: normalizeFlatXZ(xrQuatRotateVec(hW.localQuat, [1, 0, 0]), [1, 0, 0])
       }
       : {
         pos: [rigOrigin[0], rigOrigin[1] + 1.5 * s, rigOrigin[2]],
@@ -259,7 +280,11 @@ export function createWebXrInteractionController({
         right: xrQuatRotateVec(qRig, [1, 0, 0]),
         up: [0, 1, 0],
         forwardFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [0, 0, -1]), [0, 0, -1]),
-        rightFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [1, 0, 0]), [1, 0, 0])
+        rightFlat: normalizeFlatXZ(xrQuatRotateVec(qRig, [1, 0, 0]), [1, 0, 0]),
+        localPos: [0, 1.5, 0],
+        localQuat: [0, 0, 0, 1],
+        localForwardFlat: [0, 0, -1],
+        localRightFlat: [1, 0, 0]
       };
 
     const left = emptyHandState('left');
@@ -434,6 +459,9 @@ export function createWebXrInteractionController({
     rightHitDist = null,
     rightHitPos = null,
     rightHitNormal = null,
+    proximitySphere = null,
+    bimanualRing = null,
+    simToolFx = null,
     hideRadialWheel = false
   } = {}) {
     const lines = [];
@@ -477,10 +505,11 @@ export function createWebXrInteractionController({
           ? [0.22, 0.92, 1.0, 0.95]
           : (isLeft ? [0.34, 0.82, 0.98, 0.88] : [0.28, 0.96, 0.72, 0.92]));
 
-      // Hit-clamped laser pointer (stops cleanly at the VR panel, gear, or planet!)
-      if (h.rayOrigin && h.rayDir) {
+      // Hit-clamped laser pointer: keep right hand crisp & active; show left ray only when actively grabbing/firing!
+      const showRay = !isLeft || leftHitDist !== null || h.squeezeDown || h.triggerDown;
+      if (showRay && h.rayOrigin && h.rayDir) {
         const customHit = isLeft ? leftHitDist : rightHitDist;
-        const maxLen = isLeft ? Math.min(rayLengthM * 0.45, 1.6) * s : rayLengthM * s;
+        const maxLen = isLeft ? Math.min(rayLengthM * 0.35, 1.1) * s : rayLengthM * s;
         const len = Number.isFinite(customHit) && customHit > 0.01 ? Math.min(maxLen, customHit) : maxLen;
         const end = [
           h.rayOrigin[0] + h.rayDir[0] * len,
@@ -559,6 +588,117 @@ export function createWebXrInteractionController({
       pushRing(rightHitPos, uA, vA, rad, 14, retCol);
     }
 
+    // Gravity Sketch-inspired 3D Proximity Grab-Sphere around the right sculpting hand!
+    if (proximitySphere && Array.isArray(proximitySphere.center) && proximitySphere.radius > 1e-4) {
+      const c = proximitySphere.center;
+      const r = proximitySphere.radius;
+      const pCol = proximitySphere.color || (proximitySphere.active ? [1.0, 0.74, 0.14, 0.92] : [0.22, 0.98, 0.78, 0.80]);
+      pushRing(c, [1, 0, 0], [0, 1, 0], r, 20, pCol);
+      pushRing(c, [1, 0, 0], [0, 0, 1], r, 20, pCol);
+      pushRing(c, [0, 1, 0], [0, 0, 1], r, 20, [pCol[0], pCol[1], pCol[2], pCol[3] * 0.8]);
+      // Subtle center pinpoint bead
+      const b = r * 0.18;
+      pushLine([c[0] - b, c[1], c[2]], [c[0] + b, c[1], c[2]], pCol[0], pCol[1], pCol[2], 1.0);
+      pushLine([c[0], c[1] - b, c[2]], [c[0], c[1] + b, c[2]], pCol[0], pCol[1], pCol[2], 1.0);
+      pushLine([c[0], c[1], c[2] - b], [c[0], c[1], c[2] + b], pCol[0], pCol[1], pCol[2], 1.0);
+    }
+
+    // Gravity Sketch-inspired 2-Hand Bimanual Turntable & Pinch-Scale Ring connecting Left <-> Right grips!
+    if (bimanualRing && Array.isArray(bimanualRing.leftPos) && Array.isArray(bimanualRing.rightPos)) {
+      const lp = bimanualRing.leftPos;
+      const rp = bimanualRing.rightPos;
+      const mid = [(lp[0] + rp[0]) * 0.5, (lp[1] + rp[1]) * 0.5, (lp[2] + rp[2]) * 0.5];
+      const span = Math.max(0.05 * s, Math.hypot(rp[0] - lp[0], rp[1] - lp[1], rp[2] - lp[2]));
+      const ringCol = bimanualRing.color || [0.24, 0.96, 0.84, 0.92];
+      const chordCol = [1.0, 0.84, 0.24, 0.96];
+      pushLine(lp, rp, chordCol[0], chordCol[1], chordCol[2], chordCol[3]);
+      pushRing(mid, [1, 0, 0], [0, 0, 1], span * 0.5, 28, ringCol);
+      // 8 turntable compass ticks around the bimanual ring
+      for (let k = 0; k < 8; k += 1) {
+        const ang = (k / 8) * Math.PI * 2;
+        const rIn = span * 0.44;
+        const rOut = span * 0.56;
+        pushLine(
+          [mid[0] + Math.cos(ang) * rIn, mid[1], mid[2] + Math.sin(ang) * rIn],
+          [mid[0] + Math.cos(ang) * rOut, mid[1], mid[2] + Math.sin(ang) * rOut],
+          chordCol[0], chordCol[1], chordCol[2], 0.92
+        );
+      }
+    }
+
+    // Volumetric 3D Simulation Tool & Weapon Beam FX (Torch Flame Cone, Cryo Plume, Impulse Vector, EM/Antimatter Beam)
+    if (simToolFx && Array.isArray(simToolFx.origin) && Array.isArray(simToolFx.hitPos)) {
+      const o = simToolFx.origin;
+      const h = simToolFx.hitPos;
+      const dv = [h[0] - o[0], h[1] - o[1], h[2] - o[2]];
+      const dist = Math.hypot(dv[0], dv[1], dv[2]);
+      if (dist > 0.02) {
+        const dir = [dv[0] / dist, dv[1] / dist, dv[2] / dist];
+        const refUp = Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const uRaw = [
+          refUp[1] * dir[2] - refUp[2] * dir[1],
+          refUp[2] * dir[0] - refUp[0] * dir[2],
+          refUp[0] * dir[1] - refUp[1] * dir[0]
+        ];
+        const ul = Math.hypot(uRaw[0], uRaw[1], uRaw[2]) || 1;
+        const uA = [uRaw[0] / ul, uRaw[1] / ul, uRaw[2] / ul];
+        const vA = [
+          dir[1] * uA[2] - dir[2] * uA[1],
+          dir[2] * uA[0] - dir[0] * uA[2],
+          dir[0] * uA[1] - dir[1] * uA[0]
+        ];
+        const mode = simToolFx.mode;
+        const phase = Number(simToolFx.timeSec) || 0;
+        const pulse = 1.0 + 0.14 * Math.sin(phase * 18.0);
+        const outerCol = mode === 2
+          ? [1.0, 0.36, 0.06, 0.34] // 3000K Heat Torch outer crimson-orange flame
+          : (mode === 3
+            ? [0.24, 0.86, 1.0, 0.32] // 50K Cryo Freeze outer frost plume
+            : (mode === 'antimatter'
+              ? [0.96, 0.24, 0.88, 0.36]
+              : (mode === 'laser' ? [0.20, 0.82, 1.0, 0.36] : [0.22, 0.96, 0.56, 0.30])));
+        const coreCol = mode === 2
+          ? [1.0, 0.94, 0.52, 0.72] // White-gold torch core
+          : (mode === 3
+            ? [0.82, 0.98, 1.0, 0.70]
+            : (mode === 'antimatter'
+              ? [1.0, 0.82, 1.0, 0.78]
+              : (mode === 'laser' ? [0.78, 0.98, 1.0, 0.76] : [0.68, 1.0, 0.82, 0.68])));
+        const rStart = 0.012 * s;
+        const rEndOuter = (mode === 2 || mode === 3 ? 0.115 : 0.055) * s * pulse;
+        const rEndCore = rEndOuter * 0.44;
+        const segs = 12;
+        const ringPt = (c, rad, ang) => [
+          c[0] + (uA[0] * Math.cos(ang) + vA[0] * Math.sin(ang)) * rad,
+          c[1] + (uA[1] * Math.cos(ang) + vA[1] * Math.sin(ang)) * rad,
+          c[2] + (uA[2] * Math.cos(ang) + vA[2] * Math.sin(ang)) * rad
+        ];
+        for (let k = 0; k < segs; k += 1) {
+          const a0 = (k / segs) * Math.PI * 2;
+          const a1 = ((k + 1) / segs) * Math.PI * 2;
+          // Outer volumetric cone
+          const s0 = ringPt(o, rStart, a0), s1 = ringPt(o, rStart, a1);
+          const e0 = ringPt(h, rEndOuter, a0), e1 = ringPt(h, rEndOuter, a1);
+          pushTri(s0, e0, e1, outerCol[0], outerCol[1], outerCol[2], outerCol[3]);
+          pushTri(s0, e1, s1, outerCol[0], outerCol[1], outerCol[2], outerCol[3]);
+          // Inner bright plasma/cryo core cone
+          const cs0 = ringPt(o, rStart * 0.45, a0), cs1 = ringPt(o, rStart * 0.45, a1);
+          const ce0 = ringPt(h, rEndCore, a0), ce1 = ringPt(h, rEndCore, a1);
+          pushTri(cs0, ce0, ce1, coreCol[0], coreCol[1], coreCol[2], coreCol[3]);
+          pushTri(cs0, ce1, cs1, coreCol[0], coreCol[1], coreCol[2], coreCol[3]);
+          // Crisp bright plasma rib lines (visible on both tri+line and line-only XR renderers!)
+          if ((k & 1) === 0) {
+            pushLine(s0, e0, outerCol[0], outerCol[1], outerCol[2], 0.90);
+            pushLine(cs0, ce0, coreCol[0], coreCol[1], coreCol[2], 0.98);
+          }
+        }
+        pushLine(o, h, coreCol[0], coreCol[1], coreCol[2], 1.0);
+        // Impact shock rings around hitPos
+        pushRing(h, uA, vA, rEndOuter * 1.15, 20, [coreCol[0], coreCol[1], coreCol[2], 0.92]);
+        pushRing(h, uA, vA, rEndOuter * 0.62, 16, [outerCol[0], outerCol[1], outerCol[2], 0.96]);
+      }
+    }
+
     // Optional legacy wrist wheel (hidden automatically when the labeled 3D Spatial VR Tablet is active!)
     if (!hideRadialWheel && radialMenuOpen && lastSnapshot.left.gripPos && lastSnapshot.left.gripQuat) {
       const c = lastSnapshot.left.gripPos;
@@ -588,8 +728,78 @@ export function createWebXrInteractionController({
     return { lines: new Float32Array(lines), tris: new Float32Array(tris) };
   }
 
+  /**
+   * Re-project the current frame's head, controller rays/grips, and hand joints from their
+   * rig-local `refSpace` poses into an updated post-movement `(rigOrigin, rigQuat, rigScale)`
+   * so lasers, controller meshes, and spatial tablets render with zero 1-frame lag after
+   * locomotion, snap-turns, world grabs, landings, or 40-OOM scale shifts.
+   */
+  function resyncRig({
+    rigOrigin = [0, 0, 0],
+    rigQuat = [0, 0, 0, 1],
+    rigScale = 1.0
+  } = {}) {
+    const s = Math.max(1e-4, Number(rigScale) || 1.0);
+    const qRig = xrQuatNorm(rigQuat);
+    lastSnapshot.rigQuat = qRig;
+    const projectPoint = (lp) => {
+      const r = xrQuatRotateVec(qRig, [lp[0] * s, lp[1] * s, lp[2] * s]);
+      return [rigOrigin[0] + r[0], rigOrigin[1] + r[1], rigOrigin[2] + r[2]];
+    };
+
+    const h = lastSnapshot.head;
+    if (h && Array.isArray(h.localPos) && Array.isArray(h.localQuat)) {
+      const hq = xrQuatNorm(xrQuatMul(qRig, h.localQuat));
+      const hDir = xrQuatRotateVec(hq, [0, 0, -1]);
+      const hRgt = xrQuatRotateVec(hq, [1, 0, 0]);
+      const hUp = xrQuatRotateVec(hq, [0, 1, 0]);
+      h.pos = projectPoint(h.localPos);
+      h.quat = hq;
+      h.forward = hDir;
+      h.right = hRgt;
+      h.up = hUp;
+      h.forwardFlat = normalizeFlatXZ(hDir, xrQuatRotateVec(qRig, [0, 0, -1]));
+      h.rightFlat = normalizeFlatXZ(hRgt, xrQuatRotateVec(qRig, [1, 0, 0]));
+    }
+
+    for (const hand of [lastSnapshot.left, lastSnapshot.right]) {
+      if (!hand || !hand.connected) continue;
+      if (Array.isArray(hand.rayLocalOrigin) && Array.isArray(hand.rayLocalQuat)) {
+        const rq = xrQuatNorm(xrQuatMul(qRig, hand.rayLocalQuat));
+        hand.rayOrigin = projectPoint(hand.rayLocalOrigin);
+        hand.rayQuat = rq;
+        hand.rayDir = xrQuatRotateVec(rq, [0, 0, -1]);
+      }
+      if (Array.isArray(hand.gripLocalPos) && Array.isArray(hand.gripLocalQuat)) {
+        hand.gripPos = projectPoint(hand.gripLocalPos);
+        hand.gripQuat = xrQuatNorm(xrQuatMul(qRig, hand.gripLocalQuat));
+      }
+      if (Array.isArray(hand.handJoints) && hand.handJoints.length > 0) {
+        let thumbPos = null;
+        let indexPos = null;
+        for (const j of hand.handJoints) {
+          if (Array.isArray(j.localPos)) {
+            j.pos = projectPoint(j.localPos);
+            j.radius = (j.localRadius || 0.008) * s;
+            if (j.name === 'thumb-tip') thumbPos = j.pos;
+            if (j.name === 'index-finger-tip') indexPos = j.pos;
+          }
+        }
+        if (thumbPos && indexPos) {
+          hand.pinchPos = [
+            0.5 * (thumbPos[0] + indexPos[0]),
+            0.5 * (thumbPos[1] + indexPos[1]),
+            0.5 * (thumbPos[2] + indexPos[2])
+          ];
+        }
+      }
+    }
+    return lastSnapshot;
+  }
+
   return {
     update,
+    resyncRig,
     pulseHaptic,
     buildXrOverlayGeometry,
     getSnapshot: () => lastSnapshot,

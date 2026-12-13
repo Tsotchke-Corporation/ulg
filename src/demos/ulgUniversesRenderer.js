@@ -3529,6 +3529,11 @@ fn vs_main(in: VsIn) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   return vec4<f32>(pow(max(in.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), in.color.a);
 }
+
+@fragment
+fn fs_main_srgb(in: VsOut) -> @location(0) vec4<f32> {
+  return in.color;
+}
 `;
 
 // Translucent 3D Woods-Saxon Nuclear Potential + Live Visscher TDSE Wave Crest surrounding quantized nucleons!
@@ -4273,6 +4278,8 @@ export function createUlgUniversesRenderer(device, canvas) {
   const diskBuf = device.createBuffer({ label: 'uv-disks', size: MAX_DISKS * 64, usage: GPU_BUF.STORAGE | GPU_BUF.COPY_DST });
   const MAX_LINE_VERTS = 24576;
   const lineBuf = device.createBuffer({ label: 'uv-lines', size: MAX_LINE_VERTS * 28, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
+  const MAX_XR_LINE_VERTS = 4096;
+  const xrLineBuf = device.createBuffer({ label: 'uv-xr-lines', size: MAX_XR_LINE_VERTS * 28, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
   const MAX_COSMIC_VERTS = 16384;
   const cosmicMeshBuf = device.createBuffer({ label: 'uv-cosmic-mesh', size: MAX_COSMIC_VERTS * 48, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
   const cosmicFxBuf = device.createBuffer({ label: 'uv-cosmic-fx', size: MAX_COSMIC_VERTS * 48, usage: GPU_BUF.VERTEX | GPU_BUF.COPY_DST });
@@ -4624,6 +4631,46 @@ export function createUlgUniversesRenderer(device, canvas) {
     layout: linePipe.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: camBuf } }]
   });
+  const xrLinePostPipeByFormat = new Map();
+  function getXrLinePostPipe(fmt) {
+    let entry = xrLinePostPipeByFormat.get(fmt);
+    if (!entry) {
+      const pipe = device.createRenderPipeline({
+        label: `uv-xr-line-post-${fmt}`,
+        layout: 'auto',
+        vertex: {
+          module: lineMod,
+          entryPoint: 'vs_main',
+          buffers: [{
+            arrayStride: 28,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x4' }
+            ]
+          }]
+        },
+        fragment: {
+          module: lineMod,
+          entryPoint: String(fmt).endsWith('-srgb') ? 'fs_main' : 'fs_main_srgb',
+          targets: [{
+            format: fmt,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+            }
+          }]
+        },
+        primitive: { topology: 'line-list' }
+      });
+      const bg = device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: camBuf } }]
+      });
+      entry = { pipe, bg };
+      xrLinePostPipeByFormat.set(fmt, entry);
+    }
+    return entry;
+  }
 
   const volMod = mkMod('uv-nuclear-vol', NUCLEAR_VOL_WGSL);
   const volumePipe = device.createRenderPipeline({
@@ -4729,12 +4776,20 @@ export function createUlgUniversesRenderer(device, canvas) {
     return pipe;
   }
   const postPipe = getPostPipe(presentFormat);
-  const spatialPanelRenderer = createWebGpuSpatialUiPanelRenderer(device, {
-    colorFormat: sceneFormat,
-    depthFormat,
-    reversedZ: true,
-    linearOutput: true
-  });
+  const spatialPanelByFormat = new Map();
+  function getSpatialPanelRenderer(fmt) {
+    let r = spatialPanelByFormat.get(fmt);
+    if (!r) {
+      r = createWebGpuSpatialUiPanelRenderer(device, {
+        colorFormat: fmt,
+        depthFormat: null,
+        reversedZ: true,
+        linearOutput: String(fmt).endsWith('-srgb')
+      });
+      spatialPanelByFormat.set(fmt, r);
+    }
+    return r;
+  }
   let postBg = null;
 
   const cloudBgCaches = Array.from({ length: MAX_CLOUD_SLOTS }, () => new WeakMap());
@@ -4889,6 +4944,7 @@ export function createUlgUniversesRenderer(device, canvas) {
   const sphereStaging = new Float32Array(MAX_SPHERES * 28);
   const diskStaging = new Float32Array(MAX_DISKS * 16);
   const lineStaging = new Float32Array(MAX_LINE_VERTS * 7);
+  const xrLineStaging = new Float32Array(MAX_XR_LINE_VERTS * 7);
 
   function writeCam(targetBuf, camera, extra0, extra1, extra2, emSensorVec = null, emAuxVec = null, starLightVec = null, sphGeoVec = null, surfPbrVec = null, hotLightVec = null) {
     camData.set(camera.viewProj, 0);
@@ -4944,7 +5000,8 @@ export function createUlgUniversesRenderer(device, canvas) {
     post = {},
     stereoSbs = false,    // Optional Side-by-Side Stereo VR Preview split-eye post/viewport pass
     xrEyeTarget = null,   // Optional native WebXR WebGPU `{ colorView, depthView, viewport }`
-    xrPanel = null        // Optional 3D Spatial Interactive VR Control Tablet
+    xrPanel = null,       // Optional 3D Spatial Interactive VR Control Tablet
+    xrLines = null        // Optional 3D VR controllers & hit-clamped lasers drawn cleanly IN FRONT of tablet!
   }) {
     const rtW = xrEyeTarget?.viewport?.width ? Math.max(1, Math.round(xrEyeTarget.viewport.width)) : canvas.width;
     const rtH = xrEyeTarget?.viewport?.height ? Math.max(1, Math.round(xrEyeTarget.viewport.height)) : canvas.height;
@@ -5063,6 +5120,13 @@ export function createUlgUniversesRenderer(device, canvas) {
       lineVertCount = Math.min(MAX_LINE_VERTS, Math.floor(lines.length / 7));
       lineStaging.set(lines.subarray(0, lineVertCount * 7), 0);
       device.queue.writeBuffer(lineBuf, 0, lineStaging.subarray(0, lineVertCount * 7));
+    }
+
+    let xrLineVertCount = 0;
+    if (xrLines && xrLines.length >= 14) {
+      xrLineVertCount = Math.min(MAX_XR_LINE_VERTS, Math.floor(xrLines.length / 7));
+      xrLineStaging.set(xrLines.subarray(0, xrLineVertCount * 7), 0);
+      device.queue.writeBuffer(xrLineBuf, 0, xrLineStaging.subarray(0, xrLineVertCount * 7));
     }
 
     let cosmicOpaqueCount = 0;
@@ -5270,9 +5334,10 @@ export function createUlgUniversesRenderer(device, canvas) {
     postData[15] = emSensorVec[3];
     device.queue.writeBuffer(postUniformBuf, 0, postData);
 
+    const activePanelRenderer = xrPanel ? getSpatialPanelRenderer(targetFmt) : null;
     const drawSpatialPanel = Boolean(
-      xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, camera.viewProj, {
-        reversedLogDepth: isSurfaceMode,
+      activePanelRenderer && activePanelRenderer.prepareDraw(xrPanel, camera.viewProj, {
+        reversedLogDepth: false,
         opacity: 0.96
       })
     );
@@ -5443,9 +5508,6 @@ export function createUlgUniversesRenderer(device, canvas) {
         pass.setVertexBuffer(0, cosmicFxBuf, 0, cosmicFxCount * 48);
         pass.draw(cosmicFxCount, 1, 0, 0);
       }
-      if (drawSpatialPanel) {
-        spatialPanelRenderer.recordDraw(pass);
-      }
       pass.end();
     }
 
@@ -5498,6 +5560,20 @@ export function createUlgUniversesRenderer(device, canvas) {
       postPass.setPipeline(activePostPipe);
       postPass.setBindGroup(0, postBg);
       postPass.draw(3, 1, 0, 0);
+      // Draw 3D stereoscopic VR Spatial Tablet AFTER post-process so it stays razor-sharp,
+      // immune to EM-sensor false-color tinting, bloom blur, tractor washout, and planet depth clipping!
+      if (drawSpatialPanel && activePanelRenderer) {
+        activePanelRenderer.recordDraw(postPass);
+      }
+      // Draw 3D VR Touch Plus controller shells & hit-clamped lasers AFTER the tablet so the laser
+      // visibly travels IN FRONT OF the tablet straight into the glowing yellow cursor ring!
+      if (xrLineVertCount > 0) {
+        const xrL = getXrLinePostPipe(targetFmt);
+        postPass.setPipeline(xrL.pipe);
+        postPass.setBindGroup(0, xrL.bg);
+        postPass.setVertexBuffer(0, xrLineBuf, 0, xrLineVertCount * 28);
+        postPass.draw(xrLineVertCount, 1, 0, 0);
+      }
       postPass.end();
     }
     device.queue.submit([enc.finish()]);
@@ -5508,12 +5584,15 @@ export function createUlgUniversesRenderer(device, canvas) {
     depthTex?.destroy();
     bloomTexA?.destroy();
     bloomTexB?.destroy();
-    try { spatialPanelRenderer.dispose(); } catch {}
+    for (const r of spatialPanelByFormat.values()) {
+      try { r.dispose(); } catch {}
+    }
+    spatialPanelByFormat.clear();
     for (const b of [
       camBuf, ...cloudCamBufs, auxCamBuf, astroVolCamBuf, floraCamBuf, spaceMeshCamBuf, postUniformBuf,
       bloomExtractUniformBuf, bloomBlurUniformBuf,
       orbitalShardVertBuf, orbitalShardIdxBuf,
-      sphereBuf, dummyAtmoBuf, dummySphGeoBuf, diskBuf, lineBuf, cosmicMeshBuf, cosmicFxBuf, nuclearVolBuf
+      sphereBuf, dummyAtmoBuf, dummySphGeoBuf, diskBuf, lineBuf, xrLineBuf, cosmicMeshBuf, cosmicFxBuf, nuclearVolBuf
     ]) {
       try { b.destroy(); } catch {}
     }

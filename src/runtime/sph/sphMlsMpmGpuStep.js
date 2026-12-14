@@ -19635,14 +19635,81 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
   const count = Math.max(1, Math.round(finiteNumber(stepCount, 1)));
   if (args.eshkolSse1Engine === true || args.backend === 'eshkol-sse1') {
     const { runStudioEshkolSse1ResidentSequenceWebGpu } = await import('../../../ulg-core/operators/studioSse1Adapter.js');
-    return runStudioEshkolSse1ResidentSequenceWebGpu({
+    if (args.preferWebGpu === true && !args.device && !args.deviceResult) {
+      args.deviceResult = await requestOpticalGpuDevice(args.navigatorRef || globalThis.navigator);
+    }
+    const sseDevice = args.device || args.deviceResult?.device || null;
+    const rigidFamily = sseDevice
+      ? ensureSchroederSolidRigidFamilyForUpload(args.sphParticleUpload, args.sphParticleState?.rigidBodies, sseDevice)
+      : null;
+    const deformableFamily = (sseDevice && args.sphParticleState?.deformableSolidSurfaces)
+      ? ensureSchroederDeformableSolidSurfaceFamilyForUpload(
+        args.sphParticleUpload,
+        args.sphParticleState.deformableSolidSurfaces,
+        sseDevice
+      )
+      : (args.sphParticleUpload ? schroederDeformableSolidSurfaceFamilyForUpload(args.sphParticleUpload) : null);
+    const hasSolidLane = Boolean(rigidFamily || deformableFamily);
+    const result = await runStudioEshkolSse1ResidentSequenceWebGpu({
       ...args,
+      device: sseDevice || args.device,
       stepCount: count,
       compactSummaryMode,
       compactSummaryScope,
       activeGridDispatchPlanRefreshMode,
-      retainIntermediateSteps
+      retainIntermediateSteps,
+      ...(hasSolidLane ? {
+        eshkolSse1Options: {
+          ...(args.eshkolSse1Options || {}),
+          forceRepackFromUpload: true
+        }
+      } : {})
     });
+    if (hasSolidLane && result?.nextParticleUploads) {
+      const dtSeconds = Math.max(1e-6, finiteNumber(args.dt, finiteNumber(args.dtSeconds, 0.001)));
+      const gravity = Array.isArray(args.gravityMPerS2) && args.gravityMPerS2.length === 3
+        ? args.gravityMPerS2
+        : [0, -9.81, 0];
+      const dims = Array.isArray(args.boxDimsM) && args.boxDimsM.length === 3
+        ? args.boxDimsM
+        : [2, 2, 2];
+      const nextSph = result.nextParticleUploads.sphParticleUpload;
+      const nextMls = result.nextParticleUploads.mlsMpmParticleUpload;
+      const exactEnergy = sphGpuParticleUploadExactEnergyRows(nextSph);
+      const exactMassBuffer = exactEnergy ? sphGpuParticleUploadExactMassBuffer(nextSph) : null;
+      const rigidFluid = args.sphParticleState?.exactMass?.initialQuantities === true
+        ? null
+        : {
+            stateBuffer: nextSph.stateBuffer,
+            mechanicsBuffer: nextMls.mechanicsBuffer,
+            thermoBuffer: nextSph.thermoBuffer,
+            particleCount: nextSph.particleCount ?? args.sphParticleState?.particleCount ?? 0,
+            ...(exactEnergy && exactMassBuffer ? {
+              exactEnergyBuffer: exactEnergy.energyBuffer,
+              exactEnergyRowCount: exactEnergy.rowCount,
+              exactMassBuffer
+            } : {})
+          };
+      if (rigidFamily) {
+        for (let rs = 0; rs < count; rs += 1) {
+          runSchroederSolidRigidLaneStep(rigidFamily, {
+            device: sseDevice,
+            dtSeconds,
+            gravity,
+            boxM: dims,
+            fluid: rigidFluid
+          });
+        }
+      }
+      if (deformableFamily && rigidFluid?.stateBuffer && rigidFluid?.mechanicsBuffer) {
+        runSchroederDeformableSolidSurfaceLaneStep(deformableFamily, {
+          device: sseDevice,
+          stateBuffer: rigidFluid.stateBuffer,
+          mechanicsBuffer: rigidFluid.mechanicsBuffer
+        });
+      }
+    }
+    return result;
   }
   if (args.schroederSpatialChain != null) {
     return runSchroederSpatialChainResidentBatchWebGpu({...args,stepCount:count});

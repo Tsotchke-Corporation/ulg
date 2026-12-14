@@ -1378,3 +1378,62 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Wings3D, WebXR, Multiplayer, or Deployed Machine runtime"
         action: replace_stubbed_paths_with_real_implementations
+
+  # =========================================================================
+  # Path A Convergence: Canonical Eshkol SSE1/SST1 Carrying ULG Gate 1-2
+  # Materials, Fail-Closed Foundation Polytope Atlas, General Gate 2 Reactions,
+  # Live Studio thermoBuffer Writeback & Opt-In All-7-Preset Studio Wiring
+  # =========================================================================
+  - name: ulg-path-a-sse1-gate12-convergence
+    target: path-a-sse1-gate12-convergence
+    aliases: [path-a-sse1, sse1-gate12-convergence]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Opt-in (?engine=eshkol-sse1, 100% default-OFF) convergence of ULG 2.0 Eshkol SSE1/SST1 MLS-MPM onto ULG's canonical Gate 1-2 materials, fail-closed Foundation Polytope Atlas (A x <= b), general Gate 2 discoverReactionCandidates chemistry, emergent -grad(P_gas)/rho expansion, explicit 6-face thermal walls, canonical rigid/Cherenkov coupling, persistent zero-alloc GPU arenas, live nextThermoBuffer writeback, all 7 MLS-MPM Studio presets, and 10 random periodic-table element pairings"
+    assumes: >
+      All material properties derive strictly from ULG Gate 1-2 (elements.json, compounds.json,
+      foundation-polytope-atlas.json) with zero hardcoded Fe/H2O tables; general Gate 2 contact
+      reactions run directly on canonical SSE1/SST1 with zero private grids, zero CAS spin-loops,
+      zero empirical buoyancy hacks, and <= 7 storage buffers per stage; fail-closed Polytope
+      Atlas violations surface polytopeEnvelopeDebt=true and scientificValidation=false; default
+      Studio (without ?engine=eshkol-sse1) remains completely untouched.
+    authored: "2026-12-13"
+    review_by: "2027-03-15"
+    criteria:
+      - id: path-a-sse1-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (including Path A SSE1 zero-hardcoded-table, Polytope fail-closed, Gate 2 discovery, and strict default-OFF Tier-0 validation) hold with zero blocking FAILs"
+        action: fix_path_a_sse1_architecture_invariants
+
+      - id: path-a-sse1-unit-contract-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [path-a-sse1-gate12-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit test receipt proves Gate 1-2 bundle derivation across all 7 MLS-MPM presets + 10 random element pairings, static WGSL hygiene, and strict default-OFF worker validation"
+        action: run_test_execution_oracle_path_a_sse1_unit
+
+      - id: path-a-sse1-native-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [path-a-sse1-gate12-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves direct physics (water-realtime, iron-ice-quench, sodium-water, cesium-fluorine +12,0,-9m invariance, Polytope OOD fail-closed, 6-face water-cycle boiling/condensation), live opt-in Studio across all 7 MLS-MPM presets (incl. Hg+H2O and Co-60 Cherenkov pool), and 10 random periodic-table element pairings"
+        action: run_test_execution_oracle_path_a_sse1_vulkan
+
+      - id: path-a-sse1-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - ulg-core/operators/sse1Gate12Bridge.js
+          - ulg-core/operators/sse1Gate2ReactionGpu.js
+          - ulg-core/operators/studioSse1Adapter.js
+          - ulg-core/operators/ironIceQuenchEshkolGpu.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Path A SSE1 convergence operators"
+        action: replace_stubbed_paths_with_real_gpu_operators

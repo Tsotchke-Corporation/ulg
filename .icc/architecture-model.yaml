@@ -991,3 +991,55 @@ invariants:
       name: "createSpatialUiPanelController"
     decision:
       path: "src/runtime/shared/webxrSpatialUiPanel.js"
+
+  # ---- 13. Path A: Opt-In Eshkol SSE1 + ULG Gate 1-2 / Polytope / Gate 2 Convergence ----
+  - id: sse1-adapter-zero-hardcoded-material-table
+    kind: authority
+    severity: critical
+    incident: "Path A audit: studioSse1Adapter.js previously hardcoded Fe/H2O floats and modulo-hashed Studio opticalMaterialIds (5753336 % 2 = 0 mapped H2O to Fe). Must derive all material properties from ULG Gate 1-2 via buildSse1Gate12Bundle and resolve opticalMaterialIds explicitly via resolve_mat_index."
+    config:
+      name: "buildSse1Gate12Bundle"
+    decision:
+      path: "ulg-core/operators/studioSse1Adapter.js"
+    forbidden_override:
+      pattern: "arr\\[0\\]\\s*=\\s*7874\\.0"
+
+  - id: sse1-studio-app-zero-hardcoded-material-table
+    kind: authority
+    severity: high
+    incident: "Path A audit: ulgSimStudioApp.js preview path previously hardcoded matData[0]=7870 Fe/H2O arrays instead of consuming Gate 1-2 buildGate12IronIceMaterialBankFloat32."
+    config:
+      name: "buildGate12IronIceMaterialBankFloat32"
+    decision:
+      path: "src/visualization/ulgSimStudioApp.js"
+    forbidden_override:
+      pattern: "matData\\[0\\]\\s*=\\s*7870\\.0"
+
+  - id: sse1-gate2-consumes-canonical-polytope-and-zero-buoyancy-hack
+    kind: authority
+    severity: critical
+    incident: "Path A Star Spec Rule 2 & ADR-0001 invariant: SSE1 Gate 2 operator must evaluate canonical Foundation Polytope Atlas (eval_polytope_atlas_2d_at) fail-closed on canonical SSE1/SST1 with zero empirical 24.5*phi_gas buoyancy hacks and zero CAS spin-loops."
+    config:
+      name: "eval_polytope_atlas_2d_at"
+    decision:
+      path: "ulg-core/operators/sse1Gate2ReactionGpu.js"
+    forbidden_override:
+      pattern: "atomicCompareExchangeWeak|24\\.5\\s*\\*\\s*phi_gas"
+
+  - id: sse1-gate2-discovers-reactions-from-gate2
+    kind: authority
+    severity: critical
+    incident: "Path A ADR-0001 invariant: SSE1 Gate 1-2 bridge must discover chemical reactions via ULG's general Gate 2 discoverReactionCandidates + NIST-JANAF enthalpy rather than hardcoded species pairs."
+    config:
+      name: "discoverReactionCandidates"
+    decision:
+      path: "ulg-core/operators/sse1Gate12Bridge.js"
+
+  - id: sse1-tier0-validation-default-off-strict
+    kind: authority
+    severity: high
+    incident: "Path A isolation invariant: validateWorkerTier0FusedExecution must only admit fresh nextThermoBuffer and multi-phase plans when execution.backend === 'eshkol-sse1' && fused.multiLawSse1 === true, keeping default Studio Tier-0 validation bit-exact."
+    config:
+      name: "isEshkolSse1MultiLaw"
+    decision:
+      path: "src/services/ulgMechanicsWorkerScheduleValidationAndQuarantine.js"

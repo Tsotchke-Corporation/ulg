@@ -560,6 +560,30 @@ export function workerScheduleRequiresPhaseCarrierOneToFourMaterialization({
   );
 }
 
+function workerEshkolSse1PhaseCarrierPlanMatchesParticleFamily(
+  plan,
+  sphParticleUpload,
+  mlsMpmParticleUpload
+) {
+  const sphParticleCount = Number(sphParticleUpload?.particleCount);
+  const mlsMpmParticleCount = Number(mlsMpmParticleUpload?.particleCount);
+  const planValid = workerTier0LawsQuiescentPhaseCarrierPlan(plan)
+    || workerDispersedMediumOpticsFourLanePhaseCarrierPlan(plan, sphParticleCount);
+  return Boolean(
+    planValid
+    && sphParticleUpload?.schema === ULG_SPH_GPU_PARTICLE_BUFFER_SET_SCHEMA
+    && sphParticleUpload?.status === 'webgpu-uploaded'
+    && sphParticleUpload?.destroyed !== true
+    && mlsMpmParticleUpload?.schema === ULG_MLS_MPM_GPU_PARTICLE_BUFFER_SET_SCHEMA
+    && mlsMpmParticleUpload?.status === 'webgpu-uploaded'
+    && mlsMpmParticleUpload?.destroyed !== true
+    && Number.isSafeInteger(sphParticleCount)
+    && sphParticleCount > 0
+    && mlsMpmParticleCount === sphParticleCount
+    && sphParticleCount === Number(plan.particleCapacity)
+  );
+}
+
 export function workerTier0PhaseCarrierPlanMatchesParticleFamily(
   plan,
   sphParticleUpload,
@@ -592,9 +616,15 @@ export function workerTier0TopologyAttestation({
   sourceMlsUpload = null,
   device = null,
   gpuBufferUsage = WORKER_GPU_BUFFER_USAGE,
-  attestationSchema = WORKER_TIER0_TOPOLOGY_ATTESTATION_SCHEMA_DEFAULT
+  attestationSchema = WORKER_TIER0_TOPOLOGY_ATTESTATION_SCHEMA_DEFAULT,
+  allowMultiLaw = false
 } = {}) {
-  if (!workerTier0LawsQuiescentPhaseCarrierPlan(phaseCarrierPlan)) return null;
+  const planEligible = workerTier0LawsQuiescentPhaseCarrierPlan(phaseCarrierPlan)
+    || (allowMultiLaw === true && workerDispersedMediumOpticsFourLanePhaseCarrierPlan(
+      phaseCarrierPlan,
+      sourceSphUpload?.particleCount
+    ));
+  if (!planEligible) return null;
   const identityBufferPresent = Boolean(sourceSphUpload?.identityBuffer);
   const sourceBuffers = [
     sourceSphUpload?.stateBuffer,
@@ -609,8 +639,13 @@ export function workerTier0TopologyAttestation({
     && exactFourBufferFamily
     && sourceBuffers.every((buffer) => webGpuBufferDevice(buffer) === device)
   );
-  const planMatchesParticleFamily =
-    workerTier0PhaseCarrierPlanMatchesParticleFamily(
+  const planMatchesParticleFamily = allowMultiLaw === true
+    ? workerEshkolSse1PhaseCarrierPlanMatchesParticleFamily(
+      phaseCarrierPlan,
+      sourceSphUpload,
+      sourceMlsUpload
+    )
+    : workerTier0PhaseCarrierPlanMatchesParticleFamily(
       phaseCarrierPlan,
       sourceSphUpload,
       sourceMlsUpload
@@ -1662,10 +1697,21 @@ export function validateWorkerTier0FusedExecution(execution, {
       expectedLineage
     ).length > 0
   ) failures.push('terminal-lineage');
+  const isEshkolSse1MultiLaw = (
+    execution?.backend === 'eshkol-sse1'
+    && fused?.engineBackend === 'eshkol-sse1'
+    && fused?.multiLawSse1 === true
+  );
+  const thermoBufferUpdatedOk = (isEshkolSse1MultiLaw && fused?.thermoBufferUpdated === true)
+    ? (
+      Boolean(nextSphUpload?.thermoBuffer)
+      && nextSphUpload.thermoBuffer !== sourceSphUpload?.thermoBuffer
+    )
+    : (nextSphUpload?.thermoBuffer === sourceSphUpload?.thermoBuffer);
   if (
     nextSphUpload?.stateBuffer === sourceSphUpload?.stateBuffer
     || nextMlsUpload?.mechanicsBuffer === sourceMlsUpload?.mechanicsBuffer
-    || nextSphUpload?.thermoBuffer !== sourceSphUpload?.thermoBuffer
+    || !thermoBufferUpdatedOk
     || nextSphUpload?.identityBuffer !== sourceSphUpload?.identityBuffer
   ) failures.push('terminal-buffer-family');
   if (
@@ -1674,18 +1720,25 @@ export function validateWorkerTier0FusedExecution(execution, {
     || exactBuffers.some((buffer) => webGpuBufferDevice(buffer) !== device)
   ) failures.push('terminal-buffer-device');
   if (
-    !workerTier0LawsQuiescentPhaseCarrierPlan(phaseCarrierPlan)
-    || !workerTier0PhaseCarrierPlanMatchesParticleFamily(
-      phaseCarrierPlan,
-      nextSphUpload,
-      nextMlsUpload
-    )
-    || !workerTier0LawsQuiescentPhaseCarrierPlan(
+    (!isEshkolSse1MultiLaw && !workerTier0LawsQuiescentPhaseCarrierPlan(phaseCarrierPlan))
+    || !phaseCarrierPlan
+    || !(isEshkolSse1MultiLaw
+      ? workerEshkolSse1PhaseCarrierPlanMatchesParticleFamily(
+        phaseCarrierPlan,
+        nextSphUpload,
+        nextMlsUpload
+      )
+      : workerTier0PhaseCarrierPlanMatchesParticleFamily(
+        phaseCarrierPlan,
+        nextSphUpload,
+        nextMlsUpload
+      ))
+    || (!isEshkolSse1MultiLaw && !workerTier0LawsQuiescentPhaseCarrierPlan(
       nextSphUpload?.phaseCarrierPlan
-    )
-    || !workerTier0LawsQuiescentPhaseCarrierPlan(
+    ))
+    || (!isEshkolSse1MultiLaw && !workerTier0LawsQuiescentPhaseCarrierPlan(
       nextMlsUpload?.phaseCarrierPlan
-    )
+    ))
     || !phaseCarrierPlansEqual(
       phaseCarrierPlan,
       nextSphUpload?.phaseCarrierPlan

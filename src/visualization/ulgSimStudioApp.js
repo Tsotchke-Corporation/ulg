@@ -60,6 +60,9 @@ import {
   MPM_STUDIO_WORKER_ENGINE_SCHEMA
 } from '../../ulg-core/runtime/mpmStudioWorkerEngine.js';
 import {
+  buildGate12IronIceMaterialBankFloat32
+} from '../../ulg-core/operators/sse1Gate12Bridge.js';
+import {
   ESHKOL_LIVE_LAW_PANEL_SCHEMA,
   mountEshkolLiveLawPanel
 } from '../../ulg-view/eshkolLiveLawPanel.js';
@@ -445,11 +448,7 @@ function createOptInStudioEshkolSse1Controller({ root, studioEngineToggle }) {
       const dx = 3.2 / (nx - 1);
       const { soa, meta } = seedOptInEshkolMpmParticles(capacity);
 
-      const matData = new Float32Array(2 * 32);
-      matData[0] = 7870.0; matData[1] = 1.7e11; matData[2] = 8.2e10; matData[3] = 2.5e8;
-      matData[4] = 1811.0; matData[5] = 3134.0; matData[6] = 449.0; matData[7] = 80.0; matData[8] = 2.47e5;
-      matData[32] = 1000.0; matData[33] = 2.2e9; matData[34] = 0.0; matData[35] = 1e6;
-      matData[36] = 273.15; matData[37] = 373.15; matData[38] = 4184.0; matData[39] = 0.6; matData[40] = 3.34e5;
+      const matData = buildGate12IronIceMaterialBankFloat32({ refTempK: 293.15 });
 
       const gpuErrBefore = gpuErrorCount;
       try {

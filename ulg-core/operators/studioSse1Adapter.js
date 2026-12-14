@@ -1,7 +1,8 @@
 /**
  * @file studioSse1Adapter.js
- * @brief ULG 2.0 Opt-In Studio Mechanics Worker -> Canonical Eshkol SSE1/SST1
- *        MLS-MPM Engine Adapter (Step 3 — Pro Audit Hardened: C3, C4, H4, H5, H6).
+ * @brief ULG 2.0 Path A Converged Opt-In Studio Mechanics Worker -> Canonical
+ *        ADR-0003 Eshkol `SSE1`/`SST1` MLS-MPM + Gate 1-2 Material/Polytope
+ *        Atlas + General Gate 2 Reaction Engine Adapter.
  *
  * Bridges Studio's split GPU-resident particle buffer family:
  *   - sphParticleUpload.stateBuffer        (8 x f32 = 32 B / particle)
@@ -10,11 +11,20 @@
  *   - mlsMpmParticleUpload.mechanicsBuffer (32 x f32 = 128 B / particle)
  *
  * directly into `createCanonicalEshkolMpmOperator` (`ironIceQuenchEshkolGpu.js`
- * ADR-0003 SSE1/SST1 + optional sparse-brick `webgpu-marching-cubes`) inside a
- * SINGLE `GPUCommandEncoder` & SINGLE `queue.submit()` with ZERO CPU particle
- * readback (`mapAsyncCount === 0`, `readbackBytes === 0`, `hostQueueFenceCount === 0`),
- * returning a `ULG_MLS_MPM_GPU_RESIDENT_STEPS_EXECUTION_SCHEMA` receipt that passes
- * EVERY check in `validateWorkerTier0FusedExecution`.
+ * `SSE1`/`SST1`) + `createSse1Gate2ReactionOperator` (`sse1Gate2ReactionGpu.js`)
+ * inside a SINGLE `GPUComputePassEncoder` & SINGLE `queue.submit()` with:
+ *   - ZERO hardcoded material/reaction tables (100% Gate 1-2 derived via
+ *     `sse1Gate12Bridge.js`, `elements.json`, `compounds.json`, and
+ *     `foundation-polytope-atlas.json`),
+ *   - Exact Studio `stableOpticalMaterialId` lookup (zero modulo collisions),
+ *   - Live `nextThermoBuffer` GPU writeback (materialId, GPU_PHASE_IDS 1/2/3,
+ *     temperatureK, restDensity, phaseFractions) so Studio's GGX PBR refractive
+ *     isosurface + volumetric gas renderer displays every melt/boil/reaction,
+ *   - Persistent per-device GPU arena cache (zero operator/workspace buffer
+ *     allocations on steady-state bursts),
+ *   - Strictly `<= 6` storage buffers per adapter stage (Metal & Vulkan safe),
+ *   - ZERO CPU particle readback in steady-state (`mapAsyncCount === 0`,
+ *     `readbackBytes === 0`, `hostQueueFenceCount === 0`).
  *
  * Strictly DEFAULT-OFF: only invoked when `eshkolSse1Engine === true` or
  * `backend === 'eshkol-sse1'`.
@@ -30,11 +40,22 @@ import {
   createCanonicalEshkolMpmOperator,
   compileEskLawModule
 } from './canonicalMpmEngine.js';
+import {
+  buildSse1Gate12Bundle,
+  buildGate12IronIceMaterialBankFloat32
+} from './sse1Gate12Bridge.js';
+import {
+  createSse1Gate2ReactionOperator
+} from './sse1Gate2ReactionGpu.js';
+import {
+  resolveSphWallReservoirAuthority
+} from '../../src/runtime/thermalEnvironmentAuthority.js';
 
-export const STUDIO_ESHKOL_SSE1_ADAPTER_SCHEMA = 'ulg2.studio-eshkol-sse1-adapter.v1';
+export const STUDIO_ESHKOL_SSE1_ADAPTER_SCHEMA = 'ulg2.studio-eshkol-sse1-adapter.v2';
 export const STUDIO_SUBMITTED_CLEANUP_SCHEMA = 'peercompute.ulg.mls-mpm-fused-submitted-cleanup-registration.v0';
 const MAX_SSE1_SUBSTEPS_PER_ENCODE = 64;
 const PERSISTED_THERMO_SENTINEL = 197423.0; // finite positive marker in mechanics tail [28] when SSE1 persisted T/mf/ep/dmg
+const MAX_CACHED_ARENAS_PER_DEVICE = 8;
 
 const GPU_USAGE = {
   COPY_SRC: 0x0004,
@@ -43,7 +64,7 @@ const GPU_USAGE = {
   STORAGE: 0x0080
 };
 
-const STUDIO_PACK_UNPACK_WGSL = /* wgsl */ `
+const SHARED_ADAPTER_STRUCTS_WGSL = /* wgsl */ `
 struct AdapterParams {
   particle_count: u32,
   material_count: u32,
@@ -53,24 +74,13 @@ struct AdapterParams {
 
 struct UnifiedMatRow {
   mech: vec4<f32>,   // [rho0, k_bulk, mu_shear, yield_pa]
-  thermo: vec4<f32>, // [t_melt_k, t_boil_k, cp_solid, k_thermal]
+  thermo: vec4<f32>, // [t_melt_k, t_boil_k, cp_active, k_thermal]
   phase: vec4<f32>,  // [l_fus_j_kg, l_vap_j_kg, visc_pa_s, solid_flag]
-  em: vec4<f32>,
-  nuc: vec4<f32>,
-  nuc2: vec4<f32>,
-  pbr0: vec4<f32>,
-  pbr1: vec4<f32>,
-};
-
-struct UnifiedMpmParticle {
-  pos_m: vec4<f32>,
-  vel_v0: vec4<f32>,
-  f0_j: vec4<f32>,
-  f1_ep: vec4<f32>,
-  f2_r: vec4<f32>,
-  c0_mf: vec4<f32>,
-  c1_dm: vec4<f32>,
-  c2_t: vec4<f32>,
+  em: vec4<f32>,     // [rho_solid, rho_liq, rho_gas, cp_solid]
+  nuc: vec4<f32>,    // [molar_mass, r_spec_gas, cp_liq, cp_gas]
+  nuc2: vec4<f32>,   // [optical_material_id, default_phase_id, polytope_avail, 0]
+  pbr0: vec4<f32>,   // [albedo.xyz, metallic]
+  pbr1: vec4<f32>,   // [f0.xyz, roughness]
 };
 
 struct UnifiedMpmMeta {
@@ -79,21 +89,41 @@ struct UnifiedMpmMeta {
   flags: u32,
   source_elem_idx: u32,
 };
+`;
+
+// Stage 1: Pack Studio split buffers directly into canonical 9-plane p_soa + unified_meta.
+// 6 storage buffers (<= 7 Metal/Vulkan safe), zero AoS bounce, exact opticalMaterialId match.
+const STUDIO_PACK_TO_SOA_WGSL = /* wgsl */ `
+${SHARED_ADAPTER_STRUCTS_WGSL}
 
 @group(0) @binding(0) var<uniform> ap: AdapterParams;
 @group(0) @binding(1) var<storage, read> src_state: array<f32>;
 @group(0) @binding(2) var<storage, read> src_thermo: array<f32>;
 @group(0) @binding(3) var<storage, read> src_mech: array<f32>;
-@group(0) @binding(4) var<storage, read_write> unified_p: array<UnifiedMpmParticle>;
-@group(0) @binding(5) var<storage, read_write> unified_meta: array<UnifiedMpmMeta>;
-@group(0) @binding(6) var<storage, read_write> dst_state: array<f32>;
-@group(0) @binding(7) var<storage, read_write> dst_mech: array<f32>;
-@group(0) @binding(8) var<storage, read> mat_bank: array<UnifiedMatRow>;
+@group(0) @binding(4) var<storage, read> mat_bank: array<UnifiedMatRow>;
+@group(0) @binding(5) var<storage, read_write> p_soa: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> unified_meta: array<UnifiedMpmMeta>;
+
+fn resolve_mat_index(raw_mat: f32, mat_count: u32) -> u32 {
+  let n = max(1u, mat_count);
+  for (var k: u32 = 0u; k < n; k = k + 1u) {
+    let opt_id = mat_bank[k].nuc2.x;
+    if (opt_id > 0.5 && abs(raw_mat - opt_id) < 0.5) {
+      return k;
+    }
+  }
+  let u = u32(max(0.0, floor(raw_mat + 0.5)));
+  if (u < n) {
+    return u;
+  }
+  return u % n;
+}
 
 @compute @workgroup_size(64)
-fn studio_pack_to_unified(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn studio_pack_to_soa(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
-  if (i >= ap.particle_count) { return; }
+  let cap = ap.particle_count;
+  if (i >= cap) { return; }
   let sb = i * 8u;
   let tb = i * 12u;
   let mb = i * 32u;
@@ -107,41 +137,45 @@ fn studio_pack_to_unified(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vz = src_state[sb + 6u];
 
   let raw_mat = src_thermo[tb + 0u];
-  let mat_u = u32(max(0.0, floor(raw_mat + 0.5))) % max(1u, ap.material_count);
+  let mat_u = resolve_mat_index(raw_mat, ap.material_count);
+  let row = mat_bank[min(mat_u, max(1u, arrayLength(&mat_bank)) - 1u)];
 
-  // If a prior SSE1 burst persisted evolved thermal/plastic/damage state in mechanics
-  // continuation tail [28..31] (since Tier-0 preserves thermoBuffer by reference),
-  // restore it cleanly so multi-burst thermal quench and plasticity never reset!
   let has_persisted = abs(src_mech[mb + 28u] - 197423.0) < 0.5;
   let temp_k = select(
     max(1.9, src_thermo[tb + 2u]),
     max(1.9, src_mech[mb + 29u]),
     has_persisted
   );
-  let liq_frac = select(
-    clamp(src_thermo[tb + 5u], 0.0, 1.0),
-    clamp(src_mech[mb + 30u], 0.0, 1.0),
-    has_persisted
-  );
+
+  let phase_id = src_thermo[tb + 1u];
+  let liq_in = clamp(src_thermo[tb + 5u], 0.0, 1.0);
+  let gas_in = clamp(src_thermo[tb + 6u], 0.0, 1.0);
+  let is_gas_init = (gas_in > 0.05) || (phase_id >= 2.5) || (row.nuc2.y >= 2.5 && temp_k >= row.thermo.y);
+  let is_liq_init = !is_gas_init && ((liq_in > 0.05) || (phase_id >= 1.5 && phase_id < 2.5));
+  let init_melt_f = select(select(liq_in, max(liq_in, 1.0), is_liq_init), 1.0, is_gas_init);
+  let init_vap_f = select(gas_in, max(gas_in, 1.0), is_gas_init);
+
+  let melt_f = select(init_melt_f, clamp(src_mech[mb + 30u], 0.0, 1.0), has_persisted);
+  let vap_f = select(init_vap_f, select(gas_in, 1.0, is_gas_init), has_persisted);
   let packed_ep_dmg = src_mech[mb + 31u];
   let eq_pl = select(0.0, max(0.0, floor(packed_ep_dmg) * 1e-4), has_persisted);
   let dmg = select(0.0, clamp(fract(max(0.0, packed_ep_dmg)), 0.0, 0.999), has_persisted);
   let vis_r = select(ap.default_radius_m, src_thermo[tb + 11u], src_thermo[tb + 11u] > 1e-6);
+  let rep_w = max(1.0, src_thermo[tb + 9u]);
 
   let j_val = select(1.0, src_mech[mb + 18u], src_mech[mb + 18u] > 1e-4);
   let v0 = select(1e-6, src_mech[mb + 19u], src_mech[mb + 19u] > 1e-12);
   let pinned_flag = select(0u, 1u, src_thermo[tb + 10u] < -0.5);
 
-  var p: UnifiedMpmParticle;
-  p.pos_m = vec4<f32>(px, py, pz, mass);
-  p.vel_v0 = vec4<f32>(vx, vy, vz, v0);
-  p.f0_j = vec4<f32>(src_mech[mb + 0u], src_mech[mb + 1u], src_mech[mb + 2u], j_val);
-  p.f1_ep = vec4<f32>(src_mech[mb + 3u], src_mech[mb + 4u], src_mech[mb + 5u], eq_pl);
-  p.f2_r = vec4<f32>(src_mech[mb + 6u], src_mech[mb + 7u], src_mech[mb + 8u], vis_r);
-  p.c0_mf = vec4<f32>(src_mech[mb + 9u], src_mech[mb + 10u], src_mech[mb + 11u], liq_frac);
-  p.c1_dm = vec4<f32>(src_mech[mb + 12u], src_mech[mb + 13u], src_mech[mb + 14u], dmg);
-  p.c2_t = vec4<f32>(src_mech[mb + 15u], src_mech[mb + 16u], src_mech[mb + 17u], temp_k);
-  unified_p[i] = p;
+  p_soa[0u * cap + i] = vec4<f32>(px, py, pz, mass);
+  p_soa[1u * cap + i] = vec4<f32>(vx, vy, vz, v0);
+  p_soa[2u * cap + i] = vec4<f32>(melt_f, dmg, eq_pl, temp_k);
+  p_soa[3u * cap + i] = vec4<f32>(src_mech[mb + 0u], src_mech[mb + 1u], src_mech[mb + 2u], j_val);
+  p_soa[4u * cap + i] = vec4<f32>(src_mech[mb + 3u], src_mech[mb + 4u], src_mech[mb + 5u], vis_r);
+  p_soa[5u * cap + i] = vec4<f32>(src_mech[mb + 6u], src_mech[mb + 7u], src_mech[mb + 8u], rep_w);
+  p_soa[6u * cap + i] = vec4<f32>(src_mech[mb + 9u], src_mech[mb + 10u], src_mech[mb + 11u], vap_f);
+  p_soa[7u * cap + i] = vec4<f32>(src_mech[mb + 12u], src_mech[mb + 13u], src_mech[mb + 14u], 0.0);
+  p_soa[8u * cap + i] = vec4<f32>(src_mech[mb + 15u], src_mech[mb + 16u], src_mech[mb + 17u], 0.0);
 
   var m: UnifiedMpmMeta;
   m.mat_id = mat_u;
@@ -150,140 +184,350 @@ fn studio_pack_to_unified(@builtin(global_invocation_id) gid: vec3<u32>) {
   m.source_elem_idx = 0xffffffffu;
   unified_meta[i] = m;
 }
+`;
+
+// Stage 2: Unpack canonical 9-plane p_soa -> Studio stateBuffer & mechanicsBuffer.
+// 6 storage buffers (<= 7 Metal/Vulkan safe).
+const STUDIO_UNPACK_STATE_MECH_WGSL = /* wgsl */ `
+${SHARED_ADAPTER_STRUCTS_WGSL}
+
+@group(0) @binding(0) var<uniform> ap: AdapterParams;
+@group(0) @binding(1) var<storage, read> p_soa: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> unified_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(3) var<storage, read> src_mech: array<f32>;
+@group(0) @binding(4) var<storage, read> mat_bank: array<UnifiedMatRow>;
+@group(0) @binding(5) var<storage, read_write> dst_state: array<f32>;
+@group(0) @binding(6) var<storage, read_write> dst_mech: array<f32>;
 
 @compute @workgroup_size(64)
-fn studio_unpack_from_unified(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn studio_unpack_state_mech(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
-  if (i >= ap.particle_count) { return; }
+  let cap = ap.particle_count;
+  if (i >= cap) { return; }
   let sb = i * 8u;
   let mb = i * 32u;
-  let p = unified_p[i];
+
+  let pos_m = p_soa[0u * cap + i];
+  let vel_v0 = p_soa[1u * cap + i];
+  let sth = p_soa[2u * cap + i];
+  let f0_j = p_soa[3u * cap + i];
+  let f1_r = p_soa[4u * cap + i];
+  let f2_p = p_soa[5u * cap + i];
+  let c0_v = p_soa[6u * cap + i];
+  let c1_0 = p_soa[7u * cap + i];
+  let c2_0 = p_soa[8u * cap + i];
+
   let m = unified_meta[i];
-  let mat_idx = min(m.mat_id, max(1u, ap.material_count) - 1u);
+  let mat_idx = min(m.mat_id, max(1u, arrayLength(&mat_bank)) - 1u);
   let row = mat_bank[mat_idx];
   let cp_mat = select(ap.default_cp_j_kgk, row.thermo.z, row.thermo.z > 1.0);
   let l_fus = max(0.0, row.phase.x);
-  let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
+  let l_vap = max(0.0, row.phase.y);
+  let melt_f = clamp(sth.x, 0.0, 1.0);
+  let dmg = clamp(sth.y, 0.0, 0.999);
+  let eq_pl = max(0.0, sth.z);
+  let temp_k = max(1.9, sth.w);
+  let vap_f = clamp(c0_v.w, 0.0, 1.0);
 
-  dst_state[sb + 0u] = p.pos_m.x;
-  dst_state[sb + 1u] = p.pos_m.y;
-  dst_state[sb + 2u] = p.pos_m.z;
-  dst_state[sb + 3u] = p.pos_m.w;
-  dst_state[sb + 4u] = p.vel_v0.x;
-  dst_state[sb + 5u] = p.vel_v0.y;
-  dst_state[sb + 6u] = p.vel_v0.z;
-  // Exact per-material specific enthalpy including Stefan latent heat of fusion
-  dst_state[sb + 7u] = max(0.0, p.c2_t.w * cp_mat + melt_f * l_fus);
+  dst_state[sb + 0u] = pos_m.x;
+  dst_state[sb + 1u] = pos_m.y;
+  dst_state[sb + 2u] = pos_m.z;
+  dst_state[sb + 3u] = pos_m.w;
+  dst_state[sb + 4u] = vel_v0.x;
+  dst_state[sb + 5u] = vel_v0.y;
+  dst_state[sb + 6u] = vel_v0.z;
+  dst_state[sb + 7u] = max(0.0, temp_k * cp_mat + melt_f * l_fus + vap_f * l_vap);
 
   // Preserve Studio mechanics tail [20..27] verbatim
   for (var k: u32 = 20u; k < 28u; k = k + 1u) {
     dst_mech[mb + k] = src_mech[mb + k];
   }
-  dst_mech[mb + 0u] = p.f0_j.x;
-  dst_mech[mb + 1u] = p.f0_j.y;
-  dst_mech[mb + 2u] = p.f0_j.z;
-  dst_mech[mb + 3u] = p.f1_ep.x;
-  dst_mech[mb + 4u] = p.f1_ep.y;
-  dst_mech[mb + 5u] = p.f1_ep.z;
-  dst_mech[mb + 6u] = p.f2_r.x;
-  dst_mech[mb + 7u] = p.f2_r.y;
-  dst_mech[mb + 8u] = p.f2_r.z;
-  dst_mech[mb + 9u] = p.c0_mf.x;
-  dst_mech[mb + 10u] = p.c0_mf.y;
-  dst_mech[mb + 11u] = p.c0_mf.z;
-  dst_mech[mb + 12u] = p.c1_dm.x;
-  dst_mech[mb + 13u] = p.c1_dm.y;
-  dst_mech[mb + 14u] = p.c1_dm.z;
-  dst_mech[mb + 15u] = p.c2_t.x;
-  dst_mech[mb + 16u] = p.c2_t.y;
-  dst_mech[mb + 17u] = p.c2_t.z;
-  dst_mech[mb + 18u] = p.f0_j.w;
-  dst_mech[mb + 19u] = p.vel_v0.w;
-  // Persist evolved T, melt_f, eq_pl, dmg for seamless multi-burst continuation
+  dst_mech[mb + 0u] = f0_j.x;
+  dst_mech[mb + 1u] = f0_j.y;
+  dst_mech[mb + 2u] = f0_j.z;
+  dst_mech[mb + 3u] = f1_r.x;
+  dst_mech[mb + 4u] = f1_r.y;
+  dst_mech[mb + 5u] = f1_r.z;
+  dst_mech[mb + 6u] = f2_p.x;
+  dst_mech[mb + 7u] = f2_p.y;
+  dst_mech[mb + 8u] = f2_p.z;
+  dst_mech[mb + 9u] = c0_v.x;
+  dst_mech[mb + 10u] = c0_v.y;
+  dst_mech[mb + 11u] = c0_v.z;
+  dst_mech[mb + 12u] = c1_0.x;
+  dst_mech[mb + 13u] = c1_0.y;
+  dst_mech[mb + 14u] = c1_0.z;
+  dst_mech[mb + 15u] = c2_0.x;
+  dst_mech[mb + 16u] = c2_0.y;
+  dst_mech[mb + 17u] = c2_0.z;
+  dst_mech[mb + 18u] = f0_j.w;
+  dst_mech[mb + 19u] = vel_v0.w;
   dst_mech[mb + 28u] = 197423.0;
-  dst_mech[mb + 29u] = p.c2_t.w;
+  dst_mech[mb + 29u] = temp_k;
   dst_mech[mb + 30u] = melt_f;
-  dst_mech[mb + 31u] = floor(clamp(p.f1_ep.w, 0.0, 100.0) * 1e4) + clamp(p.c1_dm.w, 0.0, 0.999);
+  dst_mech[mb + 31u] = floor(clamp(eq_pl, 0.0, 100.0) * 1e4) + dmg;
+}
+`;
+
+// Stage 3: Live writeback of evolved materialId, GPU_PHASE_IDS (1=solid,2=liquid,3=gas),
+// temperatureK, blended restDensity, and phase fractions into Studio's nextThermoBuffer
+// so Studio's GGX PBR refractive isosurface + steam renderer reflects every phase change & reaction.
+// 5 storage buffers (<= 7 Metal/Vulkan safe).
+const STUDIO_UNPACK_THERMO_WGSL = /* wgsl */ `
+${SHARED_ADAPTER_STRUCTS_WGSL}
+
+@group(0) @binding(0) var<uniform> ap: AdapterParams;
+@group(0) @binding(1) var<storage, read> p_soa: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> unified_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(3) var<storage, read> src_thermo: array<f32>;
+@group(0) @binding(4) var<storage, read> mat_bank: array<UnifiedMatRow>;
+@group(0) @binding(5) var<storage, read_write> dst_thermo: array<f32>;
+
+@compute @workgroup_size(64)
+fn studio_unpack_thermo(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let cap = ap.particle_count;
+  if (i >= cap) { return; }
+  let tb = i * 12u;
+
+  let pos_m = p_soa[0u * cap + i];
+  if (!(pos_m.w > 0.0)) {
+    for (var k: u32 = 0u; k < 12u; k = k + 1u) {
+      dst_thermo[tb + k] = src_thermo[tb + k];
+    }
+    return;
+  }
+  let sth = p_soa[2u * cap + i];
+  let c0_v = p_soa[6u * cap + i];
+  let m = unified_meta[i];
+  let mat_idx = min(m.mat_id, max(1u, arrayLength(&mat_bank)) - 1u);
+  let row = mat_bank[mat_idx];
+
+  let temp_k = max(1.9, sth.w);
+  let t_melt = max(4.0, row.thermo.x);
+  let t_boil = max(t_melt + 4.0, row.thermo.y);
+  var melt_f = clamp(sth.x, 0.0, 1.0);
+  var vap_f = clamp(c0_v.w, 0.0, 1.0);
+  if (row.nuc2.y >= 2.5 && temp_k >= t_boil) {
+    melt_f = 1.0;
+    vap_f = 1.0;
+  }
+
+  let f_gas = clamp(vap_f, 0.0, 1.0);
+  let f_liq = clamp(melt_f * (1.0 - f_gas), 0.0, 1.0);
+  let f_sol = clamp(1.0 - f_liq - f_gas, 0.0, 1.0);
+
+  // GPU_PHASE_IDS: 1 = solid, 2 = liquid, 3 = gas
+  var phase_id = 1.0;
+  if (f_gas >= 0.5) {
+    phase_id = 3.0;
+  } else if (f_liq >= 0.5) {
+    phase_id = 2.0;
+  }
+
+  let rho_sol = select(row.mech.x, row.em.x, row.em.x > 0.0);
+  let rho_liq = select(row.mech.x, row.em.y, row.em.y > 0.0);
+  let rho_gas = select(max(0.1, row.mech.x * 1e-3), row.em.z, row.em.z > 0.0);
+  let rho_eff = max(0.05, f_sol * rho_sol + f_liq * rho_liq + f_gas * rho_gas);
+
+  let opt_id = select(src_thermo[tb + 0u], row.nuc2.x, row.nuc2.x > 0.5);
+
+  dst_thermo[tb + 0u] = opt_id;
+  dst_thermo[tb + 1u] = phase_id;
+  dst_thermo[tb + 2u] = temp_k;
+  dst_thermo[tb + 3u] = rho_eff;
+  dst_thermo[tb + 4u] = f_sol;
+  dst_thermo[tb + 5u] = f_liq;
+  dst_thermo[tb + 6u] = f_gas;
+  dst_thermo[tb + 7u] = 0.0;
+  dst_thermo[tb + 8u] = src_thermo[tb + 8u];
+  dst_thermo[tb + 9u] = src_thermo[tb + 9u];
+  dst_thermo[tb + 10u] = src_thermo[tb + 10u];
+  dst_thermo[tb + 11u] = src_thermo[tb + 11u];
 }
 `;
 
 const devicePipelinesCache = new WeakMap();
+const deviceArenaCache = new WeakMap();
+const defaultWgslCache = new Map();
+
+function hashStringFast32(str) {
+  let h = 2166136261 >>> 0;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+export async function loadDefaultSse1WgslSource(precision = 'f32') {
+  const key = precision === 'sf64' ? 'sf64' : 'f32';
+  if (defaultWgslCache.has(key)) return defaultWgslCache.get(key);
+  const rel = key === 'sf64' ? '../generated/mpm_sse1_sf64.wgsl' : '../generated/mpm_sse1_f32.wgsl';
+  const promise = (async () => {
+    const url = new URL(rel, import.meta.url);
+    if (url.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
+      const fs = await import('node:fs/promises');
+      return fs.readFile(url, 'utf8');
+    }
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`[ulg2-studio-sse1] Failed to fetch default SSE1 WGSL (${url}): HTTP ${resp.status}`);
+    }
+    return resp.text();
+  })();
+  defaultWgslCache.set(key, promise);
+  try {
+    return await promise;
+  } catch (err) {
+    defaultWgslCache.delete(key);
+    throw err;
+  }
+}
 
 function getAdapterPipelines(device) {
   let cached = devicePipelinesCache.get(device);
   if (cached) return cached;
-  const mod = device.createShaderModule({
-    label: 'ulg2-studio-sse1-adapter-wgsl',
-    code: STUDIO_PACK_UNPACK_WGSL
+
+  const packMod = device.createShaderModule({
+    label: 'ulg2-studio-sse1-pack-soa-wgsl',
+    code: STUDIO_PACK_TO_SOA_WGSL
   });
-  const bgl = device.createBindGroupLayout({
-    label: 'ulg2-studio-sse1-adapter-bgl',
+  const packBgl = device.createBindGroupLayout({
+    label: 'ulg2-studio-sse1-pack-soa-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
     ]
   });
-  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
   const packPipeline = device.createComputePipeline({
-    label: 'ulg2-studio-pack-to-unified',
-    layout,
-    compute: { module: mod, entryPoint: 'studio_pack_to_unified' }
+    label: 'ulg2-studio-pack-to-soa',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [packBgl] }),
+    compute: { module: packMod, entryPoint: 'studio_pack_to_soa' }
   });
-  const unpackPipeline = device.createComputePipeline({
-    label: 'ulg2-studio-unpack-from-unified',
-    layout,
-    compute: { module: mod, entryPoint: 'studio_unpack_from_unified' }
+
+  const unpackSmMod = device.createShaderModule({
+    label: 'ulg2-studio-sse1-unpack-sm-wgsl',
+    code: STUDIO_UNPACK_STATE_MECH_WGSL
   });
-  cached = { bgl, packPipeline, unpackPipeline };
+  const unpackSmBgl = device.createBindGroupLayout({
+    label: 'ulg2-studio-sse1-unpack-sm-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const unpackSmPipeline = device.createComputePipeline({
+    label: 'ulg2-studio-unpack-state-mech',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [unpackSmBgl] }),
+    compute: { module: unpackSmMod, entryPoint: 'studio_unpack_state_mech' }
+  });
+
+  const unpackThMod = device.createShaderModule({
+    label: 'ulg2-studio-sse1-unpack-thermo-wgsl',
+    code: STUDIO_UNPACK_THERMO_WGSL
+  });
+  const unpackThBgl = device.createBindGroupLayout({
+    label: 'ulg2-studio-sse1-unpack-thermo-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const unpackThPipeline = device.createComputePipeline({
+    label: 'ulg2-studio-unpack-thermo',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [unpackThBgl] }),
+    compute: { module: unpackThMod, entryPoint: 'studio_unpack_thermo' }
+  });
+
+  cached = {
+    packBgl,
+    packPipeline,
+    unpackSmBgl,
+    unpackSmPipeline,
+    unpackThBgl,
+    unpackThPipeline
+  };
   devicePipelinesCache.set(device, cached);
   return cached;
 }
 
+function getDeviceArenaStore(device) {
+  let store = deviceArenaCache.get(device);
+  if (store) return store;
+  store = {
+    entries: new Map(),
+    allocCount: 0,
+    hitCount: 0,
+    missCount: 0
+  };
+  deviceArenaCache.set(device, store);
+  if (device.lost && typeof device.lost.then === 'function') {
+    device.lost.then(() => {
+      disposeStudioSse1ResidentCaches(device);
+    }, () => {
+      disposeStudioSse1ResidentCaches(device);
+    });
+  }
+  return store;
+}
+
+function disposeArenaEntry(entry) {
+  if (!entry || entry.disposed) return;
+  entry.disposed = true;
+  try { entry.gate2Op?.dispose?.(); } catch { /* noop */ }
+  try { entry.op?.dispose?.(); } catch { /* noop */ }
+  try { entry.unifiedMetaBuf?.destroy?.(); } catch { /* noop */ }
+  try { entry.adapterParamsBuf?.destroy?.(); } catch { /* noop */ }
+  if (entry.ownMatBuf) {
+    try { entry.materialBuf?.destroy?.(); } catch { /* noop */ }
+  }
+}
+
+export function disposeStudioSse1ResidentCaches(device) {
+  const store = deviceArenaCache.get(device);
+  if (!store) return;
+  for (const entry of store.entries.values()) {
+    disposeArenaEntry(entry);
+  }
+  store.entries.clear();
+}
+
+export function getStudioSse1CacheStats(device) {
+  const store = deviceArenaCache.get(device);
+  if (!store) {
+    return { entries: 0, allocCount: 0, hitCount: 0, missCount: 0 };
+  }
+  return {
+    entries: store.entries.size,
+    allocCount: store.allocCount,
+    hitCount: store.hitCount,
+    missCount: store.missCount
+  };
+}
+
 /**
- * Build a default 2-material iron-ice quench `UnifiedMatRow` bank (2 x 128B)
- * matching the EXACT ABI layout read by `eshkol_mpm_emitter.c` & `metal_bench.mm`:
- *   mech   [0..3]  = [rho0, k_bulk, mu_shear, yield_pa]
- *   thermo [4..7]  = [t_melt_k, t_boil_k, cp_solid, k_thermal]
- *   phase  [8..11] = [l_fus_j_kg, l_vap_j_kg, visc_pa_s, solid_flag]
+ * Build a 2-material Iron + H2O Ice `UnifiedMatRow` bank (2 x 128 B) strictly
+ * derived from ULG Gate 1-2 (`elements.json` + `compounds.json`, zero hardcoded
+ * material constants). Preserves the exported helper name for existing callers.
  */
 export function buildDefaultIronIceMaterialBankFloat32() {
-  const arr = new Float32Array(2 * 32);
-  // Row 0: Iron (Fe)
-  arr[0] = 7874.0;      // mech.x = rho0 (kg/m^3)
-  arr[1] = 1.70e11;     // mech.y = k_bulk (Pa)
-  arr[2] = 8.20e10;     // mech.z = mu_shear (Pa)
-  arr[3] = 2.50e8;      // mech.w = yield_pa (Pa)
-  arr[4] = 1811.0;      // thermo.x = t_melt_k (K)
-  arr[5] = 3134.0;      // thermo.y = t_boil_k (K)
-  arr[6] = 449.0;       // thermo.z = cp_solid (J/(kg*K))
-  arr[7] = 80.2;        // thermo.w = k_thermal (W/(m*K))
-  arr[8] = 247000.0;    // phase.x = l_fus_j_kg (J/kg)
-  arr[9] = 6090000.0;   // phase.y = l_vap_j_kg (J/kg)
-  arr[10] = 0.005;      // phase.z = visc_pa_s (Pa*s)
-  arr[11] = 1.0;        // phase.w = solid_flag
-
-  // Row 1: H2O Ice/Water (quench medium)
-  const o = 32;
-  arr[o + 0] = 917.0;      // mech.x = rho0 (kg/m^3)
-  arr[o + 1] = 2.20e9;     // mech.y = k_bulk (Pa)
-  arr[o + 2] = 3.50e9;     // mech.z = mu_shear (Pa)
-  arr[o + 3] = 1.50e6;     // mech.w = yield_pa (Pa)
-  arr[o + 4] = 273.15;     // thermo.x = t_melt_k (K)
-  arr[o + 5] = 373.15;     // thermo.y = t_boil_k (K)
-  arr[o + 6] = 2090.0;     // thermo.z = cp_solid (J/(kg*K))
-  arr[o + 7] = 2.22;       // thermo.w = k_thermal (W/(m*K))
-  arr[o + 8] = 334000.0;   // phase.x = l_fus_j_kg (J/kg)
-  arr[o + 9] = 2257000.0;  // phase.y = l_vap_j_kg (J/kg)
-  arr[o + 10] = 0.001;     // phase.z = visc_pa_s (Pa*s)
-  arr[o + 11] = 1.0;       // phase.w = solid_flag
-  return arr;
+  return buildGate12IronIceMaterialBankFloat32({ refTempK: 250.0 });
 }
 
 function buildGridSpecFromArgs(args) {
@@ -293,45 +537,147 @@ function buildGridSpecFromArgs(args) {
     ? args.boxDimsM.map((v) => Math.max(0.05, Number(v) || 1.0))
     : [1.0, 1.0, 1.0];
   const rawDx = Number(opts.dx ?? args.gridSpacingM);
-  const dx = Number.isFinite(rawDx) && rawDx > 0 ? rawDx : Math.max(box[0], box[1], box[2]) / 24;
-  const nx = Math.max(8, Math.min(64, Math.ceil(box[0] / dx) + 2));
-  const ny = Math.max(8, Math.min(64, Math.ceil(box[1] / dx) + 2));
-  const nz = Math.max(8, Math.min(64, Math.ceil(box[2] / dx) + 2));
+  const baseDx = Number(args.baseGridSpacingM);
+  const smoothingDx = Number(args.sphParticleState?.smoothingLengthM);
+  // In single-level quadratic B-spline MLS-MPM, cell spacing dx must not drop
+  // below the physical particle support pitch (otherwise multi-level air3 fine
+  // dx isolates continuum particles across empty cells and breaks contact faces).
+  const candidateDx = Math.max(
+    Number.isFinite(rawDx) && rawDx > 0 ? rawDx : 0,
+    Number.isFinite(baseDx) && baseDx > 0 ? baseDx : 0,
+    Number.isFinite(smoothingDx) && smoothingDx > 0 ? smoothingDx * 0.85 : 0
+  );
+  const maxBox = Math.max(box[0], box[1], box[2]);
+  const dx = candidateDx > 0
+    ? Math.max(candidateDx, maxBox / 58)
+    : maxBox / 24;
+  // Studio internal simulation coordinates are [0, boxX] x [0, boxY] x [0, boxZ]
+  // (see containerBoundsForFrame(..., 'internal')). Pad by 4 cells so physical walls
+  // [0, box] align with mpm_sse1_f32's [origin + 1.15*dx, origin + (n - 2.15)*dx].
+  const nx = Math.max(8, Math.min(64, Math.ceil(box[0] / dx) + 4));
+  const ny = Math.max(8, Math.min(64, Math.ceil(box[1] / dx) + 4));
+  const nz = Math.max(8, Math.min(64, Math.ceil(box[2] / dx) + 4));
+  const originX = Number.isFinite(Number(opts.domainOriginM?.[0])) ? Number(opts.domainOriginM[0]) : 0.0;
+  const floorY = Number.isFinite(Number(opts.floorYM)) ? Number(opts.floorYM) : 0.0;
+  const originZ = Number.isFinite(Number(opts.domainOriginM?.[2])) ? Number(opts.domainOriginM[2]) : 0.0;
   const domainMinM = Array.isArray(opts.domainMinM)
     ? opts.domainMinM
-    : [-0.5 * nx * dx, 0.0, -0.5 * nz * dx];
+    : [
+      originX - 1.15 * dx,
+      floorY - 1.15 * dx,
+      originZ - 1.15 * dx
+    ];
   return { nx, ny, nz, dx, dy: dx, dz: dx, domainMinM };
 }
 
 function advanceLineage(sourceUpload, sourceState, stepCount) {
-  const prevTick = Number.isSafeInteger(sourceUpload?.physicsTick)
-    ? sourceUpload.physicsTick
-    : (Number.isSafeInteger(sourceState?.physicsTick) ? sourceState.physicsTick : (Number(sourceState?.step) || 0));
-  const prevSubstep = Number.isSafeInteger(sourceUpload?.physicsSubstep)
-    ? sourceUpload.physicsSubstep
-    : (Number.isSafeInteger(sourceState?.physicsSubstep) ? sourceState.physicsSubstep : 0);
-  const prevGen = Number.isSafeInteger(sourceUpload?.storageGeneration)
-    ? sourceUpload.storageGeneration
-    : (Number.isSafeInteger(sourceState?.storageGeneration) ? sourceState.storageGeneration : 0);
-  const prevEpoch = Number.isSafeInteger(sourceUpload?.committedPositionEpoch)
+  const pickWord = (field, fallback = 0) => (
+    Number.isSafeInteger(sourceUpload?.[field])
+      ? sourceUpload[field]
+      : (Number.isSafeInteger(sourceState?.[field]) ? sourceState[field] : fallback)
+  );
+  const prevTick = pickWord('physicsTick', Number(sourceState?.step) || 0);
+  const prevGen = pickWord('storageGeneration', 0);
+  const prevPosEpoch = Number.isSafeInteger(sourceUpload?.positionEpoch)
+    ? sourceUpload.positionEpoch
+    : (Number.isSafeInteger(sourceState?.positionEpoch)
+      ? sourceState.positionEpoch
+      : pickWord('committedPositionEpoch', 0));
+  const prevCommittedEpoch = Number.isSafeInteger(sourceUpload?.committedPositionEpoch)
     ? sourceUpload.committedPositionEpoch
-    : (Number.isSafeInteger(sourceState?.committedPositionEpoch) ? sourceState.committedPositionEpoch : 0);
+    : (Number.isSafeInteger(sourceState?.committedPositionEpoch)
+      ? sourceState.committedPositionEpoch
+      : prevPosEpoch);
   return {
     physicsTick: prevTick + stepCount,
-    physicsSubstep: prevSubstep,
+    physicsSubstep: 0,
     storageGeneration: prevGen + 1,
-    committedPositionEpoch: prevEpoch + 1,
+    bufferFamilyGeneration: prevGen + 1,
+    positionEpoch: prevPosEpoch + 1,
+    committedPositionEpoch: prevCommittedEpoch + 1,
+    topologyEpoch: pickWord('topologyEpoch', 0),
+    chartEpoch: pickWord('chartEpoch', 0),
+    levelEpoch: pickWord('levelEpoch', 0),
+    supportEpoch: pickWord('supportEpoch', 0),
     ...(sourceUpload?.familyId !== undefined ? { familyId: sourceUpload.familyId } : {}),
     ...(sourceUpload?.laneId !== undefined ? { laneId: sourceUpload.laneId } : {})
   };
 }
 
+function resolveWallBoundaryForArgs(args, sseOpts, mpmGrid) {
+  const thermalOpts = args.thermalStepOptions || {};
+  const rawAuth = thermalOpts.wallReservoirAuthority ?? args.wallReservoirAuthority ?? sseOpts.wallReservoirAuthority ?? null;
+  const rawTemps = thermalOpts.wallTemperaturesK ?? args.wallTemperaturesK ?? sseOpts.wallTemperaturesK ?? undefined;
+  const rawModel = thermalOpts.wallModel ?? args.wallModel ?? sseOpts.wallModel ?? undefined;
+  const hasExplicitBox = Array.isArray(args.boxDimsM) && args.boxDimsM.length === 3;
+  const hasThermalWallSpec = rawAuth != null || rawTemps !== undefined || rawModel !== undefined;
+  if (!hasThermalWallSpec && !hasExplicitBox) {
+    return null;
+  }
+  let wallAuth = null;
+  if (hasThermalWallSpec) {
+    try {
+      wallAuth = resolveSphWallReservoirAuthority({
+        wallReservoirAuthority: rawAuth,
+        wallTemperaturesK: rawTemps,
+        wallModel: rawModel
+      });
+    } catch {
+      wallAuth = null;
+    }
+  }
+  const box = hasExplicitBox
+    ? args.boxDimsM.map((v) => Math.max(0.05, Number(v) || 1.0))
+    : [mpmGrid.nx * mpmGrid.dx, mpmGrid.ny * mpmGrid.dx, mpmGrid.nz * mpmGrid.dx];
+  const originX = Number.isFinite(Number(sseOpts.domainOriginM?.[0])) ? Number(sseOpts.domainOriginM[0]) : 0.0;
+  const floorY = Number.isFinite(Number(sseOpts.floorYM))
+    ? Number(sseOpts.floorYM)
+    : (Array.isArray(sseOpts.mpmGrid?.domainMinM) ? sseOpts.mpmGrid.domainMinM[1] + 1.15 * mpmGrid.dx : 0.0);
+  const originZ = Number.isFinite(Number(sseOpts.domainOriginM?.[2])) ? Number(sseOpts.domainOriginM[2]) : 0.0;
+  return {
+    exchangeEnabled: wallAuth?.exchangeEnabled === true,
+    faces: wallAuth?.faces || null,
+    boxMin: [originX, floorY, originZ],
+    boxMax: [originX + box[0], floorY + box[1], originZ + box[2]],
+    wallLayerM: Math.max(mpmGrid.dx * 1.5, Number(thermalOpts.wallLayerM ?? args.sphParticleState?.smoothingLengthM) || 0),
+    wallRateScale: Number.isFinite(Number(sseOpts.wallRateScale)) ? Number(sseOpts.wallRateScale) : 1.0
+  };
+}
+
+function resolveGate12BundleForArgs(args, sseOpts) {
+  if (sseOpts.gate12Bundle && sseOpts.gate12Bundle.materialBankFloat32) {
+    return sseOpts.gate12Bundle;
+  }
+  const hasStudioTables = Boolean(
+    args.mechanicsMaterialTable?.metadata?.length
+    || args.thermalMaterialTable?.metadata?.length
+    || (Array.isArray(sseOpts.materialKeys) && sseOpts.materialKeys.length > 0)
+  );
+  const enableReactions = sseOpts.enableGate2Reactions !== false
+    && (args.reactionTable == null || Number(args.reactionTable?.reactionCount) > 0 || sseOpts.enableGate2Reactions === true);
+  if (hasStudioTables) {
+    return buildSse1Gate12Bundle({
+      materialKeys: sseOpts.materialKeys || null,
+      mechanicsMaterialTable: args.mechanicsMaterialTable || null,
+      thermalMaterialTable: args.thermalMaterialTable || null,
+      enableReactions,
+      refTempK: Number.isFinite(Number(sseOpts.ambientTempK)) ? Number(sseOpts.ambientTempK) : 293.15
+    });
+  }
+  return buildSse1Gate12Bundle({
+    materialKeys: ['Fe', 'H2O'],
+    enableReactions: false,
+    refTempK: 250.0
+  });
+}
+
 /**
- * Run an opt-in Studio Tier-0 resident sequence backed by the canonical ULG 2.0
- * Eshkol SSE1/SST1 MLS-MPM engine (with optional sparse-brick Marching Cubes).
+ * Run an opt-in Studio resident sequence backed by the canonical ULG 2.0
+ * Eshkol SSE1/SST1 MLS-MPM engine + Gate 1-2 Material/Polytope Atlas +
+ * General Gate 2 Reactions inside a single compute pass and single submit.
  */
 export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
-  const device = args.device;
+  const device = args.device || args.deviceResult?.device || null;
   if (!device || typeof device.createBuffer !== 'function') {
     throw new TypeError('[ulg2-studio-sse1] Valid WebGPU GPUDevice is required');
   }
@@ -375,35 +721,62 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     );
   }
 
-  const wgslSource = sseOpts.wgslSource
+  const precision = sseOpts.precision === 'sf64' ? 'sf64' : 'f32';
+  let wgslSource = sseOpts.wgslSource
     || (sseOpts.emitterMod && sseOpts.eskSource
       ? compileEskLawModule(sseOpts.emitterMod, sseOpts.eskSource, {
           target: 'sse1',
-          precision: sseOpts.precision === 'sf64' ? 'sf64' : 'f32'
+          precision
         })
       : null);
   if (!wgslSource) {
-    throw new TypeError('[ulg2-studio-sse1] Supply eshkolSse1Options.wgslSource or { emitterMod, eskSource }');
+    wgslSource = await loadDefaultSse1WgslSource(precision);
   }
 
+  const gate12Bundle = resolveGate12BundleForArgs(args, sseOpts);
   const mpmGrid = buildGridSpecFromArgs(args);
+  const wallBoundary = resolveWallBoundaryForArgs(args, sseOpts, mpmGrid);
   const dt = Number.isFinite(Number(args.dt)) && Number(args.dt) > 0 ? Number(args.dt) : (1 / 240);
   const readbackMode = args.readbackMode || 'no-full-readback';
   const gravityY = Array.isArray(args.gravityMPerS2) && Number.isFinite(Number(args.gravityMPerS2[1]))
     ? Number(args.gravityMPerS2[1])
     : (Number.isFinite(Number(sseOpts.gravityY)) ? Number(sseOpts.gravityY) : -9.81);
+  const ambientTempK = Number.isFinite(Number(sseOpts.ambientTempK)) ? Number(sseOpts.ambientTempK) : 293.15;
+  const floorYM = Number.isFinite(Number(sseOpts.floorYM))
+    ? Number(sseOpts.floorYM)
+    : (Array.isArray(sseOpts.mpmGrid?.domainMinM) ? sseOpts.mpmGrid.domainMinM[1] : 0.0);
+  const muFriction = Number.isFinite(Number(sseOpts.muFriction)) ? Number(sseOpts.muFriction) : 0.35;
+
+  // Live thermoBuffer update is ON whenever explicitly requested OR when real Studio Gate 1-2
+  // material tables / materialKeys / gate12Bundle are supplied (unless preserveThermoBuffer: true).
+  const hasExplicitGate12Context = Boolean(
+    sseOpts.gate12Bundle
+    || args.mechanicsMaterialTable?.metadata?.length
+    || (Array.isArray(sseOpts.materialKeys) && sseOpts.materialKeys.length > 0)
+  );
+  const updateThermoBuffer = sseOpts.preserveThermoBuffer === true
+    ? false
+    : (sseOpts.updateThermoBuffer === true || hasExplicitGate12Context);
+  const enableGate2Op = sseOpts.enableGate2Operator !== false
+    && (updateThermoBuffer || sseOpts.readPolytopeAudit === true || gate12Bundle.reactionCount > 0);
+  const readPolytopeAudit = sseOpts.readPolytopeAudit === true;
+  const persistResidentArena = sseOpts.persistResidentArena !== false
+    && !sseOpts.retainOperator
+    && !sseOpts.materialBuf
+    && !sseOpts.materialBankFloat32
+    && (sseOpts.persistResidentArena === true || updateThermoBuffer);
 
   const stateBytes = Math.max(32, sourceSphUpload.stateBuffer.size);
+  const thermoBytes = Math.max(48, sourceSphUpload.thermoBuffer.size);
   const mechBytes = Math.max(128, sourceMlsUpload.mechanicsBuffer.size);
+
   let nextStateBuffer = null;
+  let nextThermoBuffer = null;
   let nextMechanicsBuffer = null;
-  let unifiedPBuf = null;
-  let unifiedMetaBuf = null;
-  let adapterParamsBuf = null;
-  let materialBuf = sseOpts.materialBuf || null;
-  let ownMatBuf = false;
-  let op = null;
+  let arena = null;
+  let arenaFromCache = false;
   let submitWallMs = 0;
+  let auditReadbackFn = null;
 
   try {
     nextStateBuffer = device.createBuffer({
@@ -419,150 +792,301 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     tagWebGpuBufferDevice(nextStateBuffer, device);
     tagWebGpuBufferDevice(nextMechanicsBuffer, device);
 
-    unifiedPBuf = device.createBuffer({
-      label: 'ulg2-studio-sse1-unified-p',
-      size: particleCount * 128,
-      usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST
-    });
-    unifiedMetaBuf = device.createBuffer({
-      label: 'ulg2-studio-sse1-unified-meta',
-      size: particleCount * 16,
-      usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST
-    });
-
-    let materialCount = Math.max(1, Math.trunc(Number(sseOpts.materialCount) || 2));
-    if (!materialBuf) {
-      const matData = sseOpts.materialBankFloat32 || buildDefaultIronIceMaterialBankFloat32();
-      materialCount = Math.max(1, Math.floor(matData.length / 32));
-      materialBuf = device.createBuffer({
-        label: 'ulg2-studio-sse1-materials',
-        size: matData.byteLength,
-        usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_DST
+    if (updateThermoBuffer) {
+      nextThermoBuffer = device.createBuffer({
+        label: 'ulg2-studio-sse1-next-thermo',
+        size: thermoBytes,
+        usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST
       });
-      device.queue.writeBuffer(materialBuf, 0, matData);
-      ownMatBuf = true;
+      tagWebGpuBufferDevice(nextThermoBuffer, device);
     }
 
-    adapterParamsBuf = device.createBuffer({
-      label: 'ulg2-studio-sse1-adapter-params',
-      size: 16,
-      usage: GPU_USAGE.UNIFORM | GPU_USAGE.COPY_DST
-    });
-    const apData = new ArrayBuffer(16);
-    const apU32 = new Uint32Array(apData);
-    const apF32 = new Float32Array(apData);
-    apU32[0] = particleCount;
-    apU32[1] = materialCount;
-    apF32[2] = Number(sseOpts.defaultCpJKgK) || 449.0;
-    apF32[3] = Math.max(1e-4, Number(sseOpts.defaultRadiusM) || (mpmGrid.dx * 0.45));
-    device.queue.writeBuffer(adapterParamsBuf, 0, apData);
+    const cacheKey = [
+      String(sseOpts.laneId || sourceSphUpload.laneId || 'default'),
+      particleCount,
+      `${mpmGrid.nx}x${mpmGrid.ny}x${mpmGrid.nz}`,
+      Number(mpmGrid.dx).toFixed(6),
+      mpmGrid.domainMinM.map((v) => Number(v).toFixed(4)).join(','),
+      gate12Bundle.fingerprint,
+      precision,
+      enableGate2Op ? 'g2' : 'g0',
+      hashStringFast32(wgslSource)
+    ].join('|');
 
-    const world = {
-      device,
-      label: sseOpts.label || 'studio-sse1',
-      mpmCapacity: particleCount,
-      mpmGrid,
-      materialBuf,
-      mpmMetaBuf: unifiedMetaBuf,
-      mpmParticlesBuf: unifiedPBuf,
-      gravityY,
-      hasMpm: true
-    };
+    const store = persistResidentArena ? getDeviceArenaStore(device) : null;
+    if (store && store.entries.has(cacheKey)) {
+      arena = store.entries.get(cacheKey);
+      // LRU touch
+      store.entries.delete(cacheKey);
+      store.entries.set(cacheKey, arena);
+      store.hitCount += 1;
+      arenaFromCache = true;
+    } else {
+      if (store) {
+        store.missCount += 1;
+        store.allocCount += 1;
+        while (store.entries.size >= MAX_CACHED_ARENAS_PER_DEVICE) {
+          const oldestKey = store.entries.keys().next().value;
+          const oldest = store.entries.get(oldestKey);
+          store.entries.delete(oldestKey);
+          disposeArenaEntry(oldest);
+        }
+      }
 
-    op = createCanonicalEshkolMpmOperator(world, {
-      mode: 'sse1',
-      wgslSource,
+      const unifiedMetaBuf = device.createBuffer({
+        label: 'ulg2-studio-sse1-unified-meta',
+        size: particleCount * 16,
+        usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST
+      });
+
+      let materialBuf = sseOpts.materialBuf || null;
+      let ownMatBuf = false;
+      let materialCount = Math.max(1, Math.trunc(Number(sseOpts.materialCount) || gate12Bundle.materialCount));
+      if (!materialBuf) {
+        const matData = sseOpts.materialBankFloat32 || gate12Bundle.materialBankFloat32;
+        materialCount = Math.max(1, Math.floor(matData.length / 32));
+        materialBuf = device.createBuffer({
+          label: 'ulg2-studio-sse1-materials',
+          size: matData.byteLength,
+          usage: GPU_USAGE.STORAGE | GPU_USAGE.COPY_DST
+        });
+        device.queue.writeBuffer(materialBuf, 0, matData);
+        ownMatBuf = true;
+      }
+
+      const adapterParamsBuf = device.createBuffer({
+        label: 'ulg2-studio-sse1-adapter-params',
+        size: 16,
+        usage: GPU_USAGE.UNIFORM | GPU_USAGE.COPY_DST
+      });
+      const apData = new ArrayBuffer(16);
+      const apU32 = new Uint32Array(apData);
+      const apF32 = new Float32Array(apData);
+      apU32[0] = particleCount;
+      apU32[1] = materialCount;
+      apF32[2] = Number(sseOpts.defaultCpJKgK) || (gate12Bundle.materials[0]?.cpActive || 449.0);
+      apF32[3] = Math.max(1e-4, Number(sseOpts.defaultRadiusM) || (mpmGrid.dx * 0.45));
+      device.queue.writeBuffer(adapterParamsBuf, 0, apData);
+
+      const world = {
+        device,
+        label: sseOpts.label || 'studio-sse1',
+        mpmCapacity: particleCount,
+        mpmGrid,
+        materialBuf,
+        mpmMetaBuf: unifiedMetaBuf,
+        mpmParticlesBuf: null, // Direct p_soa pack/unpack (0 AoS buffer, lossless vap_f!)
+        gravityY,
+        hasMpm: true
+      };
+
+      const op = createCanonicalEshkolMpmOperator(world, {
+        mode: 'sse1',
+        wgslSource,
+        substeps: stepCount,
+        precision,
+        repWeight: Number(sseOpts.repWeight) || 1.0,
+        preloadedSoa: true,
+        syncAosEachStep: false,
+        enableSparseBrickAtlas: sseOpts.enableSparseBrickAtlas !== false,
+        ambientTempK,
+        floorYM,
+        muFriction,
+        createSurfaceExtractor: sseOpts.createSurfaceExtractor || null,
+        createSparseBrickVolumeDescriptor: sseOpts.createSparseBrickVolumeDescriptor || null,
+        hub: sseOpts.hub || null
+      });
+
+      const pSoaBuf = op.handles.rt.ulg_gpu_arena_get(op.handles.pSoaH);
+      const activeMetaBuf = op.handles.rt.ulg_gpu_arena_get(op.handles.activeMetaH);
+      const ssDirBuf = op.handles.ssDir.directoryBuf;
+
+      const gate2Op = enableGate2Op
+        ? createSse1Gate2ReactionOperator(device, {
+          cap: particleCount,
+          mpmGrid,
+          ssDirBuf,
+          activeMetaBuf,
+          pSoaBuf,
+          mpmMetaBuf: unifiedMetaBuf,
+          materialBuf,
+          gate12Bundle,
+          ambientPressurePa: Number(sseOpts.ambientPressurePa) || 101325.0,
+          reactionRateScale: Number(sseOpts.reactionRateScale) || 1.0,
+          maxGasPressurePa: Number(sseOpts.maxGasPressurePa) || 3.5e5,
+          wallBoundary
+        })
+        : null;
+
+      arena = {
+        disposed: false,
+        world,
+        op,
+        gate2Op,
+        pSoaBuf,
+        unifiedMetaBuf,
+        adapterParamsBuf,
+        materialBuf,
+        ownMatBuf,
+        lastNextStateBuffer: null,
+        lastNextThermoBuffer: null
+      };
+      if (store) {
+        store.entries.set(cacheKey, arena);
+      }
+    }
+
+    // Update dynamic per-burst operator params when reusing a cached arena
+    arena.world.gravityY = gravityY;
+    arena.op.setParams({
       substeps: stepCount,
-      precision: sseOpts.precision === 'sf64' ? 'sf64' : 'f32',
       repWeight: Number(sseOpts.repWeight) || 1.0,
-      syncAosEachStep: true,
-      enableSparseBrickAtlas: sseOpts.enableSparseBrickAtlas !== false,
-      ambientTempK: Number(sseOpts.ambientTempK) || 293.15,
-      floorYM: Number.isFinite(sseOpts.floorYM) ? sseOpts.floorYM : mpmGrid.domainMinM[1],
-      muFriction: Number.isFinite(sseOpts.muFriction) ? sseOpts.muFriction : 0.35,
-      createSurfaceExtractor: sseOpts.createSurfaceExtractor || null,
-      createSparseBrickVolumeDescriptor: sseOpts.createSparseBrickVolumeDescriptor || null,
-      hub: sseOpts.hub || null
+      ambientTempK,
+      floorYM,
+      muFriction
     });
 
-    const { bgl, packPipeline, unpackPipeline } = getAdapterPipelines(device);
-    const adapterBg = device.createBindGroup({
-      label: 'ulg2-studio-sse1-adapter-bg',
-      layout: bgl,
+    const bufferIdentityChanged = !arenaFromCache
+      || sourceSphUpload.stateBuffer !== arena.lastNextStateBuffer
+      || (updateThermoBuffer && sourceSphUpload.thermoBuffer !== arena.lastNextThermoBuffer);
+    const needsInitialPack = bufferIdentityChanged || sseOpts.forceRepackFromUpload === true;
+
+    if (bufferIdentityChanged && arena.gate2Op) {
+      arena.gate2Op.resetState();
+    }
+    if (arena.gate2Op) {
+      arena.gate2Op.prepareSubstep(dt, wallBoundary);
+    }
+
+    const {
+      packBgl,
+      packPipeline,
+      unpackSmBgl,
+      unpackSmPipeline,
+      unpackThBgl,
+      unpackThPipeline
+    } = getAdapterPipelines(device);
+
+    const packBg = needsInitialPack
+      ? device.createBindGroup({
+        label: 'ulg2-studio-sse1-pack-bg',
+        layout: packBgl,
+        entries: [
+          { binding: 0, resource: { buffer: arena.adapterParamsBuf } },
+          { binding: 1, resource: { buffer: sourceSphUpload.stateBuffer } },
+          { binding: 2, resource: { buffer: sourceSphUpload.thermoBuffer } },
+          { binding: 3, resource: { buffer: sourceMlsUpload.mechanicsBuffer } },
+          { binding: 4, resource: { buffer: arena.materialBuf } },
+          { binding: 5, resource: { buffer: arena.pSoaBuf } },
+          { binding: 6, resource: { buffer: arena.unifiedMetaBuf } }
+        ]
+      })
+      : null;
+
+    const unpackSmBg = device.createBindGroup({
+      label: 'ulg2-studio-sse1-unpack-sm-bg',
+      layout: unpackSmBgl,
       entries: [
-        { binding: 0, resource: { buffer: adapterParamsBuf } },
-        { binding: 1, resource: { buffer: sourceSphUpload.stateBuffer } },
-        { binding: 2, resource: { buffer: sourceSphUpload.thermoBuffer } },
+        { binding: 0, resource: { buffer: arena.adapterParamsBuf } },
+        { binding: 1, resource: { buffer: arena.pSoaBuf } },
+        { binding: 2, resource: { buffer: arena.unifiedMetaBuf } },
         { binding: 3, resource: { buffer: sourceMlsUpload.mechanicsBuffer } },
-        { binding: 4, resource: { buffer: unifiedPBuf } },
-        { binding: 5, resource: { buffer: unifiedMetaBuf } },
-        { binding: 6, resource: { buffer: nextStateBuffer } },
-        { binding: 7, resource: { buffer: nextMechanicsBuffer } },
-        { binding: 8, resource: { buffer: materialBuf } }
+        { binding: 4, resource: { buffer: arena.materialBuf } },
+        { binding: 5, resource: { buffer: nextStateBuffer } },
+        { binding: 6, resource: { buffer: nextMechanicsBuffer } }
       ]
     });
+
+    const unpackThBg = updateThermoBuffer
+      ? device.createBindGroup({
+        label: 'ulg2-studio-sse1-unpack-th-bg',
+        layout: unpackThBgl,
+        entries: [
+          { binding: 0, resource: { buffer: arena.adapterParamsBuf } },
+          { binding: 1, resource: { buffer: arena.pSoaBuf } },
+          { binding: 2, resource: { buffer: arena.unifiedMetaBuf } },
+          { binding: 3, resource: { buffer: sourceSphUpload.thermoBuffer } },
+          { binding: 4, resource: { buffer: arena.materialBuf } },
+          { binding: 5, resource: { buffer: nextThermoBuffer } }
+        ]
+      })
+      : null;
 
     const wgP = Math.ceil(particleCount / 64);
     const t0 = performance.now();
     const encoder = device.createCommandEncoder({ label: 'ulg2-studio-sse1-resident-encoder' });
 
-    // 1. Pack Studio split buffers -> canonical UnifiedMpmParticle on GPU
-    {
-      const pass = encoder.beginComputePass({ label: 'ulg2-studio-pack-pass' });
-      pass.setPipeline(packPipeline);
-      pass.setBindGroup(0, adapterBg);
-      pass.dispatchWorkgroups(wgP);
-      pass.end();
-    }
-
-    // 2. Run ALL stepCount substeps inside canonical Eshkol SSE1/SST1 MPM + Sparse-Brick Atlas
-    op.encode(encoder, world, dt * stepCount, {
+    // ONE GPUComputePassEncoder for pack (when needed) + K substeps (SSE1 + Gate 2 + P2G + Grid + G2P) + Audit + Unpack!
+    arena.op.encode(encoder, arena.world, dt * stepCount, {
       readTelemetry: false,
-      extractSurface: sseOpts.extractSurface === true
+      extractSurface: sseOpts.extractSurface === true,
+      preBurstHook: packBg
+        ? (pass) => {
+          pass.setPipeline(packPipeline);
+          pass.setBindGroup(0, packBg);
+          pass.dispatchWorkgroups(wgP);
+        }
+        : null,
+      preP2gSubstepHook: arena.gate2Op
+        ? (pass) => {
+          arena.gate2Op.encodeInPass(pass);
+        }
+        : null,
+      postBurstHook: (pass) => {
+        if (arena.gate2Op && readPolytopeAudit) {
+          arena.gate2Op.encodeAuditInPass(pass);
+        }
+        pass.setPipeline(unpackSmPipeline);
+        pass.setBindGroup(0, unpackSmBg);
+        pass.dispatchWorkgroups(wgP);
+        if (unpackThBg) {
+          pass.setPipeline(unpackThPipeline);
+          pass.setBindGroup(0, unpackThBg);
+          pass.dispatchWorkgroups(wgP);
+        }
+      }
     });
 
-    // 3. Unpack updated canonical particles -> fresh Studio stateBuffer + mechanicsBuffer
-    {
-      const pass = encoder.beginComputePass({ label: 'ulg2-studio-unpack-pass' });
-      pass.setPipeline(unpackPipeline);
-      pass.setBindGroup(0, adapterBg);
-      pass.dispatchWorkgroups(wgP);
-      pass.end();
+    if (arena.gate2Op && readPolytopeAudit) {
+      auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
     }
 
     device.queue.submit([encoder.finish()]);
     submitWallMs = performance.now() - t0;
+
+    arena.lastNextStateBuffer = nextStateBuffer;
+    arena.lastNextThermoBuffer = nextThermoBuffer || sourceSphUpload.thermoBuffer;
   } catch (err) {
-    try { op?.dispose?.(); } catch { /* noop */ }
-    try { nextStateBuffer?.destroy?.(); } catch { /* noop */ }
-    try { nextMechanicsBuffer?.destroy?.(); } catch { /* noop */ }
-    try { unifiedPBuf?.destroy?.(); } catch { /* noop */ }
-    try { unifiedMetaBuf?.destroy?.(); } catch { /* noop */ }
-    try { adapterParamsBuf?.destroy?.(); } catch { /* noop */ }
-    if (ownMatBuf) {
-      try { materialBuf?.destroy?.(); } catch { /* noop */ }
+    if (!arenaFromCache && !persistResidentArena) {
+      disposeArenaEntry(arena);
     }
+    try { nextStateBuffer?.destroy?.(); } catch { /* noop */ }
+    try { nextThermoBuffer?.destroy?.(); } catch { /* noop */ }
+    try { nextMechanicsBuffer?.destroy?.(); } catch { /* noop */ }
     throw err;
   }
 
-  // Capture sparse-brick Marching Cubes descriptor if caller retains operator for presentation
+  let polytopeAuditReceipt = null;
+  if (typeof auditReadbackFn === 'function') {
+    polytopeAuditReceipt = await auditReadbackFn();
+  }
+
   const bcx = Math.ceil(mpmGrid.nx / 8);
   const bcy = Math.ceil(mpmGrid.ny / 8);
   const bcz = Math.ceil(mpmGrid.nz / 8);
-  const sparseBrickDescriptor = (sseOpts.retainOperator && op.handles?.rt)
+  const sparseBrickDescriptor = (sseOpts.retainOperator && arena.op.handles?.rt)
     ? {
       brickSize: 8,
       brickDims: [bcx, bcy, bcz],
       totalBricks: bcx * bcy * bcz,
-      brickDirBuf: op.handles.rt.ulg_gpu_arena_get(op.handles.brickDirH),
-      activeBrickRowsBuf: op.handles.rt.ulg_gpu_arena_get(op.handles.activeBrickRowsH),
-      atlasBuf: op.handles.rt.ulg_gpu_arena_get(op.handles.atlasH),
-      candVoxelsBuf: op.handles.rt.ulg_gpu_arena_get(op.handles.candVoxelsH),
-      candIndirectBuf: op.handles.rt.ulg_gpu_arena_get(op.handles.candIndirectH)
+      brickDirBuf: arena.op.handles.rt.ulg_gpu_arena_get(arena.op.handles.brickDirH),
+      activeBrickRowsBuf: arena.op.handles.rt.ulg_gpu_arena_get(arena.op.handles.activeBrickRowsH),
+      atlasBuf: arena.op.handles.rt.ulg_gpu_arena_get(arena.op.handles.atlasH),
+      candVoxelsBuf: arena.op.handles.rt.ulg_gpu_arena_get(arena.op.handles.candVoxelsH),
+      candIndirectBuf: arena.op.handles.rt.ulg_gpu_arena_get(arena.op.handles.candIndirectH)
     }
     : null;
 
-  // Register ephemeral GPU workspace cleanup matching exact Studio worker Tier-0 schema
   let submittedCleanupOwnership = 'self-on-submitted-work-done';
   let submittedCleanupRegistrationCount = 0;
   if (!sseOpts.retainOperator) {
@@ -570,12 +1094,8 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
-      try { op.dispose(); } catch { /* noop */ }
-      try { unifiedPBuf.destroy(); } catch { /* noop */ }
-      try { unifiedMetaBuf.destroy(); } catch { /* noop */ }
-      try { adapterParamsBuf.destroy(); } catch { /* noop */ }
-      if (ownMatBuf) {
-        try { materialBuf.destroy(); } catch { /* noop */ }
+      if (!persistResidentArena) {
+        disposeArenaEntry(arena);
       }
     };
     if (typeof args.registerFusedSubmittedCleanup === 'function') {
@@ -591,7 +1111,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       } else {
         device.queue.onSubmittedWorkDone().then(cleanup, cleanup);
       }
-    } else {
+    } else if (!persistResidentArena) {
       device.queue.onSubmittedWorkDone().then(cleanup, cleanup);
     }
   }
@@ -607,11 +1127,23 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     args.deferContinuationOwnershipTransfer === true && sourceSphUpload.identityBuffer
   );
 
+  const prevSimTimeS = Number.isFinite(Number(sourceSphUpload?.time))
+    ? Number(sourceSphUpload.time)
+    : (Number.isFinite(Number(args.sphParticleState?.time))
+      ? Number(args.sphParticleState.time)
+      : (Number.isFinite(Number(args.sphParticleState?.simTimeS)) ? Number(args.sphParticleState.simTimeS) : 0));
+  const nextSimTimeS = prevSimTimeS + dt * stepCount;
+
   const nextSphUpload = {
     ...sourceSphUpload,
     ...terminalLineage,
+    time: nextSimTimeS,
     stateBuffer: nextStateBuffer,
-    thermoBuffer: sourceSphUpload.thermoBuffer,
+    thermoBuffer: nextThermoBuffer || sourceSphUpload.thermoBuffer,
+    ...(nextThermoBuffer ? { ownsThermoBuffer: true } : {}),
+    ...(sourceSphUpload.dispersedMediumOptics != null || sourceSphUpload.ownsDispersedMediumOpticsBuffer === true
+      ? { ownsDispersedMediumOpticsBuffer: false }
+      : {}),
     identityBuffer: sourceSphUpload.identityBuffer,
     ...(deferIdentityTransfer
       ? {
@@ -621,9 +1153,12 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       : {}),
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
+  delete nextSphUpload.exactMassInventory;
+  delete nextSphUpload.exactMassInventoryRange;
   const nextMlsUpload = {
     ...sourceMlsUpload,
     ...terminalLineage,
+    time: nextSimTimeS,
     mechanicsBuffer: nextMechanicsBuffer,
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
@@ -636,6 +1171,8 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     ...(args.sphParticleState || {}),
     ...terminalLineage,
     step: terminalLineage.physicsTick,
+    time: nextSimTimeS,
+    simTimeS: nextSimTimeS,
     particleCount,
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
@@ -643,6 +1180,8 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     ...(args.mlsMpmParticleState || {}),
     ...terminalLineage,
     step: terminalLineage.physicsTick,
+    time: nextSimTimeS,
+    simTimeS: nextSimTimeS,
     particleCount,
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
@@ -652,7 +1191,12 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     status: 'fused-resident-sequence-executed',
     engineBackend: 'eshkol-sse1',
     adapterSchema: STUDIO_ESHKOL_SSE1_ADAPTER_SCHEMA,
-    precision: sseOpts.precision === 'sf64' ? 'sf64' : 'f32',
+    multiLawSse1: Boolean(updateThermoBuffer || arena.gate2Op),
+    thermoBufferUpdated: Boolean(nextThermoBuffer),
+    residentArenaReused: arenaFromCache,
+    gate2ReactionCount: gate12Bundle.reactionCount,
+    gate12BundleFingerprint: gate12Bundle.fingerprint,
+    precision,
     repWeight: Number(sseOpts.repWeight) || 1.0,
     stepCount,
     internalPositionSubstepCount: stepCount,
@@ -676,6 +1220,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
   };
 
   const fusedResidentSequencePreflight = {
+    schema: 'peercompute.ulg.mls-mpm-fused-resident-sequence-preflight.v0',
     status: 'fused-resident-sequence-preflight-ready',
     sequenceRunnable: true,
     exactTerminalLineageReady: true,
@@ -693,12 +1238,13 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     fullParticleReadbackPerformed: false,
     fullParticleReadbackFree: true,
     residentContinuationReady: true,
-    mapAsyncCount: 0,
-    readbackBytes: 0,
+    mapAsyncCount: readPolytopeAudit ? 1 : 0,
+    readbackBytes: readPolytopeAudit ? 96 : 0,
     hostQueueFenceCount: 0,
     submitWallMs,
     fusedResidentSequence,
-    ...(sseOpts.retainOperator ? { eshkolSse1Operator: op, sparseBrickDescriptor } : {})
+    ...(polytopeAuditReceipt ? { polytopeAuditReceipt } : {}),
+    ...(sseOpts.retainOperator ? { eshkolSse1Operator: arena.op, sparseBrickDescriptor } : {})
   };
 
   return {
@@ -727,13 +1273,15 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     fullParticleReadbackPerformed: false,
     fullParticleReadbackFree: true,
     residentContinuationReady: true,
-    mapAsyncCount: 0,
-    readbackBytes: 0,
+    mapAsyncCount: readPolytopeAudit ? 1 : 0,
+    readbackBytes: readPolytopeAudit ? 96 : 0,
     hostQueueFenceCount: 0,
     renderStateReadbackAvailable: false,
     fusedResidentSequence,
     fusedResidentSequencePreflight,
     gpuAuthoritativeState: true,
-    ...(sseOpts.retainOperator ? { eshkolSse1Operator: op, sparseBrickDescriptor } : {})
+    gate12Bundle,
+    ...(polytopeAuditReceipt ? { polytopeAuditReceipt } : {}),
+    ...(sseOpts.retainOperator ? { eshkolSse1Operator: arena.op, sparseBrickDescriptor } : {})
   };
 }

@@ -39,6 +39,7 @@ import {
   SCHROEDER_DYNAMIC_LAW_ROUTING_DEFAULT_POLICY,
   SCHROEDER_DYNAMIC_LAW_ROUTING_POLICIES,
   SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_AUTHORITATIVE,
+  SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_DISABLED,
   exactSchroederDynamicLawRoutingPolicy
 } from '../runtime/sph/schroederDynamicLawRoutingContract.js';
 import {
@@ -2851,7 +2852,15 @@ export async function mountSphPhaseDemoOverlay({
         ? {
             engine: 'eshkol-sse1',
             backend: 'eshkol-sse1',
-            eshkolSse1Engine: true
+            eshkolSse1Engine: true,
+            ...(eshkolLawBinding?.eshkolLaw?.wgsl
+              ? {
+                  eshkolSse1Options: {
+                    wgslSource: eshkolLawBinding.eshkolLaw.wgsl,
+                    lawHashSha256: eshkolLawBinding.eshkolLaw.lawHashSha256
+                  }
+                }
+              : {})
           }
         : {})
     };
@@ -3901,7 +3910,9 @@ export async function mountSphPhaseDemoOverlay({
         architectureInputs.ss.checked
         && mechanicsModeSelect.value === 'mlsmpm'
       ),
-      reactionActivationPolicy: reactionActivationPolicySelect.value
+      reactionActivationPolicy: activeEshkolSse1EngineEnabled
+        ? SCHROEDER_DYNAMIC_LAW_ROUTING_POLICY_DISABLED
+        : reactionActivationPolicySelect.value
     });
   }
 
@@ -4024,7 +4035,15 @@ export async function mountSphPhaseDemoOverlay({
         ? {
             engine: 'eshkol-sse1',
             backend: 'eshkol-sse1',
-            eshkolSse1Engine: true
+            eshkolSse1Engine: true,
+            ...(eshkolLawBinding?.eshkolLaw?.wgsl
+              ? {
+                  eshkolSse1Options: {
+                    wgslSource: eshkolLawBinding.eshkolLaw.wgsl,
+                    lawHashSha256: eshkolLawBinding.eshkolLaw.lawHashSha256
+                  }
+                }
+              : {})
           }
         : {})
     };

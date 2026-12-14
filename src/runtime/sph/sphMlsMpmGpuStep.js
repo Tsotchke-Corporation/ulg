@@ -19650,6 +19650,58 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
       )
       : (args.sphParticleUpload ? schroederDeformableSolidSurfaceFamilyForUpload(args.sphParticleUpload) : null);
     const hasSolidLane = Boolean(rigidFamily || deformableFamily);
+    const dtSeconds = Math.max(1e-6, finiteNumber(args.dt, finiteNumber(args.dtSeconds, 0.001)));
+    const gravity = Array.isArray(args.gravityMPerS2) && args.gravityMPerS2.length === 3
+      ? args.gravityMPerS2
+      : [0, -9.81, 0];
+    const dims = Array.isArray(args.boxDimsM) && args.boxDimsM.length === 3
+      ? args.boxDimsM
+      : [2, 2, 2];
+    const disableRigidFluid = args.sphParticleState?.exactMass?.initialQuantities === true;
+    const onPostFluidChunk = hasSolidLane
+      ? ({
+        encoder,
+        stepCount: chunkSteps,
+        dtSeconds: chunkDt,
+        chunkIndex,
+        totalChunks,
+        skipPrepareWrite,
+        stateBuffer,
+        thermoBuffer,
+        mechanicsBuffer,
+        particleCount
+      }) => {
+        const rigidFluid = disableRigidFluid
+          ? null
+          : {
+              stateBuffer,
+              mechanicsBuffer,
+              thermoBuffer,
+              particleCount
+            };
+        if (rigidFamily) {
+          for (let rs = 0; rs < chunkSteps; rs += 1) {
+            runSchroederSolidRigidLaneStep(rigidFamily, {
+              device: sseDevice,
+              dtSeconds: chunkDt ?? dtSeconds,
+              gravity,
+              boxM: dims,
+              fluid: rigidFluid,
+              encoder,
+              skipPrepareWrite: skipPrepareWrite || rs > 0
+            });
+          }
+        }
+        if (deformableFamily && chunkIndex === totalChunks - 1 && rigidFluid?.stateBuffer && rigidFluid?.mechanicsBuffer) {
+          runSchroederDeformableSolidSurfaceLaneStep(deformableFamily, {
+            device: sseDevice,
+            stateBuffer: rigidFluid.stateBuffer,
+            mechanicsBuffer: rigidFluid.mechanicsBuffer,
+            encoder
+          });
+        }
+      }
+      : null;
     const result = await runStudioEshkolSse1ResidentSequenceWebGpu({
       ...args,
       device: sseDevice || args.device,
@@ -19658,57 +19710,8 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
       compactSummaryScope,
       activeGridDispatchPlanRefreshMode,
       retainIntermediateSteps,
-      ...(hasSolidLane ? {
-        eshkolSse1Options: {
-          ...(args.eshkolSse1Options || {}),
-          forceRepackFromUpload: true
-        }
-      } : {})
+      ...(onPostFluidChunk ? { onPostFluidChunk } : {})
     });
-    if (hasSolidLane && result?.nextParticleUploads) {
-      const dtSeconds = Math.max(1e-6, finiteNumber(args.dt, finiteNumber(args.dtSeconds, 0.001)));
-      const gravity = Array.isArray(args.gravityMPerS2) && args.gravityMPerS2.length === 3
-        ? args.gravityMPerS2
-        : [0, -9.81, 0];
-      const dims = Array.isArray(args.boxDimsM) && args.boxDimsM.length === 3
-        ? args.boxDimsM
-        : [2, 2, 2];
-      const nextSph = result.nextParticleUploads.sphParticleUpload;
-      const nextMls = result.nextParticleUploads.mlsMpmParticleUpload;
-      const exactEnergy = sphGpuParticleUploadExactEnergyRows(nextSph);
-      const exactMassBuffer = exactEnergy ? sphGpuParticleUploadExactMassBuffer(nextSph) : null;
-      const rigidFluid = args.sphParticleState?.exactMass?.initialQuantities === true
-        ? null
-        : {
-            stateBuffer: nextSph.stateBuffer,
-            mechanicsBuffer: nextMls.mechanicsBuffer,
-            thermoBuffer: nextSph.thermoBuffer,
-            particleCount: nextSph.particleCount ?? args.sphParticleState?.particleCount ?? 0,
-            ...(exactEnergy && exactMassBuffer ? {
-              exactEnergyBuffer: exactEnergy.energyBuffer,
-              exactEnergyRowCount: exactEnergy.rowCount,
-              exactMassBuffer
-            } : {})
-          };
-      if (rigidFamily) {
-        for (let rs = 0; rs < count; rs += 1) {
-          runSchroederSolidRigidLaneStep(rigidFamily, {
-            device: sseDevice,
-            dtSeconds,
-            gravity,
-            boxM: dims,
-            fluid: rigidFluid
-          });
-        }
-      }
-      if (deformableFamily && rigidFluid?.stateBuffer && rigidFluid?.mechanicsBuffer) {
-        runSchroederDeformableSolidSurfaceLaneStep(deformableFamily, {
-          device: sseDevice,
-          stateBuffer: rigidFluid.stateBuffer,
-          mechanicsBuffer: rigidFluid.mechanicsBuffer
-        });
-      }
-    }
     return result;
   }
   if (args.schroederSpatialChain != null) {

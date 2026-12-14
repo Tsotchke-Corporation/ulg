@@ -511,22 +511,25 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
   var q2 = vec4<f32>(0.0);
   var q3 = vec4<f32>(0.0);
 
-  if (m0_c.x > 1.0e-9) { f0.x = min(0.5, dm_dep[0] / m0_c.x); q0.x = dq_sum[0] / m0_c.x; }
-  if (m0_c.y > 1.0e-9) { f0.y = min(0.5, dm_dep[1] / m0_c.y); q0.y = dq_sum[1] / m0_c.y; }
-  if (m0_c.z > 1.0e-9) { f0.z = min(0.5, dm_dep[2] / m0_c.z); q0.z = dq_sum[2] / m0_c.z; }
-  if (m0_c.w > 1.0e-9) { f0.w = min(0.5, dm_dep[3] / m0_c.w); q0.w = dq_sum[3] / m0_c.w; }
-  if (m1_c.x > 1.0e-9) { f1.x = min(0.5, dm_dep[4] / m1_c.x); q1.x = dq_sum[4] / m1_c.x; }
-  if (m1_c.y > 1.0e-9) { f1.y = min(0.5, dm_dep[5] / m1_c.y); q1.y = dq_sum[5] / m1_c.y; }
-  if (m1_c.z > 1.0e-9) { f1.z = min(0.5, dm_dep[6] / m1_c.z); q1.z = dq_sum[6] / m1_c.z; }
-  if (m1_c.w > 1.0e-9) { f1.w = min(0.5, dm_dep[7] / m1_c.w); q1.w = dq_sum[7] / m1_c.w; }
-  if (m2_c.x > 1.0e-9) { f2.x = min(0.5, dm_dep[8] / m2_c.x); q2.x = dq_sum[8] / m2_c.x; }
-  if (m2_c.y > 1.0e-9) { f2.y = min(0.5, dm_dep[9] / m2_c.y); q2.y = dq_sum[9] / m2_c.y; }
-  if (m2_c.z > 1.0e-9) { f2.z = min(0.5, dm_dep[10] / m2_c.z); q2.z = dq_sum[10] / m2_c.z; }
-  if (m2_c.w > 1.0e-9) { f2.w = min(0.5, dm_dep[11] / m2_c.w); q2.w = dq_sum[11] / m2_c.w; }
-  if (m3_c.x > 1.0e-9) { f3.x = min(0.5, dm_dep[12] / m3_c.x); q3.x = dq_sum[12] / m3_c.x; }
-  if (m3_c.y > 1.0e-9) { f3.y = min(0.5, dm_dep[13] / m3_c.y); q3.y = dq_sum[13] / m3_c.y; }
-  if (m3_c.z > 1.0e-9) { f3.z = min(0.5, dm_dep[14] / m3_c.z); q3.z = dq_sum[14] / m3_c.z; }
-  if (m3_c.w > 1.0e-9) { f3.w = min(0.5, dm_dep[15] / m3_c.w); q3.w = dq_sum[15] / m3_c.w; }
+  // Exact First-Law enthalpy conservation: when clamping depleted mass fraction
+  // to <= 0.5, scale deposited heat q_spec by the identical factor f_dep / raw_f
+  // so multi-face reaction sums never create free enthalpy.
+  if (m0_c.x > 1.0e-9) { let r = dm_dep[0] / m0_c.x; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f0.x = fc; q0.x = (dq_sum[0] * sc) / m0_c.x; }
+  if (m0_c.y > 1.0e-9) { let r = dm_dep[1] / m0_c.y; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f0.y = fc; q0.y = (dq_sum[1] * sc) / m0_c.y; }
+  if (m0_c.z > 1.0e-9) { let r = dm_dep[2] / m0_c.z; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f0.z = fc; q0.z = (dq_sum[2] * sc) / m0_c.z; }
+  if (m0_c.w > 1.0e-9) { let r = dm_dep[3] / m0_c.w; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f0.w = fc; q0.w = (dq_sum[3] * sc) / m0_c.w; }
+  if (m1_c.x > 1.0e-9) { let r = dm_dep[4] / m1_c.x; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f1.x = fc; q1.x = (dq_sum[4] * sc) / m1_c.x; }
+  if (m1_c.y > 1.0e-9) { let r = dm_dep[5] / m1_c.y; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f1.y = fc; q1.y = (dq_sum[5] * sc) / m1_c.y; }
+  if (m1_c.z > 1.0e-9) { let r = dm_dep[6] / m1_c.z; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f1.z = fc; q1.z = (dq_sum[6] * sc) / m1_c.z; }
+  if (m1_c.w > 1.0e-9) { let r = dm_dep[7] / m1_c.w; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f1.w = fc; q1.w = (dq_sum[7] * sc) / m1_c.w; }
+  if (m2_c.x > 1.0e-9) { let r = dm_dep[8] / m2_c.x; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f2.x = fc; q2.x = (dq_sum[8] * sc) / m2_c.x; }
+  if (m2_c.y > 1.0e-9) { let r = dm_dep[9] / m2_c.y; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f2.y = fc; q2.y = (dq_sum[9] * sc) / m2_c.y; }
+  if (m2_c.z > 1.0e-9) { let r = dm_dep[10] / m2_c.z; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f2.z = fc; q2.z = (dq_sum[10] * sc) / m2_c.z; }
+  if (m2_c.w > 1.0e-9) { let r = dm_dep[11] / m2_c.w; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f2.w = fc; q2.w = (dq_sum[11] * sc) / m2_c.w; }
+  if (m3_c.x > 1.0e-9) { let r = dm_dep[12] / m3_c.x; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f3.x = fc; q3.x = (dq_sum[12] * sc) / m3_c.x; }
+  if (m3_c.y > 1.0e-9) { let r = dm_dep[13] / m3_c.y; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f3.y = fc; q3.y = (dq_sum[13] * sc) / m3_c.y; }
+  if (m3_c.z > 1.0e-9) { let r = dm_dep[14] / m3_c.z; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f3.z = fc; q3.z = (dq_sum[14] * sc) / m3_c.z; }
+  if (m3_c.w > 1.0e-9) { let r = dm_dep[15] / m3_c.w; let fc = min(0.5, r); let sc = select(1.0, fc / max(r, 1.0e-12), r > 0.5); f3.w = fc; q3.w = (dq_sum[15] * sc) / m3_c.w; }
 
   cell_rxn[aid * 8u + 0u] = f0;
   cell_rxn[aid * 8u + 1u] = f1;
@@ -659,8 +662,11 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (f_dep > 1.0e-7 && q_spec > 0.0) {
       let rem = max(0.0, 1.0 - rx_prog);
       let d_prog = min(rem, rem * f_dep);
+      // Cell reduced m_active = sum(m_i * rem_i), so exact per-particle
+      // enthalpy deposit is (m_i * rem_i * q_spec) / m_i = rem_i * q_spec.
+      let q_part = rem * q_spec;
       rx_prog = clamp(rx_prog + d_prog, 0.0, 1.0);
-      q_cum = q_cum + q_spec;
+      q_cum = q_cum + q_part;
 
       let p_w0 = cell_grad_prod[aid * 5u + 1u];
       let p_w1 = cell_grad_prod[aid * 5u + 2u];
@@ -694,7 +700,7 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
       let tb = max(tm + 4.0, mat.thermo.y);
       let dh_f = max(0.0, mat.phase.x);
       let dh_v = max(0.0, mat.phase.y);
-      let h_cur = cp_m * t_p + melt_f * dh_f + vap_f * dh_v + q_spec;
+      let h_cur = cp_m * t_p + melt_f * dh_f + vap_f * dh_v + q_part;
       let h_sol = cp_m * tm;
       let h_liq_lo = h_sol + dh_f;
       let h_boil_lo = h_liq_lo + cp_m * (tb - tm);

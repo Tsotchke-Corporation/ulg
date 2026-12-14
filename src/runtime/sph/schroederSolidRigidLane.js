@@ -182,7 +182,7 @@ export function ensureSchroederSolidRigidFamilyForUpload(upload, cold, device) {
  * contact, drift, member regeneration and the exact invariant reductions,
  * in one submission on the family's device.
  */
-export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, gravity, boxM, fluid = null } = {}) {
+export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, gravity, boxM, fluid = null, encoder: sharedEncoder = null, skipPrepareWrite = false } = {}) {
   const counters = (globalThis.__ulgSolidRigidLane ??= { steps: 0, bodies: 0, noFamily: 0, families: 0 });
   if (!family || family.destroyed || !(dtSeconds > 0)) { counters.noFamily += 1; return false; }
   // Diagnostic switch (probe S0_DISABLE_SOLID_LANE): 'all' skips the lane,
@@ -278,7 +278,7 @@ export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, grav
     }
     family.stageKey = key;
   }
-  const encoder = device.createCommandEncoder({ label: 'ulg-solid-rigid-lane' });
+  const encoder = sharedEncoder ?? device.createCommandEncoder({ label: 'ulg-solid-rigid-lane' });
   // Members melt and release only when a fluid lane receives them this step
   // (the f32 or G2 exact-ledger post-mechanics buffers); otherwise they stay in the body.
   const releaseEnabled = Boolean(fluid?.stateBuffer && fluid?.thermoBuffer && fluid?.mechanicsBuffer && family.releaseStage);
@@ -290,8 +290,6 @@ export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, grav
   // Perform ALL uniform writeBuffer updates, buffer clears, and finite-wall
   // temperature copies BEFORE opening the shared compute pass (critical under
   // burst pooled write-through, which encodes writeBuffer as copyBufferToBuffer).
-  family.stage.prepare?.(dtSeconds);
-  family.thermalStage?.prepare?.(encoder, dtSeconds, { releaseEnabled });
   const ssFluidDirectoryArgs = Boolean(
     fluid?.fluidDirectoryBuffer && Number(fluid?.fluidBaseGridSpacingM) > 0
   )
@@ -304,30 +302,34 @@ export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, grav
       }
     : {};
   const useCanonicalSsFluidDir = Boolean(ssFluidDirectoryArgs.fluidDirectoryBuffer);
-  if (couplingEligible) {
-    family.couplingStage.prepare?.(encoder, dtSeconds, {
-      particleCount: fluid.particleCount,
-      exactEnergyBuffer: fluid.exactEnergyBuffer ?? null,
-      exactEnergyRowCount: fluid.exactEnergyRowCount ?? 0,
-      ...ssFluidDirectoryArgs
-    });
-  }
-  if (contactEligible) {
-    family.contactStage.prepare?.(dtSeconds, {
-      particleCount: fluid.particleCount,
-      ...ssFluidDirectoryArgs
-    });
-  }
-  if (releaseEnabled) {
-    family.releaseStage.prepare?.(fluid);
-  }
-  family.fractureStage?.prepare?.(dtSeconds);
-  if (multilevelEligible) {
-    family.multilevelStage.prepareMultilevelProxies({
-      focusWorldM: boxCenter,
-      fineRadiusM: 0.25 * boxSpan,
-      mediumRadiusM: 0.65 * boxSpan
-    });
+  if (!skipPrepareWrite) {
+    family.stage.prepare?.(dtSeconds);
+    family.thermalStage?.prepare?.(encoder, dtSeconds, { releaseEnabled });
+    if (couplingEligible) {
+      family.couplingStage.prepare?.(encoder, dtSeconds, {
+        particleCount: fluid.particleCount,
+        exactEnergyBuffer: fluid.exactEnergyBuffer ?? null,
+        exactEnergyRowCount: fluid.exactEnergyRowCount ?? 0,
+        ...ssFluidDirectoryArgs
+      });
+    }
+    if (contactEligible) {
+      family.contactStage.prepare?.(dtSeconds, {
+        particleCount: fluid.particleCount,
+        ...ssFluidDirectoryArgs
+      });
+    }
+    if (releaseEnabled) {
+      family.releaseStage.prepare?.(fluid);
+    }
+    family.fractureStage?.prepare?.(dtSeconds);
+    if (multilevelEligible) {
+      family.multilevelStage.prepareMultilevelProxies({
+        focusWorldM: boxCenter,
+        fineRadiusM: 0.25 * boxSpan,
+        mediumRadiusM: 0.65 * boxSpan
+      });
+    }
   }
   const pass = encoder.beginComputePass({ label: 'ulg-solid-rigid-lane' });
   family.stage.encode(encoder, dtSeconds, { pass, prepared: true });
@@ -372,7 +374,9 @@ export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, grav
     counters.fingerprint = { step: fingerprintStep, particleCount: fluid?.particleCount ?? null,
       state: copy(fluid?.stateBuffer), thermo: copy(fluid?.thermoBuffer), frames: copy(family.frameBuffer) };
   }
-  device.queue.submit([encoder.finish()]);
+  if (!sharedEncoder) {
+    device.queue.submit([encoder.finish()]);
+  }
   family.steps += 1;
   // Diagnostic counters read by scripts/step0-baseline-probe.mjs and
   // scripts/g3-solid-sequence.mjs (frame readback is diagnostic only).
@@ -521,16 +525,18 @@ export function latestSchroederDeformableSolidSurfaceFamily(device) {
   return family && !family.destroyed && family.device === device ? family : null;
 }
 
-export function runSchroederDeformableSolidSurfaceLaneStep(family, { device, stateBuffer, mechanicsBuffer } = {}) {
+export function runSchroederDeformableSolidSurfaceLaneStep(family, { device, stateBuffer, mechanicsBuffer, encoder: sharedEncoder = null } = {}) {
   if (!family || family.destroyed || !stateBuffer || !mechanicsBuffer) return false;
   if (device !== family.device) throw new TypeError('The deformable solid surface lane must run on its family device');
-  const encoder = device.createCommandEncoder({ label: 'ulg-sol4-deformable-surface-lane' });
+  const encoder = sharedEncoder ?? device.createCommandEncoder({ label: 'ulg-sol4-deformable-surface-lane' });
   const pass = encoder.beginComputePass({ label: 'ulg-sol4-deformable-surface-advect' });
   for (const entry of family.entries) {
     entry.stage.encode(encoder, { stateBuffer, mechanicsBuffer, pass });
   }
   pass.end();
-  device.queue.submit([encoder.finish()]);
+  if (!sharedEncoder) {
+    device.queue.submit([encoder.finish()]);
+  }
   family.steps += 1;
   const counters = (globalThis.__ulgSolidDeformableLane ??= { steps: 0, surfaces: 0, family: null });
   counters.steps += 1;

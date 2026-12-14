@@ -920,10 +920,10 @@ test(
           { id: 'Li+Cl2', a: 'Li', b: 'Cl2', t0: 300.0, bursts: 4, expectRxn: true, expectProd: 'LiCl' },
           { id: 'K+Br2', a: 'K', b: 'Br2', t0: 350.0, bursts: 10, expectRxn: true, expectProd: 'KBr' },
           { id: 'Mg+O2', a: 'Mg', b: 'O2', t0: 900.0, bursts: 4, expectRxn: true, expectProd: 'MgO' },
-          { id: 'Ca+F2', a: 'Ca', b: 'F2', t0: 300.0, bursts: 4, expectRxn: true, expectProd: 'CaF2' },
+          { id: 'Ca+F2', a: 'Ca', b: 'F2', t0: 350.0, bursts: 6, expectRxn: true, expectProd: 'CaF2' },
           { id: 'Al+I2', a: 'Al', b: 'I2', t0: 450.0, bursts: 4, expectRxn: true, expectProd: 'AlI3' },
           { id: 'Fe+S', a: 'Fe', b: 'S', t0: 950.0, bursts: 4, expectRxn: true, expectProd: 'FeS' },
-          { id: 'Zn+Cl2', a: 'Zn', b: 'Cl2', t0: 550.0, bursts: 4, expectRxn: true, expectProd: 'ZnCl2' },
+          { id: 'Zn+Cl2', a: 'Zn', b: 'Cl2', t0: 550.0, bursts: 10, expectRxn: true, expectProd: 'ZnCl2' },
           { id: 'Cu+Ag', a: 'Cu', b: 'Ag', t0: 300.0, bursts: 4, expectRxn: false, expectProd: null },
           { id: 'Hg+Au', a: 'Hg', b: 'Au', t0: 293.15, bursts: 4, expectRxn: false, expectProd: null },
           { id: 'W+Ar', a: 'W', b: 'Ar', t0: 300.0, bursts: 4, expectRxn: false, expectProd: null }

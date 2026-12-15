@@ -408,9 +408,10 @@ function hashStringFast32(str) {
 export async function loadDefaultSse1WgslSource(precision = 'f32') {
   const key = precision === 'sf64' ? 'sf64' : 'f32';
   if (defaultWgslCache.has(key)) return defaultWgslCache.get(key);
-  const rel = key === 'sf64' ? '../generated/mpm_sse1_sf64.wgsl' : '../generated/mpm_sse1_f32.wgsl';
   const promise = (async () => {
-    const url = new URL(rel, import.meta.url);
+    const url = key === 'sf64'
+      ? new URL('../generated/mpm_sse1_sf64.wgsl', import.meta.url)
+      : new URL('../generated/mpm_sse1_f32.wgsl', import.meta.url);
     if (url.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
       const fs = await import('node:fs/promises');
       return fs.readFile(url, 'utf8');

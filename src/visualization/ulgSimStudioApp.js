@@ -54,7 +54,10 @@ import {
   probeUlgCapabilities,
   runUlgCapabilityBenchmark
 } from '../runtime/ulgPeerComputeCapabilities.js';
-import { createStudioEngineToggle } from '../../ulg-view/browserWebGpuView.js';
+import {
+  ULG_STUDIO_ENGINE_MODES,
+  createStudioEngineToggle
+} from '../../ulg-view/browserWebGpuView.js';
 import {
   createMpmStudioWorkerEngine,
   MPM_STUDIO_WORKER_ENGINE_SCHEMA
@@ -117,6 +120,7 @@ const BODY_MECHANICS_MODE_OPTIONS = Object.freeze([
 function configSignature(config) {
   return JSON.stringify({
     presetId: config.presetId,
+    engine: config.engine || ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
     boxDimensionsM: config.boxDimensionsM,
     wallModel: config.wallModel,
     walls: config.walls,
@@ -672,6 +676,7 @@ export function mountUlgSimStudioApp({
   const lawIrWorkbench = createLawIrWorkbenchController({ useWorkerBroadcast: true });
   const studioEngineToggle = createStudioEngineToggle({
     search: typeof window !== 'undefined' ? window.location.search : '',
+    defaultEngine: ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
     supportsWebGpu: Boolean(typeof navigator !== 'undefined' && navigator?.gpu),
     requireWebGpu: true
   });
@@ -686,9 +691,11 @@ export function mountUlgSimStudioApp({
   let stagedConfig = initialUrlParsed
     ? initialUrlParsed.config
     : buildStagedConfigFromPreset('iron-ice-quench');
+  stagedConfig.engine = studioEngineToggle.resolveEffectiveEngine();
   let activeSession = null;
   let activeSignature = null;
   let activePresetLabel = null;
+  let activeEngineMode = null;
   let sharedRuntimePromise = null;
   let launchInFlight = false;
   let loadingActive = false;
@@ -916,9 +923,32 @@ export function mountUlgSimStudioApp({
   pinHudToggle.checked = miniHudPinned;
   autoplayToggle.checked = autoPlayWhenReady;
 
-  const eshkolSse1Controller = studioEngineToggle.isEshkolSse1Active()
-    ? createOptInStudioEshkolSse1Controller({ root, studioEngineToggle })
-    : null;
+  let eshkolSse1Controller = null;
+  function syncEshkolSse1Controller() {
+    const enabled = studioEngineToggle.isEshkolSse1Active();
+    if (enabled && !eshkolSse1Controller) {
+      eshkolSse1Controller = createOptInStudioEshkolSse1Controller({ root, studioEngineToggle });
+    } else if (!enabled && eshkolSse1Controller) {
+      eshkolSse1Controller.dispose();
+      eshkolSse1Controller = null;
+    }
+  }
+  syncEshkolSse1Controller();
+
+  function setStudioEngineMode(nextMode) {
+    studioEngineToggle.setEngine(nextMode);
+    stagedConfig.engine = studioEngineToggle.resolveEffectiveEngine();
+    syncEshkolSse1Controller();
+    if (hasSimulationUrlParams(window.location.search) || activeSession) {
+      syncUrlFromStagedConfig();
+    } else {
+      clearBrowserUrlParams();
+    }
+    renderPresetsTab();
+    renderContainerTab();
+    updateChromeAndStatus();
+    return stagedConfig.engine;
+  }
 
   function renderCapabilityPanel(profile) {
     if (!capPanelEl || !capBadgeEl || !capMetricsEl || !capNoteEl) return;
@@ -1008,7 +1038,9 @@ export function mountUlgSimStudioApp({
       const keep = new URLSearchParams();
       if (isEmbeddedExo) keep.set('embedded', 'exowebtui');
       if (isDirectStudioEntry) keep.set('studio', '1');
-      if (studioEngineToggle.isEshkolSse1Active()) keep.set('engine', 'eshkol-sse1');
+      if (!studioEngineToggle.isEshkolSse1Active()) {
+        keep.set('engine', ULG_STUDIO_ENGINE_MODES.LEGACY);
+      }
       const keepQs = keep.toString();
       const targetUrl = `${window.location.pathname}${keepQs ? `?${keepQs}` : ''}`;
       if (window.location.pathname + window.location.search !== targetUrl) {
@@ -1027,7 +1059,9 @@ export function mountUlgSimStudioApp({
       });
       if (isEmbeddedExo) params.set('embedded', 'exowebtui');
       if (isDirectStudioEntry) params.set('studio', '1');
-      if (studioEngineToggle.isEshkolSse1Active()) params.set('engine', 'eshkol-sse1');
+      if (!studioEngineToggle.isEshkolSse1Active()) {
+        params.set('engine', ULG_STUDIO_ENGINE_MODES.LEGACY);
+      }
       const qs = params.toString();
       const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
       if (window.location.pathname + window.location.search !== nextUrl) {
@@ -1176,8 +1210,9 @@ export function mountUlgSimStudioApp({
     }
     if (!miniHudEl.hidden && snap) {
       const label = activePresetLabel || 'Custom';
+      const engineTag = activeEngineMode === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 ? 'Eshkol SSE1' : 'Classic SS';
       if (snap.playing && !snap.workerVisualReady && !snap.mainNativeVisualReady && snap.stepCount === 0) {
-        miniHudEl.textContent = `${label} · compiling WebGPU shaders…`;
+        miniHudEl.textContent = `${label} · ${engineTag} · compiling WebGPU shaders…`;
       } else {
         const stateTag = snap.playing ? '▶' : '❚❚';
         const ncTag = ncSnap?.enabled
@@ -1185,7 +1220,7 @@ export function mountUlgSimStudioApp({
             ? ` · Cherenkov ${ncSnap.isotopes.join('+')} θ=${ncSnap.cherenkovAngleDeg.toFixed(1)}° (β=${ncSnap.cherenkovBeta.toFixed(2)}>1/n · sciVal=false)`
             : ` · Decay ${ncSnap.isotopes.join('+')} (below Cherenkov threshold · sciVal=false)`)
           : '';
-        miniHudEl.textContent = `${stateTag} ${label} · t=${snap.simTimeS.toFixed(3)}s · ${snap.stepCount} steps${ncTag}`;
+        miniHudEl.textContent = `${stateTag} ${label} · ${engineTag} · t=${snap.simTimeS.toFixed(3)}s · ${snap.stepCount} steps${ncTag}`;
       }
     }
 
@@ -1199,7 +1234,10 @@ export function mountUlgSimStudioApp({
       } else {
         diagnosticsSummaryEl.textContent = snap.fpsText
           || `sim t=${snap.simTimeS.toFixed(3)}s · steps=${snap.stepCount} · rebuild=${snap.rebuildStatus || 'ready'}`;
-        const archLines = [capLine];
+        const archLines = [
+          `Solver engine: ${activeEngineMode === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 ? 'Eshkol SSE1 (Gate 1-2 + Polytope + Gate 2)' : 'Classic Canonical SS MLS-MPM'} (staged=${studioEngineToggle.resolveEffectiveEngine()})`,
+          capLine
+        ];
         const a2 = globalThis.__ulgA2IncrementalSpatialStatus;
         if (a2) {
           archLines.push(`A2 incremental CSR: hits=${a2.incrementalHits ?? 0} full=${a2.fullRadixBuilds ?? 0} mode=${a2.lastMode ?? 'n/a'}`);
@@ -1306,9 +1344,86 @@ export function mountUlgSimStudioApp({
     }
   }
 
+  function createSolverEngineBlock(scopeId) {
+    const engineState = studioEngineToggle.getState();
+    const isSse1 = engineState.eshkolSse1Enabled;
+    const block = document.createElement('div');
+    block.className = 'ulg-card-block';
+    block.dataset.ulgSolverEngineBlock = scopeId;
+
+    const head = document.createElement('div');
+    head.className = 'ulg-section-head';
+    head.style.marginBottom = '8px';
+
+    const title = document.createElement('h3');
+    title.className = 'ulg-section-title';
+    title.textContent = 'MLS-MPM Physics Engine';
+
+    const badge = document.createElement('span');
+    badge.className = 'ulg-chip';
+    badge.dataset.ulgEngineBadge = scopeId;
+    badge.textContent = isSse1
+      ? 'Eshkol SSE1 · Default (On)'
+      : (engineState.fallbackReason === 'webgpu-unavailable'
+          ? 'Classic MLS-MPM (WebGPU unavailable)'
+          : 'Classic MLS-MPM');
+    head.append(title, badge);
+    block.appendChild(head);
+
+    const toggleRow = document.createElement('label');
+    toggleRow.className = 'ulg-toggle-item';
+    toggleRow.style.marginBottom = '8px';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    if (scopeId === 'presets') cb.id = 'ulg-engine-sse1-toggle';
+    cb.dataset.ulgEngineSse1Toggle = scopeId;
+    cb.checked = isSse1;
+    cb.disabled = engineState.fallbackReason === 'webgpu-unavailable';
+    cb.addEventListener('change', () => {
+      setStudioEngineMode(
+        cb.checked ? ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 : ULG_STUDIO_ENGINE_MODES.LEGACY
+      );
+    });
+    const labelText = document.createElement('span');
+    labelText.textContent = 'Eshkol SSE1 GPU Engine (Default) — zero-CAS active-grid MLS-MPM with Gate 1–2 materials, Polytope Atlas & Gate 2 reactions';
+    toggleRow.append(cb, labelText);
+    block.appendChild(toggleRow);
+
+    const seg = document.createElement('div');
+    seg.className = 'ulg-segmented';
+    for (const [mode, label] of [
+      [ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1, 'Eshkol SSE1 (Fast · Default)'],
+      [ULG_STUDIO_ENGINE_MODES.LEGACY, 'Classic Canonical SS']
+    ]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.ulgEngineChoice = mode;
+      btn.textContent = label;
+      btn.setAttribute('aria-pressed', String(engineState.effectiveEngine === mode));
+      if (mode === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 && engineState.fallbackReason === 'webgpu-unavailable') {
+        btn.disabled = true;
+      }
+      btn.addEventListener('click', () => {
+        setStudioEngineMode(mode);
+      });
+      seg.appendChild(btn);
+    }
+    block.appendChild(seg);
+
+    const help = document.createElement('p');
+    help.className = 'ulg-section-help';
+    help.style.margin = '8px 0 0';
+    help.textContent = isSse1
+      ? 'Eshkol SSE1 runs fused single-submit GPU bursts with live Gate 1–2 materials, Gate 2 reactions, and rigid-solid coupling. Toggle off to compare against the Classic Canonical SS solver (applied on Launch / Relaunch).'
+      : 'Classic Canonical SS runs the original multi-level Schroeder MLS-MPM solver with exact 2⁻¹⁴⁹ mass/energy ledgers. Toggle Eshkol SSE1 back on for high-speed fused GPU stepping (applied on Launch / Relaunch).';
+    block.appendChild(help);
+    return block;
+  }
+
   function renderPresetsTab() {
     const panel = tabPanels.presets;
     panel.replaceChildren();
+    panel.appendChild(createSolverEngineBlock('presets'));
     const head = document.createElement('div');
     head.className = 'ulg-section-head';
     head.innerHTML = '<h3 class="ulg-section-title">Curated Scenarios</h3><span class="ulg-section-help" style="margin:0;">Selecting a preset only stages its setup — live runs stay untouched until you relaunch.</span>';
@@ -1344,6 +1459,7 @@ export function mountUlgSimStudioApp({
       card.addEventListener('click', () => {
         const next = buildStagedConfigFromPreset(entry.id);
         next.display = { ...stagedConfig.display };
+        next.engine = studioEngineToggle.resolveEffectiveEngine();
         stagedConfig = next;
         syncUrlFromStagedConfig();
         renderAllTabs();
@@ -1368,6 +1484,7 @@ export function mountUlgSimStudioApp({
     customCard.addEventListener('click', () => {
       const next = buildBlankCustomConfig();
       next.display = { ...stagedConfig.display };
+      next.engine = studioEngineToggle.resolveEffectiveEngine();
       stagedConfig = next;
       syncUrlFromStagedConfig();
       renderAllTabs();
@@ -1390,6 +1507,7 @@ export function mountUlgSimStudioApp({
       tmplCard.addEventListener('click', () => {
         const next = buildStagedConfigFromCustomTemplate(tmpl.id);
         next.display = { ...stagedConfig.display };
+        next.engine = studioEngineToggle.resolveEffectiveEngine();
         stagedConfig = next;
         syncUrlFromStagedConfig();
         renderAllTabs();
@@ -1838,6 +1956,7 @@ export function mountUlgSimStudioApp({
   function renderContainerTab() {
     const panel = tabPanels.container;
     panel.replaceChildren();
+    panel.appendChild(createSolverEngineBlock('container'));
     const bounds = containerBoundsForFrame(stagedConfig.boxDimensionsM, 'floor-centered');
 
     // Container Dimensions block
@@ -2523,6 +2642,7 @@ export function mountUlgSimStudioApp({
     activeSignature = null;
     activeConfigSnapshot = null;
     activePresetLabel = null;
+    activeEngineMode = null;
     globalThis.__ulgNuclearCherenkovStatus = null;
     try {
       session.close();
@@ -2613,7 +2733,9 @@ export function mountUlgSimStudioApp({
     } else if (launchParams.adaptiveSync == null) {
       launchParams.adaptiveSync = '1';
     }
-    if (studioEngineToggle.isEshkolSse1Active()) {
+    const effectiveEngine = snapshot.engine || studioEngineToggle.resolveEffectiveEngine();
+    snapshot.engine = effectiveEngine;
+    if (effectiveEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1) {
       launchParams.engine = 'eshkol-sse1';
       launchParams.eshkolSse1Engine = '1';
       const compiledLaw = eshkolSse1Controller?.getCompiledLaw?.();
@@ -2621,6 +2743,9 @@ export function mountUlgSimStudioApp({
         launchParams.eshkolLawHash = compiledLaw.lawHashSha256;
         launchParams.eshkolLaw = compiledLaw;
       }
+    } else {
+      launchParams.engine = ULG_STUDIO_ENGINE_MODES.LEGACY;
+      launchParams.eshkolSse1Engine = '0';
     }
     const presetEntry = sphPhaseScenarioPresetById(snapshot.presetId);
     const customTemplateEntry = STUDIO_CUSTOM_TEMPLATES.find((t) => t.id === snapshot.customTemplateId) || null;
@@ -2636,6 +2761,7 @@ export function mountUlgSimStudioApp({
         activeSignature = null;
         activeConfigSnapshot = null;
         activePresetLabel = null;
+        activeEngineMode = null;
         try { prior.close(); } catch { /* Best-effort prior GPU teardown. */ }
       }
       const runtime = await ensureRuntime();
@@ -2653,6 +2779,7 @@ export function mountUlgSimStudioApp({
       activeSignature = sig;
       activeConfigSnapshot = snapshot;
       activePresetLabel = label;
+      activeEngineMode = effectiveEngine;
       if (pendingLocalBgFile) {
         session.setLocalBackgroundImageFile?.(pendingLocalBgFile);
       }
@@ -2805,12 +2932,16 @@ export function mountUlgSimStudioApp({
     selectPreset(presetId) {
       const next = buildStagedConfigFromPreset(presetId);
       next.display = { ...stagedConfig.display };
+      next.engine = studioEngineToggle.resolveEffectiveEngine();
       stagedConfig = next;
       syncUrlFromStagedConfig();
       renderAllTabs();
       updateChromeAndStatus();
       return stagedConfig;
     },
+    getEngineMode: () => studioEngineToggle.resolveEffectiveEngine(),
+    isEshkolSse1Enabled: () => studioEngineToggle.isEshkolSse1Active(),
+    setEngineMode: (mode) => setStudioEngineMode(mode),
     getStagedConfig: () => structuredClone(stagedConfig),
     setStagedConfig(updater) {
       const prev = stagedConfig;
@@ -2832,6 +2963,13 @@ export function mountUlgSimStudioApp({
         return validation;
       }
       stagedConfig = next;
+      if (!stagedConfig.engine) {
+        stagedConfig.engine = studioEngineToggle.resolveEffectiveEngine();
+      } else {
+        studioEngineToggle.setEngine(stagedConfig.engine);
+        stagedConfig.engine = studioEngineToggle.resolveEffectiveEngine();
+        syncEshkolSse1Controller();
+      }
       syncUrlFromStagedConfig();
       renderAllTabs();
       updateChromeAndStatus();

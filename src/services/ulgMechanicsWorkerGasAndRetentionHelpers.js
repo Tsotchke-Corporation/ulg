@@ -1143,7 +1143,10 @@ export function applyWorkerAdoptedStorageRematerialization({
     };
   }
   let retained = record.adoptedStorageRematerialization || null;
-  if (data.sphParticleState?.exactMass || data.sphParticleState?.coldExactMassInput) {
+  if (
+    data.schroederLaneSeed?.eshkolSse1Engine !== true
+    && (data.sphParticleState?.exactMass || data.sphParticleState?.coldExactMassInput)
+  ) {
     if (
       stageId !== schroederLaneSeedStageId
       || sourceStep !== 0

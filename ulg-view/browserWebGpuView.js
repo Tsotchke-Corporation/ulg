@@ -736,14 +736,43 @@ export function createBrowserWebGpuView({
   };
 }
 
+function normalizeStudioEngineMode(mode) {
+  const norm = String(mode ?? '').trim().toLowerCase();
+  if (!norm) return null;
+  if (
+    norm === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1
+    || norm === 'sse1'
+    || norm === 'eshkol'
+    || norm === '1'
+    || norm === 'true'
+    || norm === 'on'
+  ) {
+    return ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1;
+  }
+  if (
+    norm === ULG_STUDIO_ENGINE_MODES.LEGACY
+    || norm === 'legacy'
+    || norm === 'classic'
+    || norm === 'canonical'
+    || norm === '0'
+    || norm === 'false'
+    || norm === 'off'
+  ) {
+    return ULG_STUDIO_ENGINE_MODES.LEGACY;
+  }
+  return null;
+}
+
 /**
- * Decoupled Studio Engine Switcher supporting strictly DEFAULT-OFF opt-in
- * `?engine=eshkol-sse1` URL query parameter or explicit UI toggle, with
- * clean fail-safe fallback to the existing Studio renderer.
+ * Decoupled Studio Engine Switcher supporting configurable default mode
+ * (`legacy-studio` or `eshkol-sse1`), URL query override (`?engine=eshkol-sse1`
+ * or `?engine=legacy-studio`), explicit UI toggle, and fail-safe fallback when
+ * WebGPU is unavailable.
  */
 export function createStudioEngineToggle({
   search = null,
   initialEngine = null,
+  defaultEngine = ULG_STUDIO_ENGINE_MODES.LEGACY,
   supportsWebGpu = true,
   requireWebGpu = false,
 } = {}) {
@@ -754,16 +783,24 @@ export function createStudioEngineToggle({
   const params = new URLSearchParams(
     effectiveSearch.startsWith('?') ? effectiveSearch.slice(1) : effectiveSearch
   );
-  const urlEngine = (params.get('engine') || '').trim().toLowerCase();
+  const urlEngine = normalizeStudioEngineMode(params.get('engine'));
+  const urlSse1Flag = normalizeStudioEngineMode(params.get('eshkolSse1Engine'));
+  const normalizedDefault = normalizeStudioEngineMode(defaultEngine) || ULG_STUDIO_ENGINE_MODES.LEGACY;
+  const normalizedInitial = normalizeStudioEngineMode(initialEngine);
 
-  let requestedEngine = ULG_STUDIO_ENGINE_MODES.LEGACY;
-  let source = 'default-off';
+  let requestedEngine = normalizedDefault;
+  let source = normalizedDefault === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1
+    ? 'default-on'
+    : 'default-off';
 
-  if (initialEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1) {
-    requestedEngine = ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1;
+  if (normalizedInitial !== null) {
+    requestedEngine = normalizedInitial;
     source = 'explicit-init';
-  } else if (urlEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1) {
-    requestedEngine = ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1;
+  } else if (urlEngine !== null) {
+    requestedEngine = urlEngine;
+    source = 'url-query';
+  } else if (urlSse1Flag !== null) {
+    requestedEngine = urlSse1Flag;
     source = 'url-query';
   }
 
@@ -776,16 +813,19 @@ export function createStudioEngineToggle({
     const effectiveEngine = (wantsSse1 && !blockedByWebGpu)
       ? ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1
       : ULG_STUDIO_ENGINE_MODES.LEGACY;
+    const defaultIsSse1 = normalizedDefault === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1;
+    const queryParam = defaultIsSse1
+      ? (effectiveEngine === ULG_STUDIO_ENGINE_MODES.LEGACY ? '?engine=legacy-studio' : '')
+      : (effectiveEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 ? '?engine=eshkol-sse1' : '');
     return Object.freeze({
       requestedEngine,
       effectiveEngine,
       eshkolSse1Enabled: effectiveEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
-      defaultOff: true,
+      defaultOff: !defaultIsSse1,
+      defaultEngine: normalizedDefault,
       source,
       fallbackReason: blockedByWebGpu ? 'webgpu-unavailable' : null,
-      queryParam: effectiveEngine === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1
-        ? '?engine=eshkol-sse1'
-        : '',
+      queryParam,
     });
   }
 
@@ -802,8 +842,8 @@ export function createStudioEngineToggle({
     isEshkolSse1Active: () => computeState().eshkolSse1Enabled,
     resolveEffectiveEngine: () => computeState().effectiveEngine,
     setEngine(mode) {
-      const norm = String(mode || '').trim().toLowerCase();
-      if (norm === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1 || norm === 'sse1' || norm === 'eshkol') {
+      const norm = normalizeStudioEngineMode(mode);
+      if (norm === ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1) {
         requestedEngine = ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1;
         source = 'ui-toggle';
       } else {

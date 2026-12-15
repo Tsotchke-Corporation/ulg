@@ -605,7 +605,7 @@ fn mpm_sse1_cell_reduce_p2g(
   let is_center = (tid == 13u);
   var m_acc = vec2<u32>(0u, 0u); var px_acc = vec2<u32>(0u, 0u);
   var py_acc = vec2<u32>(0u, 0u); var pz_acc = vec2<u32>(0u, 0u);
-  var eth_acc = 0.0; var mcp_acc = 0.0; var pinned_any = 0.0;
+  var eth_acc = 0.0; var mcp_acc = 0.0; var pinned_any = 0.0; var sol_m_acc = 0.0;
   for (var base = 0u; base < cnt; base = base + 32u) {
     let chunk = min(32u, cnt - base);
     if (tid < chunk) {
@@ -624,29 +624,35 @@ fn mpm_sse1_cell_reduce_p2g(
           let vol0 = max(1.0e-9, vel_v0.w) * (mass / mass_raw);
           let mt = mpm_meta[pi];
           let mat = materials[min(mt.mat_id, n_mats - 1u)];
-          let rho0 = max(100.0, mat.mech.x);
-          let k_mat = max(1.0e8, mat.mech.y);
-          let g_mat = max(0.0, mat.mech.z);
+          let c0_v = p_soa[6u * cap + pi];
+          let vap_f = clamp(c0_v.w, 0.0, 1.0);
+          let is_gas = (mat.nuc2.y >= 2.5) || (vap_f > 0.5);
+          let rho0 = select(max(100.0, mat.mech.x), max(0.05, mat.mech.x), is_gas);
+          let k_mat = select(max(1.0e8, mat.mech.y), max(1.0e3, mat.mech.y), is_gas);
+          let g_mat = select(max(0.0, mat.mech.z), 0.0, is_gas);
           let cp_mat = max(120.0, mat.thermo.z);
-          let k_th = max(0.1, mat.thermo.w);
-          let stiff_scale = min(1.0, (rho0 * cfl_r2) / max(1.0e5, k_mat + 1.3333333 * g_mat));
+          let k_th = max(0.02, mat.thermo.w);
+          let stiff_scale = min(1.0, (rho0 * cfl_r2) / max(1.0e3, k_mat + 1.3333333 * g_mat));
           let k_num = k_mat * stiff_scale; let g_num = g_mat * stiff_scale;
           let melt_f = clamp(sth.x, 0.0, 1.0); let dmg = clamp(sth.y, 0.0, 1.0);
           let f0 = p_soa[3u * cap + pi].xyz; let f1 = p_soa[4u * cap + pi].xyz;
-          let c0 = p_soa[6u * cap + pi].xyz; let c1 = p_soa[7u * cap + pi].xyz; let c2 = p_soa[8u * cap + pi].xyz;
+          let c0 = c0_v.xyz; let c1 = p_soa[7u * cap + pi].xyz; let c2 = p_soa[8u * cap + pi].xyz;
           let F = mat3x3<f32>(f0, f1, f2_rep.xyz);
           let det_f = mat3_det(F);
           let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);
-          let intact_tens = (1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg);
+          let intact_tens = select((1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg), 0.0, is_gas);
           let k_vol = select(k_num * intact_tens, k_num * mix(1.0, 0.45, melt_f), J < 1.0);
           let p_solid = eshkol_iso_pressure(J, k_vol);
-          let p_liq = -eshkol_tait_pressure(clamp(J, 0.5, 2.0), k_num * 0.08, 7.0);
-          let p_iso = mix(p_solid, p_liq, smoothstep(0.45, 0.85, melt_f));
+          let p_liq = -max(0.0, eshkol_tait_pressure(clamp(J, 0.5, 2.0), k_num * 0.12, 7.0));
+          let p_gas = -k_num * clamp((1.0 / clamp(J, 0.4, 3.0)) - 1.0, -0.25, 2.5);
+          let p_iso = select(mix(p_solid, p_liq, smoothstep(0.45, 0.85, melt_f)), p_gas, is_gas);
           let g_eff = g_num * intact_tens;
           let B = F * transpose(F);
           let gj = g_eff * pow(J, -2.0 / 3.0);
           let p_minus_iso = p_iso - (B[0].x + B[1].y + B[2].z) * gj * (1.0 / 3.0);
-          let mu_visc = melt_f * min(k_num * dt * 0.25, 2.5e3);
+          let mu_phys = max(1.0e-5, mat.phase.z);
+          let mu_cfl = 0.04 * rho0 * dx_min * dx_min / max(dt, 1.0e-6);
+          let mu_visc = select(melt_f * min(mu_phys, mu_cfl), min(mu_phys, mu_cfl), is_gas);
           let t01 = gj * B[0].y + mu_visc * (c0.y + c1.x);
           let t02 = gj * B[0].z + mu_visc * (c0.z + c2.x);
           let t12 = gj * B[1].z + mu_visc * (c1.z + c2.y);
@@ -662,15 +668,15 @@ fn mpm_sse1_cell_reduce_p2g(
           let fx = clamp(gx - f32(bx), 0.0, 2.0);
           let fy = clamp(gy - f32(by), 0.0, 2.0);
           let fz = clamp(gz - f32(bz), 0.0, 2.0);
-          let cond_frac = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);
-          let mcp_cond = mass * cp_mat * cond_frac;
+          let mcp_cond = mass * cp_mat;
           let dt_temp = clamp(sth.w - 300.0, -299.0, 9500.0);
           let pin_f = select(0.0, 1.0, ((mt.flags & 1u) != 0u) && (melt_f < 0.55));
+          let sol_m = mass * (1.0 - melt_f) * select(1.0, 0.0, is_gas);
           sh_fpos_m[tid] = vec4<f32>(fx, fy, fz, mass);
           sh_mv_eth[tid] = vec4<f32>(mass * vel_v0.xyz, mcp_cond * dt_temp);
           sh_a0_mcp[tid] = vec4<f32>(A0_dx, mcp_cond);
           sh_a1_pin[tid] = vec4<f32>(A1_dy, pin_f);
-          sh_a2_pad[tid] = vec4<f32>(A2_dz, 0.0);
+          sh_a2_pad[tid] = vec4<f32>(A2_dz, sol_m);
         } else { sh_fpos_m[tid] = vec4<f32>(0.0); }
       } else { sh_fpos_m[tid] = vec4<f32>(0.0); }
     }
@@ -689,6 +695,7 @@ fn mpm_sse1_cell_reduce_p2g(
         py_acc = f64_add(py_acc, f32_mul_to_f64(w, aff.y));
         pz_acc = f64_add(pz_acc, f32_mul_to_f64(w, aff.z));
         if (a0_m.w > 0.0) { eth_acc = eth_acc + w * mv_e.w; mcp_acc = mcp_acc + w * a0_m.w; }
+        if (a2.w > 0.0) { sol_m_acc = sol_m_acc + w * a2.w; }
         if (is_center && a1_p.w > 0.5) { pinned_any = 1.0; }
       }
     }
@@ -699,7 +706,7 @@ fn mpm_sse1_cell_reduce_p2g(
     if (out_i + 2u < arrayLength(&cell_corners)) {
       cell_corners[out_i] = vec4<u32>(px_acc.x, px_acc.y, py_acc.x, py_acc.y);
       cell_corners[out_i + 1u] = vec4<u32>(pz_acc.x, pz_acc.y, m_acc.x, m_acc.y);
-      cell_corners[out_i + 2u] = vec4<u32>(bitcast<u32>(eth_acc), bitcast<u32>(mcp_acc), bitcast<u32>(pinned_any), 0u);
+      cell_corners[out_i + 2u] = vec4<u32>(bitcast<u32>(eth_acc), bitcast<u32>(mcp_acc), bitcast<u32>(pinned_any), bitcast<u32>(sol_m_acc));
     }
   }
 }
@@ -787,7 +794,7 @@ fn mpm_sse1_node_collect_update(
   let cc_len = arrayLength(&cell_corners);
   var m_acc = vec2<u32>(0u, 0u); var px_acc = vec2<u32>(0u, 0u);
   var py_acc = vec2<u32>(0u, 0u); var pz_acc = vec2<u32>(0u, 0u);
-  var eth_acc = 0.0; var mcp_acc = 0.0; var is_pinned = false;
+  var eth_acc = 0.0; var mcp_acc = 0.0; var sol_m_acc = 0.0; var is_pinned = false;
   for (var dz_i = 0u; dz_i < 3u; dz_i = dz_i + 1u) {
     let c_off = 2u - dz_i;
     let hz_base = (lid.z + dz_i) * 36u;
@@ -805,6 +812,7 @@ fn mpm_sse1_node_collect_update(
         px_acc = f64_add(px_acc, c0.xy); py_acc = f64_add(py_acc, c0.zw);
         pz_acc = f64_add(pz_acc, c1.xy); m_acc = f64_add(m_acc, c1.zw);
         eth_acc = eth_acc + bitcast<f32>(c2.x); mcp_acc = mcp_acc + bitcast<f32>(c2.y);
+        sol_m_acc = sol_m_acc + bitcast<f32>(c2.w);
         if (bitcast<f32>(c2.z) > 0.5) { is_pinned = true; }
       }
     }
@@ -828,7 +836,8 @@ fn mpm_sse1_node_collect_update(
   v.y = v.y + mp.spacing_g.w * dt;
   if (mp.scale_fric.w > 0.0) { v = v * exp(-mp.scale_fric.w * dt); }
   let y_world = mp.origin_dt.y + f32(iy) * dy;
-  let mu = max(0.0, mp.scale_fric.z);
+  let sol_frac = clamp(sol_m_acc / max(m, 1.0e-12), 0.0, 1.0);
+  let mu = max(0.0, mp.scale_fric.z) * sol_frac;
   if ((iy <= 1u || y_world <= mp.scale_fric.y) && v.y < 0.0) {
     let dv_n = -v.y; v.y = 0.0;
     let vt_len = length(vec2<f32>(v.x, v.z));
@@ -873,11 +882,14 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vel_v0 = p_soa[cap + pi]; let sth = p_soa[2u * cap + pi];
   let mt = mpm_meta[pi];
   let mat = materials[min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u)];
-  let rho0 = max(100.0, mat.mech.x); let k_mat = max(1.0e8, mat.mech.y);
-  let g_mat = max(0.0, mat.mech.z); let sig_y0 = max(1.0e5, mat.mech.w);
-  let t_melt = max(250.0, mat.thermo.x); let t_boil = max(t_melt + 50.0, mat.thermo.y);
-  let cp_mat = max(120.0, mat.thermo.z); let k_th = max(0.1, mat.thermo.w);
-  let dh_fus = max(2.0e4, mat.phase.x);
+  let is_gas_m = (mat.nuc2.y >= 2.5);
+  let rho0 = select(max(100.0, mat.mech.x), max(0.05, mat.mech.x), is_gas_m);
+  let k_mat = select(max(1.0e8, mat.mech.y), max(1.0e3, mat.mech.y), is_gas_m);
+  let g_mat = select(max(0.0, mat.mech.z), 0.0, is_gas_m); let sig_y0 = max(1.0e5, mat.mech.w);
+  let t_melt = select(max(250.0, mat.thermo.x), max(4.0, mat.thermo.x), mat.thermo.x > 1.0);
+  let t_boil = select(max(t_melt + 50.0, mat.thermo.y), max(t_melt + 4.0, mat.thermo.y), mat.thermo.y > 1.0);
+  let cp_mat = max(120.0, mat.thermo.z); let k_th = max(0.02, mat.thermo.w);
+  let dh_fus = max(1.0e3, mat.phase.x);
   let dt = mp.origin_dt.w;
   let dx = mp.spacing_g.x; let dy = mp.spacing_g.y; let dz = mp.spacing_g.z;
   let dx_min = min(dx, min(dy, dz));
@@ -928,8 +940,27 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h_boil = cp_mat * t_boil + dh_fus;
   var h_cur = cp_mat * t_p + melt_f * dh_fus + vap_f * dh_vap;
   if (t_w_sum > 1.0e-4) {
-    let cond_frac = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);
-    h_cur = max(cp_mat * 1.9, h_cur + cp_mat * ((t_grid_sum / t_w_sum) - t_p) * cond_frac);
+    let t_grid = t_grid_sum / t_w_sum;
+    var alpha_th = eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min);
+    let dt_th = t_grid - t_p;
+    // Stefan-Boltzmann radiative exchange across local interface cell
+    if (abs(dt_th) > 25.0) {
+      let t_hi = clamp(max(t_grid, t_p), 4.0, 6500.0);
+      let t_lo = clamp(min(t_grid, t_p), 4.0, 6500.0);
+      let h_rad = 0.55 * 5.6703744e-8 * (t_hi + t_lo) * (t_hi * t_hi + t_lo * t_lo);
+      alpha_th = alpha_th + (h_rad * dt) / max(rho0 * cp_mat * dx_min, 1.0e-4);
+    }
+    // Kutateladze-Zuber nucleate/quench boiling across superheated liquid interface
+    if (!is_gas_m && melt_f >= 0.5 && vap_f < 0.99 && dh_vap > 1.0e4 && t_grid > t_boil + 10.0 && dt_th > 10.0) {
+      let rho_l = max(100.0, select(mat.mech.x, mat.em.y, mat.em.y > 0.0));
+      let rho_v = max(0.05, select(6.0e-4 * rho_l, mat.em.z, mat.em.z > 0.0));
+      let q_chf = 0.131 * dh_vap * sqrt(rho_v) * pow(max(0.06 * 9.81 * max(rho_l - rho_v, 1.0), 1.0), 0.25);
+      let h_boil = q_chf / max(dt_th, 1.0);
+      let d_bl = min(dx_min, 1.5e-3);
+      alpha_th = alpha_th + (h_boil * dt) / max(rho0 * cp_mat * d_bl, 1.0e-4);
+    }
+    let cond_eff = clamp(alpha_th, 0.0, 0.25);
+    h_cur = max(cp_mat * 1.9, h_cur + cp_mat * dt_th * cond_eff);
   }
   melt_f = clamp(eshkol_stefan_melt_fraction(h_cur, h_sol, dh_fus), 0.0, 1.0);
   if (dh_vap > 0.0 && h_cur > h_boil) {
@@ -968,8 +999,10 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let I_dtC = mat3x3<f32>(eye[0] + dt * c0, eye[1] + dt * c1, eye[2] + dt * c2);
   var F_new = I_dtC * F_old;
   let det_trial = mat3_det(F_new);
-  let J_new = select(0.35, clamp(det_trial, 0.35, 3.0), det_trial > 0.05);
-  if (melt_f >= 0.65 || !(det_trial > 0.05)) {
+  let is_cond_liq = !is_gas_m && (vap_f <= 0.5) && (melt_f >= 0.65);
+  let j_max_eff = select(3.0, 1.02, is_cond_liq);
+  let J_new = select(0.35, clamp(det_trial, 0.35, j_max_eff), det_trial > 0.05);
+  if (melt_f >= 0.65 || is_gas_m || vap_f > 0.5 || !(det_trial > 0.05)) {
     let s_iso = pow(J_new, 1.0 / 3.0);
     F_new = mat3x3<f32>(vec3<f32>(s_iso, 0.0, 0.0), vec3<f32>(0.0, s_iso, 0.0), vec3<f32>(0.0, 0.0, s_iso));
   } else if (g_mat > 0.0) {

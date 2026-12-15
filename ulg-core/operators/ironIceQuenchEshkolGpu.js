@@ -237,6 +237,7 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
   let paramsWrittenOnce = false;
   let paramsDirty = true;
   let lastDtS = NaN;
+  let lastGravityY = NaN;
   let disposed = false;
   let readInFlight = false;
   let lastSurfaceExec = null;
@@ -277,6 +278,7 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
     paramsWrittenOnce = true;
     paramsDirty = false;
     lastDtS = effDtS;
+    lastGravityY = pf32[15];
   }
 
   const wgCap = Math.max(1, Math.ceil(cap / 64));
@@ -345,6 +347,29 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
         state.massRefKg = Math.max(1e-6, v);
         paramsDirty = true;
       }
+      if (patch.ambientTempK !== undefined) {
+        const v = Number(patch.ambientTempK);
+        if (Number.isFinite(v) && v >= 1.9) {
+          state.ambientTempK = v;
+          paramsDirty = true;
+        }
+      }
+      if (patch.floorYM !== undefined && Number.isFinite(Number(patch.floorYM))) {
+        state.floorYM = Number(patch.floorYM);
+        paramsDirty = true;
+      }
+      if (patch.muFriction !== undefined && Number.isFinite(Number(patch.muFriction))) {
+        state.muFriction = Math.max(0, Number(patch.muFriction));
+        paramsDirty = true;
+      }
+      if (patch.velDragS1 !== undefined && Number.isFinite(Number(patch.velDragS1))) {
+        state.velDragS1 = Math.max(0, Number(patch.velDragS1));
+        paramsDirty = true;
+      }
+    },
+
+    markAosDirty() {
+      importedOnce = false;
     },
 
     prepareStep(_w, dtS) {
@@ -356,13 +381,31 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
       return api.encode(encoder, w, dtS, opts);
     },
 
-    encode(encoder, w, dtS, { readTelemetry = false, extractSurface = false } = {}) {
+    encode(encoder, w, dtS, {
+      readTelemetry = false,
+      extractSurface = false,
+      preBurstHook = null,
+      preP2gSubstepHook = null,
+      postSubstepHook = null,
+      postBurstHook = null
+    } = {}) {
       if (disposed || cap <= 0 || (w && w.hasMpm === false)) return null;
       const effDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : (1 / 60);
-      if (!paramsWrittenOnce || paramsDirty || effDtS !== lastDtS) writeParams(effDtS);
+      const effGravityY = Number.isFinite(w?.gravityY)
+        ? w.gravityY
+        : (Number.isFinite(world.gravityY) ? world.gravityY : -9.81);
+      if (w && Number.isFinite(w.gravityY) && w.gravityY !== world.gravityY) {
+        world.gravityY = w.gravityY;
+      }
+      if (!paramsWrittenOnce || paramsDirty || effDtS !== lastDtS || effGravityY !== lastGravityY) {
+        writeParams(effDtS);
+      }
 
-      // ONE unified GPUComputePassEncoder for ALL substeps (SSE1 build + SRAM P2G + SST1 Collect + G2P + Sparse-Brick Atlas)!
+      // ONE unified GPUComputePassEncoder for ALL substeps (SSE1 build + coupled laws + SRAM P2G + SST1 Collect + G2P + Sparse-Brick Atlas)!
       const pass = encoder.beginComputePass({ label: 'ulg2-eshkol-sse1-mpm-pass' });
+      if (typeof preBurstHook === 'function') {
+        preBurstHook(pass, effDtS);
+      }
       if (!importedOnce && pImport && bgImport) {
         pass.setPipeline(rt.ulg_gpu_pipeline_get(pImport));
         pass.setBindGroup(0, rt.ulg_gpu_bind_group_get(bgImport));
@@ -371,6 +414,7 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
       }
 
       const activeMetaBuf = rt.ulg_gpu_arena_get(activeMetaH);
+      const dtSub = Math.max(1e-7, effDtS) / state.substeps;
       for (let s = 0; s < state.substeps; s += 1) {
         // 1. Colin's canonical ADR-0003 SSE1/SST1 directory build (in-pass, zero extra pass!)
         ssDir.encodeBuildInPass(pass, { entityCountOverride: cap });
@@ -384,6 +428,11 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
         pass.setPipeline(rt.ulg_gpu_pipeline_get(pCellSort));
         pass.setBindGroup(0, rt.ulg_gpu_bind_group_get(bgCellSort));
         pass.dispatchWorkgroups(wgSortMax);
+
+        // 3b. Optional coupled SSE1-native laws (e.g., Gate 2 reactions + emergent ideal-gas pressure gradient)
+        if (typeof preP2gSubstepHook === 'function') {
+          preP2gSubstepHook(pass, dtSub, s);
+        }
 
         // 4. 2.5 KiB Workgroup-SRAM Cell-Reduced P2G via dispatchWorkgroupsIndirect (0 empty cells!)
         pass.setPipeline(rt.ulg_gpu_pipeline_get(pCellReduce));
@@ -399,12 +448,20 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
         pass.setPipeline(rt.ulg_gpu_pipeline_get(pG2p));
         pass.setBindGroup(0, rt.ulg_gpu_bind_group_get(bgG2p));
         pass.dispatchWorkgroups(wgCap);
+
+        if (typeof postSubstepHook === 'function') {
+          postSubstepHook(pass, dtSub, s);
+        }
       }
 
       if (state.syncAosEachStep && pExport && bgExport) {
         pass.setPipeline(rt.ulg_gpu_pipeline_get(pExport));
         pass.setBindGroup(0, rt.ulg_gpu_bind_group_get(bgExport));
         pass.dispatchWorkgroups(wgCap);
+      }
+
+      if (typeof postBurstHook === 'function') {
+        postBurstHook(pass, effDtS);
       }
 
       if (state.enableSparseBrickAtlas && (extractSurface || mcExtractor)) {

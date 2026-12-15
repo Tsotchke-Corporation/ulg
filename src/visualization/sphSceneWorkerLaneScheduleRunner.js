@@ -94,8 +94,8 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
     1,
     Math.round(Number(progressEverySteps) || 1)
   );
-  const requestedDynamicReactionRoutingAllowed =
-    dynamicReactionRoutingAllowed === true;
+  const eshkolSse1Requested = residentStepOptions?.eshkolSse1Engine === true || residentStepOptions?.backend === 'eshkol-sse1';
+  const requestedDynamicReactionRoutingAllowed = !eshkolSse1Requested && dynamicReactionRoutingAllowed === true;
   // Lane admission: one seed per lane; a poisoned or bridge-recycled lane
   // is abandoned and a FRESH lane id is seeded (the worker refuses reseeds
   // and re-entry on retained lanes by contract).
@@ -308,6 +308,7 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
                 schroederLaneSeed: {
                   lineage: { ...lineage.words },
                   prewarmScope: seedPrewarmScope,
+                  ...(eshkolSse1Requested ? { eshkolSse1Engine: true } : {}),
                   ...(laneState.supersededLane
                     ? { retireLane: { ...laneState.supersededLane } }
                     : {}),
@@ -917,9 +918,10 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
       targetScheduleAuthority,
       predecessorTargetScheduleAuthority,
       predecessorDynamicLawObservation,
-      thermalPotentialEnabled: scheduleResidentStepOptions?.thermalStepOptions?.thermalPotentialEnabled === true,
-      predecessorThermalPotential: laneState.pendingThermalPotential ?? null,
-      twoLevelTerminalRefluxReceiptRequired,
+      thermalPotentialEnabled: !eshkolSse1Requested && (scheduleResidentStepOptions?.thermalStepOptions?.thermalPotentialEnabled === true),
+      predecessorThermalPotential: eshkolSse1Requested ? null : (laneState.pendingThermalPotential ?? null),
+      twoLevelTerminalRefluxReceiptRequired: !eshkolSse1Requested && twoLevelTerminalRefluxReceiptRequired,
+      eshkolSse1Engine: eshkolSse1Requested,
       seedRequired: laneSeededThisSchedule,
       seedUploadBytes: ctx.estimateSchroederWorkerLaneSeedUploadBytes({
         sphParticleState,
@@ -1052,10 +1054,9 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
                   gridSpacingM,
                   boxDimsM: Array.isArray(boxDimsM) ? [...boxDimsM] : boxDimsM,
                   dt,
-                  gravityMPerS2: Array.isArray(gravityMPerS2)
-                    ? [...gravityMPerS2]
-                    : gravityMPerS2,
+                  gravityMPerS2: Array.isArray(gravityMPerS2) ? [...gravityMPerS2] : gravityMPerS2,
                   cflFactor,
+                  ...(eshkolSse1Requested ? { eshkolSse1Engine: true, backend: 'eshkol-sse1', ...(residentStepOptions?.eshkolSse1Options ? { eshkolSse1Options: residentStepOptions.eshkolSse1Options } : {}) } : {}),
                   ...(renderRequest
                     ? {
                         presentationWorkerRenderRetainedStageOutput: {

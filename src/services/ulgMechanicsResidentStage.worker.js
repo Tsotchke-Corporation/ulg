@@ -2548,14 +2548,22 @@ async function runWorkerSchroederLaneSeedStage(data = {}) {
   const prewarmScope = seedOptions.prewarmScope && typeof seedOptions.prewarmScope === 'object'
     ? seedOptions.prewarmScope
     : null;
-  const deferReactions = Boolean(prewarmScope?.deferReactions === true && prewarmScope?.includeReactions !== false);
+  const skipPrewarmForEshkolSse1 = seedOptions.eshkolSse1Engine === true;
+  const deferReactions = Boolean(!skipPrewarmForEshkolSse1 && prewarmScope?.deferReactions === true && prewarmScope?.includeReactions !== false);
   const blockingPrewarmScope = deferReactions
     ? { ...prewarmScope, includeReactions: false, deferReactions: false }
     : prewarmScope;
-  const pipelinePrewarm = await prewarmWorkerSchroederLaneComputePipelines(device, {
-    prewarmScope: blockingPrewarmScope,
-    maxConcurrency: 6
-  });
+  const pipelinePrewarm = skipPrewarmForEshkolSse1
+    ? Object.freeze({
+        status: 'skipped-eshkol-sse1-opt-in',
+        compiledCount: 0,
+        failedCount: 0,
+        totalDescriptors: 0
+      })
+    : await prewarmWorkerSchroederLaneComputePipelines(device, {
+        prewarmScope: blockingPrewarmScope,
+        maxConcurrency: 6
+      });
   if (deferReactions) {
     // Reactions are dynamically activated on contact (dormant at t = 0).
     // Do NOT launch an unbounded Promise.all of 80-93 reaction WGSL compiles
@@ -5597,10 +5605,16 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
         scheduleStartLane?.mlsMpmParticleState?.implicitPressure
       )
     );
+    const eshkolSse1RequestedEarly = Boolean(
+      commonOptions.eshkolSse1Engine === true
+      || commonOptions.backend === 'eshkol-sse1'
+      || scheduleStartLane?.residentStepOptions?.eshkolSse1Engine === true
+      || scheduleStartLane?.residentStepOptions?.backend === 'eshkol-sse1'
+    );
     const tier0ExpectedLineage = expectedWorkerTier0TerminalLineage(
       tier0SourceLineage,
       stepCount,
-      { allowSingleStep: implicitPressureRequired }
+      { allowSingleStep: implicitPressureRequired || eshkolSse1RequestedEarly }
     );
     const tier0PhaseCarrierPlan =
       scheduleSourceSphParticleUpload?.phaseCarrierPlan
@@ -5612,7 +5626,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       phaseCarrierPlan: tier0PhaseCarrierPlan,
       sourceSphUpload: scheduleStartLane?.sphParticleUpload,
       sourceMlsUpload: scheduleStartLane?.mlsMpmParticleUpload,
-      device: record.workerDevice
+      device: record.workerDevice,
+      allowMultiLaw: eshkolSse1RequestedEarly
     });
     const scheduleResidentStepOptions =
       scheduleStartLane?.residentStepOptions
@@ -6144,16 +6159,23 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
     const scheduleReactionActivationWatchRequested = Boolean(
       scheduleReactionActivationWatchTable
     );
+    const eshkolSse1Requested = Boolean(
+      commonOptions.eshkolSse1Engine === true
+      || commonOptions.backend === 'eshkol-sse1'
+      || scheduleStartLane?.residentStepOptions?.eshkolSse1Engine === true
+      || scheduleStartLane?.residentStepOptions?.backend === 'eshkol-sse1'
+    );
     const tier0RouteBlockers = [];
     // Semi-implicit liquid pressure (A1) executes inside the Tier-0 fused
     // sequence. Allow single-step (paused initial frame / manual Step) schedules
     // to enter and remain on Tier 0 whenever implicitPressure is active so a
     // paused launch never locks the lane into explicit-only canonical mechanics.
-    if (stepCount < 2 && !implicitPressureRequired) {
+    if (!eshkolSse1Requested && stepCount < 2 && !implicitPressureRequired) {
       tier0RouteBlockers.push('step-count-not-greater-than-one');
     }
     if (
-      scheduleStepOptionsProvider
+      !eshkolSse1Requested
+      && scheduleStepOptionsProvider
       && !workerLaneAssignmentOnlyScheduleProviders.has(
         scheduleStepOptionsProvider
       )
@@ -6164,39 +6186,41 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       // schedule-boundary provider receipt.
       tier0RouteBlockers.push('schedule-step-options-provider-present');
     }
-    if (scheduleLawActivation.thermal) tier0RouteBlockers.push('thermal-active');
-    if (scheduleLawActivation.reaction) tier0RouteBlockers.push('reaction-active');
-    if (scheduleLawActivation.dispersedMediumOptics) {
-      tier0RouteBlockers.push('dispersed-medium-optics-active');
-    }
-    if (scheduleLawActivation.contactSolver) {
-      tier0RouteBlockers.push('contact-solver-active');
-    }
-    if (scheduleLawActivation.lawQueue) tier0RouteBlockers.push('law-queue-active');
-    if (scheduleLawActivation.lawNeighborCandidates) {
-      tier0RouteBlockers.push('law-neighbor-candidates-active');
-    }
-    if (scheduleLawActivation.phaseVolumeMigration) {
-      tier0RouteBlockers.push('phase-volume-migration-active');
-    }
-    if (scheduleLawActivation.twoLevelMechanics) {
-      tier0RouteBlockers.push('two-level-mechanics-active');
-    }
-    if (scheduleLawActivation.surfaceTension) {
-      tier0RouteBlockers.push('surface-tension-active');
-    }
-    if (scheduleLawActivation.gasBoundaryActionable) {
-      tier0RouteBlockers.push('gas-boundary-actionable');
-    }
-    if (scheduleLawActivation.mechanicsFieldViews) {
-      tier0RouteBlockers.push('mechanics-field-views-required');
-    }
     const crossLevelCouplingActive =
       baseMechanicsOptions.enableCrossLevelCoupling === true
       || baseMechanicsOptions.hierarchyConfig?.enableCrossLevelCoupling
         === true;
-    if (crossLevelCouplingActive) {
-      tier0RouteBlockers.push('cross-level-coupling-active');
+    if (!eshkolSse1Requested) {
+      if (scheduleLawActivation.thermal) tier0RouteBlockers.push('thermal-active');
+      if (scheduleLawActivation.reaction) tier0RouteBlockers.push('reaction-active');
+      if (scheduleLawActivation.dispersedMediumOptics) {
+        tier0RouteBlockers.push('dispersed-medium-optics-active');
+      }
+      if (scheduleLawActivation.contactSolver) {
+        tier0RouteBlockers.push('contact-solver-active');
+      }
+      if (scheduleLawActivation.lawQueue) tier0RouteBlockers.push('law-queue-active');
+      if (scheduleLawActivation.lawNeighborCandidates) {
+        tier0RouteBlockers.push('law-neighbor-candidates-active');
+      }
+      if (scheduleLawActivation.phaseVolumeMigration) {
+        tier0RouteBlockers.push('phase-volume-migration-active');
+      }
+      if (scheduleLawActivation.twoLevelMechanics) {
+        tier0RouteBlockers.push('two-level-mechanics-active');
+      }
+      if (scheduleLawActivation.surfaceTension) {
+        tier0RouteBlockers.push('surface-tension-active');
+      }
+      if (scheduleLawActivation.gasBoundaryActionable) {
+        tier0RouteBlockers.push('gas-boundary-actionable');
+      }
+      if (scheduleLawActivation.mechanicsFieldViews) {
+        tier0RouteBlockers.push('mechanics-field-views-required');
+      }
+      if (crossLevelCouplingActive) {
+        tier0RouteBlockers.push('cross-level-coupling-active');
+      }
     }
     if (!scheduleStartLane) tier0RouteBlockers.push('worker-lane-not-seeded');
     if (!record.workerDevice || scheduleStartLane?.device !== record.workerDevice) {
@@ -6216,11 +6240,12 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       && tier0SourceLineage.physicsSubstep !== 0
     ) tier0RouteBlockers.push('source-physics-substep-not-terminal');
     if (!tier0ExpectedLineage) tier0RouteBlockers.push('terminal-lineage-unavailable');
-    if (!workerTier0LawsQuiescentPhaseCarrierPlan(tier0PhaseCarrierPlan)) {
+    if (!eshkolSse1Requested && !workerTier0LawsQuiescentPhaseCarrierPlan(tier0PhaseCarrierPlan)) {
       tier0RouteBlockers.push('phase-carrier-plan-not-single-lane-quiescent');
     }
     if (
-      tier0TopologyAttestation?.status
+      !eshkolSse1Requested
+      && tier0TopologyAttestation?.status
         !== 'tier0-topology-quiescence-attested'
     ) tier0RouteBlockers.push('tier0-topology-attestation-incomplete');
     if (scheduleStartLane?.successorSourceFamily) {
@@ -6236,18 +6261,24 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       tier0RouteBlockers.push('canonical-to-tier0-reentry-not-admitted');
     }
     if (
-      scheduleStartLane?.residentStepOptions?.residentProductMass
+      !eshkolSse1Requested
+      && scheduleStartLane?.residentStepOptions?.residentProductMass
     ) tier0RouteBlockers.push('resident-product-mass-active');
     if (
-      baseMechanicsOptions.enableMechanicsFieldPairV2 === true
-      || baseMechanicsOptions.hierarchyConfig?.enableMechanicsFieldPairV2
-        === true
+      !eshkolSse1Requested
+      && (
+        baseMechanicsOptions.enableMechanicsFieldPairV2 === true
+        || baseMechanicsOptions.hierarchyConfig?.enableMechanicsFieldPairV2
+          === true
+      )
     ) tier0RouteBlockers.push('mechanics-field-pair-v2-active');
     if (
-      scheduleStartLane?.residentStepOptions?.pressureInterfaceForceRowsBuffer
+      !eshkolSse1Requested
+      && scheduleStartLane?.residentStepOptions?.pressureInterfaceForceRowsBuffer
     ) tier0RouteBlockers.push('pressure-interface-force-rows-active');
     if (
-      scheduleStartLane?.residentStepOptions?.pressureInterfaceForceSolver
+      !eshkolSse1Requested
+      && scheduleStartLane?.residentStepOptions?.pressureInterfaceForceSolver
     ) tier0RouteBlockers.push('pressure-interface-force-solver-active');
     if (
       scheduleStartLane?.sphParticleUpload?.status !== 'webgpu-uploaded'
@@ -6268,18 +6299,21 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       }
     }
     if (
-      [
-        'residentGpuTimestampProfilingRequested',
-        'residentGpuTimestampProfiling',
-        'observeCanonicalSpatialAuthority',
-        'consumeCompactMechanicsView',
-        'contactKinematicsParticleBinMetadataReadback',
-        'contactCleanupProfileReadback',
-        'reactionParticleBinMetadataReadback'
-      ].some(
-        (field) => scheduleStartLane?.residentStepOptions?.[field] === true
+      !eshkolSse1Requested
+      && (
+        [
+          'residentGpuTimestampProfilingRequested',
+          'residentGpuTimestampProfiling',
+          'observeCanonicalSpatialAuthority',
+          'consumeCompactMechanicsView',
+          'contactKinematicsParticleBinMetadataReadback',
+          'contactCleanupProfileReadback',
+          'reactionParticleBinMetadataReadback'
+        ].some(
+          (field) => scheduleStartLane?.residentStepOptions?.[field] === true
+        )
+        || baseMechanicsOptions.stageMechanicsTraceEnabled === true
       )
-      || baseMechanicsOptions.stageMechanicsTraceEnabled === true
     ) tier0RouteBlockers.push('diagnostic-readback-requested');
     const declaredLawsQuiescent = !(
       scheduleLawActivation.thermal
@@ -6296,7 +6330,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       || crossLevelCouplingActive
     );
     const tier0RouteSelected = tier0RouteBlockers.length === 0;
-    if (authenticatedDynamicReactionSuccessor && tier0RouteSelected) {
+    if (authenticatedDynamicReactionSuccessor && tier0RouteSelected && !eshkolSse1Requested) {
       restoreScheduleResidentStepOptions();
       throw workerResidentScheduleError(
         'dynamic-reaction-successor-tier0-route-rejected',
@@ -6615,7 +6649,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
     let phaseVolumeSurfaceStressFinalSubmission = null;
     let phaseVolumeSurfaceStressFinalSubmissionStepOrdinal = null;
     const twoLevelMechanicsRequested =
-      baseMechanicsOptions.enableTwoLevelMechanics === true;
+      !eshkolSse1Requested
+      && baseMechanicsOptions.enableTwoLevelMechanics === true;
     const twoLevelMechanicsAuthorityRequested = String(
       baseMechanicsOptions.twoLevelMechanicsAuthority
         ?? (twoLevelMechanicsRequested ? 'authoritative' : 'observation')
@@ -6652,7 +6687,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
       );
     }
     terminalRefluxReceiptRequired = Boolean(
-      twoLevelMechanicsRequested
+      !eshkolSse1Requested
+      && twoLevelMechanicsRequested
       && twoLevelMechanicsAuthorityRequested === 'authoritative'
     );
     spatialKeyChurnObservationRequested =
@@ -7028,7 +7064,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
           || typeof canPresentTier0SubmissionBoundary !== 'function'
           || canPresentTier0SubmissionBoundary() === true;
         const tier0PresentationQosEnabled = Boolean(
-          tier0PresentationRequested
+          !eshkolSse1Requested
+          && tier0PresentationRequested
           && tier0BoundaryOpportunityReady
           && Number.isSafeInteger(
             tier0PresentationMaxSubstepsPerSubmission
@@ -7127,11 +7164,18 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
             : null;
         const tier0Execution = await runTier0FusedResidentSequence({
           ...residentStepOptions,
-          ...((commonOptions.eshkolSse1Engine === true || commonOptions.backend === 'eshkol-sse1')
+          ...(eshkolSse1Requested
             ? {
               eshkolSse1Engine: true,
               backend: 'eshkol-sse1',
-              eshkolSse1Options: commonOptions.eshkolSse1Options ?? residentStepOptions.eshkolSse1Options ?? null
+              eshkolSse1Options: {
+                ...(residentStepOptions.eshkolSse1Options || {}),
+                ...(commonOptions.eshkolSse1Options || {}),
+                laneId,
+                updateThermoBuffer: true,
+                persistResidentArena: true,
+                enableGate2Reactions: true
+              }
             }
             : {}),
           sphParticleState: tier0SphParticleState,

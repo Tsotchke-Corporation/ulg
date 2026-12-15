@@ -427,8 +427,35 @@ async function runAllTests() {
   toggleDefault.setEngine('legacy-studio');
   assert.equal(toggleDefault.isEshkolSse1Active(), false);
 
+  const toggleDefaultOn = createStudioEngineToggle({
+    search: '',
+    defaultEngine: ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
+  });
+  assert.equal(toggleDefaultOn.resolveEffectiveEngine(), ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1);
+  assert.equal(toggleDefaultOn.isEshkolSse1Active(), true);
+  assert.equal(toggleDefaultOn.getState().defaultOff, false);
+  assert.equal(toggleDefaultOn.toQueryParam(), '');
+
+  const toggleOptOut = createStudioEngineToggle({
+    search: '?preset=water-realtime&engine=legacy-studio',
+    defaultEngine: ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
+  });
+  assert.equal(toggleOptOut.resolveEffectiveEngine(), ULG_STUDIO_ENGINE_MODES.LEGACY);
+  assert.equal(toggleOptOut.isEshkolSse1Active(), false);
+  assert.equal(toggleOptOut.toQueryParam(), '?engine=legacy-studio');
+
+  const toggleDefaultOnFallback = createStudioEngineToggle({
+    search: '',
+    defaultEngine: ULG_STUDIO_ENGINE_MODES.ESHKOL_SSE1,
+    supportsWebGpu: false,
+    requireWebGpu: true,
+  });
+  assert.equal(toggleDefaultOnFallback.resolveEffectiveEngine(), ULG_STUDIO_ENGINE_MODES.LEGACY);
+  assert.equal(toggleDefaultOnFallback.getState().fallbackReason, 'webgpu-unavailable');
+
   receipts.engineToggle = {
     defaultOffVerified: true,
+    defaultOnWithOptOutVerified: true,
     urlOptInVerified: true,
     webGpuFallbackVerified: true,
   };

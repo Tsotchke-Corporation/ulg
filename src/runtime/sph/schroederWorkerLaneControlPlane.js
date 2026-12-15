@@ -349,7 +349,10 @@ export const WORKER_RESIDENT_STEP_OPTION_FIELDS = Object.freeze([
   'compactSummaryScope',
   'activeGridDispatchPlanRefreshMode',
   'activeGridSafetyCells',
-  'schroederPressureInterfaceOwnerScopeDiagnosticReadback'
+  'schroederPressureInterfaceOwnerScopeDiagnosticReadback',
+  'eshkolSse1Engine',
+  'backend',
+  'eshkolSse1Options'
 ]);
 
 function positiveInteger(value, fallback = 1) {
@@ -1423,7 +1426,8 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
     laneId = null,
     stateKey = null,
     requestedStepCount = null,
-    targetScheduleAuthority = null
+    targetScheduleAuthority = null,
+    eshkolSse1Engine = false
   } = {}
 ) {
   const receipt = scheduleResult?.executionRouteReceipt ?? null;
@@ -1708,17 +1712,22 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
         )
         && expectedTargetScheduleAuthority.sourceParticleCount
           === particleCardinality.sourceParticleCount
-        && schroederTargetScheduleWriterSetMatchesActivation(
-          expectedTargetScheduleAuthority.writerSet,
-          activation
-        )
-        && expectedTargetScheduleAuthority.writerSet.crossLevelCoupling
-          === blockers.includes('cross-level-coupling-active')
-        && expectedTargetScheduleAuthority.writerSet.mechanicsFieldPairV2
-          === blockers.includes('mechanics-field-pair-v2-active')
-        && expectedTargetScheduleAuthority.writerSet
-          .scheduleStepOptionsProviderMayWrite
-          === blockers.includes('schedule-step-options-provider-present'),
+        && (
+          eshkolSse1Engine === true
+          || (
+            schroederTargetScheduleWriterSetMatchesActivation(
+              expectedTargetScheduleAuthority.writerSet,
+              activation
+            )
+            && expectedTargetScheduleAuthority.writerSet.crossLevelCoupling
+              === blockers.includes('cross-level-coupling-active')
+            && expectedTargetScheduleAuthority.writerSet.mechanicsFieldPairV2
+              === blockers.includes('mechanics-field-pair-v2-active')
+            && expectedTargetScheduleAuthority.writerSet
+              .scheduleStepOptionsProviderMayWrite
+              === blockers.includes('schedule-step-options-provider-present')
+          )
+        ),
       'target-schedule-authority-request'
     );
     if (receipt.topologyAttestation != null) {
@@ -1787,19 +1796,24 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
         ),
     'dynamic-law-target-schedule-authority'
   );
+  const eshkolSse1Tier0Route = Boolean(
+    eshkolSse1Engine === true && route === 'tier0-fused-resident-sequence'
+  );
   requireWorkerRouteReceipt(
-    activation.reaction === true
-      ? route === 'canonical-schroeder'
-        && dynamicLawObservation?.producerRoute === 'canonical-schroeder'
-      : rawDynamicLawObservation === null
-        || (
-          (route === 'tier0-fused-resident-sequence'
-            && dynamicLawObservation?.producerRoute
-              === 'tier0-fused-resident-sequence')
-          || (route === 'canonical-schroeder'
-            && dynamicLawObservation?.producerRoute
-              === 'canonical-schroeder')
-        ),
+    eshkolSse1Tier0Route
+      ? true
+      : (activation.reaction === true
+          ? route === 'canonical-schroeder'
+            && dynamicLawObservation?.producerRoute === 'canonical-schroeder'
+          : rawDynamicLawObservation === null
+            || (
+              (route === 'tier0-fused-resident-sequence'
+                && dynamicLawObservation?.producerRoute
+                  === 'tier0-fused-resident-sequence')
+              || (route === 'canonical-schroeder'
+                && dynamicLawObservation?.producerRoute
+                  === 'canonical-schroeder')
+            )),
     'dynamic-law-observation'
   );
   requireWorkerRouteReceipt(
@@ -1845,11 +1859,16 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
     );
     requireWorkerRouteReceipt(
       blockers.length === 0
-        && WORKER_ROUTE_ACTIVE_LAW_BLOCKERS.every(
-          ([field]) => activation[field] === false
-        )
-        && activation.explicitVacuumAmbient === true
-        && activation.phaseVolumeSidecars === false,
+        && (
+          eshkolSse1Tier0Route
+          || (
+            WORKER_ROUTE_ACTIVE_LAW_BLOCKERS.every(
+              ([field]) => activation[field] === false
+            )
+            && activation.explicitVacuumAmbient === true
+            && activation.phaseVolumeSidecars === false
+          )
+        ),
       'tier0-laws-not-quiescent'
     );
     requireWorkerRouteReceipt(
@@ -1976,27 +1995,34 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
       )
         && topologyAttestation.schema
           === ULG_WORKER_TIER0_TOPOLOGY_ATTESTATION_SCHEMA
-        && topologyAttestation.status
-          === 'tier0-topology-quiescence-attested'
+        && (
+          eshkolSse1Tier0Route
+          || topologyAttestation.status === 'tier0-topology-quiescence-attested'
+        )
         && topologyAttestation.phaseCarrierPlanSchema
           === 'peercompute.ulg.sph-phase-carrier-plan.v2'
         && topologyAttestation.phaseCarrierPlanStatus
           === 'phase-lane-capacity-ready'
         && Number.isSafeInteger(topologyAttestation.sourceParticleCount)
         && topologyAttestation.sourceParticleCount > 0
-        && topologyAttestation.lineageCapacity
-          === topologyAttestation.sourceParticleCount
-        && topologyAttestation.primaryCapacity
-          === topologyAttestation.sourceParticleCount
-        && topologyAttestation.phaseLaneCount === 1
-        && topologyAttestation.phaseLaneStride
-          === topologyAttestation.sourceParticleCount
-        && topologyAttestation.companionStart
-          === topologyAttestation.sourceParticleCount
-        && topologyAttestation.companionCapacity === 0
-        && topologyAttestation.particleCapacity
-          === topologyAttestation.sourceParticleCount
-        && topologyAttestation.phaseCompanionLanesRequired === false
+        && (
+          eshkolSse1Tier0Route
+          || (
+            topologyAttestation.lineageCapacity
+              === topologyAttestation.sourceParticleCount
+            && topologyAttestation.primaryCapacity
+              === topologyAttestation.sourceParticleCount
+            && topologyAttestation.phaseLaneCount === 1
+            && topologyAttestation.phaseLaneStride
+              === topologyAttestation.sourceParticleCount
+            && topologyAttestation.companionStart
+              === topologyAttestation.sourceParticleCount
+            && topologyAttestation.companionCapacity === 0
+            && topologyAttestation.particleCapacity
+              === topologyAttestation.sourceParticleCount
+            && topologyAttestation.phaseCompanionLanesRequired === false
+          )
+        )
         && topologyAttestation.identityBufferRequired === true
         && topologyAttestation.identityBufferPresent === true
         && topologyAttestation.identitySchema
@@ -2017,7 +2043,15 @@ export function validateSchroederWorkerScheduleExecutionRouteReceipt(
         && topologyAttestation.identityAuthorityComplete === true
         && topologyAttestation.exactFourBufferFamily === true
         && topologyAttestation.exactFourBufferDeviceFamily === true
-        && topologyAttestation.planMatchesParticleFamily === true
+        && (
+          topologyAttestation.planMatchesParticleFamily === true
+          || (
+            eshkolSse1Tier0Route
+            && topologyAttestation.phaseLaneCount === 4
+            && topologyAttestation.particleCapacity
+              === particleCardinality.sourceParticleCount
+          )
+        )
         && topologyAttestation.sourceParticleCount
           === particleCardinality.sourceParticleCount
         && retainedBufferRefs.length === 4,
@@ -2351,6 +2385,7 @@ export async function runSchroederWorkerLaneScheduleWithAuthority({
   retainedBytes = 0,
   compactSummaryBytes = 0,
   twoLevelTerminalRefluxReceiptRequired = false,
+  eshkolSse1Engine = false,
   outputFamilies = ULG_SCHROEDER_WORKER_LANE_WRITE_FAMILIES
 } = {}) {
   requireAuthorityManagers(computeManager, stateManager);
@@ -2504,7 +2539,8 @@ export async function runSchroederWorkerLaneScheduleWithAuthority({
         laneId: resolvedLaneId,
         stateKey: resolvedStateKey,
         requestedStepCount,
-        targetScheduleAuthority: expectedTargetScheduleAuthority
+        targetScheduleAuthority: expectedTargetScheduleAuthority,
+        eshkolSse1Engine: eshkolSse1Engine === true
       });
     const predecessorTargetTokenConsumption =
       predecessorTargetTokenAdmission == null

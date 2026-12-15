@@ -7780,7 +7780,10 @@ export function createSphPhaseScene(container, {
     // of the lane's retained state at a throttled cadence, with the worker
     // canvas owning the display. The committed terminal presentation stays
     // the only authority-bearing draw.
-    workerLiveParticlePreview = false
+    workerLiveParticlePreview = false,
+    eshkolSse1Engine = false,
+    backend = null,
+    eshkolSse1Options = null
   } = {}) {
     if (!sphGpuParticleState || !mlsMpmGpuParticleState) {
       clearMlsMpmResidentExecutionArtifacts();
@@ -9504,6 +9507,13 @@ export function createSphPhaseScene(container, {
           gridUpdateRunner,
           g2pRunner,
           spatialMechanicalProposalCapture,
+          ...(eshkolSse1Engine === true || backend === 'eshkol-sse1'
+            ? {
+                eshkolSse1Engine: true,
+                backend: 'eshkol-sse1',
+                ...(eshkolSse1Options ? { eshkolSse1Options } : {})
+              }
+            : {}),
           stepCount: normalizedStepCount,
           compactSummaryMode: requestedCompactSummaryMode,
           compactSummaryScope: requestedCompactSummaryScope,

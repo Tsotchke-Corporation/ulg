@@ -719,3 +719,16 @@ test('Studio loading status surfaces live GPU compile stage and worker seed scop
   assert.doesNotMatch(runnerSrc, /seedIncludeReactions\s*=\s*Boolean\([\s\S]{0,180}enableChemicalReactions\s*===\s*true/);
   assert.match(workerSrc, /prewarmWorkerSchroederLaneComputePipelines\(device,\s*\{\s*prewarmScope:\s*blockingPrewarmScope,\s*maxConcurrency:\s*6\s*\}\)/);
 });
+
+test('Studio defaults MLS-MPM engine toggle to Eshkol SSE1 with Classic fallback and static Pages WGSL bundling', async () => {
+  const [appSrc, adapterSrc] = await Promise.all([
+    fs.readFile(path.resolve(process.cwd(), 'src/visualization/ulgSimStudioApp.js'), 'utf8'),
+    fs.readFile(path.resolve(process.cwd(), 'ulg-core/operators/studioSse1Adapter.js'), 'utf8')
+  ]);
+  assert.match(appSrc, /defaultEngine:\s*ULG_STUDIO_ENGINE_MODES\.ESHKOL_SSE1/);
+  assert.match(appSrc, /id\s*=\s*'ulg-engine-sse1-toggle'/);
+  assert.match(appSrc, /createSolverEngineBlock\('presets'\)/);
+  assert.match(appSrc, /createSolverEngineBlock\('container'\)/);
+  assert.match(adapterSrc, /new URL\('\.\.\/generated\/mpm_sse1_f32\.wgsl',\s*import\.meta\.url\)/);
+  assert.match(adapterSrc, /new URL\('\.\.\/generated\/mpm_sse1_sf64\.wgsl',\s*import\.meta\.url\)/);
+});

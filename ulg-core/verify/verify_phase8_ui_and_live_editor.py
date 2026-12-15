@@ -600,7 +600,7 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             # 6. Live WebGPU createMpmStudioWorkerEngine 10,000-particle burst using UI-compiled WGSL
             burst_10k = page.evaluate(BURST_10K_JS, mod_receipt["wgsl"])
 
-            # 7a. Studio Default-OFF check (zero drawer DOM, undefined hook, 0 GPUDevices)
+            # 7a. Studio Legacy opt-out check (?engine=legacy-studio: zero drawer DOM, undefined hook, 0 GPUDevices)
             studio_off_page = context.new_page()
             studio_off_page.on("pageerror", lambda exc: page_errors.append(f"[studio-off] {exc}"))
             studio_off_page.on(
@@ -613,20 +613,22 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                 if not req.url.startswith(f"http://127.0.0.1:{port}/") and not req.url.startswith("data:")
                 else None,
             )
-            studio_off_page.goto(f"http://127.0.0.1:{port}/__studio_eshkol_harness__.html", wait_until="networkidle")
+            studio_off_page.goto(f"http://127.0.0.1:{port}/__studio_eshkol_harness__.html?engine=legacy-studio", wait_until="networkidle")
             studio_off_page.wait_for_function(
                 "() => window.__STUDIO_HARNESS_READY__ === true || window.__STUDIO_HARNESS_ERROR__ !== null",
                 timeout=20000,
             )
             studio_off_err = studio_off_page.evaluate("() => window.__STUDIO_HARNESS_ERROR__")
             if studio_off_err:
-                raise RuntimeError(f"Studio default-OFF harness error: {studio_off_err}")
+                raise RuntimeError(f"Studio legacy opt-out harness error: {studio_off_err}")
             studio_default_off = studio_off_page.evaluate("""() => {
                 const res = {
                     engineHookUndefined: typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined',
                     drawerCount: document.querySelectorAll('#ulg-eshkol-live-law-drawer').length,
                     toggleCount: document.querySelectorAll('#ulg-eshkol-live-law-toggle').length,
                     toggleActive: Boolean(window.__ulgStudioEngineToggle?.isEshkolSse1Active?.()),
+                    uiToggleCheckboxPresent: Boolean(document.getElementById('ulg-engine-sse1-toggle')),
+                    uiToggleChecked: Boolean(document.getElementById('ulg-engine-sse1-toggle')?.checked),
                     gpuDeviceAllocations: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
                     gpuErrors: [...(window.__STUDIO_GPU_ERRORS__ || [])],
                 };
@@ -635,7 +637,7 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             }""")
             studio_off_page.close()
 
-            # 7b. Studio ?engine=eshkol-sse1 opt-in check (drawer + shared 1 GPUDevice + live compile + double-compile)
+            # 7b. Studio Default-ON Eshkol SSE1 check (default URL with NO ?engine= query param, UI toggle ON by default, 0 eager GPUDevices, live compile + double-compile + toggle OFF/ON)
             studio_on_page = context.new_page()
             studio_on_page.on("pageerror", lambda exc: page_errors.append(f"[studio-on] {exc}"))
             studio_on_page.on(
@@ -649,7 +651,7 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                 else None,
             )
             studio_on_page.goto(
-                f"http://127.0.0.1:{port}/__studio_eshkol_harness__.html?engine=eshkol-sse1",
+                f"http://127.0.0.1:{port}/__studio_eshkol_harness__.html",
                 wait_until="networkidle",
             )
             studio_on_page.wait_for_function(
@@ -658,7 +660,12 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             )
             studio_on_err = studio_on_page.evaluate("() => window.__STUDIO_HARNESS_ERROR__")
             if studio_on_err:
-                raise RuntimeError(f"Studio opt-in harness error: {studio_on_err}")
+                raise RuntimeError(f"Studio default-ON harness error: {studio_on_err}")
+            studio_default_on_zero_gpu = studio_on_page.evaluate("""() => ({
+                defaultActive: Boolean(window.__ulgStudioEngineToggle?.isEshkolSse1Active?.()),
+                uiToggleChecked: Boolean(document.getElementById('ulg-engine-sse1-toggle')?.checked),
+                gpuDevicesBeforeCompile: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
+            })""")
             studio_on_page.wait_for_selector("#ulg-eshkol-live-law-toggle", timeout=10000)
             studio_on_page.locator("#ulg-eshkol-live-law-toggle").click()
             studio_on_page.wait_for_selector("#ulg-eshkol-live-law-drawer:not([hidden])", timeout=10000)
@@ -726,6 +733,17 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                     gpuDeviceAllocations: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
                     gpuErrors: [...(window.__STUDIO_GPU_ERRORS__ || [])],
                 };
+                window.__STUDIO_APP__?.setEngineMode?.('legacy-studio');
+                snap.toggledOffCleanly = (
+                    typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined'
+                    && document.querySelectorAll('#ulg-eshkol-live-law-drawer').length === 0
+                    && window.__STUDIO_APP__?.isEshkolSse1Enabled?.() === false
+                );
+                window.__STUDIO_APP__?.setEngineMode?.('eshkol-sse1');
+                snap.toggledBackOnCleanly = (
+                    typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ !== 'undefined'
+                    && window.__STUDIO_APP__?.isEshkolSse1Enabled?.() === true
+                );
                 window.__STUDIO_APP__?.dispose?.();
                 snap.disposedCleanly = typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined';
                 return snap;
@@ -737,8 +755,13 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                 and studio_default_off["drawerCount"] == 0
                 and studio_default_off["toggleCount"] == 0
                 and studio_default_off["toggleActive"] is False
+                and studio_default_off["uiToggleCheckboxPresent"] is True
+                and studio_default_off["uiToggleChecked"] is False
                 and studio_default_off["gpuDeviceAllocations"] == 0
                 and len(studio_default_off["gpuErrors"]) == 0
+                and studio_default_on_zero_gpu["defaultActive"] is True
+                and studio_default_on_zero_gpu["uiToggleChecked"] is True
+                and studio_default_on_zero_gpu["gpuDevicesBeforeCompile"] == 0
                 and studio_first["engineMode"] == "eshkol-sse1"
                 and "SSE1 MPM Preview Engine (4096p)" in studio_first["drawerLabelText"]
                 and studio_first["attached"] is True
@@ -755,6 +778,8 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                 and len(studio_opt_in["gpuErrors"]) == 0
                 and studio_opt_in["innerLoopFences"] == 0
                 and studio_opt_in["perFrameAllocations"] == 0
+                and studio_opt_in["toggledOffCleanly"] is True
+                and studio_opt_in["toggledBackOnCleanly"] is True
                 and studio_opt_in["disposedCleanly"] is True
             )
 
@@ -996,7 +1021,7 @@ try {
   const { wgsl: modWgslStr, ...modReceipt } = modFull;
   modReceipt.wgslChars = (modWgslStr || '').length;
 
-  // 7a. Studio Default-OFF check
+  // 7a. Studio Legacy opt-out check (?engine=legacy-studio)
   const studioOffPage = await context.newPage();
   studioOffPage.on('pageerror', (e) => pageErrors.push(`[studio-off] ${e}`));
   studioOffPage.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`[studio-off] ${m.text()}`); });
@@ -1004,16 +1029,18 @@ try {
     const u = r.url();
     if (!u.startsWith(`http://127.0.0.1:${port}/`) && !u.startsWith('data:')) externalReqs.push(u);
   });
-  await studioOffPage.goto(`http://127.0.0.1:${port}/__studio_eshkol_harness__.html`, { waitUntil: 'networkidle' });
+  await studioOffPage.goto(`http://127.0.0.1:${port}/__studio_eshkol_harness__.html?engine=legacy-studio`, { waitUntil: 'networkidle' });
   await studioOffPage.waitForFunction(() => window.__STUDIO_HARNESS_READY__ === true || window.__STUDIO_HARNESS_ERROR__ !== null, null, { timeout: 20000 });
   const studioOffErr = await studioOffPage.evaluate(() => window.__STUDIO_HARNESS_ERROR__);
-  if (studioOffErr) throw new Error(`Studio default-OFF harness error: ${studioOffErr}`);
+  if (studioOffErr) throw new Error(`Studio legacy opt-out harness error: ${studioOffErr}`);
   const studioDefaultOff = await studioOffPage.evaluate(() => {
     const res = {
       engineHookUndefined: typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined',
       drawerCount: document.querySelectorAll('#ulg-eshkol-live-law-drawer').length,
       toggleCount: document.querySelectorAll('#ulg-eshkol-live-law-toggle').length,
       toggleActive: Boolean(window.__ulgStudioEngineToggle?.isEshkolSse1Active?.()),
+      uiToggleCheckboxPresent: Boolean(document.getElementById('ulg-engine-sse1-toggle')),
+      uiToggleChecked: Boolean(document.getElementById('ulg-engine-sse1-toggle')?.checked),
       gpuDeviceAllocations: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
       gpuErrors: [...(window.__STUDIO_GPU_ERRORS__ || [])],
     };
@@ -1022,7 +1049,7 @@ try {
   });
   await studioOffPage.close();
 
-  // 7b. Studio ?engine=eshkol-sse1 opt-in check
+  // 7b. Studio Default-ON Eshkol SSE1 check (default URL with NO ?engine= query param)
   const studioOnPage = await context.newPage();
   studioOnPage.on('pageerror', (e) => pageErrors.push(`[studio-on] ${e}`));
   studioOnPage.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`[studio-on] ${m.text()}`); });
@@ -1030,10 +1057,15 @@ try {
     const u = r.url();
     if (!u.startsWith(`http://127.0.0.1:${port}/`) && !u.startsWith('data:')) externalReqs.push(u);
   });
-  await studioOnPage.goto(`http://127.0.0.1:${port}/__studio_eshkol_harness__.html?engine=eshkol-sse1`, { waitUntil: 'networkidle' });
+  await studioOnPage.goto(`http://127.0.0.1:${port}/__studio_eshkol_harness__.html`, { waitUntil: 'networkidle' });
   await studioOnPage.waitForFunction(() => window.__STUDIO_HARNESS_READY__ === true || window.__STUDIO_HARNESS_ERROR__ !== null, null, { timeout: 20000 });
   const studioOnErr = await studioOnPage.evaluate(() => window.__STUDIO_HARNESS_ERROR__);
-  if (studioOnErr) throw new Error(`Studio opt-in harness error: ${studioOnErr}`);
+  if (studioOnErr) throw new Error(`Studio default-ON harness error: ${studioOnErr}`);
+  const studioDefaultOnZeroGpu = await studioOnPage.evaluate(() => ({
+    defaultActive: Boolean(window.__ulgStudioEngineToggle?.isEshkolSse1Active?.()),
+    uiToggleChecked: Boolean(document.getElementById('ulg-engine-sse1-toggle')?.checked),
+    gpuDevicesBeforeCompile: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
+  }));
   await studioOnPage.waitForSelector('#ulg-eshkol-live-law-toggle', { timeout: 10000 });
   await studioOnPage.locator('#ulg-eshkol-live-law-toggle').click();
   await studioOnPage.waitForSelector('#ulg-eshkol-live-law-drawer:not([hidden])', { timeout: 10000 });
@@ -1091,6 +1123,17 @@ try {
       gpuDeviceAllocations: window.__STUDIO_GPU_DEVICE_COUNT__ ?? -1,
       gpuErrors: [...(window.__STUDIO_GPU_ERRORS__ || [])],
     };
+    window.__STUDIO_APP__?.setEngineMode?.('legacy-studio');
+    snap.toggledOffCleanly = (
+      typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined'
+      && document.querySelectorAll('#ulg-eshkol-live-law-drawer').length === 0
+      && window.__STUDIO_APP__?.isEshkolSse1Enabled?.() === false
+    );
+    window.__STUDIO_APP__?.setEngineMode?.('eshkol-sse1');
+    snap.toggledBackOnCleanly = (
+      typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ !== 'undefined'
+      && window.__STUDIO_APP__?.isEshkolSse1Enabled?.() === true
+    );
     window.__STUDIO_APP__?.dispose?.();
     snap.disposedCleanly = typeof window.__ULG_STUDIO_ESHKOL_ENGINE__ === 'undefined';
     return snap;
@@ -1102,8 +1145,13 @@ try {
     studioDefaultOff.drawerCount === 0 &&
     studioDefaultOff.toggleCount === 0 &&
     studioDefaultOff.toggleActive === false &&
+    studioDefaultOff.uiToggleCheckboxPresent === true &&
+    studioDefaultOff.uiToggleChecked === false &&
     studioDefaultOff.gpuDeviceAllocations === 0 &&
     studioDefaultOff.gpuErrors.length === 0 &&
+    studioDefaultOnZeroGpu.defaultActive === true &&
+    studioDefaultOnZeroGpu.uiToggleChecked === true &&
+    studioDefaultOnZeroGpu.gpuDevicesBeforeCompile === 0 &&
     studioFirst.engineMode === 'eshkol-sse1' &&
     studioFirst.drawerLabelText.includes('SSE1 MPM Preview Engine (4096p)') &&
     studioFirst.attached === true &&
@@ -1120,6 +1168,8 @@ try {
     studioOptIn.gpuErrors.length === 0 &&
     studioOptIn.innerLoopFences === 0 &&
     studioOptIn.perFrameAllocations === 0 &&
+    studioOptIn.toggledOffCleanly === true &&
+    studioOptIn.toggledBackOnCleanly === true &&
     studioOptIn.disposedCleanly === true
   );
 

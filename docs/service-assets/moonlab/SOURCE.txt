@@ -1,3 +1,3 @@
-MoonLab WASM (WebGPU gpu_* API), staged from moonlab 962a02a4b (v1.4.0-1-g962a02a4)
+MoonLab WASM (WebGPU gpu_* API), staged from moonlab c065be8af (v1.4.0-30-gc065be8a)
 aa4fb2a1631613e76cb90f25953a37d256cfad75640716123178156b2732f097  moonlab.js
 762d08078f393b17042d8c31c0ad0a592661389a73a2d2880bc146a0fb93c4f1  moonlab.wasm

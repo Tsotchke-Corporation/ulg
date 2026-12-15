@@ -12,6 +12,7 @@ import {
   sizeWorkload
 } from '../runtime/peercomputeCore.js';
 import { initUlgExoWebTuiBridge } from './ulgExoWebTuiBridge.js';
+import { createTargetOrbitControls } from '../runtime/shared/targetOrbitControls.js';
 import {
   CURATED_DYNAMICS_MATERIALS,
   buildDynamicsMaterialAndReactionTables,
@@ -549,6 +550,7 @@ export async function mountUlgDynamicsDemo() {
   let lastSolverChipKey = '';
   let onKeyDown = null;
   let onPageHide = null;
+  let orbitControls = null;
 
   const params = {
     presetId: activePreset.id,
@@ -1283,6 +1285,10 @@ export async function mountUlgDynamicsDemo() {
     const scale = Math.max(1.0, activeArena.halfX / 6.2);
     cam.dist = Math.min(92.0, 24.5 * scale);
     cam.target = [0, Math.min(14.0, 4.6 * scale), 0];
+    orbitControls?.setPose(
+      { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, target: cam.target },
+      { immediate: true, updateHome: true }
+    );
   }
 
   function updateReactionsInspector() {
@@ -1867,158 +1873,89 @@ export async function mountUlgDynamicsDemo() {
 
     const clampCamDist = (d) => Math.max(2.8, Math.min(115.0, d));
     const applyZoomFactor = (factor) => {
-      cam.dist = clampCamDist(cam.dist * factor);
+      if (orbitControls) {
+        orbitControls.dollyByFactor(factor);
+      } else {
+        cam.dist = clampCamDist(cam.dist * factor);
+      }
     };
 
     onKeyDown = (e) => {
       if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
-      if (e.key === '+' || e.key === '=') applyZoomFactor(0.84);
-      else if (e.key === '-' || e.key === '_') applyZoomFactor(1.19);
-      else if (e.key === 'l' || e.key === 'L') {
+      if (e.key === 'l' || e.key === 'L') {
         params.mainLight = !params.mainLight;
         syncSlidersFromParams();
       }
     };
     window.addEventListener('keydown', onKeyDown);
 
-    // Multi-Touch 3D Orbit + Two-Finger Pinch-to-Zoom & Pan + Mouse Wheel + Shift-Drag Wrecking Sphere
-    const activePointers = new Map();
-    let prevPinchDist = 0;
-    let prevPinchMidX = 0;
-    let prevPinchMidY = 0;
-
-    const readPinchMetrics = () => {
-      const pts = [...activePointers.values()];
-      if (pts.length < 2) return null;
-      const a = pts[0];
-      const b = pts[1];
-      return {
-        dist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
-        midX: 0.5 * (a.x + b.x),
-        midY: 0.5 * (a.y + b.y)
-      };
-    };
-
-    // Suppress mobile browser page pinch-zoom on the 3D WebGPU stage
-    canvas.addEventListener('touchstart', (e) => {
-      if (e.touches.length >= 2) e.preventDefault();
-    }, { passive: false });
-    canvas.addEventListener('touchmove', (e) => {
-      e.preventDefault();
-    }, { passive: false });
+    // Unified ULG Target-Anchored OrbitControls (desktop orbit/right+mid+alt pan/wheel + mobile 2-finger pinch+pan + keyboard zoom!)
+    // Shift+Left-Drag stays dedicated to moving the interactive thermal test sphere.
+    let sphereDragging = false;
+    let spherePtrId = null;
+    let sphereLastX = 0;
+    let sphereLastY = 0;
+    orbitControls = createTargetOrbitControls(canvas, {
+      yaw: cam.yaw,
+      pitch: cam.pitch,
+      dist: cam.dist,
+      target: cam.target,
+      minDist: 2.8,
+      maxDist: 115.0,
+      minPitch: 0.06,
+      maxPitch: 1.48,
+      minTargetY: 0.5,
+      maxTargetY: 28.0,
+      enablePan: true,
+      enableDamping: false,
+      allowShiftPan: false,
+      allowAltPan: true,
+      enableKeyboardZoom: true,
+      enableDoubleClickReset: true,
+      shouldIgnorePointer: (e) => Boolean(sphereDragging || (e.type === 'pointerdown' && e.shiftKey && e.button === 0)),
+      onChange: (pose) => {
+        cam.yaw = pose.yaw;
+        cam.pitch = pose.pitch;
+        cam.dist = pose.dist;
+        cam.target = [pose.target[0], Math.max(0.5, Math.min(activeArena.height, pose.target[1])), pose.target[2]];
+      }
+    });
 
     canvas.addEventListener('pointerdown', (e) => {
-      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!e.shiftKey || e.button !== 0) return;
+      sphereDragging = true;
+      spherePtrId = e.pointerId;
+      sphereLastX = e.clientX;
+      sphereLastY = e.clientY;
       try { canvas.setPointerCapture?.(e.pointerId); } catch {}
-      if (activePointers.size >= 2) {
-        const pm = readPinchMetrics();
-        if (pm) {
-          prevPinchDist = pm.dist;
-          prevPinchMidX = pm.midX;
-          prevPinchMidY = pm.midY;
-        }
-        dragging = true;
-        dragMode = 'pinch';
-        return;
-      }
-      dragging = true;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-      if (e.shiftKey) dragMode = 'sphere';
-      else if (e.button === 2 || e.altKey) dragMode = 'pan';
-      else dragMode = 'orbit';
     });
-
     canvas.addEventListener('pointermove', (e) => {
-      if (activePointers.has(e.pointerId)) {
-        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!sphereDragging || e.pointerId !== spherePtrId) return;
+      const dx = e.clientX - sphereLastX;
+      const dy = e.clientY - sphereLastY;
+      sphereLastX = e.clientX;
+      sphereLastY = e.clientY;
+      if (params.oscillate) {
+        params.oscillate = false;
+        const oscCb = document.getElementById('ctrl-oscillate');
+        if (oscCb) oscCb.checked = false;
+        syncUrlFromParams();
       }
-      if (!dragging) return;
-
-      if (activePointers.size >= 2) {
-        const pm = readPinchMetrics();
-        if (pm) {
-          if (prevPinchDist > 0) {
-            // Pinch apart -> pm.dist grows -> zoom IN (cam.dist shrinks)!
-            const ratio = prevPinchDist / pm.dist;
-            applyZoomFactor(Math.max(0.75, Math.min(1.33, ratio)));
-          }
-          const mdx = pm.midX - prevPinchMidX;
-          const mdy = pm.midY - prevPinchMidY;
-          const panScale = 0.0014 * cam.dist;
-          const rightX = Math.cos(cam.yaw);
-          const rightZ = -Math.sin(cam.yaw);
-          cam.target[0] -= rightX * mdx * panScale;
-          cam.target[2] -= rightZ * mdx * panScale;
-          cam.target[1] = Math.max(0.5, Math.min(activeArena.height, cam.target[1] + mdy * panScale));
-          prevPinchDist = pm.dist;
-          prevPinchMidX = pm.midX;
-          prevPinchMidY = pm.midY;
-        }
-        return;
-      }
-
-      const dx = e.clientX - lastPtrX;
-      const dy = e.clientY - lastPtrY;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-      if (dragMode === 'orbit') {
-        cam.yaw -= dx * 0.007;
-        cam.pitch = Math.max(0.06, Math.min(1.48, cam.pitch + dy * 0.007));
-      } else if (dragMode === 'pan') {
-        const panScale = 0.0014 * cam.dist;
-        const rightX = Math.cos(cam.yaw);
-        const rightZ = -Math.sin(cam.yaw);
-        cam.target[0] -= rightX * dx * panScale;
-        cam.target[2] -= rightZ * dx * panScale;
-        cam.target[1] = Math.max(0.5, Math.min(activeArena.height, cam.target[1] + dy * panScale));
-      } else if (dragMode === 'sphere') {
-        if (params.oscillate) {
-          params.oscillate = false;
-          const oscCb = document.getElementById('ctrl-oscillate');
-          if (oscCb) oscCb.checked = false;
-          syncUrlFromParams();
-        }
-        const rightX = Math.cos(cam.yaw);
-        const rightZ = -Math.sin(cam.yaw);
-        manualSpherePos[0] = Math.max(-activeArena.halfX, Math.min(activeArena.halfX, manualSpherePos[0] + rightX * dx * 0.04));
-        manualSpherePos[2] = Math.max(-activeArena.halfZ, Math.min(activeArena.halfZ, manualSpherePos[2] + rightZ * dx * 0.04));
-        manualSpherePos[1] = Math.max(params.sphereRadius * 0.6, Math.min(activeArena.height - 1, manualSpherePos[1] - dy * 0.04));
-      }
+      const rightX = Math.cos(cam.yaw);
+      const rightZ = -Math.sin(cam.yaw);
+      manualSpherePos[0] = Math.max(-activeArena.halfX, Math.min(activeArena.halfX, manualSpherePos[0] + rightX * dx * 0.04));
+      manualSpherePos[2] = Math.max(-activeArena.halfZ, Math.min(activeArena.halfZ, manualSpherePos[2] + rightZ * dx * 0.04));
+      manualSpherePos[1] = Math.max(params.sphereRadius * 0.6, Math.min(activeArena.height - 1, manualSpherePos[1] - dy * 0.04));
     });
-
-    const endDrag = (e) => {
-      activePointers.delete(e.pointerId);
-      if (activePointers.size >= 2) {
-        const pm = readPinchMetrics();
-        if (pm) {
-          prevPinchDist = pm.dist;
-          prevPinchMidX = pm.midX;
-          prevPinchMidY = pm.midY;
-        }
-        return;
-      }
-      prevPinchDist = 0;
-      if (activePointers.size === 1) {
-        // Re-anchor remaining finger cleanly so camera never snaps on finger lift
-        const [rem] = activePointers.values();
-        lastPtrX = rem.x;
-        lastPtrY = rem.y;
-        dragMode = 'orbit';
-        dragging = true;
-      } else {
-        dragging = false;
+    const endSphereDrag = (e) => {
+      if (sphereDragging && e.pointerId === spherePtrId) {
+        sphereDragging = false;
+        spherePtrId = null;
       }
     };
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
-    canvas.addEventListener('lostpointercapture', endDrag);
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      const dy = normalizeWheelDeltaY(e);
-      applyZoomFactor(Math.exp(dy * 0.0012));
-    }, { passive: false });
+    canvas.addEventListener('pointerup', endSphereDrag);
+    canvas.addEventListener('pointercancel', endSphereDrag);
+    canvas.addEventListener('lostpointercapture', endSphereDrag);
   }
 
   function resizeCanvas() {
@@ -2213,6 +2150,8 @@ export async function mountUlgDynamicsDemo() {
       rafStepToken += 1;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resizeCanvas);
+      orbitControls?.dispose?.();
+      orbitControls = null;
       if (onKeyDown) window.removeEventListener('keydown', onKeyDown);
       if (onPageHide) window.removeEventListener('pagehide', onPageHide);
       session?.dispose();

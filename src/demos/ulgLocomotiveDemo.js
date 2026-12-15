@@ -13,9 +13,9 @@ import { createUlgLocomotiveRenderer } from './ulgLocomotiveRenderer.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
 import { createSimulationModuleRegistry } from '../runtime/simulationModuleRegistry.js';
 import {
-  normalizeWheelDeltaY,
   requestCompatibleWebGpuDevice
 } from '../runtime/shared/webgpuCompat.js';
+import { createTargetOrbitControls } from '../runtime/shared/targetOrbitControls.js';
 import {
   probeUlgCapabilities,
   resolveNuclearFidelityConfig,
@@ -239,8 +239,13 @@ export async function bootLocomotiveDemo() {
 
   // Default dramatic 3/4 starboard cutaway framing showing entire unified 4-8-4 locomotive (boiler, Belpaire firebox, spinning wheels & tender!)
   const camera = { yaw: 0.42, pitch: 0.22, distance: 21.5, target: [-0.8, 2.2, 0.0] };
+  let orbitControls = null;
   function resetCamera() {
-    camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 21.5; camera.target = [-0.8, 2.2, 0.0];
+    if (orbitControls) {
+      orbitControls.setPose({ yaw: 0.42, pitch: 0.22, dist: 21.5, target: [-0.8, 2.2, 0.0] }, { immediate: true, updateHome: true });
+    } else {
+      camera.yaw = 0.42; camera.pitch = 0.22; camera.distance = 21.5; camera.target = [-0.8, 2.2, 0.0];
+    }
   }
 
   function createSession(cfg) {
@@ -530,47 +535,34 @@ export async function bootLocomotiveDemo() {
   btnShare?.addEventListener('click', copyUrl);
   btnCopy?.addEventListener('click', copyUrl);
   btnResetCam?.addEventListener('click', resetCamera);
-  btnZoomIn?.addEventListener('click', () => { camera.distance = Math.max(5.5, camera.distance * 0.84); });
-  btnZoomOut?.addEventListener('click', () => { camera.distance = Math.min(55, camera.distance * 1.18); });
+  btnZoomIn?.addEventListener('click', () => { orbitControls?.dollyByFactor(0.84); });
+  btnZoomOut?.addEventListener('click', () => { orbitControls?.dollyByFactor(1.18); });
   btnZoomReset?.addEventListener('click', resetCamera);
   btnHelp?.addEventListener('click', () => { if (helpModal) helpModal.hidden = false; });
   btnHelpClose?.addEventListener('click', () => { if (helpModal) helpModal.hidden = true; });
   btnMobCtrl?.addEventListener('click', () => { shellEl?.classList.remove('mobile-right-open'); shellEl?.classList.toggle('mobile-controls-open'); });
   btnMobData?.addEventListener('click', () => { shellEl?.classList.remove('mobile-controls-open'); shellEl?.classList.toggle('mobile-right-open'); });
 
-  const pointers = new Map();
-  let prevPinchDist = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      prevPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+  // Unified ULG Target-Anchored OrbitControls (desktop orbit/pan/wheel + mobile 1-finger orbit / 2-finger pinch+pan + keyboard zoom!)
+  orbitControls = createTargetOrbitControls(canvas, {
+    yaw: camera.yaw,
+    pitch: camera.pitch,
+    dist: camera.distance,
+    target: camera.target,
+    minDist: 5.5,
+    maxDist: 55.0,
+    minPitch: -0.45,
+    maxPitch: 1.25,
+    minTargetY: 0.2,
+    enablePan: true,
+    enableDamping: true,
+    onChange: (pose) => {
+      camera.yaw = pose.yaw;
+      camera.pitch = pose.pitch;
+      camera.distance = pose.dist;
+      camera.target = [...pose.target];
     }
   });
-  canvas.addEventListener('pointermove', (e) => {
-    const prev = pointers.get(e.pointerId);
-    if (!prev) return;
-    const dx = e.clientX - prev.x; const dy = e.clientY - prev.y;
-    prev.x = e.clientX; prev.y = e.clientY;
-    if (pointers.size === 1) {
-      camera.yaw -= dx * 0.0075;
-      camera.pitch = Math.max(-0.45, Math.min(1.25, camera.pitch + dy * 0.0065));
-    } else if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (prevPinchDist && dist > 10) camera.distance = Math.max(5.5, Math.min(55, camera.distance * (prevPinchDist / dist)));
-      prevPinchDist = dist;
-    }
-  });
-  const endPtr = (e) => { pointers.delete(e.pointerId); if (pointers.size < 2) prevPinchDist = null; };
-  canvas.addEventListener('pointerup', endPtr);
-  canvas.addEventListener('pointercancel', endPtr);
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const dy = normalizeWheelDeltaY(e);
-    camera.distance = Math.max(5.5, Math.min(55, camera.distance * Math.exp(dy * 0.0012)));
-  }, { passive: false });
 
   function resizeCanvas() {
     const rect = canvas.getBoundingClientRect();
@@ -615,6 +607,7 @@ export async function bootLocomotiveDemo() {
       };
       stepPromise = stepPromise.then(runTickStep, runTickStep);
     }
+    orbitControls?.update(1 / 60);
     renderer.render({
       session,
       camera,
@@ -689,7 +682,8 @@ export async function bootLocomotiveDemo() {
           }
           if (!disposed && sessSnap === session) {
             updateTelemetryUi(tel);
-            renderer.render({
+            orbitControls?.update(1 / 60);
+    renderer.render({
               session,
               camera,
               cutawayFrac,
@@ -716,6 +710,7 @@ export async function bootLocomotiveDemo() {
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {
       disposed = true;
+      orbitControls?.dispose?.();
       const oldSess = session;
       stepPromise.then(() => {
         try { oldSess?.dispose?.(); } catch {}

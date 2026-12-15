@@ -195,6 +195,23 @@
         border-radius: 6px; padding: 3px 8px; font-size: 10.5px;
         font-family: ui-monospace, monospace; color: var(--text);
       }
+      .cam-zoom-pad {
+        position: absolute; right: 10px; bottom: 62px;
+        display: flex; flex-direction: column; gap: 4px; z-index: 12;
+      }
+      .cam-zoom-pad .btn {
+        width: 34px; height: 34px; padding: 0; font-size: 15px; font-weight: 700;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(7, 13, 20, 0.82); backdrop-filter: blur(4px);
+      }
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .cam-zoom-pad .btn,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .cam-zoom-pad .btn,
+      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .cam-zoom-pad .btn,
+      html[data-ulg-theme="paper-light"] .cam-zoom-pad .btn,
+      html[data-ulg-theme="paper"] .cam-zoom-pad .btn,
+      html[data-ulg-theme-mode="light"] .cam-zoom-pad .btn {
+        background: rgba(255, 254, 250, 0.92);
+      }
       html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .hud-chip,
       html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .hud-chip,
       html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .hud-chip,
@@ -479,7 +496,7 @@
         .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-DfMGyW2d.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-CmUOdy3W.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -524,6 +541,11 @@
             <div class="grid-2">
               <button id="btn-load-preset" class="btn primary" type="button">Load Machine</button>
               <button id="btn-empty-canvas" class="btn cyan" type="button">+ Empty Canvas</button>
+            </div>
+            <div class="grid-3">
+              <a id="link-preset-direct" class="btn" href="./workshop.html?preset=electric-motor-cart" style="text-decoration:none;text-align:center;" title="Direct link to open this machine preset">Direct Link</a>
+              <a id="link-preset-sim" class="btn cyan" href="./workshop.html?preset=electric-motor-cart&amp;sim=true" style="text-decoration:none;text-align:center;" title="Direct link to open and immediately start simulating this preset">Auto-Sim ↗</a>
+              <button id="btn-copy-preset-link" class="btn" type="button" title="Copy shareable direct link for current preset">Copy Link</button>
             </div>
             <div id="preset-desc" class="note-muted"></div>
           </section>
@@ -605,6 +627,11 @@
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
             <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
             <div id="hud-fps" class="hud-chip">READY</div>
+          </div>
+          <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
+            <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
+            <button id="btn-cam-zoom-out" class="btn" type="button" aria-label="Zoom Out" title="Zoom Out (-)">−</button>
+            <button id="btn-cam-frame" class="btn" type="button" aria-label="Reframe Camera" title="Reframe Camera (0)">⌖</button>
           </div>
           <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Wings3D Modeling Toolbar">
             <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body Mode (B)">Body</button>

@@ -55,8 +55,8 @@ export const ULG_SSE1_GATE12_BRIDGE_SCHEMA = 'ulg2.sse1-gate12-polytope-bridge.v
 export const UNIFIED_MAT_ROW_FLOATS = 32;
 export const UNIFIED_MAT_ROW_BYTES = 128;
 export const SSE1_MAT_ID_MAP_WORDS = 4; // [stableOpticalMaterialId, bankIdx, defaultPhaseId, flags]
-export const SSE1_GATE2_RULE_WORDS = 12; // 3 x vec4 = 48 B per compiled Gate 2 reaction rule
-export const SSE1_GATE2_RULE_BYTES = 48;
+export const SSE1_GATE2_RULE_WORDS = 20; // 5 x vec4 = 80 B per compiled Gate 2 reaction rule (up to 4 products + reversible Van 't Hoff)
+export const SSE1_GATE2_RULE_BYTES = 80;
 export const MAX_SSE1_GATE2_RULES = 32;
 export const MAX_SSE1_MATERIALS = 16;
 
@@ -169,6 +169,8 @@ const ATMOSPHERIC_MIXTURE_KEYS = new Set([
 
 function isAtmosphericMixtureKey(rawKey) {
   const lower = String(rawKey || '').trim().toLowerCase();
+  // Pure O2 atmospheric channel (`air~o2`) is a reactive oxidizer, NOT an inert N2 carrier!
+  if (lower === 'air~o2') return false;
   return ATMOSPHERIC_MIXTURE_KEYS.has(lower) || lower.startsWith('air~');
 }
 
@@ -190,11 +192,6 @@ function finitePos(v, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-function finiteNonNeg(v, fallback) {
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-
 function hashStringFnv1a64(text) {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -211,9 +208,22 @@ function hashStringFnv1a64(text) {
 export function normalizeGate12Formula(rawKey) {
   const trimmed = String(rawKey || '').trim();
   if (!trimmed) return '';
+  // Preserve exact case-sensitive multi-element IUPAC formulas (e.g. 'CO' vs 'Co',
+  // 'NO' vs 'No', 'HF' vs 'Hf') before consulting case-insensitive English aliases.
+  try {
+    const exactDesc = describeChemicalFormula(trimmed);
+    if (exactDesc && exactDesc.elementCount >= 2) {
+      return exactDesc.formula;
+    }
+  } catch {
+    // Fall through to alias normalization
+  }
   const lower = trimmed.toLowerCase();
   if (Object.hasOwn(STUDIO_KEY_TO_FORMULA, lower)) {
     return STUDIO_KEY_TO_FORMULA[lower];
+  }
+  if (lower === 'air~o2') {
+    return 'O2';
   }
   if (lower.startsWith('air~')) {
     return 'N2';
@@ -399,7 +409,15 @@ export function resolveGate12MaterialDescriptor(rawKey, {
   const bankLiquid = findPhaseEntry(compPhases, 'liquid') || (elPhasesCalibrated ? elLiquidRaw : null);
   const bankGas = findPhaseEntry(compPhases, 'gas') || elGasRaw;
 
-  const solventThermo = formula === 'H2O' ? resolveSolventThermodynamics('h2o', refTempK) : null;
+  let solventThermo = null;
+  try {
+    const rawSolvent = resolveSolventThermodynamics(formula.toLowerCase(), refTempK);
+    if (rawSolvent && rawSolvent.source && rawSolvent.source !== 'clausius-clapeyron-canonical') {
+      solventThermo = rawSolvent;
+    }
+  } catch {
+    solventThermo = null;
+  }
 
   const tMeltFromBank = finitePos(phaseRangeUpper(bankSolid), NaN);
   const tBoilFromBankRaw = finitePos(phaseRangeUpper(bankLiquid), NaN);
@@ -413,16 +431,43 @@ export function resolveGate12MaterialDescriptor(rawKey, {
       finitePos(solventThermo?.tMeltK, finitePos(eng?.meltTempK, 273.15))
     )
   );
-  const tBoilK = Math.max(
-    tMeltK + 4.0,
+  const tBoilRawK = finitePos(
+    thermalTableEntry?.boilingPointK ?? thermalTableEntry?.tBoilK,
     finitePos(
-      thermalTableEntry?.boilingPointK ?? thermalTableEntry?.tBoilK,
-      finitePos(
-        tBoilFromBank,
-        finitePos(solventThermo?.tBoilK, finitePos(eng?.boilTempK, tMeltK + 100.0))
-      )
+      tBoilFromBank,
+      finitePos(solventThermo?.tBoilK, finitePos(eng?.boilTempK, tMeltK + 100.0))
     )
   );
+  // First-principles triple-point sublimation check (e.g., CO2 P_tr = 5.18 bar > 1 atm):
+  // compute 1-atm sublimation temperature via Clausius-Clapeyron from (T_tr, P_tr)
+  // and encode T_sub < T_melt cleanly with zero ABI expansion or material-name hacks!
+  const dhFusEarly = finitePos(
+    thermalTableEntry?.latentHeatFusionJPerKg,
+    finitePos(eng?.latentHeatFusionJKg, Math.max(1.0e4, (1.15 * R_GAS_SI * tMeltK) / Math.max(1e-4, molarMassKgMol)))
+  );
+  const dhVapEarly = finitePos(
+    thermalTableEntry?.latentHeatVaporizationJPerKg,
+    finitePos(
+      solventThermo?.latentHeatVapJPerKg ?? (formula === 'H2O' ? H2O_STEAM_CONST?.hFgRefJKg : NaN),
+      finitePos(eng?.latentHeatVapJKg, Math.max(5.0e4, (10.5 * R_GAS_SI * Math.max(tBoilRawK, tMeltK)) / Math.max(1e-4, molarMassKgMol)))
+    )
+  );
+  let tBoilK = Math.max(tMeltK + 4.0, tBoilRawK);
+  let sublimatesAt1Atm = false;
+  if (
+    solventThermo
+    && Number.isFinite(solventThermo.pTriplePa)
+    && solventThermo.pTriplePa > 101325.0
+    && Number.isFinite(solventThermo.tTripleK)
+    && solventThermo.tTripleK > 4.0
+  ) {
+    const dhSub = Math.max(5.0e4, dhFusEarly + dhVapEarly);
+    const invTSub = (1.0 / solventThermo.tTripleK) - (rSpecGas / dhSub) * Math.log(101325.0 / solventThermo.pTriplePa);
+    if (invTSub > 1.0 / Math.max(tMeltK, 10.0)) {
+      tBoilK = Math.max(4.0, Math.min(tMeltK - 1.0, 1.0 / invTSub));
+      sublimatesAt1Atm = true;
+    }
+  }
 
   const defaultPhaseId = resolveAmbientPhaseId(tMeltK, tBoilK, refTempK);
   const isAmbientGas = defaultPhaseId === GPU_PHASE_IDS.gas;
@@ -451,30 +496,32 @@ export function resolveGate12MaterialDescriptor(rawKey, {
   );
   const rho0 = isAmbientGas ? rhoGas : (isAmbientLiquid ? rhoLiq : rhoSolid);
 
-  // 7. Elastic / fluid moduli & yield stress
+  // 7. Unscaled physical elastic / fluid moduli & yield stress (NEVER read
+  //    CFL-prescaled numerical moduli from Studio's `mechanicsMaterialTable`,
+  //    which already softens G/K by (cflMax/c_real)^2 down to ~kPa — mpm_sse1
+  //    applies its own single explicit CFL stiffness scale on GPU! Also ALWAYS
+  //    retain solid-phase G and yield even for ambient liquids/gases like H2O
+  //    or Hg because mpm_sse1 gates shear strictly on (1 - melt_f)*(1 - dmg)^2
+  //    so freezing below T_m recovers true solid rigidity across Z = 1..118).
   const kSolid = finitePos(
-    mechSolid?.bulkModulusPa,
-    finitePos(bankSolid?.bulkModulusPa, finitePos(eng?.bulkModulusPa, 2.2e9))
+    bankSolid?.bulkModulusPa,
+    finitePos(eng?.bulkModulusPa, 2.2e9)
   );
   const kLiq = finitePos(
-    mechLiq?.bulkModulusPa,
-    finitePos(
-      bankLiquid?.bulkModulusPa,
-      formula === 'H2O' ? (finitePos(eng?.bulkModulusPa, 5.7e9) * 0.38) : Math.max(1.0e8, kSolid * 0.35)
-    )
+    bankLiquid?.bulkModulusPa,
+    formula === 'H2O' ? (finitePos(eng?.bulkModulusPa, 5.7e9) * 0.38) : Math.max(1.0e8, kSolid * 0.35)
   );
   const kGas = Math.max(1.01325e5, rhoGas * rSpecGas * Math.max(tBoilK, refTempK) * 1.4);
   const kBulkPa = isAmbientGas ? kGas : (isAmbientLiquid ? kLiq : kSolid);
 
-  const gShearPa = isAmbientGas || isAmbientLiquid
-    ? 0.0
-    : finiteNonNeg(
-      mechSolid?.shearModulusPa,
-      finiteNonNeg(bankSolid?.shearModulusPa, finiteNonNeg(eng?.shearModulusPa, 1.0e9))
-    );
-  const yieldPa = isAmbientGas || isAmbientLiquid
-    ? 0.0
-    : finitePos((eng?.yieldMPa || 0) * 1.0e6, Math.max(1.0e6, gShearPa * 0.004));
+  const gShearPa = finitePos(
+    bankSolid?.shearModulusPa,
+    finitePos(eng?.shearModulusPa, Math.max(1.0e8, kSolid * 0.38))
+  );
+  const yieldPa = finitePos(
+    (eng?.yieldMPa || 0) * 1.0e6,
+    Math.max(1.0e6, gShearPa * 0.004)
+  );
 
   // 8. Heat capacities, thermal conductivity, and latent heats
   const cpSolid = finitePos(
@@ -500,21 +547,39 @@ export function resolveGate12MaterialDescriptor(rawKey, {
   const kThActive = isAmbientGas ? kThGas : (isAmbientLiquid ? kThLiq : kThSolid);
 
   // Richard's rule (~R * T_m / M) & Trouton's rule (~10.5 * R * T_b / M) when bank lacks explicit latent heat
-  const dhFus = finitePos(
-    thermalTableEntry?.latentHeatFusionJPerKg,
-    finitePos(eng?.latentHeatFusionJKg, Math.max(1.0e4, (1.15 * R_GAS_SI * tMeltK) / Math.max(1e-4, molarMassKgMol)))
-  );
-  const dhVap = finitePos(
-    thermalTableEntry?.latentHeatVaporizationJPerKg,
-    finitePos(
-      formula === 'H2O' ? (solventThermo?.latentHeatVapJPerKg ?? H2O_STEAM_CONST?.hFgRefJKg) : NaN,
-      finitePos(eng?.latentHeatVapJKg, Math.max(5.0e4, (10.5 * R_GAS_SI * tBoilK) / Math.max(1e-4, molarMassKgMol)))
-    )
-  );
+  const dhFus = dhFusEarly;
+  const dhVap = dhVapEarly;
 
+  // First-principles reference viscosity (Andrade 1934 melting-point relation for
+  // liquids when bank lacks an explicit entry; Chapman-Enskog kinetic scaling for gases)
+  const molarVolLiq = molarMassKgMol / Math.max(100.0, rhoLiq);
+  const andradeViscPaS = Math.max(
+    1.5e-4,
+    Math.min(0.05, 1.8e-7 * Math.sqrt(Math.max(1e-4, molarMassKgMol * tMeltK)) / Math.pow(Math.max(1e-7, molarVolLiq), 2 / 3))
+  );
+  const kineticGasViscPaS = Math.max(5.0e-6, Math.min(8.0e-5, 1.8e-5 * Math.sqrt(Math.max(0.05, molarMassKgMol / 0.02897))));
   const viscPaS = finitePos(
-    mechLiq?.dynamicViscosityPaS ?? mechGas?.dynamicViscosityPaS ?? bankLiquid?.dynamicViscosityPaS,
-    isAmbientGas ? 2.0e-5 : 1.0e-3
+    bankLiquid?.dynamicViscosityPaS
+      ?? solventThermo?.dynamicViscosityPaS
+      ?? (mechLiq?.dynamicViscosityPaS > 0 ? mechLiq.dynamicViscosityPaS : undefined)
+      ?? (isAmbientGas ? (mechGas?.dynamicViscosityPaS > 0 ? mechGas.dynamicViscosityPaS : bankGas?.dynamicViscosityPaS) : undefined),
+    isAmbientGas ? kineticGasViscPaS : andradeViscPaS
+  );
+  // First-principles liquid surface tension sigma_ref (N/m): prefer Gate 1-2 bank /
+  // solvent / Studio closure, falling back to Stefan-Skapski cohesive-energy law
+  // sigma ~ 0.16 * (L_vap * M / N_A) * (rho_liq * N_A / M)^(2/3) across Z = 1..118.
+  const N_AVOGADRO = 6.02214076e23;
+  const numDensLiq = (Math.max(100.0, rhoLiq) * N_AVOGADRO) / Math.max(1e-4, molarMassKgMol);
+  const stefanSigmaNM = Math.max(
+    0.004,
+    Math.min(3.5, 0.16 * ((dhVap * molarMassKgMol) / N_AVOGADRO) * Math.pow(numDensLiq, 2 / 3))
+  );
+  const surfaceTensionNPerM = finitePos(
+    bankLiquid?.surfaceTensionNPerM
+      ?? solventThermo?.surfaceTensionNPerM
+      ?? (mechLiq?.surfaceTensionNPerM > 0 ? mechLiq.surfaceTensionNPerM : undefined)
+      ?? eng?.surfaceTensionNPerM,
+    stefanSigmaNM
   );
   const solidFlag = (!isAmbientGas && !isAmbientLiquid && gShearPa > 0) ? 1.0 : 0.0;
 
@@ -558,6 +623,7 @@ export function resolveGate12MaterialDescriptor(rawKey, {
     yieldPa,
     tMeltK,
     tBoilK,
+    sublimatesAt1Atm,
     cpActive,
     cpSolid,
     cpLiq,
@@ -566,6 +632,7 @@ export function resolveGate12MaterialDescriptor(rawKey, {
     dhFus,
     dhVap,
     viscPaS,
+    surfaceTensionNPerM,
     solidFlag,
     molarMassKgMol,
     rSpecGas,
@@ -668,6 +735,7 @@ export function buildSse1Gate12Bundle({
   mechanicsMaterialTable = null,
   thermalMaterialTable = null,
   enableReactions = true,
+  enableAirCombustion = false,
   refTempK = 293.15
 } = {}) {
   const mechMap = extractMechanicsTableRowMap(mechanicsMaterialTable);
@@ -714,40 +782,59 @@ export function buildSse1Gate12Bundle({
     // Explicit physical default when caller passes zero material metadata: liquid H2O
     addSeed('H2O');
   }
+  if (enableAirCombustion && !seenFormula.has('o2') && seedSpecs.length < MAX_SSE1_MATERIALS) {
+    addSeed('O2');
+  }
 
-  // 2. Auto-discover Gate 2 exothermic contact reactions across all pairs & append product species!
+  // 2. Auto-discover Gate 2 contact reactions across ALL 8 families (exothermic + verified
+  //    high-T endothermic gasification/NOx) in 2 passes so chained secondary reactions
+  //    (e.g. Na+H2O -> H2 followed by 2 H2 + O2 -> 2 H2O in air) emerge automatically!
   const discoveredPairs = [];
   if (enableReactions && seedSpecs.length >= 2) {
-    const nSeed = seedSpecs.length;
     const seenReactionPair = new Set();
-    for (let i = 0; i < nSeed; i += 1) {
-      if (seedSpecs[i].isMixtureBackground) continue;
-      for (let j = i + 1; j < nSeed; j += 1) {
-        if (seedSpecs[j].isMixtureBackground) continue;
-        const fA = seedSpecs[i].formula;
-        const fB = seedSpecs[j].formula;
-        if (!fA || !fB || fA === fB) continue;
-        if (!tryDescribeFormula(fA) || !tryDescribeFormula(fB)) continue;
-        const pairKey = fA < fB ? `${fA}|${fB}` : `${fB}|${fA}`;
-        if (seenReactionPair.has(pairKey)) continue;
-        seenReactionPair.add(pairKey);
-        let disc = null;
-        try {
-          disc = discoverReactionCandidates(fA, fB, { includeHighTempGasification: false });
-        } catch {
-          continue;
-        }
-        const cand = (disc?.candidates || []).find((c) => c?.atomBalance?.balanced);
-        if (!cand) continue;
-        const enth = resolveGate2ReactionEnthalpy(cand);
-        if (!enth || !(enth.dHJPerEq < -1.0e4)) continue; // Strictly exothermic forward reactions
-        discoveredPairs.push({ idxA: i, idxB: j, fA, fB, cand, enth });
-        for (const prod of cand.products || []) {
-          if (prod?.formula && seedSpecs.length < MAX_SSE1_MATERIALS) {
-            addSeed(prod.formula);
+    const discoverPass = (startIndex) => {
+      const nCur = seedSpecs.length;
+      for (let i = 0; i < nCur; i += 1) {
+        if (seedSpecs[i].isMixtureBackground) continue;
+        const jStart = Math.max(i + 1, startIndex);
+        for (let j = jStart; j < nCur; j += 1) {
+          if (seedSpecs[j].isMixtureBackground) continue;
+          const fA = seedSpecs[i].formula;
+          const fB = seedSpecs[j].formula;
+          if (!fA || !fB || fA === fB) continue;
+          if (!tryDescribeFormula(fA) || !tryDescribeFormula(fB)) continue;
+          const pairKey = fA < fB ? `${fA}|${fB}` : `${fB}|${fA}`;
+          if (seenReactionPair.has(pairKey)) continue;
+          seenReactionPair.add(pairKey);
+          let disc = null;
+          try {
+            disc = discoverReactionCandidates(fA, fB, { includeHighTempGasification: true });
+          } catch {
+            continue;
+          }
+          const cand = (disc?.candidates || []).find((c) => c?.atomBalance?.balanced);
+          if (!cand) continue;
+          const enth = resolveGate2ReactionEnthalpy(cand);
+          if (!enth || !Number.isFinite(enth.dHJPerEq)) continue;
+          const isExothermic = enth.dHJPerEq < -1.0e4;
+          const isVerifiedEndothermic = enth.dHJPerEq > 1.0e4
+            && !String(enth.source || '').startsWith('heuristic-')
+            && cand.familyId === 'high-temp-gasification-and-nox';
+          if (!isExothermic && !isVerifiedEndothermic) continue;
+          discoveredPairs.push({ idxA: i, idxB: j, fA, fB, cand, enth, isEndothermic: isVerifiedEndothermic });
+          for (const prod of cand.products || []) {
+            if (prod?.formula && seedSpecs.length < MAX_SSE1_MATERIALS) {
+              addSeed(prod.formula);
+            }
           }
         }
       }
+    };
+    const initialSeedCount = seedSpecs.length;
+    discoverPass(0);
+    if (seedSpecs.length > initialSeedCount) {
+      // Pass 2: discover secondary reactions involving newly generated product species
+      discoverPass(initialSeedCount);
     }
   }
 
@@ -805,11 +892,11 @@ export function buildSse1Gate12Bundle({
     materialBankFloat32[o + 17] = m.rSpecGas;
     materialBankFloat32[o + 18] = m.cpLiq;
     materialBankFloat32[o + 19] = m.cpGas;
-    // nuc2: [optical_material_id, default_phase_id, polytope_available, 0]
+    // nuc2: [optical_material_id, default_phase_id, polytope_available, surface_tension_n_m]
     materialBankFloat32[o + 20] = m.opticalMaterialId;
     materialBankFloat32[o + 21] = m.defaultPhaseId;
     materialBankFloat32[o + 22] = m.polytopeAvailable ? 1.0 : 0.0;
-    materialBankFloat32[o + 23] = 0.0;
+    materialBankFloat32[o + 23] = m.surfaceTensionNPerM;
     // pbr0: [albedo_r, albedo_g, albedo_b, metallic]
     materialBankFloat32[o + 24] = m.albedoLinear[0];
     materialBankFloat32[o + 25] = m.albedoLinear[1];
@@ -838,11 +925,14 @@ export function buildSse1Gate12Bundle({
   }));
   const polytopeBank = packPolytopeAtlasBankForGpu(polytopeEntries);
 
-  // 6. Compile General Gate 2 Reaction Rules into fixed-stride 48 B GPU structs
+  // 6. Compile General Gate 2 Reaction Rules into fixed-stride 80 B GPU structs
+  //    (supports up to 4 distinct stoichiometric products + signed exothermic/endothermic
+  //     enthalpy + Van 't Hoff entropy-driven equilibrium threshold T_eq).
   const reactionRules = [];
   for (const item of discoveredPairs) {
     if (reactionRules.length >= MAX_SSE1_GATE2_RULES) break;
-    const { idxA, idxB, fA, fB, cand, enth } = item;
+    const { idxA, idxB, fA, fB, cand, enth, isEndothermic } = item;
+    if (idxA >= materialCount || idxB >= materialCount) continue;
     const tA = cand.reactants.find((r) => normalizeGate12Formula(r.formula).toLowerCase() === fA.toLowerCase());
     const tB = cand.reactants.find((r) => normalizeGate12Formula(r.formula).toLowerCase() === fB.toLowerCase());
     if (!tA || !tB) continue;
@@ -855,6 +945,12 @@ export function buildSse1Gate12Bundle({
     let prodGasIdx = 0xffffffff;
     let gasMass = 0.0;
     let condMass = 0.0;
+    let nGasReact = 0.0;
+    let nGasProd = 0.0;
+    if (materials[idxA]?.isAmbientGas) nGasReact += tA.coefficient;
+    if (materials[idxB]?.isAmbientGas) nGasReact += tB.coefficient;
+
+    const rawProducts = [];
     for (const prod of cand.products || []) {
       const pf = normalizeGate12Formula(prod.formula);
       const pm = prod.coefficient * Math.max(1e-4, formulaMolarMassKgPerMol(prod.atomCounts));
@@ -863,27 +959,65 @@ export function buildSse1Gate12Bundle({
       const isGasProd = pMat ? pMat.isAmbientGas : false;
       if (isGasProd) {
         gasMass += pm;
+        nGasProd += prod.coefficient;
         if (prodGasIdx === 0xffffffff && pIdx !== 0xffffffff) prodGasIdx = pIdx;
       } else {
         condMass += pm;
         if (prodCondIdx === 0xffffffff && pIdx !== 0xffffffff) prodCondIdx = pIdx;
       }
+      if (pIdx !== 0xffffffff && rawProducts.length < 4) {
+        rawProducts.push({ matIdx: pIdx, formula: pf, mass: pm, isGas: isGasProd });
+      }
     }
     const prodSum = Math.max(1e-9, gasMass + condMass);
     const gasMassFrac = gasMass / prodSum;
     const condMassFrac = 1.0 - gasMassFrac;
-    const qRxnJKgTot = Math.max(0.0, -enth.dHJPerEq / mReactTot);
+    const prodSlots = [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
+    const prodFracs = [0.0, 0.0, 0.0, 0.0];
+    let gasProdMask = 0;
+    const rawMassSum = Math.max(1e-9, rawProducts.reduce((acc, p) => acc + p.mass, 0));
+    const productsMeta = [];
+    for (let k = 0; k < rawProducts.length; k += 1) {
+      const rp = rawProducts[k];
+      prodSlots[k] = rp.matIdx >>> 0;
+      prodFracs[k] = rp.mass / rawMassSum;
+      if (rp.isGas) gasProdMask |= (1 << k);
+      productsMeta.push(Object.freeze({
+        matIdx: rp.matIdx,
+        formula: rp.formula,
+        massFrac: prodFracs[k],
+        isGas: rp.isGas
+      }));
+    }
+
+    // Signed reaction enthalpy: positive = exothermic heat release, negative = endothermic absorption
+    const qRxnJKgTot = -enth.dHJPerEq / mReactTot;
+    // Van 't Hoff thermodynamic crossover temperature T_eq = dH / dS for endothermic reactions
+    let tEqMinK = 0.0;
+    if (isEndothermic && enth.dHJPerEq > 0) {
+      const deltaNGas = nGasProd - nGasReact;
+      const estDeltaS = Math.max(55.0, Math.max(0.0, deltaNGas) * 140.0 + 35.0);
+      tEqMinK = Math.max(650.0, Math.min(3500.0, enth.dHJPerEq / estDeltaS));
+    }
     const kin = deriveBepKinetics(cand, fA, fB, enth.dHJPerEq);
+    const ruleFlags = isEndothermic ? 1 : 0;
 
     reactionRules.push(Object.freeze({
       matA: idxA,
       matB: idxB,
       prodCondIdx,
       prodGasIdx,
+      prodSlots: Object.freeze(prodSlots),
+      prodFracs: Object.freeze(prodFracs),
+      gasProdMask,
+      products: Object.freeze(productsMeta),
       stoichRatioBPerA: mB / mA,
       qRxnJKgTot,
       gasMassFrac,
       condMassFrac,
+      tEqMinK,
+      isEndothermic: Boolean(isEndothermic),
+      ruleFlags,
       eaOverRK: kin.eaOverRK,
       preExpS1: kin.preExpS1,
       mReactTotKgPerEq: mReactTot,
@@ -900,22 +1034,38 @@ export function buildSse1Gate12Bundle({
   for (let r = 0; r < reactionRules.length; r += 1) {
     const rule = reactionRules[r];
     const base = r * SSE1_GATE2_RULE_WORDS;
+    // ids0: [matA, matB, prod0, prod1]
     ruleU32[base + 0] = rule.matA >>> 0;
     ruleU32[base + 1] = rule.matB >>> 0;
-    ruleU32[base + 2] = rule.prodCondIdx >>> 0;
-    ruleU32[base + 3] = rule.prodGasIdx >>> 0;
-    ruleF32[base + 4] = rule.stoichRatioBPerA;
-    ruleF32[base + 5] = rule.qRxnJKgTot;
-    ruleF32[base + 6] = rule.gasMassFrac;
-    ruleF32[base + 7] = rule.condMassFrac;
-    ruleF32[base + 8] = rule.eaOverRK;
-    ruleF32[base + 9] = rule.preExpS1;
-    ruleF32[base + 10] = rule.mReactTotKgPerEq;
-    ruleF32[base + 11] = Math.abs(rule.dHJPerEq);
+    ruleU32[base + 2] = rule.prodSlots[0] >>> 0;
+    ruleU32[base + 3] = rule.prodSlots[1] >>> 0;
+    // ids1: [prod2, prod3, gasProdMask | (ruleFlags << 8), 0]
+    ruleU32[base + 4] = rule.prodSlots[2] >>> 0;
+    ruleU32[base + 5] = rule.prodSlots[3] >>> 0;
+    ruleU32[base + 6] = ((rule.gasProdMask & 0xf) | ((rule.ruleFlags & 0xff) << 8)) >>> 0;
+    ruleU32[base + 7] = 0;
+    // stoich: [stoichRatioBPerA, qRxnJKgTot (signed), prodFrac0, prodFrac1]
+    ruleF32[base + 8] = rule.stoichRatioBPerA;
+    ruleF32[base + 9] = rule.qRxnJKgTot;
+    ruleF32[base + 10] = rule.prodFracs[0];
+    ruleF32[base + 11] = rule.prodFracs[1];
+    // prod23: [prodFrac2, prodFrac3, gasMassFrac, tEqMinK]
+    ruleF32[base + 12] = rule.prodFracs[2];
+    ruleF32[base + 13] = rule.prodFracs[3];
+    ruleF32[base + 14] = rule.gasMassFrac;
+    ruleF32[base + 15] = rule.tEqMinK;
+    // kin: [eaOverRK, preExpS1, mReactTotKgPerEq, absDHJPerEq]
+    ruleF32[base + 16] = rule.eaOverRK;
+    ruleF32[base + 17] = rule.preExpS1;
+    ruleF32[base + 18] = rule.mReactTotKgPerEq;
+    ruleF32[base + 19] = Math.abs(rule.dHJPerEq);
   }
 
   const fingerprint = hashStringFnv1a64(JSON.stringify({
-    mats: materials.map((m) => [m.formula, m.opticalMaterialId, m.rho0, m.kBulkPa, m.tMeltK, m.tBoilK]),
+    mats: materials.map((m) => [
+      m.formula, m.opticalMaterialId, m.rho0, m.kBulkPa, m.gShearPa, m.yieldPa,
+      m.tMeltK, m.tBoilK, m.viscPaS, m.surfaceTensionNPerM
+    ]),
     rxns: reactionRules.map((r) => [r.matA, r.matB, r.equation, r.qRxnJKgTot])
   }));
 

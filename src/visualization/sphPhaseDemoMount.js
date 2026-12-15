@@ -2833,6 +2833,27 @@ export async function mountSphPhaseDemoOverlay({
           : (initialScenarioRuntime.ss != null ? 'scenario-preset' : 'default'))
   });
   overlay.__sphSchroederSimulationConfig = initialSchroederSimulationConfig;
+  function sse1EnvironmentFromControls() {
+    const mode = String(environmentInputs?.environmentMode?.value || 'vacuum').trim().toLowerCase();
+    const tempK = Number(environmentInputs?.environmentTemperatureK?.value);
+    const envPressurePa = Number(environmentInputs?.environmentPressurePa?.value);
+    const humidityPct = Number(environmentInputs?.environmentHumidityPercent?.value);
+    const nucleiPerCm3 = Number(environmentInputs?.environmentNucleiPerCm3?.value);
+    const hasOverrideP = initialAmbientPressurePaOverride != null
+      && String(initialAmbientPressurePaOverride).trim() !== ''
+      && Number.isFinite(Number(initialAmbientPressurePaOverride))
+      && Number(initialAmbientPressurePaOverride) >= 0;
+    const pressurePa = mode === 'air'
+      ? (Number.isFinite(envPressurePa) && envPressurePa >= 0 ? envPressurePa : 101325)
+      : (hasOverrideP ? Number(initialAmbientPressurePaOverride) : undefined);
+    return {
+      mode,
+      ...(Number.isFinite(tempK) && tempK >= 1.9 ? { temperatureK: tempK } : {}),
+      ...(pressurePa != null ? { pressurePa } : {}),
+      ...(Number.isFinite(humidityPct) && humidityPct >= 0 ? { relativeHumidity: Math.max(0, Math.min(1, humidityPct / 100)) } : {}),
+      ...(Number.isFinite(nucleiPerCm3) && nucleiPerCm3 >= 0 ? { nucleiPerCm3 } : {})
+    };
+  }
   function residentExecutionPolicyFromUrl() {
     return {
       schema: 'peercompute.ulg.sph-demo-resident-execution-policy.v0',
@@ -2853,14 +2874,16 @@ export async function mountSphPhaseDemoOverlay({
             engine: 'eshkol-sse1',
             backend: 'eshkol-sse1',
             eshkolSse1Engine: true,
-            ...(eshkolLawBinding?.eshkolLaw?.wgsl
-              ? {
-                  eshkolSse1Options: {
+            eshkolSse1Options: {
+              ...(eshkolLawBinding?.eshkolLaw?.wgsl
+                ? {
                     wgslSource: eshkolLawBinding.eshkolLaw.wgsl,
                     lawHashSha256: eshkolLawBinding.eshkolLaw.lawHashSha256
                   }
-                }
-              : {})
+                : {}),
+              environment: sse1EnvironmentFromControls(),
+              solidFractureEnabled: initialSolidFracture
+            }
           }
         : {})
     };
@@ -4036,14 +4059,16 @@ export async function mountSphPhaseDemoOverlay({
             engine: 'eshkol-sse1',
             backend: 'eshkol-sse1',
             eshkolSse1Engine: true,
-            ...(eshkolLawBinding?.eshkolLaw?.wgsl
-              ? {
-                  eshkolSse1Options: {
+            eshkolSse1Options: {
+              ...(eshkolLawBinding?.eshkolLaw?.wgsl
+                ? {
                     wgslSource: eshkolLawBinding.eshkolLaw.wgsl,
                     lawHashSha256: eshkolLawBinding.eshkolLaw.lawHashSha256
                   }
-                }
-              : {})
+                : {}),
+              environment: sse1EnvironmentFromControls(),
+              solidFractureEnabled: initialSolidFracture
+            }
           }
         : {})
     };

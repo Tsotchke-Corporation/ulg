@@ -1138,11 +1138,15 @@ export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
   let outputUnit = 'W';
   if (chosenObs === 'auto') {
     const maxFiss = Math.max(...telemetrySamples.map((s) => s.tel?.nucFissionPowerW || 0));
+    const minFiss = Math.min(...telemetrySamples.map((s) => s.tel?.nucFissionPowerW || 0));
     const maxFus = Math.max(...telemetrySamples.map((s) => s.tel?.fusionPowerW || 0));
+    const minFus = Math.min(...telemetrySamples.map((s) => s.tel?.fusionPowerW || 0));
     const maxEm = Math.max(...telemetrySamples.map((s) => s.tel?.emLorentzTorqueNm || 0));
     const maxP = Math.max(...telemetrySamples.map((s) => (s.tel?.fvmPeakPressurePa || 0) - envPAmb));
-    if (maxFiss > 10) { chosenObs = 'nucFissionPowerW'; outputUnit = 'W'; }
-    else if (maxFus > 10) { chosenObs = 'fusionPowerW'; outputUnit = 'W'; }
+    // Star Spec Rule 2 single-regime guard: never fit one raw polynomial across a subcritical->critical
+    // 10^10x step transition (which produces unphysical negative power via Runge oscillation!)
+    if (maxFiss > 10 && minFiss > 1.0) { chosenObs = 'nucFissionPowerW'; outputUnit = 'W'; }
+    else if (maxFus > 10 && minFus > 1.0) { chosenObs = 'fusionPowerW'; outputUnit = 'W'; }
     else if (maxEm > 1e-4) { chosenObs = 'emLorentzTorqueNm'; outputUnit = 'N*m'; }
     else if (maxP > 1000) { chosenObs = 'fvmPeakPressurePa'; outputUnit = 'Pa'; }
     else { chosenObs = 'totalKeJ'; outputUnit = 'J'; }

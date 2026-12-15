@@ -1026,7 +1026,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     let fc = fluid_cells[ci];
     if (fc.prim.w > 0.5) {
-      max_p = max(max_p, fc.prim.x);
+      max_p = max(max_p, max(fc.prim.x, fc.aux.z));
       max_tfl = max(max_tfl, fc.prim.y);
       sum_comb += max(0.0, fc.aux.w) * dvol;
     }
@@ -1293,12 +1293,10 @@ function buildInitialFieldArrays(compiled) {
 
         const fo = idx * 16;
         if (fillId === 1) {
-          if (fillTempK > 375.0) {
-            // Smooth Clausius-Clapeyron wet-steam saturation density (compressible ~24 kg/m³ boiler steam at 380..460 K,
-            // smoothly ramping to 220 kg/m³ dense pressurized BWR water-steam mixture at >= 520 K) + exact IAPWS-97 latent energy!
-            const bwrBlend = Math.min(1.0, Math.max(0.0, (fillTempK - 460.0) / 60.0));
-            const sBlend = bwrBlend * bwrBlend * (3.0 - 2.0 * bwrBlend);
-            const rhoW = 24.0 + 196.0 * sBlend;
+          if (fillTempK > 373.15) {
+            // Smooth monotonic closed-vessel pressurized H2O density (880 kg/m^3 at saturation -> ~720 kg/m^3 PWR -> 560 kg/m^3 supercritical)
+            // with exact Clausius-Clapeyron saturation pressure & IAPWS-97 latent energy (zero 880->24->220 discontinuity!)
+            const rhoW = 560.0 + 320.0 * Math.exp(-(fillTempK - 373.15) / 300.0);
             const pSat = Math.min(2.15e7, 101325.0 * Math.exp(13.68 * (1.0 - 373.15 / fillTempK)));
             const dpDt = pSat * (13.68 * 373.15 / (fillTempK * fillTempK));
             const eLat = Math.max(0.0, fillTempK * dpDt - pSat) * Math.max(0.0, (1.0 / rhoW) - 0.001);
@@ -1350,10 +1348,12 @@ function buildInitialFieldArrays(compiled) {
           plasmaSites.push([x, y, z]);
         }
 
+        // Seed neutron flux cleanly at 0 (no fake initial blue flash on subcritical fissile pieces!):
+        // real spontaneous-fission background inside fissile voxels builds flux strictly when k_eff approaches/exceeds 1.0.
         if (compiled.activePhysics.neutronics) {
           const no = idx * 16;
-          nucInit[no + 0] = 1.0e16;
-          nucInit[no + 1] = 1.0e16;
+          nucInit[no + 0] = 0.0;
+          nucInit[no + 1] = 0.0;
         }
       }
     }

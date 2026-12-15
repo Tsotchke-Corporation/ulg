@@ -7,6 +7,8 @@
  * array is authoritative for order.
  */
 
+import { normalizeIsotopeKey } from './sph/sphNuclearCherenkovBridge.js';
+
 export const SPH_INITIAL_BODIES_SCHEMA =
   'peercompute.ulg.sph-initial-bodies.v0';
 
@@ -252,10 +254,11 @@ function normalizeBody(body, index) {
   }
   if (body.isotope != null && String(body.isotope).trim() !== '') {
     const iso = String(body.isotope).trim();
-    if (!BODY_ISOTOPE_KEYS.has(iso)) {
-      fail("must be one of 'U-238', 'Co-60', 'Cs-137', or 'H-3'", { code: 'invalid-isotope', path: `${path}.isotope` });
+    const resolvedIso = BODY_ISOTOPE_KEYS.has(iso) ? iso : normalizeIsotopeKey(iso);
+    if (!resolvedIso) {
+      fail("invalid-isotope: must be one of 'U-238', 'Co-60', 'Cs-137', 'H-3', or a valid Gate 1 radioactive nuclide", { code: 'invalid-isotope', path: `${path}.isotope` });
     }
-    normalized.isotope = iso;
+    normalized.isotope = resolvedIso;
   }
 
   return Object.freeze(normalized);

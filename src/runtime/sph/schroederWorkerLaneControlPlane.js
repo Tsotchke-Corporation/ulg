@@ -352,6 +352,7 @@ export const WORKER_RESIDENT_STEP_OPTION_FIELDS = Object.freeze([
   'schroederPressureInterfaceOwnerScopeDiagnosticReadback',
   'eshkolSse1Engine',
   'backend',
+  'physicalLawGroups',
   'eshkolSse1Options'
 ]);
 

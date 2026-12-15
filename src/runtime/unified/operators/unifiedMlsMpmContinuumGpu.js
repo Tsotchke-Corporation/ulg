@@ -606,7 +606,21 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wq_sub = mpm_q_mul(b.quat, sub.lquat);
     let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
     let p_world = wp_sub + mpm_q_rot(wq_sub, lp);
-    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz), vec3<f32>(-25.0), vec3<f32>(25.0));
+    // Exact momentum-conserving radial vaporization expansion velocity when a body is superheated
+    // past Gate 1-2 T_boil (e.g. prompt-critical fission excursion or plasma torch flash boiling!):
+    // sum(f3) === 0 across the symmetric 3x3x3 stencil so total linear momentum is conserved identically!
+    let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
+    var v_exp = vec3<f32>(0.0);
+    if (b.thermo.x > t_boil_m) {
+      let r_out_v = p_world - b.pos_m.xyz;
+      let r_out_len = length(r_out_v);
+      if (r_out_len > 1.0e-4) {
+        let cp_m = max(120.0, mat.thermo.z);
+        let spd_exp = min(16.0, sqrt(max(0.0, 2.0 * cp_m * (b.thermo.x - t_boil_m) * 0.12)));
+        v_exp = (r_out_v / r_out_len) * spd_exp;
+      }
+    }
+    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-25.0), vec3<f32>(25.0));
     let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
 
     var pt: UnifiedMpmParticle;

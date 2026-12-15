@@ -20,6 +20,9 @@ import {
   seedSphNuclearCherenkovSources
 } from '../runtime/sph/sphNuclearCherenkovGpu.js';
 import {
+  disposeStudioSse1ResidentCaches
+} from '../../ulg-core/operators/studioSse1Adapter.js';
+import {
   latestSchroederSolidRigidFamily,
   schroederSolidRigidFamilyForUpload
 } from '../runtime/sph/schroederSolidRigidLane.js';
@@ -977,6 +980,7 @@ export function releaseUlgMechanicsResidentStageWorkerLane({
   destroyThermalPotentialWorkerLane(staticGpuResources?.thermalPotentialOwner);
   if (record.workerDevice) {
     try { clearSphNuclearCherenkovState(record.workerDevice); } catch { /* best-effort */ }
+    try { disposeStudioSse1ResidentCaches(record.workerDevice); } catch { /* best-effort */ }
   }
   destroySphThermalResponseGraphBuffers(
     staticGpuResources?.thermalResponseGraphUpload
@@ -7162,19 +7166,38 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
               }
             }
             : null;
+        const scheduleNuclearDescriptorForSse1 =
+          schedule.nuclearCherenkovSources
+          ?? record.schroederLane?.nuclearCherenkovSources
+          ?? null;
+        const scheduleHasNuclearSourcesForSse1 = Boolean(
+          Array.isArray(scheduleNuclearDescriptorForSse1?.sources)
+          && scheduleNuclearDescriptorForSse1.sources.length > 0
+        );
         const tier0Execution = await runTier0FusedResidentSequence({
           ...residentStepOptions,
           ...(eshkolSse1Requested
             ? {
               eshkolSse1Engine: true,
               backend: 'eshkol-sse1',
+              ...(commonOptions.physicalLawGroups ?? residentStepOptions.physicalLawGroups
+                ? { physicalLawGroups: commonOptions.physicalLawGroups ?? residentStepOptions.physicalLawGroups }
+                : {}),
+              ...(commonOptions.ambientPressurePa != null
+                && (Number(commonOptions.ambientPressurePa) > 0
+                  || commonOptions.ambientPressureEvidence?.source !== 'vacuum-default-no-atmospheric-evidence')
+                ? { ambientPressurePa: commonOptions.ambientPressurePa }
+                : {}),
+              ...(commonOptions.internalPressureScale != null
+                ? { internalPressureScale: commonOptions.internalPressureScale }
+                : {}),
+              hasNuclearSources: scheduleHasNuclearSourcesForSse1,
               eshkolSse1Options: {
                 ...(residentStepOptions.eshkolSse1Options || {}),
                 ...(commonOptions.eshkolSse1Options || {}),
                 laneId,
                 updateThermoBuffer: true,
-                persistResidentArena: true,
-                enableGate2Reactions: true
+                persistResidentArena: true
               }
             }
             : {}),
@@ -8885,7 +8908,7 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
     })();
     const a3CadenceSteps = a3LawAct.thermal ? 16 : 32;
     let a3ThermalTickEncodedInBurst = false;
-    if (a3ThermalConsumerActive && submitBurstOpened && !scheduleLoopError && !state.cancelRequested) {
+    if (a3ThermalConsumerActive && submitBurstOpened && !eshkolSse1RequestedEarly && !scheduleLoopError && !state.cancelRequested) {
       const lastA3ThermalStepPre = Number(record._a3ThermalLastTickStep);
       const laneStepPre = Number(record.schroederLane?.sphParticleUpload?.step ?? 0);
       const shouldRunA3InBurst = Boolean(
@@ -10432,7 +10455,8 @@ export async function runUlgMechanicsResidentStageWorkerSchedulePayload(
     }
     const lastA3ThermalStep = Number(record._a3ThermalLastTickStep);
     const shouldRunA3ThermalTick = Boolean(
-      a3ThermalConsumerActive
+      !eshkolSse1RequestedEarly
+      && a3ThermalConsumerActive
       && !a3ThermalTickEncodedInBurst
       && (
         !Number.isFinite(lastA3ThermalStep)

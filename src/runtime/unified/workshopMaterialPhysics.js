@@ -570,33 +570,37 @@ function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec 
         // Pure selected isotope (Z, A): thermally fissile strictly when compound Sn(Z, A+1) > Ef + 0.6 MeV
         if (excessMeV > 0.6) {
           const microF2Barns = clamp(420.0 + 180.0 * excessMeV, 420.0, 1200.0);
-          const microF1Barns = 1.25 + 0.35 * Math.max(0.0, excessMeV - 1.0);
+          const microF1Barns = 1.25 + 0.45 * Math.max(0.0, excessMeV - 0.9);
           const microA2Barns = microF2Barns * 1.18;
-          const microA1Barns = microF1Barns * 1.55;
+          // Fast-spectrum capture-to-fission ratio alpha_1 ~ 0.12 at 2 MeV (real Godiva U-235 / Jezebel Pu-239 fast metal physics!)
+          const microA1Barns = microF1Barns * 1.12;
           sigF1 += nAtom * microF1Barns * BARN_M2;
           sigF2 += nAtom * microF2Barns * BARN_M2;
           sigA1 += nAtom * microA1Barns * BARN_M2;
           sigA2 += nAtom * microA2Barns * BARN_M2;
-          nuFiss = Math.max(nuFiss, clamp(2.43 + 0.22 * Math.max(0, z - 92) + 0.04 * Math.max(0, aFiss - 235), 2.40, 3.20));
+          nuFiss = Math.max(nuFiss, clamp(2.48 + 0.24 * Math.max(0, z - 92) + 0.04 * Math.max(0, aFiss - 235), 2.43, 3.20));
         } else {
-          // Fertile / non-thermally-fissile actinide (e.g. U-238, Th-232, Pu-240): zero thermal fission!
-          sigF1 += nAtom * (excessMeV > -0.2 ? 0.35 : 0.08) * BARN_M2;
-          sigA1 += nAtom * 0.45 * BARN_M2;
+          // Fertile / non-thermally-fissile actinide (e.g. U-238, Th-232, Pu-240): zero thermal fission,
+          // fast inelastic + capture exceeds nu*sigF1 so bare k_inf < 1 strictly!
+          sigF1 += nAtom * (excessMeV > -0.2 ? 0.30 : 0.08) * BARN_M2;
+          sigA1 += nAtom * 0.85 * BARN_M2;
           sigA2 += nAtom * (excessMeV > -0.2 ? 280.0 : 2.7) * BARN_M2;
           nuFiss = Math.max(nuFiss, 2.40);
         }
       } else if (excessMeV > -0.8) {
         const isOxide = species.some((s) => s.Z === 8);
-        const enrichFrac = z === 94 ? 0.18 : (isOxide ? 0.045 : 0.08);
+        // Natural uranium metal is ~0.72% U-235 (subcritical bare metal — select U-235 isotope for HEU!);
+        // LEU UO2 reactor fuel is 4.5% enriched; reactor-grade Pu is ~75% fissile Pu-239/241.
+        const enrichFrac = z === 94 ? 0.72 : (isOxide ? 0.045 : 0.0072);
         const microF2Barns = (z === 94 ? 748.0 : 585.0) * enrichFrac;
-        const microF1Barns = 1.25 * enrichFrac + 0.30 * (1.0 - enrichFrac);
+        const microF1Barns = (z === 94 ? 1.80 : 1.25) * enrichFrac + 0.25 * (1.0 - enrichFrac);
         const microA2Barns = microF2Barns * 1.18 + 2.7 * (1.0 - enrichFrac);
-        const microA1Barns = microF1Barns * 1.6 + 0.85 * (1.0 - enrichFrac);
+        const microA1Barns = microF1Barns * 1.12 * enrichFrac + 0.85 * (1.0 - enrichFrac);
         sigF1 += nAtom * microF1Barns * BARN_M2;
         sigF2 += nAtom * microF2Barns * BARN_M2;
         sigA1 += nAtom * microA1Barns * BARN_M2;
         sigA2 += nAtom * microA2Barns * BARN_M2;
-        nuFiss = Math.max(nuFiss, z === 94 ? 2.88 : 2.43);
+        nuFiss = Math.max(nuFiss, z === 94 ? 2.95 : 2.43);
       } else {
         sigF1 += nAtom * 0.08 * BARN_M2;
         sigA1 += nAtom * 0.45 * BARN_M2;

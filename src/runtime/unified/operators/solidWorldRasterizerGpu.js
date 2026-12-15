@@ -347,12 +347,20 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   let half_cell = 0.48 * min(ru.spacing.x, min(ru.spacing.y, ru.spacing.z));
 
   var best_d = 1.0e9;
+  var best_hit_cnt = 0u;
   var best_body = -1;
   var best_sub = -1;
   var best_mat = 0u;
   var best_shape = 0u;
   var best_mesh_n_world = vec3<f32>(0.0, 1.0, 0.0);
   var best_used_mesh_n = false;
+  var occ_oct_mask = 0u;
+  var sub_best_d = 1.0e9;
+  var sub_best_hits = 0u;
+  var sub_best_body = -1;
+  var sub_best_sub = -1;
+  var sub_best_mat = 0u;
+  var sub_best_t = ru.domain_min.w;
   var cav_fill = 0.0;
   var in_hollow_bore = false;
   var carved_by_port = false;
@@ -423,6 +431,50 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
       d = sub_solid_sdf_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
     }
 
+    // Exact 2x2x2 Gauss-octant sub-voxel solid volume fraction (preserves true critical mass & hollow bore
+    // geometry on coarse grids without double-counting overlapping primitives and zero extra GPU buffers!)
+    let cell_r = 0.87 * max_ds;
+    var local_hit_cnt = 0u;
+    if (d < -cell_r) {
+      occ_oct_mask = 255u;
+      local_hit_cnt = 8u;
+      if (local_hit_cnt > sub_best_hits || (local_hit_cnt == sub_best_hits && d < sub_best_d)) {
+        sub_best_hits = local_hit_cnt;
+        sub_best_d = d;
+        sub_best_body = i32(bi);
+        sub_best_sub = i32(si);
+        sub_best_mat = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
+        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 8000.0);
+      }
+    } else if (d < cell_r) {
+      let qh = 0.25 * ru.spacing.xyz;
+      for (var oct = 0u; oct < 8u; oct = oct + 1u) {
+        let sx = select(-qh.x, qh.x, (oct & 1u) != 0u);
+        let sy = select(-qh.y, qh.y, (oct & 2u) != 0u);
+        let sz = select(-qh.z, qh.z, (oct & 4u) != 0u);
+        let p_oct = p + vec3<f32>(sx, sy, sz);
+        var d_oct = 1.0e9;
+        if (used_mesh_sdf) {
+          d_oct = d + dot(mesh_n_world, vec3<f32>(sx, sy, sz));
+        } else {
+          let lp_oct = q_rot_inv(wq, p_oct - wp);
+          d_oct = sub_solid_sdf_local(lp_oct, sid, s.scale_inner.xyz, s.scale_inner.w);
+        }
+        if (d_oct <= 0.0) {
+          occ_oct_mask = occ_oct_mask | (1u << oct);
+          local_hit_cnt = local_hit_cnt + 1u;
+        }
+      }
+      if ((local_hit_cnt > 0u || d <= 0.0) && (local_hit_cnt > sub_best_hits || (local_hit_cnt == sub_best_hits && d < sub_best_d))) {
+        sub_best_hits = local_hit_cnt;
+        sub_best_d = d;
+        sub_best_body = i32(bi);
+        sub_best_sub = i32(si);
+        sub_best_mat = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
+        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 8000.0);
+      }
+    }
+
     let in_cav_here = s.sub_meta.w > 0.5 && sub_inside_cavity_local(lp, sid, s.scale_inner.xyz, s.scale_inner.w);
 
     // Never inflate hollow Tube inner bore walls inward with +half_cell (keeps bores open while walls stay watertight!),
@@ -474,7 +526,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (!carved_out && d <= wall_pad) {
       let mid = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
-      if (d < best_d) {
+      let wins_voxel = (local_hit_cnt > best_hit_cnt) || (local_hit_cnt == best_hit_cnt && d < best_d);
+      if (wins_voxel) {
         let mrow = mats[mid];
         let t_loc = max(1.8, s.state.x + (b.thermo.x - s.state.y));
         let tc_mag = mrow.em1.y;
@@ -496,6 +549,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
           }
         }
         best_d = d;
+        best_hit_cnt = local_hit_cnt;
         best_body = i32(bi);
         best_sub = i32(si);
         best_mat = mid;
@@ -544,15 +598,29 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
       best_mesh_n_world,
       best_used_mesh_n
     );
-    out_v.occ_ids = vec4<f32>(1.0, f32(best_body), f32(best_sub), f32(best_mat));
+    var fv_solid = f32(countOneBits(occ_oct_mask)) * 0.125;
+    if (best_d < 0.0) {
+      fv_solid = max(fv_solid, clamp((-best_d) / max(1.0e-4, 0.5 * max_ds), 0.06, 1.0));
+    }
+    // Encode exact sub-voxel solid volume fraction into occ_ids.x as (1.0 + fv_solid) in [1.02, 2.0]:
+    // strictly > 0.5 for 100% compatibility with FVM/EM/Chemistry/MPM binary solid wall tests!
+    out_v.occ_ids = vec4<f32>(1.0 + clamp(fv_solid, 0.02, 1.0), f32(best_body), f32(best_sub), f32(best_mat));
     out_v.vel_t = vec4<f32>(v_body, t_s);
     out_v.em_prop = vec4<f32>(sig, mrow.em0.y, em_flag, cav_fill);
     out_v.mag_coil = vec4<f32>(mag_sum, max(1.0, mrow.em1.z));
     out_v.coil_sb = vec4<f32>(coil_j_sum, mrow.em0.z);
     out_v.surf_n = vec4<f32>(n_world_best, 1.0);
   } else {
-    out_v.occ_ids = vec4<f32>(0.0, -1.0, -1.0, 0.0);
-    out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, ru.domain_min.w);
+    let fv_part = f32(countOneBits(occ_oct_mask)) * 0.125;
+    if (sub_best_body >= 0 && fv_part > 0.005) {
+      // Partial sub-voxel solid overlap (< 0.5 so FVM/EM/Chemistry/MPM keep open fluid,
+      // while 2-group neutronics integrates exact sub-voxel fissile/reflector/absorber mass!).
+      out_v.occ_ids = vec4<f32>(clamp(0.45 * fv_part, 0.005, 0.45), f32(sub_best_body), f32(sub_best_sub), f32(sub_best_mat));
+      out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, sub_best_t);
+    } else {
+      out_v.occ_ids = vec4<f32>(0.0, -1.0, -1.0, 0.0);
+      out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, ru.domain_min.w);
+    }
     out_v.em_prop = vec4<f32>(0.0, 0.0, 0.0, cav_fill);
     out_v.mag_coil = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     out_v.coil_sb = vec4<f32>(0.0, 0.0, 0.0, 0.0);

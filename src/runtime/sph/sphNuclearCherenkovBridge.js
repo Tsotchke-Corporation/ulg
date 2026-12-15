@@ -17,7 +17,8 @@
  *    validated against ENDF/B and Geant4 transport benchmarks.
  */
 
-import { zForSymbol } from '../electronicStructure/periodicTable.js';
+import { symbolForZ, zForSymbol } from '../electronicStructure/periodicTable.js';
+import { deriveNuclearClosure } from '../nuclear/nuclearStructureGpu.js';
 import {
   NUCLEAR_DECAY_CHANNELS,
   ULG_CHERENKOV_CLOSURE_SCHEMA,
@@ -57,6 +58,69 @@ export function supportedIsotopesForMaterial(materialKey, channels = NUCLEAR_DEC
     if (ch && ch.Z === Z) matching.push(ch.isotope);
   }
   return Object.freeze(matching);
+}
+
+const gate1ElementScanCache = new Map();
+
+function scanGate1ElementNuclides(Z) {
+  if (!(Z >= 1 && Z <= 118)) return { hasStable: true, unstable: [] };
+  if (gate1ElementScanCache.has(Z)) return gate1ElementScanCache.get(Z);
+  const sym = symbolForZ(Z);
+  const aCenter = Math.max(Z, Math.round(Z * (2.0 + 0.0065 * Z)));
+  const aLo = Math.max(Z, aCenter - 10);
+  const aHi = Math.min(310, aCenter + 14);
+  let hasStable = false;
+  const unstable = [];
+  for (let A = aLo; A <= aHi; A += 1) {
+    const nuc = deriveNuclearClosure(Z, A);
+    if (!nuc) continue;
+    if (nuc.dominantMode === 'stable' || !Number.isFinite(nuc.log10HalfLifeS)) {
+      hasStable = true;
+    } else if (nuc.log10HalfLifeS >= 1.0 && nuc.log10HalfLifeS <= 20.0) {
+      unstable.push({
+        isotope: `${sym}-${A}`,
+        Z,
+        A,
+        mode: nuc.dominantMode,
+        log10HalfLifeS: nuc.log10HalfLifeS,
+        distFromValley: Math.abs(A - aCenter)
+      });
+    }
+  }
+  // Rank by longevity near the valley of stability so practical nuclides appear first
+  unstable.sort((a, b) => (b.log10HalfLifeS - a.log10HalfLifeS) || (a.distFromValley - b.distFromValley));
+  const res = Object.freeze({ hasStable, unstable: Object.freeze(unstable) });
+  gate1ElementScanCache.set(Z, res);
+  return res;
+}
+
+/**
+ * Discover curated + Gate 1 `deriveNuclearClosure(Z, A)` radioactive isotopes
+ * for ANY element across `Z = 1..118` (zero hardcoded element->isotope tables).
+ */
+export function discoverGate1IsotopesForMaterial(materialKey, {
+  channels = NUCLEAR_DECAY_CHANNELS,
+  maxChoices = 8
+} = {}) {
+  const Z = resolveElementZ(materialKey);
+  if (!(Z > 0)) return Object.freeze([]);
+  const out = [];
+  const seen = new Set();
+  for (const ch of Object.values(channels || NUCLEAR_DECAY_CHANNELS)) {
+    if (ch && ch.Z === Z && !seen.has(ch.isotope)) {
+      seen.add(ch.isotope);
+      out.push(ch.isotope);
+    }
+  }
+  const scan = scanGate1ElementNuclides(Z);
+  for (const item of scan.unstable) {
+    if (out.length >= maxChoices) break;
+    if (!seen.has(item.isotope)) {
+      seen.add(item.isotope);
+      out.push(item.isotope);
+    }
+  }
+  return Object.freeze(out);
 }
 
 export function normalizeIsotopeKey(raw, channels = NUCLEAR_DECAY_CHANNELS) {
@@ -99,6 +163,15 @@ export function resolveBodyIsotopeChannel(body, channels = NUCLEAR_DECAY_CHANNEL
     if (ch && ch.Z === Z && ch.naturallyAbundant === true) {
       return ch;
     }
+  }
+  // Pure Gate 1 first-principles check: if an element has ZERO stable isotopes
+  // along the valley of stability (e.g. trans-bismuth Z >= 84: Po, Ra, Th, Pu, Am...),
+  // auto-activate its longest-lived Gate 1 radioisotope cleanly with zero Z tables!
+  const scan = scanGate1ElementNuclides(Z);
+  if (!scan.hasStable && scan.unstable.length > 0) {
+    const longest = scan.unstable[0];
+    const ch = resolveNuclearDecayChannel(Z, longest.A, { channels: table });
+    if (ch && ch.mode !== 'stable') return ch;
   }
   return null;
 }
@@ -567,6 +640,7 @@ export function createSphNuclearCherenkovController({
       refractiveIndex: mediumInfo.refractiveIndex,
       refractiveIndexRgb: mediumInfo.refractiveIndexRgb || Object.freeze([mediumInfo.refractiveIndex, mediumInfo.refractiveIndex, mediumInfo.refractiveIndex]),
       mediumDensityKgPerM3: mediumInfo.densityKgPerM3 || 1000,
+      radialGammaHeating: true,
       sources: Object.freeze(sourceEntries.map((src) => Object.freeze({
         bodyId: src.bodyId,
         domainId: src.domainId,

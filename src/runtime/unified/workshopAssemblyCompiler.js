@@ -1347,18 +1347,16 @@ export function buildWorkshopPresets() {
     description: 'UO₂ fuel rods + C graphite moderator inside a water-filled 316LN pressure vessel go critical via GPU 2-group neutronics; drag the physical B₄C control rod down to SCRAM! Fission heat boils H₂O (Eshkol IAPWS-97 FVM) and steam accelerates a bladed Al/Ti turbine + Cu/Nd generator inside precision Graphite journal bearings.',
     environment: 'earth_lab',
     parts: [
-      { id: 'rx-base', name: '316LN Reactor Base', shape: 'Cylinder', material: '316LN', pos: [-0.45, 0.08, 0], scale: [0.58, 0.08, 0.58], weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'rx-wall', name: '316LN Pressure Vessel', shape: 'Tube', material: '316LN', pos: [-0.45, 0.62, 0], scale: [0.56, 0.48, 0.56], innerRadiusRatio: 0.80, cavityFill: 'h2o', tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'rx-lid', name: '316LN Vessel Head Lid', shape: 'Tube', material: '316LN', pos: [-0.45, 1.13, 0], scale: [0.58, 0.04, 0.58], innerRadiusRatio: 0.26, tempK: 540, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'mod-1', name: 'C Graphite Moderator 1', shape: 'Cylinder', material: 'C', pos: [-0.45, 0.535, 0.305], scale: [0.095, 0.385, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'mod-2', name: 'C Graphite Moderator 2', shape: 'Cylinder', material: 'C', pos: [-0.714, 0.535, -0.153], scale: [0.095, 0.385, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'mod-3', name: 'C Graphite Moderator 3', shape: 'Cylinder', material: 'C', pos: [-0.186, 0.535, -0.153], scale: [0.095, 0.385, 0.095], tempK: 560, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'fuel-1', name: 'UO₂ Fuel Bundle A', shape: 'Cylinder', material: 'UO2', pos: [-0.238, 0.535, 0.123], scale: [0.115, 0.385, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'fuel-2', name: 'UO₂ Fuel Bundle B', shape: 'Cylinder', material: 'UO2', pos: [-0.662, 0.535, 0.123], scale: [0.115, 0.385, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'fuel-3', name: 'UO₂ Fuel Bundle C', shape: 'Cylinder', material: 'UO2', pos: [-0.45, 0.535, -0.245], scale: [0.115, 0.385, 0.115], tempK: 640, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-base', name: '316LN Reactor Base', shape: 'Cylinder', material: '316LN', pos: [-0.45, 0.08, 0], scale: [0.58, 0.08, 0.58], tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-wall', name: '316LN Pressure Vessel', shape: 'Tube', material: '316LN', pos: [-0.45, 0.50, 0], scale: [0.56, 0.36, 0.56], innerRadiusRatio: 0.80, cavityFill: 'h2o', tempK: 368, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-dome', name: '316LN Upper Steam Dome', shape: 'Tube', material: '316LN', pos: [-0.45, 0.98, 0], scale: [0.56, 0.12, 0.56], innerRadiusRatio: 0.80, cavityFill: 'none', tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'rx-lid', name: '316LN Vessel Head Lid', shape: 'Tube', material: '316LN', pos: [-0.45, 1.13, 0], scale: [0.58, 0.04, 0.58], innerRadiusRatio: 0.26, tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'mod-1', name: 'C Graphite Moderator 1', shape: 'Cylinder', material: 'C', pos: [-0.45, 0.50, 0.305], scale: [0.095, 0.35, 0.095], tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'mod-2', name: 'C Graphite Moderator 2', shape: 'Cylinder', material: 'C', pos: [-0.714, 0.50, -0.153], scale: [0.095, 0.35, 0.095], tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'mod-3', name: 'C Graphite Moderator 3', shape: 'Cylinder', material: 'C', pos: [-0.186, 0.50, -0.153], scale: [0.095, 0.35, 0.095], tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
       { id: 'rod-guide', name: '316LN Rod Guide Tube', shape: 'Tube', material: '316LN', pos: [-0.45, 1.30, 0], scale: [0.165, 0.20, 0.165], innerRadiusRatio: 0.72, weldGroupId: 'reactor-vessel', isStatic: true },
-      { id: 'b4c-rod', name: 'B₄C Control Rod Cluster', shape: 'Cylinder', material: 'B4C', pos: [-0.45, 1.50, 0], scale: [0.095, 0.34, 0.095], tempK: 340, isStatic: true },
-      { id: 'steam-duct', name: '316LN Steam Nozzle', shape: 'Tube', material: '316LN', pos: [0.265, 0.98, 0], rotDeg: [0, 0, 90], scale: [0.108, 0.275, 0.108], innerRadiusRatio: 0.80, cavityFill: 'h2o', tempK: 580, weldGroupId: 'reactor-vessel', isStatic: true },
+      { id: 'b4c-rod', name: 'B₄C Control Rod Cluster', shape: 'Cylinder', material: 'B4C', pos: [-0.45, 1.50, 0], scale: [0.095, 0.34, 0.095], tempK: 305, isStatic: true },
+      { id: 'steam-duct', name: '316LN Steam Nozzle', shape: 'Tube', material: '316LN', pos: [0.23, 0.98, 0], rotDeg: [0, 0, 90], scale: [0.145, 0.31, 0.145], innerRadiusRatio: 0.82, tempK: 305, weldGroupId: 'reactor-vessel', isStatic: true },
       // Floor-bolted coaxial +X twin-bearing straddle turbine & axial generator stator casting with precision Graphite (C) bearings (3.2 mm radial, ±4.0 mm axial!)
       { id: 'turb-base', name: 'Fe Turbine Skid Plate', shape: 'Box', material: 'Fe', pos: [0.98, 0.03, 0], scale: [0.36, 0.03, 0.20], weldGroupId: 'turb-frame', isStatic: true },
       { id: 'turb-stand-f', name: 'Fe Front Bearing Pedestal', shape: 'Box', material: 'Fe', pos: [0.78, 0.38, 0], scale: [0.044, 0.33, 0.11], weldGroupId: 'turb-frame', isStatic: true },
@@ -1387,7 +1385,12 @@ export function buildWorkshopPresets() {
           weldGroupId: 'turbine-rotor'
         };
       }),
-      { id: 'gen-disk', name: 'Cu Generator Disk', shape: 'Cylinder', material: 'Cu', pos: [1.075, 0.78, 0], rotDeg: [0, 0, 90], scale: [0.18, 0.015, 0.18], weldGroupId: 'turbine-rotor' }
+      { id: 'gen-disk', name: 'Cu Generator Disk', shape: 'Cylinder', material: 'Cu', pos: [1.075, 0.78, 0], rotDeg: [0, 0, 90], scale: [0.18, 0.015, 0.18], weldGroupId: 'turbine-rotor' },
+      // Separate UO2 fuel assemblies submerged cleanly inside rx-wall liquid water (y=0.15..0.85, strictly below
+      // the empty upper steam dome rx-dome & steam-duct at y=0.98 so cold water NEVER spills out when SCRAMmed!)
+      { id: 'fuel-1', name: 'UO₂ Fuel Bundle A', shape: 'Cylinder', material: 'UO2', pos: [-0.238, 0.50, 0.123], scale: [0.115, 0.35, 0.115], tempK: 305, isStatic: true },
+      { id: 'fuel-2', name: 'UO₂ Fuel Bundle B', shape: 'Cylinder', material: 'UO2', pos: [-0.662, 0.50, 0.123], scale: [0.115, 0.35, 0.115], tempK: 305, isStatic: true },
+      { id: 'fuel-3', name: 'UO₂ Fuel Bundle C', shape: 'Cylinder', material: 'UO2', pos: [-0.45, 0.50, -0.245], scale: [0.115, 0.35, 0.115], tempK: 305, isStatic: true }
     ]
   };
 

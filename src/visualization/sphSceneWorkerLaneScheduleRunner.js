@@ -1056,7 +1056,14 @@ export async function runWorkerLaneSchroederResidentScheduleRecord(ctx, {
                   dt,
                   gravityMPerS2: Array.isArray(gravityMPerS2) ? [...gravityMPerS2] : gravityMPerS2,
                   cflFactor,
-                  ...(eshkolSse1Requested ? { eshkolSse1Engine: true, backend: 'eshkol-sse1', ...(residentStepOptions?.eshkolSse1Options ? { eshkolSse1Options: residentStepOptions.eshkolSse1Options } : {}) } : {}),
+                  ...(eshkolSse1Requested ? {
+                    eshkolSse1Engine: true,
+                    backend: 'eshkol-sse1',
+                    ...(residentStepOptions?.physicalLawGroups ? { physicalLawGroups: residentStepOptions.physicalLawGroups } : {}),
+                    ...(residentStepOptions?.ambientPressurePa != null && (Number(residentStepOptions.ambientPressurePa) > 0 || residentStepOptions?.ambientPressureEvidence?.source !== 'vacuum-default-no-atmospheric-evidence') ? { ambientPressurePa: residentStepOptions.ambientPressurePa } : {}),
+                    ...(residentStepOptions?.internalPressureScale != null ? { internalPressureScale: residentStepOptions.internalPressureScale } : {}),
+                    ...(residentStepOptions?.eshkolSse1Options ? { eshkolSse1Options: residentStepOptions.eshkolSse1Options } : {})
+                  } : {}),
                   ...(renderRequest
                     ? {
                         presentationWorkerRenderRetainedStageOutput: {

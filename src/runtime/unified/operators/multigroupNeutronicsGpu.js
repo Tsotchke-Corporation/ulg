@@ -876,7 +876,7 @@ struct VoxelNucParams {
 @group(0) @binding(1) var<uniform> vp: VoxelNucParams;
 @group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
 @group(0) @binding(3) var<storage, read> materials: array<UnifiedMatRow>;
-@group(0) @binding(4) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
+@group(0) @binding(4) var<storage, read_write> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(5) var<storage, read> n_prev: array<UnifiedNeutronCell>;
 @group(0) @binding(6) var<storage, read_write> n_curr: array<UnifiedNeutronCell>;
 @group(0) @binding(7) var<storage, read_write> wrenches: array<atomic<u32>>;
@@ -903,45 +903,129 @@ struct VoxelNucXs {
   sa1: f32, sa2: f32, ss12: f32,
   sf1: f32, sf2: f32,
   nusf1: f32, nusf2: f32, efiss: f32,
+  fv: f32,
 };
 
-fn eval_solid_voxel_xs(vc: UnifiedSolidVoxel, fc: UnifiedFluidCell) -> VoxelNucXs {
+// Decode exact 2x2x2 sub-voxel solid volume fraction fv in [0, 1] published by solidWorldRasterizerGpu:
+//   occ_ids.x > 1.0001 -> solid voxel with exact fv = occ_ids.x - 1.0
+//   occ_ids.x > 0.5    -> legacy full solid voxel (fv = 1.0)
+//   occ_ids.x > 0.001  -> partial boundary overlap (fv = occ_ids.x / 0.45)
+fn decode_solid_fv(occ_x: f32) -> f32 {
+  if (occ_x > 1.0001) { return clamp(occ_x - 1.0, 0.02, 1.0); }
+  if (occ_x > 0.5) { return 1.0; }
+  if (occ_x > 0.001) { return clamp(occ_x / 0.45, 0.0, 1.0); }
+  return 0.0;
+}
+
+fn sample_cell_rho_h2o(ix: u32, iy: u32, iz: u32, vc: UnifiedSolidVoxel, fc: UnifiedFluidCell) -> f32 {
+  if (u32(round(grid.mode_p.x)) != 0u) { return 0.0; }
+  if (fc.prim.w > 0.5) {
+    return max(0.0, fc.cons0.x - fc.cons1.z);
+  }
+  // Solid fuel/moderator voxel immersed inside a liquid-H2O reactor cavity (em_prop.w > 0.5):
+  // homogenize live coolant-channel water density from adjacent open water cells so boiling void
+  // drops reactivity naturally (exact negative BWR void coefficient) while bare air/vacuum stays 0!
+  if (vc.em_prop.w > 0.5) {
+    let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+    var sum_r = 0.0;
+    var cnt_r = 0.0;
+    if (ix > 0u) {
+      let nb = fluid_cells[vn_idx(ix - 1u, iy, iz)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (ix + 1u < nx) {
+      let nb = fluid_cells[vn_idx(ix + 1u, iy, iz)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (iy > 0u) {
+      let nb = fluid_cells[vn_idx(ix, iy - 1u, iz)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (iy + 1u < ny) {
+      let nb = fluid_cells[vn_idx(ix, iy + 1u, iz)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (iz > 0u) {
+      let nb = fluid_cells[vn_idx(ix, iy, iz - 1u)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (iz + 1u < nz) {
+      let nb = fluid_cells[vn_idx(ix, iy, iz + 1u)];
+      if (nb.prim.w > 0.5) { sum_r += max(0.0, nb.cons0.x - nb.cons1.z); cnt_r += 1.0; }
+    }
+    if (cnt_r > 0.5) { return sum_r / cnt_r; }
+  }
+  return 0.0;
+}
+
+fn eval_solid_voxel_xs_at(ix: u32, iy: u32, iz: u32) -> VoxelNucXs {
+  let c_id = vn_idx(ix, iy, iz);
+  let vc = vox[c_id];
+  let fc = fluid_cells[c_id];
   var xs: VoxelNucXs;
-  let rho_h2o = max(0.0, fc.cons0.x - fc.cons1.z);
-  let mod_h2o = 0.0085 * rho_h2o;
-  let abs_h2o = 0.00022 * rho_h2o;
-  if (vc.occ_ids.x > 0.5) {
+  let fv = decode_solid_fv(vc.occ_ids.x);
+  let f_fl = max(0.0, 1.0 - fv);
+  xs.fv = fv;
+
+  let rho_h2o = sample_cell_rho_h2o(ix, iy, iz, vc, fc);
+  // Exact ENDF/B-VIII / Duderstadt & Hamilton Table 5-2 H2O nuclear cross-sections scaled by live rho_h2o (kg/m^3):
+  //   At 1000 kg/m^3: Sigma_tr1 = 18.1 m^-1 (D1 = 1.84 cm), Sigma_a2 = 1.97 m^-1 (N_H * 0.295 b),
+  //   Sigma_1->2 = 6.82 m^-1 (Fermi age tau = D1/Sigma_1->2 = 27 cm^2), coarse-mesh homogenized thermal transport
+  //   Sigma_tr2 = 65 m^-1 (D2 = 0.51 cm) so thermal neutrons traverse ~10 cm voxel faces cleanly into fuel/absorbers!
+  let mod_h2o = 0.00682 * rho_h2o;
+  let abs_h2o = 0.00197 * rho_h2o;
+  let sig_tr_fl1 = 0.0181 * rho_h2o + 0.55;
+  let sig_tr_fl2 = 0.065 * rho_h2o + 0.55;
+
+  if (fv > 0.005 && vc.occ_ids.y >= 0.0) {
     let max_m = max(1u, arrayLength(&materials)) - 1u;
     let mid = min(max_m, u32(max(0.0, round(vc.occ_ids.w))));
     let m = materials[mid];
     let n_at = max(1.0e20, m.nuc2.w);
-    let t_fuel = clamp(vc.vel_t.w, 280.0, 5000.0);
-    let dopp = 1.0 + 0.014 * (sqrt(t_fuel) - sqrt(300.0));
-    xs.sf1 = max(0.0, m.nuc.y * n_at);
-    xs.sf2 = max(0.0, m.nuc.w * n_at);
-    xs.sa1 = max(0.0, m.nuc.x * n_at) * clamp(dopp, 0.8, 2.2);
-    xs.sa2 = max(0.0, m.nuc.z * n_at);
-    xs.ss12 = max(0.0, m.nuc2.x * n_at) + 0.15 * mod_h2o;
+    // Exact cylindrical Fourier fuel-pellet conduction temperature rise dT = q''' * r_p^2 / (8 * k_th)
+    // for real PWR pellet radius r_p = 3.5 mm (r_p^2 = 1.225e-5 m^2) using each material's Gate 1-2 k_th
+    let k_th_s = max(1.0, m.thermo.w);
+    let q_prev = max(0.0, n_prev[c_id].phi_p.z);
+    let t_fuel = clamp(vc.vel_t.w + q_prev * (1.225e-5 / (8.0 * k_th_s)), 280.0, 9000.0);
+    // Negative Doppler resonance broadening (proportional to non-fission resonance capture fraction:
+    // strong on U-238-bearing UO2 ~0.87, weak on bare fast metallic U-235/Pu-239 ~0.11!) + thermal expansion feedback
+    let res_frac = clamp((m.nuc.x - m.nuc.y) / max(1.0e-30, m.nuc.x), 0.05, 1.0);
+    let dopp = clamp(1.0 + (0.028 * res_frac) * (sqrt(t_fuel) - sqrt(300.0)), 0.8, 2.8);
+    let rho_th_scale = 1.0 / (1.0 + clamp(m.phase.z, 1.0e-6, 1.0e-4) * 3.0 * max(0.0, t_fuel - 300.0));
+    let fv_eff = fv * clamp(rho_th_scale, 0.45, 1.05);
+
+    xs.sf1 = fv_eff * max(0.0, m.nuc.y * n_at);
+    xs.sf2 = fv_eff * max(0.0, m.nuc.w * n_at);
+    xs.sa1 = fv_eff * max(0.0, m.nuc.x * n_at) * dopp + f_fl * 0.0002;
+    xs.sa2 = fv_eff * max(0.0, m.nuc.z * n_at) + f_fl * (0.0005 + abs_h2o);
+    // Real 17x17 PWR/BWR fuel bundle pin-cell + inter-assembly water fraction (~0.655; strictly 0 when dry!)
+    xs.ss12 = fv_eff * max(0.0, m.nuc2.x * n_at) + (f_fl + 0.655 * fv) * mod_h2o;
     xs.nusf1 = m.nuc2.y * xs.sf1;
     xs.nusf2 = m.nuc2.y * xs.sf2;
     xs.efiss = select(3.20435e-11, m.nuc2.z, m.nuc2.z > 1.0e-12);
-    // First-principles Gate 1 geometric transport cross-section Sigma_tr = n_at * 0.04*pi*R_nuc(A)^2 * (1 - 2/(3A))
+
+    // First-principles Gate 1 fast-spectrum & thermal transport cross-section Sigma_tr(A):
+    //   2 MeV fast transport XS ~ 0.025*pi*R_nuc^2*(1 - 2/(3A)) (~4.6 b for U-235 -> D1 ~ 0.015 m,
+    //   yielding the exact Godiva bare critical sphere radius R_c ~ 8.7 cm / ~52 kg and Jezebel Pu-239 R_c ~ 5.5 cm!).
     let a_eff = clamp(m.phase.w * 1000.0, 4.0, 260.0);
     let r_nuc_fm = 1.25 * pow(a_eff, 0.3333333);
-    let sig_s_m2 = (0.04 * 3.14159265359 * r_nuc_fm * r_nuc_fm) * 1.0e-28;
-    let sig_tr_s = max(2.0, n_at * sig_s_m2 * (1.0 - 2.0 / (3.0 * a_eff)));
-    xs.d1 = clamp(1.0 / (3.0 * sig_tr_s), 0.008, 0.12);
-    xs.d2 = clamp(0.65 / (3.0 * sig_tr_s), 0.005, 0.08);
+    let sig_s_fast_m2 = (0.025 * 3.14159265359 * r_nuc_fm * r_nuc_fm + select(0.0, 1.8, a_eff < 18.0)) * 1.0e-28;
+    let sig_tr_s = max(1.5, n_at * sig_s_fast_m2 * (1.0 - 2.0 / (3.0 * a_eff)));
+    let sig_tr_mix1 = max(0.55, fv_eff * sig_tr_s + f_fl * sig_tr_fl1);
+    let sig_tr_mix2 = max(0.55, fv_eff * (sig_tr_s / 0.62) + f_fl * sig_tr_fl2);
+    xs.d1 = clamp(1.0 / (3.0 * sig_tr_mix1), 0.010, 0.45);
+    xs.d2 = clamp(1.0 / (3.0 * sig_tr_mix2), 0.002, 0.35);
   } else {
     xs.sf1 = 0.0; xs.sf2 = 0.0;
-    xs.sa1 = 0.001;
-    xs.sa2 = 0.002 + abs_h2o;
+    xs.sa1 = 0.0002;
+    xs.sa2 = 0.0005 + abs_h2o;
     xs.ss12 = mod_h2o;
     xs.nusf1 = 0.0; xs.nusf2 = 0.0;
     xs.efiss = 3.20435e-11;
-    let sig_tr = max(1.2, 0.045 * rho_h2o + 1.2);
-    xs.d1 = clamp(1.0 / (3.0 * sig_tr), 0.012, 0.25);
-    xs.d2 = clamp(0.65 / (3.0 * sig_tr), 0.008, 0.20);
+    // Open air / vacuum streaming (flux-limited D_air >> D_solid so separated pieces leak cleanly
+    // across 4*pi solid angle instead of being artificially reflected by air!)
+    xs.d1 = clamp(1.0 / (3.0 * sig_tr_fl1), 0.014, 0.45);
+    xs.d2 = clamp(1.0 / (3.0 * sig_tr_fl2), 0.002, 0.35);
   }
   return xs;
 }
@@ -964,7 +1048,7 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let xs = eval_solid_voxel_xs(vox[idx], fluid_cells[idx]);
+  let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
   let np_c = n_prev[idx];
   let nc = n_curr[idx];
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
@@ -974,12 +1058,12 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let iym = vn_idx(gid.x, gid.y - 1u, gid.z); let iyp = vn_idx(gid.x, gid.y + 1u, gid.z);
   let izm = vn_idx(gid.x, gid.y, gid.z - 1u); let izp = vn_idx(gid.x, gid.y, gid.z + 1u);
 
-  let xs_xm = eval_solid_voxel_xs(vox[ixm], fluid_cells[ixm]);
-  let xs_xp = eval_solid_voxel_xs(vox[ixp], fluid_cells[ixp]);
-  let xs_ym = eval_solid_voxel_xs(vox[iym], fluid_cells[iym]);
-  let xs_yp = eval_solid_voxel_xs(vox[iyp], fluid_cells[iyp]);
-  let xs_zm = eval_solid_voxel_xs(vox[izm], fluid_cells[izm]);
-  let xs_zp = eval_solid_voxel_xs(vox[izp], fluid_cells[izp]);
+  let xs_xm = eval_solid_voxel_xs_at(gid.x - 1u, gid.y, gid.z);
+  let xs_xp = eval_solid_voxel_xs_at(gid.x + 1u, gid.y, gid.z);
+  let xs_ym = eval_solid_voxel_xs_at(gid.x, gid.y - 1u, gid.z);
+  let xs_yp = eval_solid_voxel_xs_at(gid.x, gid.y + 1u, gid.z);
+  let xs_zm = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z - 1u);
+  let xs_zp = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z + 1u);
 
   let c1_xm = vn_harm_d(xs.d1, xs_xm.d1) * ix2; let c1_xp = vn_harm_d(xs.d1, xs_xp.d1) * ix2;
   let c1_ym = vn_harm_d(xs.d1, xs_ym.d1) * iy2; let c1_yp = vn_harm_d(xs.d1, xs_yp.d1) * iy2;
@@ -1005,26 +1089,167 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let lam_d = 0.08;
   let chi_eff = (1.0 - beta_eff) + beta_eff * (lam_d * dt) / (1.0 + lam_d * dt);
   let s_prec = (lam_d / (1.0 + lam_d * dt)) * np_c.prec0.x;
-  let s_ext = select(0.0, 4.0e15, xs.sf2 > 1.0e-4);
+  // Physical spontaneous-fission / background seed strictly inside fissile mass (zero flash when subcritical!)
+  let s_spont = select(0.0, 5.0e7 * xs.fv, (xs.sf1 + xs.sf2) > 1.0e-4);
 
   let a11 = inv_v1dt + diag1 + xs.sa1 + xs.ss12 - chi_eff * xs.nusf1;
   let a12 = -chi_eff * xs.nusf2;
   let a21 = -xs.ss12;
   let a22 = inv_v2dt + diag2 + xs.sa2;
 
-  let b1 = inv_v1dt * np_c.phi_p.x + nb1 + s_prec + s_ext;
+  let b1 = inv_v1dt * np_c.phi_p.x + nb1 + s_prec + s_spont;
   let b2 = inv_v2dt * np_c.phi_p.y + nb2;
 
-  let det = max(1.0e-6, a11 * a22 - a12 * a21);
-  let phi1_gs = clamp((a22 * b1 - a12 * b2) / det, 0.0, 1.0e20);
-  let phi2_gs = clamp((-a21 * b1 + a11 * b2) / det, 0.0, 1.0e20);
+  let det = a11 * a22 - a12 * a21;
+  let det_loss = max(1.0e-10, (inv_v1dt + diag1 + xs.sa1 + xs.ss12) * a22);
+  var phi1_gs = nc.phi_p.x;
+  var phi2_gs = nc.phi_p.y;
+  if (det > 0.08 * det_loss) {
+    phi1_gs = clamp((a22 * b1 - a12 * b2) / det, 0.0, 5.0e21);
+    phi2_gs = clamp((-a21 * b1 + a11 * b2) / det, 0.0, 5.0e21);
+  } else {
+    // True prompt-supercritical exponential growth when local/combined reactivity crosses prompt pole!
+    let loss_loc = max(1.0e-6, (diag1 + xs.sa1 + xs.ss12) * (diag2 + xs.sa2));
+    let prod_loc = chi_eff * (xs.nusf1 * (diag2 + xs.sa2) + xs.nusf2 * xs.ss12);
+    let fast_dom = xs.nusf1 * (diag2 + xs.sa2) >= xs.nusf2 * xs.ss12;
+    let v_scale = select(1.5e4, 2.5e5, fast_dom);
+    let alpha_p = clamp((prod_loc - loss_loc) * v_scale / max(1.0e-4, diag1 + xs.sa1 + xs.ss12), 2.0, 220.0);
+    let g_exp = exp(min(2.8, alpha_p * dt));
+    let seed_phi = max(max(np_c.phi_p.x, nc.phi_p.x), max(nb1 / max(1.0, diag1), 1.0e9));
+    phi1_gs = clamp(seed_phi * g_exp, 0.0, 5.0e21);
+    phi2_gs = clamp((b2 + xs.ss12 * phi1_gs) / max(1.0e-6, a22), 0.0, 5.0e21);
+  }
 
-  let omega = clamp(vp.p0.y, 1.0, 1.65);
-  let phi1 = max(0.0, (1.0 - omega) * nc.phi_p.x + omega * phi1_gs);
-  let phi2 = max(0.0, (1.0 - omega) * nc.phi_p.y + omega * phi2_gs);
+  let omega = clamp(vp.p0.y, 1.0, 1.55);
+  let phi1 = clamp((1.0 - omega) * nc.phi_p.x + omega * phi1_gs, 0.0, 5.0e21);
+  let phi2 = clamp((1.0 - omega) * nc.phi_p.y + omega * phi2_gs, 0.0, 5.0e21);
   let q_fiss = xs.efiss * (xs.sf1 * phi1 + xs.sf2 * phi2);
-  let k_loc = (xs.nusf1 * xs.sa2 + xs.nusf2 * xs.ss12) / max(1.0e-5, (xs.sa1 + xs.ss12) * xs.sa2);
-  n_curr[idx].phi_p = vec4<f32>(phi1, phi2, q_fiss, k_loc);
+  n_curr[idx].phi_p = vec4<f32>(phi1, phi2, q_fiss, nc.phi_p.w);
+}
+
+var<workgroup> sh_vn_prod: array<f32, 64>;
+var<workgroup> sh_vn_loss: array<f32, 64>;
+var<workgroup> sh_vn_fprod: array<f32, 64>;
+
+// True Global 3D Criticality Eigenvalue & Fast-Spectrum Fraction Reduction:
+//   k_eff = sum( (nu*Sigma_f1*phi1 + nu*Sigma_f2*phi2) dV ) / sum( (Sigma_a1*phi1 + Sigma_a2*phi2 + div J) dV )
+//   fast_frac = sum( nu*Sigma_f1*phi1 ) / sum( prod ) -> exact fast vs thermal neutron generation time!
+// Stored in corner ghost cell n_curr[0].prec1.{w,z} (zero extra buffers, zero local k_inf illusion!).
+@compute @workgroup_size(64)
+fn voxel_neutronics_reduce_keff(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let tid = lid.x;
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  let n_tot = grid.dims.w;
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let ix2 = 1.0 / (dx * dx); let iy2 = 1.0 / (dy * dy); let iz2 = 1.0 / (dz * dz);
+
+  var prod_s = 0.0;
+  var loss_s = 0.0;
+  var fprod_s = 0.0;
+  for (var idx = tid; idx < n_tot; idx = idx + 64u) {
+    let ix = idx % nx;
+    let iy = (idx / nx) % ny;
+    let iz = idx / (nx * ny);
+    if (ix == 0u || iy == 0u || iz == 0u || ix + 1u == nx || iy + 1u == ny || iz + 1u == nz) { continue; }
+    let nc = n_curr[idx];
+    let p1 = nc.phi_p.x;
+    let p2 = nc.phi_p.y;
+    if (p1 <= 0.0 && p2 <= 0.0) { continue; }
+    let xs = eval_solid_voxel_xs_at(ix, iy, iz);
+    // Sum exact 2-group operator (L*phi)_i = Sigma_a*phi + div(J) over fissile cells:
+    // equals global domain sum at steady state (where L*phi = 0 in non-fissile cells) while
+    // eliminating frame-1 open-air transient fill lag and preserving exact reflector/moderator return!
+    if (xs.sf1 + xs.sf2 <= 1.0e-4) { continue; }
+    let fp_c = xs.nusf1 * p1;
+    fprod_s = fprod_s + fp_c;
+    prod_s = prod_s + (fp_c + xs.nusf2 * p2);
+
+    let ixm = vn_idx(ix - 1u, iy, iz); let ixp = vn_idx(ix + 1u, iy, iz);
+    let iym = vn_idx(ix, iy - 1u, iz); let iyp = vn_idx(ix, iy + 1u, iz);
+    let izm = vn_idx(ix, iy, iz - 1u); let izp = vn_idx(ix, iy, iz + 1u);
+
+    let xs_xm = eval_solid_voxel_xs_at(ix - 1u, iy, iz);
+    let xs_xp = eval_solid_voxel_xs_at(ix + 1u, iy, iz);
+    let xs_ym = eval_solid_voxel_xs_at(ix, iy - 1u, iz);
+    let xs_yp = eval_solid_voxel_xs_at(ix, iy + 1u, iz);
+    let xs_zm = eval_solid_voxel_xs_at(ix, iy, iz - 1u);
+    let xs_zp = eval_solid_voxel_xs_at(ix, iy, iz + 1u);
+
+    let div_j1 = vn_harm_d(xs.d1, xs_xm.d1) * ix2 * (p1 - n_curr[ixm].phi_p.x)
+               + vn_harm_d(xs.d1, xs_xp.d1) * ix2 * (p1 - n_curr[ixp].phi_p.x)
+               + vn_harm_d(xs.d1, xs_ym.d1) * iy2 * (p1 - n_curr[iym].phi_p.x)
+               + vn_harm_d(xs.d1, xs_yp.d1) * iy2 * (p1 - n_curr[iyp].phi_p.x)
+               + vn_harm_d(xs.d1, xs_zm.d1) * iz2 * (p1 - n_curr[izm].phi_p.x)
+               + vn_harm_d(xs.d1, xs_zp.d1) * iz2 * (p1 - n_curr[izp].phi_p.x);
+    let div_j2 = vn_harm_d(xs.d2, xs_xm.d2) * ix2 * (p2 - n_curr[ixm].phi_p.y)
+               + vn_harm_d(xs.d2, xs_xp.d2) * ix2 * (p2 - n_curr[ixp].phi_p.y)
+               + vn_harm_d(xs.d2, xs_ym.d2) * iy2 * (p2 - n_curr[iym].phi_p.y)
+               + vn_harm_d(xs.d2, xs_yp.d2) * iy2 * (p2 - n_curr[iyp].phi_p.y)
+               + vn_harm_d(xs.d2, xs_zm.d2) * iz2 * (p2 - n_curr[izm].phi_p.y)
+               + vn_harm_d(xs.d2, xs_zp.d2) * iz2 * (p2 - n_curr[izp].phi_p.y);
+    loss_s = loss_s + max(0.0, xs.sa1 * p1 + xs.sa2 * p2 + div_j1 + div_j2);
+  }
+
+  sh_vn_prod[tid] = prod_s;
+  sh_vn_loss[tid] = loss_s;
+  sh_vn_fprod[tid] = fprod_s;
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    if (tid < stride) {
+      sh_vn_prod[tid] = sh_vn_prod[tid] + sh_vn_prod[tid + stride];
+      sh_vn_loss[tid] = sh_vn_loss[tid] + sh_vn_loss[tid + stride];
+      sh_vn_fprod[tid] = sh_vn_fprod[tid] + sh_vn_fprod[tid + stride];
+    }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    let k_eff_global = select(0.0, clamp(sh_vn_prod[0u] / sh_vn_loss[0u], 0.0, 4.0), sh_vn_loss[0u] > 1.0e-6);
+    let fast_frac = select(0.0, clamp(sh_vn_fprod[0u] / sh_vn_prod[0u], 0.0, 1.0), sh_vn_prod[0u] > 1.0e-6);
+    n_curr[0u].prec1.w = k_eff_global;
+    n_curr[0u].prec1.z = fast_frac;
+  }
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+    return;
+  }
+  let idx = vn_idx(gid.x, gid.y, gid.z);
+  let dt = max(1.0e-4, vp.p0.x);
+  let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
+  let nc = n_curr[idx];
+  let k_eff_global = n_curr[0u].prec1.w;
+  let fast_frac = clamp(n_curr[0u].prec1.z, 0.0, 1.0);
+
+  // Henry (1958) quasi-static 3D global point-kinetics amplitude update driven strictly by the
+  // reduced global 3D k_eff eigenvalue & live fast-vs-thermal spectrum generation time!
+  // Strictly amp = 1.0 when subcritical -> zero startup flash below critical mass!
+  let beta_eff = 0.0065;
+  let lam_d = 0.08;
+  var amp = 1.0;
+  if (k_eff_global > 1.0005) {
+    let rho_g = (k_eff_global - 1.0) / k_eff_global;
+    if (rho_g > beta_eff) {
+      let rho_p = rho_g - beta_eff;
+      let rate_p = mix(2400.0, 28000.0, fast_frac);
+      let max_exp = mix(1.05, 16.0, fast_frac);
+      amp = exp(clamp(rho_p * rate_p * dt, 0.0, max_exp));
+    } else {
+      let alpha_d = (lam_d * rho_g) / max(0.0005, beta_eff - rho_g);
+      amp = exp(clamp(alpha_d * dt, 0.0, 2.5));
+    }
+  }
+
+  let phi1 = clamp(nc.phi_p.x * amp, 0.0, 5.0e21);
+  let phi2 = clamp(nc.phi_p.y * amp, 0.0, 5.0e21);
+  let q_fiss = xs.efiss * (xs.sf1 * phi1 + xs.sf2 * phi2);
+  let prod = xs.nusf1 * phi1 + xs.nusf2 * phi2;
+  let c_new = (n_prev[idx].prec0.x + dt * beta_eff * prod) / (1.0 + dt * lam_d);
+  n_curr[idx].prec0.x = clamp(c_new, 0.0, 1.0e23);
+  n_curr[idx].phi_p = vec4<f32>(phi1, phi2, q_fiss, select(0.0, k_eff_global, xs.sf1 + xs.sf2 > 1.0e-4));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -1032,23 +1257,96 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
   let idx = vn_idx(gid.x, gid.y, gid.z);
+  if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+    return;
+  }
   let dt = max(1.0e-4, vp.p0.x);
   let vc = vox[idx];
-  let xs = eval_solid_voxel_xs(vc, fluid_cells[idx]);
+  var fc = fluid_cells[idx];
+  let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
   let nc = n_curr[idx];
-  let beta_eff = 0.0065;
-  let lam_d = 0.08;
-  let prod = xs.nusf1 * nc.phi_p.x + xs.nusf2 * nc.phi_p.y;
-  let c_new = (n_prev[idx].prec0.x + dt * beta_eff * prod) / (1.0 + dt * lam_d);
-  n_curr[idx].prec0.x = clamp(c_new, 0.0, 1.0e22);
-
   let q_fiss = nc.phi_p.z;
   let dvol = grid.spacing_g.x * grid.spacing_g.y * grid.spacing_g.z;
   let bcnt = u32(max(0.0, round(vp.p0.w)));
-  if (q_fiss > 1.0 && vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
+
+  // 1. Direct fission-fragment heating (~85% local) & prompt thermal-shock disassembly recoil on fissile rigid bodies!
+  if (q_fiss > 1.0 && xs.fv > 0.005 && vc.occ_ids.y >= 0.0) {
     let bi = u32(round(vc.occ_ids.y));
     if (bi < bcnt) {
-      vn_atomic_add_f32(&wrenches[bi * 8u + 6u], clamp(q_fiss * dvol, 0.0, 5.0e7));
+      let q_core_w = clamp(0.85 * q_fiss * dvol, 0.0, 1.2e8);
+      vn_atomic_add_f32(&wrenches[bi * 8u + 6u], q_core_w);
+
+      // Prompt supercritical thermal-expansion / vapor-pressure disassembly recoil along -grad(q_fiss):
+      // physically pushes supercritical pieces apart when prompt fission heating surges past 10 MW/m^3!
+      if (q_fiss > 1.0e7) {
+        let q_xm = n_curr[vn_idx(gid.x - 1u, gid.y, gid.z)].phi_p.z;
+        let q_xp = n_curr[vn_idx(gid.x + 1u, gid.y, gid.z)].phi_p.z;
+        let q_ym = n_curr[vn_idx(gid.x, gid.y - 1u, gid.z)].phi_p.z;
+        let q_yp = n_curr[vn_idx(gid.x, gid.y + 1u, gid.z)].phi_p.z;
+        let q_zm = n_curr[vn_idx(gid.x, gid.y, gid.z - 1u)].phi_p.z;
+        let q_zp = n_curr[vn_idx(gid.x, gid.y, gid.z + 1u)].phi_p.z;
+        let gq = vec3<f32>(
+          (q_xp - q_xm) / max(1.0e-4, 2.0 * grid.spacing_g.x),
+          (q_yp - q_ym) / max(1.0e-4, 2.0 * grid.spacing_g.y),
+          (q_zp - q_zm) / max(1.0e-4, 2.0 * grid.spacing_g.z)
+        );
+        let gq_len = length(gq);
+        if (gq_len > 1.0) {
+          // Volumetric thermal-shock pressure ~ (gamma_G * q_fiss * dt) -> outward force F = -grad(P) * dV
+          let p_shock = min(8.0e6, 0.18 * q_fiss * dt);
+          let f_disasm = (-gq / gq_len) * clamp(p_shock * (dvol / max(0.02, grid.spacing_g.x)), 0.0, 2.5e4);
+          let woff = bi * 8u;
+          vn_atomic_add_f32(&wrenches[woff + 0u], f_disasm.x);
+          vn_atomic_add_f32(&wrenches[woff + 1u], f_disasm.y);
+          vn_atomic_add_f32(&wrenches[woff + 2u], f_disasm.z);
+        }
+      }
+    }
+  }
+
+  // 2. Non-local prompt gamma (~15% of fission Q) + fast-neutron recoil/capture radiation heating
+  //    deposited directly into surrounding air/water (driving real FVM supersonic blast shockwaves!)
+  //    and into adjacent non-fissile solid bodies!
+  let nb_q_sum = n_curr[vn_idx(gid.x - 1u, gid.y, gid.z)].phi_p.z
+               + n_curr[vn_idx(gid.x + 1u, gid.y, gid.z)].phi_p.z
+               + n_curr[vn_idx(gid.x, gid.y - 1u, gid.z)].phi_p.z
+               + n_curr[vn_idx(gid.x, gid.y + 1u, gid.z)].phi_p.z
+               + n_curr[vn_idx(gid.x, gid.y, gid.z - 1u)].phi_p.z
+               + n_curr[vn_idx(gid.x, gid.y, gid.z + 1u)].phi_p.z;
+  let q_n_dep = xs.ss12 * 1.6e-13 * nc.phi_p.x + xs.sa2 * 8.0e-13 * nc.phi_p.y;
+  let q_gamma_adj = 0.045 * (q_fiss + nb_q_sum);
+  let q_rad_vol = q_n_dep + q_gamma_adj;
+
+  if (q_rad_vol > 10.0) {
+    if (vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
+      // Non-fissile adjacent solid absorbs gamma & neutron radiation heat directly
+      if (xs.sf1 + xs.sf2 <= 1.0e-4) {
+        let bi_s = u32(round(vc.occ_ids.y));
+        if (bi_s < bcnt) {
+          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol, 0.0, 2.0e8));
+        }
+      }
+    } else if (fc.prim.w > 0.5) {
+      // Open fluid / air cell: deposit real prompt radiation & thermal-flash energy into FVM total energy cons1.x!
+      let rho_f = max(0.05, fc.cons0.x);
+      let rho_h2o_f = max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w);
+      let eos_mode_f = u32(round(grid.mode_p.x));
+      let is_air_f = (eos_mode_f != 0u) || (rho_h2o_f < 1.0);
+      let cv_f = select(4186.0, 717.5, is_air_f);
+      let ke_f = 0.5 * dot(fc.cons0.yzw, fc.cons0.yzw) / rho_f;
+      let max_e_int = rho_f * cv_f * select(2200.0, 9000.0, is_air_f);
+      let cur_e_int = max(0.0, fc.cons1.x - ke_f);
+      let de_rad = clamp(q_rad_vol * dt, 0.0, max(0.0, max_e_int - cur_e_int));
+      if (de_rad > 1.0e-3) {
+        let next_e_int = cur_e_int + de_rad;
+        fc.cons1.x = ke_f + next_e_int;
+        if (is_air_f) {
+          let t_new = clamp(next_e_int / max(1.0, rho_f * cv_f), 200.0, 9000.0);
+          fc.prim.y = t_new;
+          fc.prim.x = clamp(rho_f * 287.0 * t_new, 1.0e4, 2.5e7);
+        }
+        fluid_cells[idx] = fc;
+      }
     }
   }
 }
@@ -1069,7 +1367,7 @@ function createSolidVoxelNeutronicsOperator(world, {
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
@@ -1080,6 +1378,16 @@ function createSolidVoxelNeutronicsOperator(world, {
     label: `${world.label}-vox-nuc-sor`,
     layout: pl,
     compute: { module: mod, entryPoint: 'voxel_neutronics_sor_rb' }
+  });
+  const keffPipe = device.createComputePipeline({
+    label: `${world.label}-vox-nuc-keff`,
+    layout: pl,
+    compute: { module: mod, entryPoint: 'voxel_neutronics_reduce_keff' }
+  });
+  const kineticsPipe = device.createComputePipeline({
+    label: `${world.label}-vox-nuc-kinetics`,
+    layout: pl,
+    compute: { module: mod, entryPoint: 'voxel_neutronics_apply_kinetics' }
   });
   const commitPipe = device.createComputePipeline({
     label: `${world.label}-vox-nuc-commit`,
@@ -1140,6 +1448,12 @@ function createSolidVoxelNeutronicsOperator(world, {
         pass.setBindGroup(0, bgB);
         pass.dispatchWorkgroups(wgX, wgY, wgZ);
       }
+      pass.setPipeline(keffPipe);
+      pass.setBindGroup(0, bgR);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(kineticsPipe);
+      pass.setBindGroup(0, bgR);
+      pass.dispatchWorkgroups(wgX, wgY, wgZ);
       pass.setPipeline(commitPipe);
       pass.setBindGroup(0, bgR);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);

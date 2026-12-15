@@ -9511,6 +9511,16 @@ export function createSphPhaseScene(container, {
             ? {
                 eshkolSse1Engine: true,
                 backend: 'eshkol-sse1',
+                physicalLawGroups: {
+                  ...lawGroups,
+                  surfaceTension: Boolean(
+                    (currentRequestedPhysicalLawGroups?.surfaceTension ?? lawGroups.surfaceTension)
+                    && lawGroups.mechanics
+                  ),
+                  reactions: Boolean(
+                    currentRequestedPhysicalLawGroups?.reactions ?? lawGroups.reactions
+                  )
+                },
                 ...(eshkolSse1Options ? { eshkolSse1Options } : {})
               }
             : {}),

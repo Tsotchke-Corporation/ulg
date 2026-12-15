@@ -928,13 +928,15 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
       }
     }
 
-    // 3. Cherenkov / Thermal Neutron Flux Glow
+    // 3. Cherenkov & Prompt-Critical Ionizing Air Blue Glow (strictly driven by live 2-group neutron flux!)
     if (mode == 0u || mode == 3u) {
       let nc = n_cells[idx];
-      if (nc.phi_p.y > 1.0e14) {
-        let nf = clamp(log(nc.phi_p.y / 1.0e14) * 0.22, 0.0, 1.0);
-        emit += vec3<f32>(0.04, 0.32, 1.65) * nf;
-        dens += nf * 0.24;
+      let nf_th = select(0.0, clamp(log(nc.phi_p.y / 1.0e14) * 0.22, 0.0, 1.0), nc.phi_p.y > 1.0e14);
+      let nf_fast = select(0.0, clamp(log(nc.phi_p.x / 5.0e15) * 0.24, 0.0, 1.4), nc.phi_p.x > 5.0e15);
+      let nf = max(nf_th, nf_fast);
+      if (nf > 0.005) {
+        emit += vec3<f32>(0.08, 0.42, 1.85) * nf;
+        dens += nf * 0.26;
       }
     }
 

@@ -46,7 +46,8 @@ import {
   validateStagedSimulationConfig
 } from './ulgSimStudioModel.js';
 import {
-  supportedIsotopesForMaterial
+  discoverGate1IsotopesForMaterial,
+  resolveBodyIsotopeChannel
 } from '../runtime/sph/sphNuclearCherenkovBridge.js';
 import { createLawIrWorkbenchController } from './ulgLawIrWorkbenchModal.js';
 import {
@@ -1814,20 +1815,31 @@ export function mountUlgSimStudioApp({
       mechField.appendChild(mechSelect);
       card.appendChild(mechField);
 
-      // Row 1c: Optional Phase 8 Isotope selector for elements with decay channels (U, Co, Cs, H)
-      const isotopeChoices = supportedIsotopesForMaterial(body.material);
+      // Row 1c: Optional Phase 8 Isotope selector derived live from Gate 1 nuclear closure across Z = 1..118
+      const isotopeChoices = discoverGate1IsotopesForMaterial(body.material);
       if (isotopeChoices.length > 0) {
         const isoField = document.createElement('label');
         isoField.className = 'ulg-field';
-        isoField.innerHTML = '<span class="ulg-field-label"><span>Isotope (Phase 8 Nuclear / Cherenkov)</span><span class="ulg-field-hint">Exact nucleon ledger · scientificValidation=false</span></span>';
+        isoField.innerHTML = '<span class="ulg-field-label"><span>Isotope (Phase 8 Nuclear / Cherenkov)</span><span class="ulg-field-hint">Gate 1 (Z, A) exact nucleon ledger · scientificValidation=false</span></span>';
         const isoSelect = document.createElement('select');
         isoSelect.className = 'ulg-select';
         isoSelect.dataset.bodyIsotope = body.id;
+        const naturalDefaultCh = resolveBodyIsotopeChannel({ material: body.material });
         const stableOpt = document.createElement('option');
         stableOpt.value = '';
-        stableOpt.textContent = String(body.material).toLowerCase() === 'u' ? 'U-238 (natural radioactive default)' : 'Stable (no decay)';
+        stableOpt.textContent = naturalDefaultCh
+          ? `${naturalDefaultCh.isotope} (natural radioactive default)`
+          : 'Stable (no decay)';
         if (!body.isotope) stableOpt.selected = true;
         isoSelect.appendChild(stableOpt);
+        const choiceSet = new Set(isotopeChoices);
+        if (body.isotope && !choiceSet.has(body.isotope)) {
+          const customOpt = document.createElement('option');
+          customOpt.value = body.isotope;
+          customOpt.textContent = body.isotope;
+          customOpt.selected = true;
+          isoSelect.appendChild(customOpt);
+        }
         for (const iso of isotopeChoices) {
           const o = document.createElement('option');
           o.value = iso;

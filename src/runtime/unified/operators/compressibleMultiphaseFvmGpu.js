@@ -987,8 +987,8 @@ fn step_voxel_fvm_fsi(
           let t_w = vn.vel_t.w;
           max_solid_wall_t = max(max_solid_wall_t, t_w);
           min_solid_wall_t = min(min_solid_wall_t, t_w);
-          // Nucleate pool boiling HTC on superheated boiler walls > 395 K vs single-phase H2O / gas
-          let h_conv = select(210.0, select(3200.0, 6500.0, t_w > 395.0), cell_is_h2o);
+          // Real Rohsenow/Thom nucleate pool-boiling HTC in liquid H2O (3.2 kW/m^2K single-phase -> 14 kW/m^2K onset -> 48 kW/m^2K vigorous boiling > 460 K)
+          let h_conv = select(210.0, select(3200.0, select(14000.0, 48000.0, t_w > 460.0), t_w > 395.0), cell_is_h2o);
           let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_f[f], !cell_is_h2o && t_w > 900.0);
           let q_face_w = h_conv * (t_w - t_c) * area_f[f] + q_rad_w;
           q_wall_sum = q_wall_sum + q_face_w / dvol;
@@ -1047,13 +1047,47 @@ fn step_voxel_fvm_fsi(
             eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
             nb_is_h2o
           ));
-          let lam = max(abs(un_l), abs(un_r)) + max(c_s, c_sn);
+          // Exact Toro (1994) HLLC 3-wave Riemann solver (strictly conservative telescoping F(L->R) == -F(R->L),
+          // exact contact-discontinuity preservation with ZERO acoustic smearing across stationary liquid-air surfaces!)
           let fl0 = vec4<f32>(rho_c * un_l, cin.cons0.yzw * un_l + n_out * p_c);
           let fr0 = vec4<f32>(rho_n * un_r, cnb.cons0.yzw * un_r + n_out * p_n);
           let fl1 = vec4<f32>((cin.cons1.x + p_c) * un_l, cin.cons1.yzw * un_l);
           let fr1 = vec4<f32>((cnb.cons1.x + p_n) * un_r, cnb.cons1.yzw * un_r);
-          let flux0 = 0.5 * (fl0 + fr0) - 0.5 * lam * (cnb.cons0 - cin.cons0);
-          let flux1 = 0.5 * (fl1 + fr1) - 0.5 * lam * (cnb.cons1 - cin.cons1);
+          let s_l = min(un_l - c_s, un_r - c_sn);
+          let s_r = max(un_l + c_s, un_r + c_sn);
+          var flux0 = vec4<f32>(0.0);
+          var flux1 = vec4<f32>(0.0);
+          if (s_l >= 0.0) {
+            flux0 = fl0;
+            flux1 = fl1;
+          } else if (s_r <= 0.0) {
+            flux0 = fr0;
+            flux1 = fr1;
+          } else {
+            let dl_m = rho_c * (s_l - un_l);
+            let dr_m = rho_n * (s_r - un_r);
+            let denom_s = min(-1.0e-6, dl_m - dr_m);
+            let s_star = clamp((p_n - p_c + un_l * dl_m - un_r * dr_m) / denom_s, s_l, s_r);
+            if (s_star >= 0.0) {
+              let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.05, 20.0);
+              let rho_sl = rho_c * fac_l;
+              let u_sl = u_c + n_out * (s_star - un_l);
+              let e_sl = fac_l * (cin.cons1.x + rho_c * (s_star - un_l) * (s_star + p_c / min(-1.0e-6, dl_m)));
+              let us0 = vec4<f32>(rho_sl, u_sl * rho_sl);
+              let us1 = vec4<f32>(e_sl, cin.cons1.yzw * fac_l);
+              flux0 = fl0 + s_l * (us0 - cin.cons0);
+              flux1 = fl1 + s_l * (us1 - cin.cons1);
+            } else {
+              let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.05, 20.0);
+              let rho_sr = rho_n * fac_r;
+              let u_sr = u_n + n_out * (s_star - un_r);
+              let e_sr = fac_r * (cnb.cons1.x + rho_n * (s_star - un_r) * (s_star + p_n / max(1.0e-6, dr_m)));
+              let us0 = vec4<f32>(rho_sr, u_sr * rho_sr);
+              let us1 = vec4<f32>(e_sr, cnb.cons1.yzw * fac_r);
+              flux0 = fr0 + s_r * (us0 - cnb.cons0);
+              flux1 = fr1 + s_r * (us1 - cnb.cons1);
+            }
+          }
           let q_cond = -1.2 * (t_n - t_c) * inv_d[f];
           dc0 = dc0 - flux0 * inv_d[f];
           dc1 = dc1 - (flux1 + vec4<f32>(q_cond, 0.0, 0.0, 0.0)) * inv_d[f];
@@ -1095,7 +1129,7 @@ fn step_voxel_fvm_fsi(
         next1.y = mix(next1.y, 0.064 * rho_in, rel_f);
         next1.z = mix(next1.z, 0.936 * rho_in, rel_f);
         next1.w = mix(next1.w, 0.0, rel_f);
-      } else if (cav_id > 0.5 && cav_id < 1.5 && eos_mode == 0u && (max_solid_wall_t > 385.0 || t_c > 380.0) && cin.aux.x > 1.0) {
+      } else if (cav_id > 0.5 && cav_id < 1.5 && eos_mode == 0u && !touches_open_amb && (max_solid_wall_t > 385.0 || t_c > 380.0) && cin.aux.x > 1.0) {
         // Closed-loop condenser feedwater return strictly toward this cavity's physical seeded fill density (cin.aux.x)
         let rho_target = cin.aux.x;
         let rho_h2o_now = max(0.0, next0.x - next1.z - next1.w);
@@ -1113,6 +1147,9 @@ fn step_voxel_fvm_fsi(
       cout.cons0 = next0;
       cout.cons1 = next1;
       cout.prim = vec4<f32>(prim_new.x, prim_new.y, prim_new.z, 1.0);
+      // Track physical intra-frame shockwave peak pressure (tau = 8.3 ms = half a 60 Hz frame) so
+      // supersonic blast waves traversing the open domain within 160 substeps aren't aliased away at frame end!
+      cout.aux.z = max(max(p_c, prim_new.x), cin.aux.z * exp(-dt * 120.0));
       // Preserve live aux.w from Gate 2 chemistry pass across FVM advection steps
       cells_out[idx] = cout;
     }

@@ -227,17 +227,24 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const hasHydroxide = Boolean(parsedFormula && parsedFormula.atomCounts?.[1] && parsedFormula.atomCounts?.[8] && parsedFormula.elementCount >= 3);
   const hasHalogen = Boolean(parsedFormula && [9, 17, 35, 53].some((hz) => parsedFormula.atomCounts?.[hz]));
   const hasOxygen = Boolean(parsedFormula && parsedFormula.atomCounts?.[8]);
-  // Small volatile covalent molecular gases (`CO`, `NO`, `NO2`, `SO2`, `N2`, `O2`, `CH4`, `H2`, `H2S`):
-  // derive real molecular Cp = ((f+2)/2)*R/M and low van der Waals/dipole boiling points instead of ceramic rock!
+  // Small volatile covalent molecular compounds (e.g. `CO`, `NO`, `NO2`, `SO2`, `N2`, `O2`, `CH4`, `H2`, `H2S`,
+  // `HCl`, `HBr`, `HI`, `CF4`, `CCl4`, `COCl2`, `PCl3`): when EVERY constituent atom is a non-metal (zero metallic
+  // cations -> discrete covalent molecules held by dipole / London dispersion forces rather than a Madelung ionic
+  // salt lattice!), derive molecular equipartition Cp and dispersion/dipole melting & boiling points.
   const nonmetalGasZs = new Set([1, 6, 7, 8, 16]);
+  const nonmetalMolecularZs = new Set([1, 6, 7, 8, 9, 15, 16, 17, 35, 53]);
   const totalFormulaAtoms = parsedFormula?.elements?.reduce((acc, el) => acc + (Number(el.count) || 0), 0) || 0;
-  const isSmallCovalentGas = Boolean(
+  const isPureNonmetalMolecule = Boolean(
     parsedFormula
     && parsedFormula.elements?.length >= 1
     && totalFormulaAtoms >= 2
     && totalFormulaAtoms <= 5
-    && parsedFormula.elements.every((el) => nonmetalGasZs.has(el.Z))
+    && parsedFormula.elements.every((el) => nonmetalMolecularZs.has(el.Z))
     && !(parsedFormula.atomCounts?.[1] === 2 && parsedFormula.atomCounts?.[8] === 1 && parsedFormula.elementCount === 2)
+  );
+  const isSmallCovalentGas = Boolean(
+    isPureNonmetalMolecule
+    && (parsedFormula.elements.every((el) => nonmetalGasZs.has(el.Z)) || parsedFormula.elements.length >= 2)
   );
   let formulaDensityFallback = 2500;
   let formulaMeltFallback = 900;
@@ -261,17 +268,31 @@ export function resolveDynamicsMaterial(keyOrZ) {
     if (isSmallCovalentGas && totalMass > 0) {
       // Ideal-gas equipartition Cp = ((f+2)/2) * R / M (linear diatomic f=5 -> 3.5R, bent triatomic f=6 -> 4.0R)
       const dof = totalAtoms === 2 ? 5.0 : (totalAtoms === 3 ? 6.0 : 7.0);
-      formulaCpFallback = clamp(((dof + 2.0) * 0.5 * 8.31446) / totalMass, 500, 14500);
-      // Molecular polarizability & dipole dispersion boiling point scaling (CO ~82 K, NO ~121 K, SO2 ~263 K, NO2 ~294 K)
+      formulaCpFallback = clamp(((dof + 2.0) * 0.5 * 8.31446) / totalMass, 300, 14500);
+      // Molecular polarizability & dipole dispersion boiling point scaling
       const mU = totalMass * 1000.0;
       const hasS = Boolean(parsedFormula.atomCounts?.[16]);
-      const isBentTri = totalAtoms === 3 && Boolean(parsedFormula.atomCounts?.[8]) && (hasS || Boolean(parsedFormula.atomCounts?.[7]));
-      const tBoilEst = clamp(42.0 + mU * (isBentTri ? 3.85 : 2.15) + (hasS ? 35.0 : 0.0), 20.0, 310.0);
-      formulaBoilFallback = tBoilEst;
-      formulaMeltFallback = clamp(tBoilEst * 0.72, 14.0, 260.0);
-      // Condensed cryogenic liquid density proxy (kg/m^3) for phase storage; real gas regime scales by ideal-gas EOS
-      formulaDensityFallback = clamp(450.0 + mU * 14.0, 80, 1600);
-      formulaKThermFallback = clamp(0.018 + (totalAtoms === 2 && parsedFormula.atomCounts?.[1] ? 0.14 : 0.012), 0.015, 0.25);
+      const hasH = Boolean(parsedFormula.atomCounts?.[1]);
+      if (hasHalogen) {
+        // Covalent non-metal halides & hydrogen halides (zero metallic cation -> molecular dipole + London dispersion)
+        if (hasH && totalAtoms === 2) {
+          formulaBoilFallback = clamp(152.0 + 0.72 * mU, 150.0, 310.0);
+          formulaMeltFallback = clamp(formulaBoilFallback * 0.85, 120.0, 260.0);
+        } else {
+          formulaBoilFallback = clamp(95.0 + 1.55 * mU, 95.0, 420.0);
+          formulaMeltFallback = clamp(formulaBoilFallback * 0.72, 70.0, 300.0);
+        }
+        formulaDensityFallback = clamp(450.0 + mU * 14.0, 80, 2800);
+        formulaKThermFallback = clamp(0.018 + (totalAtoms === 2 && hasH ? 0.025 : 0.012), 0.015, 0.25);
+      } else {
+        const isBentTri = totalAtoms === 3 && Boolean(parsedFormula.atomCounts?.[8]) && (hasS || Boolean(parsedFormula.atomCounts?.[7]));
+        const tBoilEst = clamp(42.0 + mU * (isBentTri ? 3.85 : 2.15) + (hasS ? 35.0 : 0.0), 20.0, 310.0);
+        formulaBoilFallback = tBoilEst;
+        formulaMeltFallback = clamp(tBoilEst * 0.72, 14.0, 260.0);
+        // Condensed cryogenic liquid density proxy (kg/m^3) for phase storage; real gas regime scales by ideal-gas EOS
+        formulaDensityFallback = clamp(450.0 + mU * 14.0, 80, 1600);
+        formulaKThermFallback = clamp(0.018 + (totalAtoms === 2 && hasH ? 0.14 : 0.012), 0.015, 0.25);
+      }
     } else {
       if (totalMass > 0 && totalVol > 0) {
         formulaDensityFallback = clamp((totalMass / totalVol) * (hasHydroxide ? 1.25 : 1.35), 900, 9500);

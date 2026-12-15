@@ -626,7 +626,7 @@ fn mpm_node_collect_update(
   let spd = length(v);
   if (spd > v_cap) { v = v * (v_cap / spd); }
   grid_out[n_idx] = vec4<f32>(v, m);
-  grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 0.0, 0.0);
+  grid_out[n_total + n_idx] = vec4<f32>(t_node, has_t, 0.0, has_body);
 }
 
 // === MODULE: g2p_svd ===

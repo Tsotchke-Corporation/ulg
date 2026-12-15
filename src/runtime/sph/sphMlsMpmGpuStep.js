@@ -19657,7 +19657,7 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
     const dims = Array.isArray(args.boxDimsM) && args.boxDimsM.length === 3
       ? args.boxDimsM
       : [2, 2, 2];
-    const disableRigidFluid = args.sphParticleState?.exactMass?.initialQuantities === true;
+    const disableRigidFluid = false;
     const onPostFluidChunk = hasSolidLane
       ? ({
         encoder,
@@ -19669,7 +19669,9 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
         stateBuffer,
         thermoBuffer,
         mechanicsBuffer,
-        particleCount
+        particleCount,
+        ssDirBuf = null,
+        mpmGrid = null
       }) => {
         const rigidFluid = disableRigidFluid
           ? null
@@ -19677,7 +19679,15 @@ export async function runMlsMpmResidentStepsWithOptionalWebGpu({
               stateBuffer,
               mechanicsBuffer,
               thermoBuffer,
-              particleCount
+              particleCount,
+              ...(ssDirBuf && Number(mpmGrid?.dx) > 0
+                ? {
+                    fluidDirectoryBuffer: ssDirBuf,
+                    fluidBaseGridSpacingM: mpmGrid.dx,
+                    fluidOriginM: mpmGrid.domainMinM ?? null,
+                    fluidCellBias: 0.5
+                  }
+                : {})
             };
         if (rigidFamily) {
           for (let rs = 0; rs < chunkSteps; rs += 1) {

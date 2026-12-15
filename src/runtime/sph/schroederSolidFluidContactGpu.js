@@ -29,6 +29,7 @@ struct ContactParams {
   law: vec4<f32>,
   time: vec4<f32>,
   ss_geom: vec4<f32>,
+  ss_origin: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> params: ContactParams;
 @group(0) @binding(1) var<storage, read> member_world: array<vec4<f32>>;
@@ -217,7 +218,7 @@ fn count_contacts_ss(@builtin(global_invocation_id) id: vec3<u32>) {
       let reach_level = max(max_reach, a + spacing + params.law.y);
       let halo_needed = i32(ceil(reach_level / spacing));
       let halo_r = clamp(halo_needed, 1i, 8i);
-      let base_cell = vec3<i32>(floor(xm / spacing));
+      let base_cell = vec3<i32>(floor((xm - params.ss_origin.xyz) / spacing - vec3<f32>(params.ss_origin.w)));
       for (var dz = -halo_r; dz <= halo_r; dz = dz + 1i) {
         for (var dy = -halo_r; dy <= halo_r; dy = dy + 1i) {
           for (var dx = -halo_r; dx <= halo_r; dx = dx + 1i) {
@@ -286,7 +287,7 @@ fn contact_members_ss(@builtin(global_invocation_id) id: vec3<u32>) {
       let halo_needed = i32(ceil(reach_level / spacing));
       let halo_r = clamp(halo_needed, 1i, 8i);
       if (halo_needed > 8i) { error |= 2u; }
-      let base_cell = vec3<i32>(floor(xm / spacing));
+      let base_cell = vec3<i32>(floor((xm - params.ss_origin.xyz) / spacing - vec3<f32>(params.ss_origin.w)));
       for (var dz = -halo_r; dz <= halo_r; dz = dz + 1i) {
         for (var dy = -halo_r; dy <= halo_r; dy = dy + 1i) {
           for (var dx = -halo_r; dx <= halo_r; dx = dx + 1i) {
@@ -380,7 +381,7 @@ export function createSchroederSolidFluidContactStage({ device, memberCount, bod
     apply_impulses: [0, 3, 6, 7]
   };
   const ssPipelines = Object.fromEntries(Object.entries(ssEntryBindingIndices).map(([entryPoint, indices]) =>
-    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-contact-ss-${entryPoint}.v5`,
+    [entryPoint, createCachedExplicitComputePipeline(device, { cacheKey: `ulg-solid-fluid-contact-ss-${entryPoint}.v6`,
       label: `ulg-solid-fluid-contact-ss-${entryPoint}`, code: schroederSolidFluidContactSsWgsl, entryPoint,
       bindings: indices.map((binding) => computeBufferBinding(binding, ssBindingTypes[binding])) })]));
   const counters = device.createBuffer({ label: 'ulg-solid-fluid-contact-counters',
@@ -403,37 +404,47 @@ export function createSchroederSolidFluidContactStage({ device, memberCount, bod
     });
     return fluidDv;
   }
-  const params = device.createBuffer({ label: 'ulg-solid-fluid-contact-params', size: 64,
+  const params = device.createBuffer({ label: 'ulg-solid-fluid-contact-params', size: 80,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const words = new ArrayBuffer(64), u = new Uint32Array(words), f = new Float32Array(words);
+  const words = new ArrayBuffer(80), u = new Uint32Array(words), f = new Float32Array(words);
   f.set([memberRadiusM, law.slopM, law.baumgarte, law.maxBiasSpeedMPerS], 4);
   return Object.freeze({
     ledgerBuffer,
     spatialAuthority: SCHROEDER_SOLID_FLUID_CONTACT_SPATIAL_AUTHORITY,
     prepare(dtSeconds, { particleCount = 0,
-      fluidDirectoryBuffer = null, fluidBaseGridSpacingM = 0, fluidChartId = 0, fluidMinLevel = 0, fluidMaxLevel = 0 } = {}) {
+      fluidDirectoryBuffer = null, fluidBaseGridSpacingM = 0, fluidChartId = 0, fluidMinLevel = 0, fluidMaxLevel = 0,
+      fluidOriginM = null, fluidCellBias = 0 } = {}) {
       if (!(particleCount > 0) || !(dtSeconds > 0)) return false;
       ensureFluidDv(particleCount);
       const useSs = Boolean(fluidDirectoryBuffer && Number(fluidBaseGridSpacingM) > 0);
+      const ox = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[0]) || 0) : 0;
+      const oy = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[1]) || 0) : 0;
+      const oz = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[2]) || 0) : 0;
       u.set([memberCount, particleCount, bodyCount, 0], 0);
       f[8] = dtSeconds;
       f[9] = 0;
       f.set([useSs ? Number(fluidBaseGridSpacingM) : 0, Number(fluidChartId) || 0, Number(fluidMinLevel) || 0, Number(fluidMaxLevel) || 0], 12);
+      f.set([ox, oy, oz, Number(fluidCellBias) || 0], 16);
       device.queue.writeBuffer(params, 0, words);
       return true;
     },
     encode(encoder, dtSeconds, { fluidStateBuffer, fluidThermoBuffer, particleCount,
       fluidDirectoryBuffer = null, fluidBaseGridSpacingM = 0,
-      fluidChartId = 0, fluidMinLevel = 0, fluidMaxLevel = 0, pass: sharedPass = null, prepared = false }) {
+      fluidChartId = 0, fluidMinLevel = 0, fluidMaxLevel = 0,
+      fluidOriginM = null, fluidCellBias = 0, pass: sharedPass = null, prepared = false }) {
       if (!(particleCount > 0) || !(dtSeconds > 0)) return false;
       const useSs = Boolean(fluidDirectoryBuffer && Number(fluidBaseGridSpacingM) > 0);
       const dvBuf = ensureFluidDv(particleCount);
       const boundFluidDir = useSs ? fluidDirectoryBuffer : fluidDirectoryPlaceholder;
       if (!prepared) {
+        const ox = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[0]) || 0) : 0;
+        const oy = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[1]) || 0) : 0;
+        const oz = Array.isArray(fluidOriginM) ? (Number(fluidOriginM[2]) || 0) : 0;
         u.set([memberCount, particleCount, bodyCount, 0], 0);
         f[8] = dtSeconds;
         f[9] = 0;
         f.set([useSs ? Number(fluidBaseGridSpacingM) : 0, Number(fluidChartId) || 0, Number(fluidMinLevel) || 0, Number(fluidMaxLevel) || 0], 12);
+        f.set([ox, oy, oz, Number(fluidCellBias) || 0], 16);
         device.queue.writeBuffer(params, 0, words);
       }
       const allBuffers = [params, memberWorldBuffer, memberBuffer, frameBuffer, fluidStateBuffer, fluidThermoBuffer, counters,

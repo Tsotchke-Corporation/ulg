@@ -66,7 +66,7 @@ const GPU_USAGE = {
 const SHARED_ADAPTER_STRUCTS_WGSL = /* wgsl */ `
 struct AdapterParams {
   counts: vec4<u32>, // [particle_count, material_count, sync_mode, 0]
-  cfg: vec4<f32>,    // [default_cp_j_kgk, default_radius_m, 0, 0]
+  cfg: vec4<f32>,    // [default_cp_j_kgk, default_radius_m, ambient_pressure_pa, 0]
 };
 
 struct UnifiedMatRow {
@@ -75,7 +75,7 @@ struct UnifiedMatRow {
   phase: vec4<f32>,  // [l_fus_j_kg, l_vap_j_kg, visc_pa_s, solid_flag]
   em: vec4<f32>,     // [rho_solid, rho_liq, rho_gas, cp_solid]
   nuc: vec4<f32>,    // [molar_mass, r_spec_gas, cp_liq, cp_gas]
-  nuc2: vec4<f32>,   // [optical_material_id, default_phase_id, polytope_avail, 0]
+  nuc2: vec4<f32>,   // [optical_material_id, default_phase_id, polytope_avail, surface_tension_n_m]
   pbr0: vec4<f32>,   // [albedo.xyz, metallic]
   pbr1: vec4<f32>,   // [f0.xyz, roughness]
 };
@@ -86,6 +86,104 @@ struct UnifiedMpmMeta {
   flags: u32,
   source_elem_idx: u32,
 };
+
+fn ad_cp_triplet(mat: UnifiedMatRow, def_cp: f32) -> vec3<f32> {
+  let cp_base = select(def_cp, mat.thermo.z, mat.thermo.z > 1.0);
+  let cp_s = max(120.0, select(cp_base, mat.em.w, mat.em.w > 1.0));
+  let cp_l = max(120.0, select(cp_s * 1.08, mat.nuc.z, mat.nuc.z > 1.0));
+  let cp_g = max(120.0, select(cp_base, mat.nuc.w, mat.nuc.w > 1.0));
+  return vec3<f32>(cp_s, cp_l, cp_g);
+}
+
+fn ad_phase_bounds(mat: UnifiedMatRow, p_amb_in: f32) -> vec4<f32> {
+  let tm = max(4.0, mat.thermo.x);
+  let tb_1atm = max(4.0, mat.thermo.y);
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = max(0.0, mat.phase.y);
+  let r_spec = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+  let p_amb = max(1.0, p_amb_in);
+  let subl_1atm = tb_1atm < tm;
+  var tb_p = tb_1atm;
+  let dh_cc = select(dh_v, dh_v + dh_f, subl_1atm);
+  if (dh_cc > 1.0e4 && abs(p_amb - 101325.0) > 100.0) {
+    let inv_tb = (1.0 / tb_1atm) - (r_spec / dh_cc) * log(clamp(p_amb / 101325.0, 1.0e-5, 1.0e4));
+    tb_p = clamp(1.0 / max(inv_tb, 1.0 / max(tb_1atm * 2.8, tm + 10.0)), 4.0, max(tb_1atm * 2.8, tm + 10.0));
+  }
+  let is_subl = select(0.0, 1.0, tb_p <= tm + 0.5);
+  let t_crit = max(max(tb_1atm, tm) * 1.65, tm + 80.0);
+  let watson = pow(clamp((t_crit - tb_p) / max(t_crit - tb_1atm, 20.0), 0.0, 1.0), 0.38);
+  let dh_v_base = select(dh_v * watson, dh_v, tb_p <= tb_1atm);
+  let dh_v_eff = select(dh_v_base, dh_f + dh_v_base, is_subl > 0.5);
+  return vec4<f32>(tm, tb_p, dh_v_eff, is_subl);
+}
+
+fn ad_h_from_state(mat: UnifiedMatRow, def_cp: f32, t_k: f32, melt_f: f32, vap_f: f32, p_amb: f32) -> f32 {
+  let cps = ad_cp_triplet(mat, def_cp);
+  let pb = ad_phase_bounds(mat, p_amb);
+  let tm = pb.x;
+  let tb = pb.y;
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = pb.z;
+  let mf = clamp(melt_f, 0.0, 1.0);
+  let vf = clamp(vap_f, 0.0, 1.0);
+  let tc = clamp(t_k, 1.9, 10000.0);
+  if (pb.w > 0.5) {
+    if (vf >= 1.0) { return cps.x * tb + dh_v + cps.z * max(0.0, tc - tb); }
+    if (vf > 0.0) { return cps.x * tb + vf * dh_v; }
+    if (mf > 0.5 && tc > tm) {
+      return cps.x * tm + dh_f + cps.y * (tc - tm);
+    }
+    return cps.x * tc;
+  }
+  let h_sol = cps.x * tm;
+  let h_liq0 = h_sol + dh_f;
+  let h_boil0 = h_liq0 + cps.y * max(0.0, tb - tm);
+  let h_boil1 = h_boil0 + dh_v;
+  if (vf >= 1.0) { return h_boil1 + cps.z * max(0.0, tc - tb); }
+  if (vf > 0.0) { return h_boil0 + vf * dh_v; }
+  if (mf >= 1.0) { return h_liq0 + cps.y * max(0.0, tc - tm); }
+  if (mf > 0.0) { return h_sol + mf * dh_f; }
+  return cps.x * tc;
+}
+
+fn ad_state_from_h(mat: UnifiedMatRow, def_cp: f32, h_in: f32, p_amb: f32) -> vec3<f32> {
+  let cps = ad_cp_triplet(mat, def_cp);
+  let pb = ad_phase_bounds(mat, p_amb);
+  let tm = pb.x;
+  let tb = pb.y;
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = pb.z;
+  let h = max(cps.x * 1.9, h_in);
+  if (pb.w > 0.5) {
+    let h_sub0 = cps.x * tb;
+    let h_sub1 = h_sub0 + dh_v;
+    if (h <= h_sub0) {
+      return vec3<f32>(clamp(h / cps.x, 1.9, 10000.0), 0.0, 0.0);
+    }
+    if (h <= h_sub1 && dh_v > 1.0) {
+      let vf = clamp((h - h_sub0) / dh_v, 0.0, 1.0);
+      return vec3<f32>(clamp(tb, 1.9, 10000.0), vf, vf);
+    }
+    return vec3<f32>(clamp(tb + (h - h_sub1) / cps.z, 1.9, 10000.0), 1.0, 1.0);
+  }
+  let h_sol = cps.x * tm;
+  let h_liq0 = h_sol + dh_f;
+  let h_boil0 = h_liq0 + cps.y * max(0.0, tb - tm);
+  let h_boil1 = h_boil0 + dh_v;
+  if (h <= h_sol) {
+    return vec3<f32>(clamp(h / cps.x, 1.9, 10000.0), 0.0, 0.0);
+  }
+  if (h <= h_liq0 && dh_f > 1.0) {
+    return vec3<f32>(clamp(tm, 1.9, 10000.0), clamp((h - h_sol) / dh_f, 0.0, 1.0), 0.0);
+  }
+  if (h <= h_boil0) {
+    return vec3<f32>(clamp(tm + (h - h_liq0) / cps.y, 1.9, 10000.0), 1.0, 0.0);
+  }
+  if (h <= h_boil1 && dh_v > 1.0) {
+    return vec3<f32>(clamp(tb, 1.9, 10000.0), 1.0, clamp((h - h_boil0) / dh_v, 0.0, 1.0));
+  }
+  return vec3<f32>(clamp(tb + (h - h_boil1) / cps.z, 1.9, 10000.0), 1.0, 1.0);
+}
 `;
 
 // Stage 1: Pack Studio split buffers directly into canonical 9-plane p_soa + unified_meta.
@@ -149,35 +247,17 @@ fn studio_pack_to_soa(@builtin(global_invocation_id) gid: vec3<u32>) {
       let old_c0 = p_soa[6u * cap + i];
       let old_m = unified_meta[i];
       let row_s = mat_bank[min(old_m.mat_id, n_mats - 1u)];
-      let cp_s = select(ap.cfg.x, row_s.thermo.z, row_s.thermo.z > 1.0);
-      let l_fus_s = max(0.0, row_s.phase.x);
-      let l_vap_s = max(0.0, row_s.phase.y);
-      let tm_s = max(4.0, row_s.thermo.x);
-      let tb_s = max(tm_s + 4.0, row_s.thermo.y);
       var mf_s = clamp(old_sth.x, 0.0, 1.0);
       var vf_s = clamp(old_c0.w, 0.0, 1.0);
       var tp_s = max(1.9, old_sth.w);
-      let h_prev = max(0.0, tp_s * cp_s + mf_s * l_fus_s + vf_s * l_vap_s);
+      let h_prev = max(0.0, ad_h_from_state(row_s, ap.cfg.x, tp_s, mf_s, vf_s, ap.cfg.z));
       let h_now = max(0.0, src_state[sb + 7u]);
       let dh = h_now - h_prev;
       if (abs(dh) > 1.0e-3) {
-        let h_cur = max(cp_s * 1.9, h_prev + dh);
-        let h_sol = cp_s * tm_s;
-        let h_liq_lo = h_sol + l_fus_s;
-        let h_boil_lo = h_liq_lo + cp_s * (tb_s - tm_s);
-        let h_boil_hi = h_boil_lo + l_vap_s;
-        if (h_cur <= h_sol) {
-          tp_s = h_cur / cp_s; mf_s = 0.0; vf_s = 0.0;
-        } else if (h_cur <= h_liq_lo && l_fus_s > 1.0) {
-          tp_s = tm_s; mf_s = clamp((h_cur - h_sol) / l_fus_s, 0.0, 1.0); vf_s = 0.0;
-        } else if (h_cur <= h_boil_lo) {
-          tp_s = tm_s + (h_cur - h_liq_lo) / cp_s; mf_s = 1.0; vf_s = 0.0;
-        } else if (h_cur <= h_boil_hi && l_vap_s > 1.0) {
-          tp_s = tb_s; mf_s = 1.0; vf_s = clamp((h_cur - h_boil_lo) / l_vap_s, 0.0, 1.0);
-        } else {
-          tp_s = tb_s + (h_cur - h_boil_hi) / cp_s; mf_s = 1.0; vf_s = 1.0;
-        }
-        tp_s = clamp(tp_s, 1.9, 10000.0);
+        let st_s = ad_state_from_h(row_s, ap.cfg.x, h_prev + dh, ap.cfg.z);
+        tp_s = st_s.x;
+        mf_s = st_s.y;
+        vf_s = st_s.z;
       }
       p_soa[0u * cap + i] = vec4<f32>(px, py, pz, mass);
       p_soa[1u * cap + i] = vec4<f32>(vx, vy, vz, old_vel_v0.w);
@@ -197,10 +277,10 @@ fn studio_pack_to_soa(@builtin(global_invocation_id) gid: vec3<u32>) {
   let phase_id = src_thermo[tb + 1u];
   let liq_in = clamp(src_thermo[tb + 5u], 0.0, 1.0);
   let gas_in = clamp(src_thermo[tb + 6u], 0.0, 1.0);
-  let is_gas_init = (gas_in > 0.05) || (phase_id >= 2.5) || (row.nuc2.y >= 2.5 && temp_k >= row.thermo.y);
-  let is_liq_init = !is_gas_init && ((liq_in > 0.05) || (phase_id >= 1.5 && phase_id < 2.5));
-  let melt_f = select(select(liq_in, max(liq_in, 1.0), is_liq_init), 1.0, is_gas_init);
-  let vap_f = select(gas_in, max(gas_in, 1.0), is_gas_init);
+  let is_gas_init = (gas_in > 0.5) || (phase_id >= 2.5) || (row.nuc2.y >= 2.5 && temp_k >= row.thermo.y);
+  let is_liq_init = !is_gas_init && ((liq_in > 1.0e-5) || (gas_in > 1.0e-4) || (phase_id >= 1.5 && phase_id < 2.5));
+  let melt_f = select(select(liq_in, select(liq_in, 1.0, liq_in <= 1.0e-5 || gas_in > 1.0e-4), is_liq_init), 1.0, is_gas_init);
+  let vap_f = select(gas_in, select(gas_in, 1.0, gas_in <= 1.0e-5), is_gas_init);
   let eq_pl = 0.0;
   let dmg = 0.0;
   let vis_r = select(ap.cfg.y, src_thermo[tb + 11u], src_thermo[tb + 11u] > 1e-6);
@@ -210,15 +290,21 @@ fn studio_pack_to_soa(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v0 = select(1e-6, src_mech[mb + 19u], src_mech[mb + 19u] > 1e-12);
   let pinned_flag = select(0u, 1u, src_thermo[tb + 10u] < -0.5);
 
+  // Studio mechanicsBuffer stores F (0..8) and C (9..17) in ROW-MAJOR order
+  // (ulg-gpu-abi/src/index.js: F00,F01,F02, F10,F11,F12, F20,F21,F22), whereas
+  // mpm_sse1 loads mat3x3<f32>(p_soa[3], p_soa[4], p_soa[5]) in WGSL COLUMN-MAJOR
+  // order -> transpose explicitly on pack/unpack so rotations & vorticity round-trip bit-exact!
+  let f_norm_sq = src_mech[mb + 0u] * src_mech[mb + 0u] + src_mech[mb + 4u] * src_mech[mb + 4u] + src_mech[mb + 8u] * src_mech[mb + 8u];
+  let has_valid_f = f_norm_sq > 1.0e-6;
   p_soa[0u * cap + i] = vec4<f32>(px, py, pz, mass);
   p_soa[1u * cap + i] = vec4<f32>(vx, vy, vz, v0);
   p_soa[2u * cap + i] = vec4<f32>(melt_f, dmg, eq_pl, temp_k);
-  p_soa[3u * cap + i] = vec4<f32>(src_mech[mb + 0u], src_mech[mb + 1u], src_mech[mb + 2u], j_val);
-  p_soa[4u * cap + i] = vec4<f32>(src_mech[mb + 3u], src_mech[mb + 4u], src_mech[mb + 5u], vis_r);
-  p_soa[5u * cap + i] = vec4<f32>(src_mech[mb + 6u], src_mech[mb + 7u], src_mech[mb + 8u], rep_w);
-  p_soa[6u * cap + i] = vec4<f32>(src_mech[mb + 9u], src_mech[mb + 10u], src_mech[mb + 11u], vap_f);
-  p_soa[7u * cap + i] = vec4<f32>(src_mech[mb + 12u], src_mech[mb + 13u], src_mech[mb + 14u], 0.0);
-  p_soa[8u * cap + i] = vec4<f32>(src_mech[mb + 15u], src_mech[mb + 16u], src_mech[mb + 17u], 0.0);
+  p_soa[3u * cap + i] = vec4<f32>(select(1.0, src_mech[mb + 0u], has_valid_f), select(0.0, src_mech[mb + 3u], has_valid_f), select(0.0, src_mech[mb + 6u], has_valid_f), j_val);
+  p_soa[4u * cap + i] = vec4<f32>(select(0.0, src_mech[mb + 1u], has_valid_f), select(1.0, src_mech[mb + 4u], has_valid_f), select(0.0, src_mech[mb + 7u], has_valid_f), vis_r);
+  p_soa[5u * cap + i] = vec4<f32>(select(0.0, src_mech[mb + 2u], has_valid_f), select(0.0, src_mech[mb + 5u], has_valid_f), select(1.0, src_mech[mb + 8u], has_valid_f), rep_w);
+  p_soa[6u * cap + i] = vec4<f32>(src_mech[mb + 9u], src_mech[mb + 12u], src_mech[mb + 15u], vap_f);
+  p_soa[7u * cap + i] = vec4<f32>(src_mech[mb + 10u], src_mech[mb + 13u], src_mech[mb + 16u], 0.0);
+  p_soa[8u * cap + i] = vec4<f32>(src_mech[mb + 11u], src_mech[mb + 14u], src_mech[mb + 17u], 0.0);
 
   var m: UnifiedMpmMeta;
   m.mat_id = mat_u;
@@ -263,9 +349,6 @@ fn studio_unpack_state_mech(@builtin(global_invocation_id) gid: vec3<u32>) {
   let m = unified_meta[i];
   let mat_idx = min(m.mat_id, max(1u, arrayLength(&mat_bank)) - 1u);
   let row = mat_bank[mat_idx];
-  let cp_mat = select(ap.cfg.x, row.thermo.z, row.thermo.z > 1.0);
-  let l_fus = max(0.0, row.phase.x);
-  let l_vap = max(0.0, row.phase.y);
   let melt_f = clamp(sth.x, 0.0, 1.0);
   let temp_k = max(1.9, sth.w);
   let vap_f = clamp(c0_v.w, 0.0, 1.0);
@@ -277,31 +360,64 @@ fn studio_unpack_state_mech(@builtin(global_invocation_id) gid: vec3<u32>) {
   dst_state[sb + 4u] = vel_v0.x;
   dst_state[sb + 5u] = vel_v0.y;
   dst_state[sb + 6u] = vel_v0.z;
-  dst_state[sb + 7u] = max(0.0, temp_k * cp_mat + melt_f * l_fus + vap_f * l_vap);
+  dst_state[sb + 7u] = max(0.0, ad_h_from_state(row, ap.cfg.x, temp_k, melt_f, vap_f, ap.cfg.z));
 
-  // Preserve ALL Studio mechanics tail slots [20..31] verbatim (including
-  // resolvedAbsolutePressurePa [28], dynamicViscosityPaS [29],
-  // surfaceTensionNPerM [30], and phaseVolumeReferenceMassKg [31]).
+  // Preserve Studio mechanics tail slots [20..31], then refresh live derived
+  // dynamicViscosityPaS [29] and surfaceTensionNPerM [30] from temperature & phase.
   for (var k: u32 = 20u; k < 32u; k = k + 1u) {
     dst_mech[mb + k] = src_mech[mb + k];
   }
+  if (pos_m.w > 0.0) {
+    let pb_u = ad_phase_bounds(row, ap.cfg.z);
+    let t_melt_u = pb_u.x;
+    let t_boil_u = pb_u.y;
+    let is_gas_u = (row.nuc2.y >= 2.5) || (vap_f > 0.5);
+    let mu_ref_u = max(1.0e-5, row.phase.z);
+    var mu_live = mu_ref_u;
+    if (is_gas_u) {
+      mu_live = mu_ref_u * pow(clamp(temp_k / max(t_boil_u, 293.15), 0.1, 20.0), 0.75);
+    } else if (melt_f > 0.02) {
+      let molar_u = select(0.029, max(0.001, row.nuc.x), row.nuc.x > 1.0e-4);
+      let ea_r_u = clamp(0.45 * (max(1.0e3, row.phase.x) * molar_u / 8.3144626) + 2.4 * t_melt_u, 1.8 * t_melt_u, 8.5 * t_melt_u);
+      let t_ref_u = select(t_melt_u * 1.04, max(t_melt_u * 1.04, 293.15), row.nuc2.y >= 1.5 && row.nuc2.y < 2.5);
+      let expo_u = clamp(ea_r_u * (1.0 / max(temp_k, 0.85 * t_melt_u) - 1.0 / t_ref_u), -6.0, 10.0);
+      let phi_su = clamp(1.0 - melt_f, 0.0, 1.0);
+      let kd_u = min(120.0, pow(max(0.06, 1.0 - min(phi_su, 0.61) / 0.65), -2.5));
+      mu_live = mu_ref_u * exp(expo_u) * kd_u;
+    } else {
+      mu_live = 0.0;
+    }
+    let sigma_ref_u = max(0.0, row.nuc2.w);
+    var sigma_live = 0.0;
+    if (!is_gas_u && pb_u.w < 0.5 && melt_f > 0.15 && sigma_ref_u > 1.0e-5) {
+      let t_crit_u = max(t_boil_u * 1.65, t_melt_u + 100.0);
+      let t_ref_su = select(t_melt_u * 1.04, max(t_melt_u * 1.04, 293.15), row.nuc2.y >= 1.5 && row.nuc2.y < 2.5);
+      let f_ref_u = max(0.05, 1.0 - min(t_ref_su / t_crit_u, 0.95));
+      let f_cur_u = max(0.0, 1.0 - min(temp_k / t_crit_u, 1.0));
+      sigma_live = sigma_ref_u * select(0.0, pow(f_cur_u / f_ref_u, 1.22), f_cur_u > 1.0e-5) * melt_f;
+    }
+    dst_mech[mb + 20u] = select(0.0, 1.0, !is_gas_u && melt_f < 0.5);
+    dst_mech[mb + 29u] = mu_live;
+    dst_mech[mb + 30u] = sigma_live;
+  }
+  // Transpose WGSL column-major (f0=col0, f1=col1, f2=col2) back to Studio ROW-MAJOR ABI
   dst_mech[mb + 0u] = f0_j.x;
-  dst_mech[mb + 1u] = f0_j.y;
-  dst_mech[mb + 2u] = f0_j.z;
-  dst_mech[mb + 3u] = f1_r.x;
+  dst_mech[mb + 1u] = f1_r.x;
+  dst_mech[mb + 2u] = f2_p.x;
+  dst_mech[mb + 3u] = f0_j.y;
   dst_mech[mb + 4u] = f1_r.y;
-  dst_mech[mb + 5u] = f1_r.z;
-  dst_mech[mb + 6u] = f2_p.x;
-  dst_mech[mb + 7u] = f2_p.y;
+  dst_mech[mb + 5u] = f2_p.y;
+  dst_mech[mb + 6u] = f0_j.z;
+  dst_mech[mb + 7u] = f1_r.z;
   dst_mech[mb + 8u] = f2_p.z;
   dst_mech[mb + 9u] = c0_v.x;
-  dst_mech[mb + 10u] = c0_v.y;
-  dst_mech[mb + 11u] = c0_v.z;
-  dst_mech[mb + 12u] = c1_0.x;
+  dst_mech[mb + 10u] = c1_0.x;
+  dst_mech[mb + 11u] = c2_0.x;
+  dst_mech[mb + 12u] = c0_v.y;
   dst_mech[mb + 13u] = c1_0.y;
-  dst_mech[mb + 14u] = c1_0.z;
-  dst_mech[mb + 15u] = c2_0.x;
-  dst_mech[mb + 16u] = c2_0.y;
+  dst_mech[mb + 14u] = c2_0.y;
+  dst_mech[mb + 15u] = c0_v.z;
+  dst_mech[mb + 16u] = c1_0.z;
   dst_mech[mb + 17u] = c2_0.z;
   dst_mech[mb + 18u] = f0_j.w;
   dst_mech[mb + 19u] = vel_v0.w;
@@ -345,8 +461,8 @@ fn studio_unpack_thermo(@builtin(global_invocation_id) gid: vec3<u32>) {
   let row = mat_bank[mat_idx];
 
   let temp_k = max(1.9, sth.w);
-  let t_melt = max(4.0, row.thermo.x);
-  let t_boil = max(t_melt + 4.0, row.thermo.y);
+  let pb_t = ad_phase_bounds(row, ap.cfg.z);
+  let t_boil = pb_t.y;
   var melt_f = clamp(sth.x, 0.0, 1.0);
   var vap_f = clamp(c0_v.w, 0.0, 1.0);
   if (row.nuc2.y >= 2.5 && temp_k >= t_boil) {
@@ -673,7 +789,7 @@ function resolveWallBoundaryForArgs(args, sseOpts, mpmGrid) {
     }
   }
   const box = hasExplicitBox
-    ? args.boxDimsM.map((v) => Math.max(0.05, Number(v) || 1.0))
+    ? args.boxDimsM.map((v) => Math.max(1e-3, Number(v) || 1.0))
     : [mpmGrid.nx * mpmGrid.dx, mpmGrid.ny * mpmGrid.dx, mpmGrid.nz * mpmGrid.dx];
   const originX = Number.isFinite(Number(sseOpts.domainOriginM?.[0])) ? Number(sseOpts.domainOriginM[0]) : 0.0;
   const floorY = Number.isFinite(Number(sseOpts.floorYM))
@@ -690,7 +806,118 @@ function resolveWallBoundaryForArgs(args, sseOpts, mpmGrid) {
   };
 }
 
-function resolveGate12BundleForArgs(args, sseOpts) {
+function resolveLawEnvelopeForArgs(args, sseOpts) {
+  const lawGroups = args.physicalLawGroups || sseOpts.physicalLawGroups || null;
+  const env = args.environment || sseOpts.environment || null;
+  const thermalEnabled = sseOpts.enableThermal !== undefined
+    ? Boolean(sseOpts.enableThermal)
+    : (lawGroups?.thermal !== undefined ? Boolean(lawGroups.thermal) : true);
+  const viscosityEnabled = sseOpts.enableViscosity !== undefined
+    ? Boolean(sseOpts.enableViscosity)
+    : (lawGroups?.viscosity !== undefined
+      ? Boolean(lawGroups.viscosity)
+      : (args.mechanicsMaterialTable?.viscosityEnabled !== undefined
+        ? Boolean(args.mechanicsMaterialTable.viscosityEnabled)
+        : true));
+  const surfaceTensionEnabled = sseOpts.enableSurfaceTension !== undefined
+    ? Boolean(sseOpts.enableSurfaceTension)
+    : (lawGroups?.surfaceTension !== undefined
+      ? Boolean(lawGroups.surfaceTension)
+      : (args.mechanicsMaterialTable?.surfaceTensionEnabled !== undefined
+        ? Boolean(args.mechanicsMaterialTable.surfaceTensionEnabled)
+        : true));
+  const cohesiveFractureEnabled = sseOpts.enableCohesiveFracture !== undefined
+    ? Boolean(sseOpts.enableCohesiveFracture)
+    : (lawGroups?.cohesiveFracture !== undefined
+      ? Boolean(lawGroups.cohesiveFracture)
+      : (sseOpts.solidFractureEnabled !== undefined
+        ? Boolean(sseOpts.solidFractureEnabled)
+        : (args.solidFractureEnabled !== undefined
+          ? Boolean(args.solidFractureEnabled)
+          : (args.sphParticleState?.rigidBodies?.fractureEnabled !== undefined
+            ? Boolean(args.sphParticleState.rigidBodies.fractureEnabled)
+            : true))));
+  const reactionsEnabled = sseOpts.enableGate2Reactions !== undefined
+    ? Boolean(sseOpts.enableGate2Reactions)
+    : (lawGroups?.reactions !== undefined
+      ? Boolean(lawGroups.reactions)
+      : (args.reactionTable == null || Number(args.reactionTable?.reactionCount) > 0));
+  const envMode = String(env?.mode ?? sseOpts.environmentMode ?? 'vacuum').trim().toLowerCase();
+  const ambientAirEnabled = envMode === 'air';
+  const ambientTempK = Number.isFinite(Number(env?.temperatureK)) && Number(env.temperatureK) >= 1.9
+    ? Number(env.temperatureK)
+    : (Number.isFinite(Number(args.thermalStepOptions?.ambientTemperatureK)) && Number(args.thermalStepOptions.ambientTemperatureK) >= 1.9
+      ? Number(args.thermalStepOptions.ambientTemperatureK)
+      : (Number.isFinite(Number(sseOpts.ambientTempK)) && Number(sseOpts.ambientTempK) >= 1.9
+        ? Number(sseOpts.ambientTempK)
+        : 293.15));
+  const rawAmbPressurePa = [
+    env?.pressurePa,
+    env?.totalPressurePa,
+    args.ambientPressurePa,
+    sseOpts.ambientPressurePa
+  ].filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map((v) => Number(v))
+    .find((v) => Number.isFinite(v) && v >= 0);
+  const ambientPressurePa = rawAmbPressurePa != null
+    ? Math.max(0.0, rawAmbPressurePa)
+    : 101325.0;
+  const ambientAirRhoKgM3 = ambientAirEnabled && ambientPressurePa > 0
+    ? Math.max(0.0, Math.min(20.0, ambientPressurePa / (287.05 * Math.max(50.0, ambientTempK))))
+    : 0.0;
+  const rawRh = Number(env?.relativeHumidity ?? sseOpts.ambientHumidity ?? (Number.isFinite(Number(env?.humidityPercent)) ? Number(env.humidityPercent) / 100 : NaN));
+  const ambientHumidity = ambientAirEnabled && Number.isFinite(rawRh) ? Math.max(0, Math.min(1, rawRh)) : 0.0;
+  const rawNuclei = Number(env?.nucleiPerCm3 ?? sseOpts.nucleiPerCm3);
+  const ambientNucleiNorm = ambientAirEnabled && Number.isFinite(rawNuclei) && rawNuclei > 0
+    ? Math.max(0, Math.min(2.0, rawNuclei / 500.0))
+    : (ambientAirEnabled ? 0.5 : 0.0);
+  const eosEnabled = sseOpts.enableEos !== undefined
+    ? Boolean(sseOpts.enableEos)
+    : (lawGroups?.eos !== false);
+  const pressureEnabled = sseOpts.enablePressure !== undefined
+    ? Boolean(sseOpts.enablePressure)
+    : ((lawGroups?.pressure !== false) && (args.internalPressureScale !== 0));
+  const radiationEnabled = thermalEnabled
+    && (sseOpts.enableRadiation !== false)
+    && (lawGroups?.radiation !== false);
+  const mechEnabled = (sseOpts.enableMechanics !== false)
+    && (lawGroups?.mechanics !== false);
+  const thermalExpansionEnabled = thermalEnabled && eosEnabled && pressureEnabled;
+  const lawFlagsMask = (
+    0x80000000
+    | (thermalEnabled ? 1 : 0)
+    | (viscosityEnabled ? 2 : 0)
+    | (surfaceTensionEnabled ? 4 : 0)
+    | (cohesiveFractureEnabled ? 8 : 0)
+    | (ambientAirEnabled ? 16 : 0)
+    | (thermalExpansionEnabled ? 32 : 0)
+    | (eosEnabled ? 64 : 0)
+    | (pressureEnabled ? 128 : 0)
+    | (radiationEnabled ? 256 : 0)
+    | (mechEnabled ? 512 : 0)
+  ) >>> 0;
+  return {
+    thermalEnabled,
+    viscosityEnabled,
+    surfaceTensionEnabled,
+    cohesiveFractureEnabled,
+    reactionsEnabled,
+    eosEnabled,
+    pressureEnabled,
+    radiationEnabled,
+    mechEnabled,
+    ambientAirEnabled,
+    ambientTempK,
+    ambientPressurePa,
+    ambientAirRhoKgM3,
+    ambientHumidity,
+    ambientNucleiNorm,
+    ambientRadiationEnabled: radiationEnabled ? 1.0 : 0.0,
+    lawFlagsMask
+  };
+}
+
+function resolveGate12BundleForArgs(args, sseOpts, lawEnv) {
   if (sseOpts.gate12Bundle && sseOpts.gate12Bundle.materialBankFloat32) {
     return sseOpts.gate12Bundle;
   }
@@ -699,15 +926,14 @@ function resolveGate12BundleForArgs(args, sseOpts) {
     || args.thermalMaterialTable?.metadata?.length
     || (Array.isArray(sseOpts.materialKeys) && sseOpts.materialKeys.length > 0)
   );
-  const enableReactions = sseOpts.enableGate2Reactions !== false
-    && (args.reactionTable == null || Number(args.reactionTable?.reactionCount) > 0 || sseOpts.enableGate2Reactions === true);
+  const enableReactions = Boolean(lawEnv.reactionsEnabled);
   if (hasStudioTables) {
     return buildSse1Gate12Bundle({
       materialKeys: sseOpts.materialKeys || null,
       mechanicsMaterialTable: args.mechanicsMaterialTable || null,
       thermalMaterialTable: args.thermalMaterialTable || null,
       enableReactions,
-      refTempK: Number.isFinite(Number(sseOpts.ambientTempK)) ? Number(sseOpts.ambientTempK) : 293.15
+      refTempK: lawEnv.ambientTempK
     });
   }
   return buildSse1Gate12Bundle({
@@ -735,11 +961,6 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
 
   const sseOpts = args.eshkolSse1Options || {};
   const stepCount = Math.max(1, Math.trunc(Number(args.stepCount) || 1));
-  if (stepCount > MAX_SSE1_SUBSTEPS_PER_ENCODE) {
-    throw new RangeError(
-      `[ulg2-studio-sse1] stepCount=${stepCount} exceeds single-encode SSE1 limit (${MAX_SSE1_SUBSTEPS_PER_ENCODE}); split into <= 64-substep chunks`
-    );
-  }
 
   const particleCount = Math.max(
     1,
@@ -779,15 +1000,38 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     wgslSource = await loadDefaultSse1WgslSource(precision);
   }
 
-  const gate12Bundle = resolveGate12BundleForArgs(args, sseOpts);
+  const lawEnv = resolveLawEnvelopeForArgs(args, sseOpts);
+  const gate12Bundle = resolveGate12BundleForArgs(args, sseOpts, lawEnv);
   const mpmGrid = buildGridSpecFromArgs(args);
   const wallBoundary = resolveWallBoundaryForArgs(args, sseOpts, mpmGrid);
-  const dt = Number.isFinite(Number(args.dt)) && Number(args.dt) > 0 ? Number(args.dt) : (1 / 240);
+  const dt = Number.isFinite(Number(args.dt)) && Number(args.dt) >= 0
+    ? Number(args.dt)
+    : (1 / 240);
   const readbackMode = args.readbackMode || 'no-full-readback';
-  const gravityY = Array.isArray(args.gravityMPerS2) && Number.isFinite(Number(args.gravityMPerS2[1]))
-    ? Number(args.gravityMPerS2[1])
-    : (Number.isFinite(Number(sseOpts.gravityY)) ? Number(sseOpts.gravityY) : -9.81);
-  const ambientTempK = Number.isFinite(Number(sseOpts.ambientTempK)) ? Number(sseOpts.ambientTempK) : 293.15;
+  const gravityVec = Array.isArray(args.gravityMPerS2) && args.gravityMPerS2.length >= 3
+    ? [
+      Number.isFinite(Number(args.gravityMPerS2[0])) ? Number(args.gravityMPerS2[0]) : 0.0,
+      Number.isFinite(Number(args.gravityMPerS2[1])) ? Number(args.gravityMPerS2[1]) : -9.81,
+      Number.isFinite(Number(args.gravityMPerS2[2])) ? Number(args.gravityMPerS2[2]) : 0.0
+    ]
+    : [
+      0.0,
+      Number.isFinite(Number(sseOpts.gravityY)) ? Number(sseOpts.gravityY) : -9.81,
+      0.0
+    ];
+  const gravityY = gravityVec[1];
+  const ambientTempK = lawEnv.ambientTempK;
+  const ambientPressurePa = lawEnv.ambientPressurePa;
+  const ambientAirRhoKgM3 = lawEnv.ambientAirRhoKgM3;
+  const ambientHumidity = lawEnv.ambientHumidity;
+  const ambientNucleiNorm = lawEnv.ambientNucleiNorm;
+  // When enclosed by active 6-face thermal walls, wall-to-particle radiation in
+  // sse1Gate2ReactionGpu handles radiative boundary exchange (avoid double-counting
+  // free-space cooling to 293 K through solid container walls!).
+  const ambientRadiationEnabled = (wallBoundary?.exchangeEnabled === true && sseOpts.ambientRadiationEnabled === undefined)
+    ? false
+    : Boolean(lawEnv.ambientRadiationEnabled);
+  const lawFlagsMask = lawEnv.lawFlagsMask;
   const floorYM = Number.isFinite(Number(sseOpts.floorYM))
     ? Number(sseOpts.floorYM)
     : (Array.isArray(sseOpts.mpmGrid?.domainMinM) ? sseOpts.mpmGrid.domainMinM[1] : 0.0);
@@ -919,7 +1163,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       apU32[3] = 0;
       apF32[4] = Number(sseOpts.defaultCpJKgK) || (gate12Bundle.materials[0]?.cpActive || 449.0);
       apF32[5] = Math.max(1e-4, Number(sseOpts.defaultRadiusM) || (mpmGrid.dx * 0.45));
-      apF32[6] = 0;
+      apF32[6] = ambientPressurePa;
       apF32[7] = 0;
       device.queue.writeBuffer(adapterParamsBuf, 0, apData);
       apU32[2] = 1;
@@ -934,19 +1178,27 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
         mpmMetaBuf: unifiedMetaBuf,
         mpmParticlesBuf: null, // Direct p_soa pack/unpack (0 AoS buffer, lossless vap_f!)
         gravityY,
+        gravityVec,
         hasMpm: true
       };
 
       const op = createCanonicalEshkolMpmOperator(world, {
         mode: 'sse1',
         wgslSource,
-        substeps: stepCount,
+        substeps: Math.min(stepCount, MAX_SSE1_SUBSTEPS_PER_ENCODE),
         precision,
         repWeight: Number(sseOpts.repWeight) || 1.0,
         preloadedSoa: true,
         syncAosEachStep: false,
         enableSparseBrickAtlas: sseOpts.enableSparseBrickAtlas !== false,
         ambientTempK,
+        ambientPressurePa,
+        ambientAirRhoKgM3,
+        ambientHumidity,
+        ambientNucleiNorm,
+        ambientRadiationEnabled,
+        gravityVec,
+        lawFlagsMask,
         floorYM,
         muFriction,
         createSurfaceExtractor: sseOpts.createSurfaceExtractor || null,
@@ -968,9 +1220,9 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
           mpmMetaBuf: unifiedMetaBuf,
           materialBuf,
           gate12Bundle,
-          ambientPressurePa: Number(sseOpts.ambientPressurePa) || 101325.0,
+          ambientPressurePa,
           reactionRateScale: Number(sseOpts.reactionRateScale) || 1.0,
-          maxGasPressurePa: Number(sseOpts.maxGasPressurePa) || 3.5e5,
+          maxGasPressurePa: Number(sseOpts.maxGasPressurePa) || 5.0e6,
           wallBoundary
         })
         : null;
@@ -981,9 +1233,14 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
         op,
         gate2Op,
         pSoaBuf,
+        ssDirBuf,
         unifiedMetaBuf,
         adapterParamsBuf,
         adapterParamsSyncBuf,
+        materialCount,
+        defaultCpJKgK: apF32[4],
+        defaultRadiusM: apF32[5],
+        lastAmbientPressurePa: ambientPressurePa,
         materialBuf,
         ownMatBuf,
         lastNextStateBuffer: null,
@@ -996,28 +1253,66 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     }
 
     const hasPostFluidChunk = typeof args.onPostFluidChunk === 'function';
-    let chunkSteps = stepCount;
+    const chunkSchedule = [];
     if (hasPostFluidChunk) {
       const requestedChunk = Math.max(
         1,
-        Math.min(stepCount, Math.trunc(Number(sseOpts.solidCouplingChunkSubsteps) || 2))
+        Math.min(stepCount, MAX_SSE1_SUBSTEPS_PER_ENCODE, Math.trunc(Number(sseOpts.solidCouplingChunkSubsteps) || 2))
       );
-      chunkSteps = 1;
+      let chunkSteps = 1;
       for (let d = requestedChunk; d >= 1; d -= 1) {
         if (stepCount % d === 0) {
           chunkSteps = d;
           break;
         }
       }
+      const nC = Math.max(1, Math.trunc(stepCount / chunkSteps));
+      for (let c = 0; c < nC; c += 1) chunkSchedule.push(chunkSteps);
+    } else if (stepCount <= MAX_SSE1_SUBSTEPS_PER_ENCODE) {
+      chunkSchedule.push(stepCount);
+    } else {
+      let rem = stepCount;
+      while (rem > 0) {
+        const take = Math.min(MAX_SSE1_SUBSTEPS_PER_ENCODE, rem);
+        chunkSchedule.push(take);
+        rem -= take;
+      }
     }
-    const numChunks = Math.max(1, Math.trunc(stepCount / chunkSteps));
+    const numChunks = chunkSchedule.length;
+    const uniformChunkSize = chunkSchedule.every((s) => s === chunkSchedule[0]);
+
+    if (arena.lastAmbientPressurePa !== ambientPressurePa) {
+      const apUp = new ArrayBuffer(32);
+      const apU = new Uint32Array(apUp);
+      const apF = new Float32Array(apUp);
+      apU[0] = particleCount;
+      apU[1] = arena.materialCount;
+      apU[2] = 0;
+      apU[3] = 0;
+      apF[4] = arena.defaultCpJKgK;
+      apF[5] = arena.defaultRadiusM;
+      apF[6] = ambientPressurePa;
+      apF[7] = 0;
+      device.queue.writeBuffer(arena.adapterParamsBuf, 0, apUp);
+      apU[2] = 1;
+      device.queue.writeBuffer(arena.adapterParamsSyncBuf, 0, apUp);
+      arena.lastAmbientPressurePa = ambientPressurePa;
+    }
 
     // Update dynamic per-burst operator params when reusing a cached arena
     arena.world.gravityY = gravityY;
+    arena.world.gravityVec = gravityVec;
     arena.op.setParams({
-      substeps: chunkSteps,
+      substeps: chunkSchedule[0],
       repWeight: Number(sseOpts.repWeight) || 1.0,
       ambientTempK,
+      ambientPressurePa,
+      ambientAirRhoKgM3,
+      ambientHumidity,
+      ambientNucleiNorm,
+      ambientRadiationEnabled,
+      gravityVec,
+      lawFlagsMask,
       floorYM,
       muFriction
     });
@@ -1032,7 +1327,15 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       arena.gate2Op.resetState();
     }
     if (arena.gate2Op) {
-      arena.gate2Op.prepareSubstep(dt, wallBoundary);
+      arena.gate2Op.prepareSubstep(dt, wallBoundary, {
+        ambientPressurePa,
+        thermalEnabled: lawEnv.thermalEnabled,
+        reactionsEnabled: lawEnv.reactionsEnabled,
+        pressureEnabled: lawEnv.pressureEnabled,
+        mechEnabled: lawEnv.mechEnabled,
+        radiationEnabled: lawEnv.radiationEnabled,
+        gravityVec
+      });
     }
 
     const {
@@ -1107,69 +1410,135 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
 
     const wgP = Math.ceil(particleCount / 64);
     const t0 = performance.now();
-    const encoder = device.createCommandEncoder({ label: 'ulg2-studio-sse1-resident-encoder' });
 
-    // ONE GPUCommandEncoder & ONE queue.submit() for pack + K substeps
-    // (optionally tightly interleaved with solid-lane contact/thermal/release chunks) + Audit + Unpack!
-    for (let c = 0; c < numChunks; c += 1) {
-      const isLastChunk = c === numChunks - 1;
-      const activePackBg = c === 0 ? packBg : chunkRepackBg;
-      arena.op.encode(encoder, arena.world, dt * chunkSteps, {
-        readTelemetry: false,
-        extractSurface: isLastChunk && sseOpts.extractSurface === true,
-        preBurstHook: activePackBg
-          ? (pass) => {
-            pass.setPipeline(packPipeline);
-            pass.setBindGroup(0, activePackBg);
-            pass.dispatchWorkgroups(wgP);
-          }
-          : null,
-        preP2gSubstepHook: arena.gate2Op
-          ? (pass) => {
-            arena.gate2Op.encodeInPass(pass);
-          }
-          : null,
-        postBurstHook: (pass) => {
-          if (isLastChunk && arena.gate2Op && readPolytopeAudit) {
-            arena.gate2Op.encodeAuditInPass(pass);
-          }
-          pass.setPipeline(unpackSmPipeline);
-          pass.setBindGroup(0, unpackSmBg);
-          pass.dispatchWorkgroups(wgP);
-          if (unpackThBg) {
-            pass.setPipeline(unpackThPipeline);
-            pass.setBindGroup(0, unpackThBg);
-            pass.dispatchWorkgroups(wgP);
-          }
-        }
-      });
-
-      if (hasPostFluidChunk) {
-        args.onPostFluidChunk({
-          encoder,
-          stepCount: chunkSteps,
-          dtSeconds: dt,
-          chunkIndex: c,
-          totalChunks: numChunks,
-          skipPrepareWrite: c > 0,
-          stateBuffer: nextStateBuffer,
-          thermoBuffer: nextThermoBuffer || sourceSphUpload.thermoBuffer,
-          mechanicsBuffer: nextMechanicsBuffer,
-          particleCount
+    // ONE GPUCommandEncoder & ONE queue.submit() whenever chunks share uniform size (all stepCount <= 64
+    // and divisible > 64 bursts); non-divisible > 64 remainder chunks submit cleanly in sequence.
+    if (uniformChunkSize) {
+      const encoder = device.createCommandEncoder({ label: 'ulg2-studio-sse1-resident-encoder' });
+      for (let c = 0; c < numChunks; c += 1) {
+        const thisChunkSteps = chunkSchedule[c];
+        const isLastChunk = c === numChunks - 1;
+        const activePackBg = c === 0 ? packBg : chunkRepackBg;
+        const doUnpack = isLastChunk || hasPostFluidChunk;
+        arena.op.encode(encoder, arena.world, dt * thisChunkSteps, {
+          readTelemetry: false,
+          extractSurface: isLastChunk && sseOpts.extractSurface === true,
+          preBurstHook: activePackBg
+            ? (pass) => {
+              pass.setPipeline(packPipeline);
+              pass.setBindGroup(0, activePackBg);
+              pass.dispatchWorkgroups(wgP);
+            }
+            : null,
+          preP2gSubstepHook: arena.gate2Op
+            ? (pass) => {
+              arena.gate2Op.encodeInPass(pass);
+            }
+            : null,
+          postBurstHook: doUnpack
+            ? (pass) => {
+              if (isLastChunk && arena.gate2Op && readPolytopeAudit) {
+                arena.gate2Op.encodeAuditInPass(pass);
+              }
+              pass.setPipeline(unpackSmPipeline);
+              pass.setBindGroup(0, unpackSmBg);
+              pass.dispatchWorkgroups(wgP);
+              if (unpackThBg) {
+                pass.setPipeline(unpackThPipeline);
+                pass.setBindGroup(0, unpackThBg);
+                pass.dispatchWorkgroups(wgP);
+              }
+            }
+            : null
         });
+
+        if (hasPostFluidChunk) {
+          args.onPostFluidChunk({
+            encoder,
+            stepCount: thisChunkSteps,
+            dtSeconds: dt,
+            chunkIndex: c,
+            totalChunks: numChunks,
+            skipPrepareWrite: c > 0,
+            stateBuffer: nextStateBuffer,
+            thermoBuffer: nextThermoBuffer || sourceSphUpload.thermoBuffer,
+            mechanicsBuffer: nextMechanicsBuffer,
+            particleCount,
+            ssDirBuf: arena.ssDirBuf,
+            mpmGrid
+          });
+        }
+      }
+      if (arena.gate2Op && readPolytopeAudit) {
+        auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
+      }
+      device.queue.submit([encoder.finish()]);
+    } else {
+      for (let c = 0; c < numChunks; c += 1) {
+        const thisChunkSteps = chunkSchedule[c];
+        const isLastChunk = c === numChunks - 1;
+        const activePackBg = c === 0 ? packBg : chunkRepackBg;
+        const doUnpack = isLastChunk || hasPostFluidChunk;
+        arena.op.setParams({ substeps: thisChunkSteps });
+        const encoder = device.createCommandEncoder({ label: `ulg2-studio-sse1-chunk-${c}` });
+        arena.op.encode(encoder, arena.world, dt * thisChunkSteps, {
+          readTelemetry: false,
+          extractSurface: isLastChunk && sseOpts.extractSurface === true,
+          preBurstHook: activePackBg
+            ? (pass) => {
+              pass.setPipeline(packPipeline);
+              pass.setBindGroup(0, activePackBg);
+              pass.dispatchWorkgroups(wgP);
+            }
+            : null,
+          preP2gSubstepHook: arena.gate2Op
+            ? (pass) => {
+              arena.gate2Op.encodeInPass(pass);
+            }
+            : null,
+          postBurstHook: doUnpack
+            ? (pass) => {
+              if (isLastChunk && arena.gate2Op && readPolytopeAudit) {
+                arena.gate2Op.encodeAuditInPass(pass);
+              }
+              pass.setPipeline(unpackSmPipeline);
+              pass.setBindGroup(0, unpackSmBg);
+              pass.dispatchWorkgroups(wgP);
+              if (unpackThBg) {
+                pass.setPipeline(unpackThPipeline);
+                pass.setBindGroup(0, unpackThBg);
+                pass.dispatchWorkgroups(wgP);
+              }
+            }
+            : null
+        });
+        if (hasPostFluidChunk) {
+          args.onPostFluidChunk({
+            encoder,
+            stepCount: thisChunkSteps,
+            dtSeconds: dt,
+            chunkIndex: c,
+            totalChunks: numChunks,
+            skipPrepareWrite: c > 0,
+            stateBuffer: nextStateBuffer,
+            thermoBuffer: nextThermoBuffer || sourceSphUpload.thermoBuffer,
+            mechanicsBuffer: nextMechanicsBuffer,
+            particleCount,
+            ssDirBuf: arena.ssDirBuf,
+            mpmGrid
+          });
+        }
+        if (isLastChunk && arena.gate2Op && readPolytopeAudit) {
+          auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
+        }
+        device.queue.submit([encoder.finish()]);
       }
     }
-
-    if (arena.gate2Op && readPolytopeAudit) {
-      auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
-    }
-
-    device.queue.submit([encoder.finish()]);
     submitWallMs = performance.now() - t0;
 
     arena.lastNextStateBuffer = nextStateBuffer;
     arena.lastNextThermoBuffer = nextThermoBuffer || sourceSphUpload.thermoBuffer;
-    arena.needsSolidRepack = hasPostFluidChunk;
+    arena.needsSolidRepack = hasPostFluidChunk || sseOpts.hasNuclearSources === true || args.hasNuclearSources === true;
   } catch (err) {
     if (!arenaFromCache && !persistResidentArena) {
       disposeArenaEntry(arena);

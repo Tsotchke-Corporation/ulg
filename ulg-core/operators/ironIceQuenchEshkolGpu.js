@@ -71,6 +71,15 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
     muFriction: Number.isFinite(options.muFriction) ? Math.max(0, options.muFriction) : 0.35,
     velDragS1: Number.isFinite(options.velDragS1) ? Math.max(0, options.velDragS1) : 0.0,
     ambientTempK: Number.isFinite(options.ambientTempK) ? Math.max(1.9, options.ambientTempK) : 293.15,
+    ambientPressurePa: Number.isFinite(options.ambientPressurePa) && options.ambientPressurePa >= 0 ? options.ambientPressurePa : 101325.0,
+    ambientAirRhoKgM3: Number.isFinite(options.ambientAirRhoKgM3) && options.ambientAirRhoKgM3 >= 0 ? options.ambientAirRhoKgM3 : 0.0,
+    ambientHumidity: Number.isFinite(options.ambientHumidity) ? Math.max(0, Math.min(1, options.ambientHumidity)) : 0.5,
+    ambientNucleiNorm: Number.isFinite(options.ambientNucleiNorm) ? Math.max(0, Math.min(1, options.ambientNucleiNorm)) : 0.0,
+    ambientRadiationEnabled: options.ambientRadiationEnabled !== false,
+    gravityVec: Array.isArray(options.gravityVec) && options.gravityVec.length === 3
+      ? options.gravityVec.map((v, idx) => (Number.isFinite(Number(v)) ? Number(v) : (idx === 1 ? -9.81 : 0)))
+      : [0, Number.isFinite(world.gravityY) ? world.gravityY : -9.81, 0],
+    lawFlagsMask: Number.isInteger(options.lawFlagsMask) ? (options.lawFlagsMask >>> 0) : 0,
     repWeight: Number.isFinite(options.repWeight) ? Math.max(1.0, options.repWeight) : 1.0,
     precision: options.precision === 'sf64' ? 'sf64' : 'f32',
     syncAosEachStep: options.syncAosEachStep === true,
@@ -237,7 +246,7 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
   let paramsWrittenOnce = false;
   let paramsDirty = true;
   let lastDtS = NaN;
-  let lastGravityY = NaN;
+  let lastGravityKey = '';
   let disposed = false;
   let readInFlight = false;
   let lastSurfaceExec = null;
@@ -258,27 +267,40 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
   };
 
   function writeParams(dtS) {
-    const effDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : (1 / 60);
-    const dtSub = Math.max(1e-7, effDtS) / state.substeps;
+    const effDtS = Number.isFinite(dtS) && dtS >= 0 ? dtS : (1 / 60);
+    const dtSub = effDtS > 0 ? Math.max(1e-7, effDtS) / state.substeps : 0.0;
+    const gx = Number.isFinite(state.gravityVec[0]) ? state.gravityVec[0] : 0.0;
+    const gy = Number.isFinite(state.gravityVec[1])
+      ? state.gravityVec[1]
+      : (Number.isFinite(world.gravityY) ? world.gravityY : -9.81);
+    const gz = Number.isFinite(state.gravityVec[2]) ? state.gravityVec[2] : 0.0;
     pu32[0] = nx; pu32[1] = ny; pu32[2] = nz; pu32[3] = nodeCount;
-    pu32[4] = cap; pu32[5] = world.solidElemCount || 0; pu32[6] = 0; pu32[7] = 0;
+    pu32[4] = cap; pu32[5] = world.solidElemCount || 0; pu32[6] = state.lawFlagsMask >>> 0; pu32[7] = 0;
     pf32[8] = domMin[0]; pf32[9] = domMin[1]; pf32[10] = domMin[2]; pf32[11] = dtSub;
     pf32[12] = dx; pf32[13] = dy; pf32[14] = dz;
-    pf32[15] = Number.isFinite(world.gravityY) ? world.gravityY : -9.81;
+    pf32[15] = gy;
     pf32[16] = state.massRefKg;
     pf32[17] = state.floorYM;
     pf32[18] = state.muFriction;
     pf32[19] = state.velDragS1;
+    pf32[20] = gx; pf32[21] = gy; pf32[22] = gz; pf32[23] = 1.0; // fsi0: explicit 3D gravity vector + sentinel
+    pf32[24] = state.ambientHumidity;
+    pf32[25] = state.ambientNucleiNorm;
+    pf32[26] = 0.0;
     pf32[27] = state.ambientTempK;
     pu32[39] = materialCount;
-    pf32[48] = state.repWeight; // interact0.x: conservative representative sampling weight
-    pf32[49] = 0.0;             // interact0.y: default-OFF explicit buoyancy coefficient
+    pf32[48] = state.repWeight;        // interact0.x: conservative representative sampling weight
+    pf32[49] = 0.0;                    // interact0.y: default-OFF explicit buoyancy coefficient
+    pf32[50] = state.ambientPressurePa; // interact0.z: ambient pressure (Pa, 0 = vacuum)
+    pf32[51] = state.ambientAirRhoKgM3; // interact0.w: ambient air density (kg/m^3)
+    pf32[52] = state.ambientRadiationEnabled ? 1.0 : 0.0; // interact1.x: ambient Stefan-Boltzmann cooling
+    pf32[53] = 0.0; pf32[54] = 0.0; pf32[55] = 0.0;
     rt.ulg_gpu_arena_write(paramsH, paramsBufData);
     ssDir.writeParams({ entityCount: cap });
     paramsWrittenOnce = true;
     paramsDirty = false;
     lastDtS = effDtS;
-    lastGravityY = pf32[15];
+    lastGravityKey = `${gx},${gy},${gz}`;
   }
 
   const wgCap = Math.max(1, Math.ceil(cap / 64));
@@ -366,6 +388,56 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
         state.velDragS1 = Math.max(0, Number(patch.velDragS1));
         paramsDirty = true;
       }
+      if (patch.ambientPressurePa !== undefined && Number.isFinite(Number(patch.ambientPressurePa)) && Number(patch.ambientPressurePa) >= 0) {
+        const nextP = Number(patch.ambientPressurePa);
+        if (nextP !== state.ambientPressurePa) {
+          state.ambientPressurePa = nextP;
+          paramsDirty = true;
+        }
+      }
+      if (patch.ambientAirRhoKgM3 !== undefined && Number.isFinite(Number(patch.ambientAirRhoKgM3))) {
+        const nextRho = Math.max(0.0, Number(patch.ambientAirRhoKgM3));
+        if (nextRho !== state.ambientAirRhoKgM3) {
+          state.ambientAirRhoKgM3 = nextRho;
+          paramsDirty = true;
+        }
+      }
+      if (patch.ambientHumidity !== undefined && Number.isFinite(Number(patch.ambientHumidity))) {
+        const nextRh = Math.max(0.0, Math.min(1.0, Number(patch.ambientHumidity)));
+        if (nextRh !== state.ambientHumidity) {
+          state.ambientHumidity = nextRh;
+          paramsDirty = true;
+        }
+      }
+      if (patch.ambientNucleiNorm !== undefined && Number.isFinite(Number(patch.ambientNucleiNorm))) {
+        const nextNuc = Math.max(0.0, Math.min(1.0, Number(patch.ambientNucleiNorm)));
+        if (nextNuc !== state.ambientNucleiNorm) {
+          state.ambientNucleiNorm = nextNuc;
+          paramsDirty = true;
+        }
+      }
+      if (patch.ambientRadiationEnabled !== undefined) {
+        const nextRad = Boolean(patch.ambientRadiationEnabled);
+        if (nextRad !== state.ambientRadiationEnabled) {
+          state.ambientRadiationEnabled = nextRad;
+          paramsDirty = true;
+        }
+      }
+      if (Array.isArray(patch.gravityVec) && patch.gravityVec.length === 3) {
+        const nextG = patch.gravityVec.map((v, idx) => (Number.isFinite(Number(v)) ? Number(v) : (idx === 1 ? -9.81 : 0)));
+        if (nextG[0] !== state.gravityVec[0] || nextG[1] !== state.gravityVec[1] || nextG[2] !== state.gravityVec[2]) {
+          state.gravityVec = nextG;
+          world.gravityY = nextG[1];
+          paramsDirty = true;
+        }
+      }
+      if (patch.lawFlagsMask !== undefined && Number.isInteger(patch.lawFlagsMask)) {
+        const nextMask = patch.lawFlagsMask >>> 0;
+        if (nextMask !== state.lawFlagsMask) {
+          state.lawFlagsMask = nextMask;
+          paramsDirty = true;
+        }
+      }
     },
 
     markAosDirty() {
@@ -390,14 +462,13 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
       postBurstHook = null
     } = {}) {
       if (disposed || cap <= 0 || (w && w.hasMpm === false)) return null;
-      const effDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : (1 / 60);
-      const effGravityY = Number.isFinite(w?.gravityY)
-        ? w.gravityY
-        : (Number.isFinite(world.gravityY) ? world.gravityY : -9.81);
+      const effDtS = Number.isFinite(dtS) && dtS >= 0 ? dtS : (1 / 60);
       if (w && Number.isFinite(w.gravityY) && w.gravityY !== world.gravityY) {
         world.gravityY = w.gravityY;
+        state.gravityVec[1] = w.gravityY;
       }
-      if (!paramsWrittenOnce || paramsDirty || effDtS !== lastDtS || effGravityY !== lastGravityY) {
+      const gKey = `${state.gravityVec[0]},${state.gravityVec[1]},${state.gravityVec[2]}`;
+      if (!paramsWrittenOnce || paramsDirty || effDtS !== lastDtS || gKey !== lastGravityKey) {
         writeParams(effDtS);
       }
 
@@ -414,7 +485,7 @@ export function createSse1EshkolMpmOperator(world, options = {}) {
       }
 
       const activeMetaBuf = rt.ulg_gpu_arena_get(activeMetaH);
-      const dtSub = Math.max(1e-7, effDtS) / state.substeps;
+      const dtSub = effDtS > 0 ? Math.max(1e-7, effDtS) / state.substeps : 0.0;
       for (let s = 0; s < state.substeps; s += 1) {
         // 1. Colin's canonical ADR-0003 SSE1/SST1 directory build (in-pass, zero extra pass!)
         ssDir.encodeBuildInPass(pass, { entityCountOverride: cap });

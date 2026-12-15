@@ -298,7 +298,9 @@ export function runSchroederSolidRigidLaneStep(family, { device, dtSeconds, grav
         fluidBaseGridSpacingM: fluid.fluidBaseGridSpacingM,
         fluidChartId: fluid.fluidChartId ?? 0,
         fluidMinLevel: fluid.fluidMinLevel ?? 0,
-        fluidMaxLevel: fluid.fluidMaxLevel ?? 0
+        fluidMaxLevel: fluid.fluidMaxLevel ?? 0,
+        fluidOriginM: fluid.fluidOriginM ?? null,
+        fluidCellBias: fluid.fluidCellBias ?? 0
       }
     : {};
   const useCanonicalSsFluidDir = Boolean(ssFluidDirectoryArgs.fluidDirectoryBuffer);

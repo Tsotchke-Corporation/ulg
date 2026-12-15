@@ -1,8 +1,9 @@
 /**
  * @file browserStackBridge.js
  * @brief Clean ES6 browser & Node.js bridge unifying all 5 Tsotchke stack pillars:
- *   1. PeerCompute's bundled `moonlab.wasm`
- *      (`/Users/tyr/Desktop/peercompute/peercompute/src/peercompute/inference/moonlab/vendor/dist/index.mjs`)
+ *   1. MoonLab quantum simulator (`@tsotchkecorp/moonlab` / sibling
+ *      `moonlab/bindings/javascript/packages/core/dist/index.mjs`; once
+ *      `tsotchke/moonlab#51` merges, pair with `@tsotchkecorp/moonlab/peercompute`)
  *   2. `@tsotchke/tensorcore-webgpu` v0.2.0
  *      (`/Users/tyr/Desktop/tensorcore/bindings/webgpu/src/tensorcore_webgpu.js`)
  *   3. ULG's zero-LLVM Eshkol MPM emitter WASM (`../generated/ulg_mpm_emitter.mjs`)
@@ -32,7 +33,7 @@ export const LIBIRREP_POINT_GROUPS = Object.freeze({
 
 export const DEFAULT_STACK_MODULE_URLS = Object.freeze({
   moonlab: new URL(
-    '../../../../../peercompute/peercompute/src/peercompute/inference/moonlab/vendor/dist/index.mjs',
+    '../../../moonlab/bindings/javascript/packages/core/dist/index.mjs',
     import.meta.url
   ).href,
   tensorcoreWebgpu: new URL(

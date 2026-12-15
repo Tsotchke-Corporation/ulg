@@ -45,7 +45,11 @@ import {
   WORKER_NATIVE_SURFACE_MOTION_UNIFORM_BYTES
 } from '../../visualization/workerNativeSurfaceMotionWgsl.js';
 import {
-  evaluateCherenkovClosure
+  NUCLEAR_DECAY_CHANNELS,
+  deriveNuclearDecayChain,
+  evaluateCherenkovClosure,
+  resolveNuclearDecayChannel,
+  stepIsotopeInventoryLedger
 } from '../material/nuclearCherenkovClosure.js';
 
 export const SPH_NUCLEAR_CHERENKOV_GPU_SCHEMA =
@@ -73,10 +77,11 @@ const SHADER_STAGE = Object.freeze({
 const CHERENKOV_SOURCES_VEC4_COUNT = 1 + SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * 2;
 const CHERENKOV_SOURCES_BYTES = CHERENKOV_SOURCES_VEC4_COUNT * 16;
 
-// Layout of `source_specs` input storage buffer (per source: 2 vec4s = 32 bytes):
-//   vec4[s * 2 + 0]: [domain_id_f32, delta_specific_energy_j_per_kg, fallback_radius_m, beta]
-//   vec4[s * 2 + 1]: [attenuation_range_m, radiance_scale, active_flag, rigid_body_index_or_neg1]
-const SOURCE_SPECS_FLOATS_PER_SOURCE = 8;
+// Layout of `source_specs` input storage buffer (per source: 3 vec4s = 48 bytes):
+//   vec4[s * 3 + 0]: [domain_id_f32, delta_specific_energy_j_per_kg, fallback_radius_m, beta]
+//   vec4[s * 3 + 1]: [attenuation_range_m, radiance_scale, active_flag, rigid_body_index_or_neg1]
+//   vec4[s * 3 + 2]: [nonlocal_dose_prefactor_jm2_per_kg, nonlocal_energy_j, 0.0, 0.0]
+const SOURCE_SPECS_FLOATS_PER_SOURCE = 12;
 const SOURCE_SPECS_BYTES = SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * SOURCE_SPECS_FLOATS_PER_SOURCE * 4;
 
 // Layout of `centroid_accum` atomic<u32> buffer (per source: 6 atomic<u32>):
@@ -109,6 +114,7 @@ struct NuclearTickParams {
 struct SourceSpec {
   meta0: vec4<f32>, // [domain_id, delta_u_j_per_kg, fallback_radius_m, beta]
   meta1: vec4<f32>, // [attenuation_range_m, radiance_scale, active_flag, rigid_body_index_or_neg1]
+  meta2: vec4<f32>, // [nonlocal_dose_prefactor_jm2_per_kg, nonlocal_energy_j, 0, 0]
 };
 
 @group(0) @binding(0) var<uniform> params: NuclearTickParams;
@@ -212,7 +218,7 @@ fn snc_deposit_and_reduce(
 
         // 1. Deposit exact nuclear decay specific internal energy directly into GPU particle state
         let delta_u = spec.meta0.y;
-        if (params.apply_thermal_heat != 0u && snc_finite_f32(delta_u) && delta_u > 0.0) {
+        if ((params.apply_thermal_heat & 1u) != 0u && snc_finite_f32(delta_u) && delta_u > 0.0) {
           var vel_u = state_rows[idx * 2u + 1u];
           if (params.exact_energy_enabled != 0u) {
             // Keep exact 2^-149 energy ledger (both U and S source limbs) bit-invariant:
@@ -381,6 +387,146 @@ fn snc_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
       max(0.0, spec.meta1.y),
       0.0
     );
+  }
+}
+
+@compute @workgroup_size(64)
+fn snc_deposit_radial_gamma(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if ((params.apply_thermal_heat & 2u) == 0u) { return; }
+  let idx = gid.x;
+  if (
+    idx >= params.particle_count
+    || idx >= arrayLength(&identity_rows)
+    || (idx * 2u + 1u) >= arrayLength(&state_rows)
+  ) {
+    return;
+  }
+  let pos_mass = state_rows[idx * 2u];
+  let m = pos_mass.w;
+  if (!snc_finite_f32(m) || !(m > 0.0) || !snc_finite_vec3(pos_mass.xyz)) { return; }
+  let domain_id = identity_rows[idx];
+  let scount = min(params.source_count, ${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u);
+  var total_du = 0.0;
+  for (var s = 0u; s < scount; s = s + 1u) {
+    let spec = source_specs[s];
+    let prefactor = spec.meta2.x;
+    let e_nonlocal = spec.meta2.y;
+    if (!snc_finite_f32(prefactor) || !(prefactor > 0.0) || !(e_nonlocal > 0.0)) { continue; }
+    let domain_f = spec.meta0.x;
+    if (snc_finite_f32(domain_f) && domain_f >= 0.5 && domain_f <= 4294967040.0) {
+      if (domain_id == u32(round(domain_f))) { continue; }
+    }
+    let src_pos_r = cherenkov_sources[1u + s * 2u];
+    let src_phys = cherenkov_sources[2u + s * 2u];
+    let r0 = max(0.02, src_pos_r.w);
+    let atten = max(0.02, src_phys.y);
+    let dist = length(pos_mass.xyz - src_pos_r.xyz);
+    if (!snc_finite_f32(dist) || dist > r0 + 5.0 * atten) { continue; }
+    let r_eff = max(dist, r0);
+    let dose_u = (prefactor / (r_eff * r_eff)) * exp(-max(0.0, dist - r0) / atten);
+    let capped_u = min(dose_u, e_nonlocal / max(m, 1.0e-6));
+    if (snc_finite_f32(capped_u) && capped_u > 0.0) {
+      total_du = total_du + capped_u;
+    }
+  }
+  if (!(total_du > 0.0)) { return; }
+  var vel_u = state_rows[idx * 2u + 1u];
+  if (params.exact_energy_enabled != 0u) {
+    let required_words = 2u * params.particle_count * EM_WORDS;
+    let ctrl_word = required_words;
+    let has_ledger_capacity = arrayLength(&exact_energy_rows) >= (required_words + ${EXACT_ENERGY_CONTROL_WORDS}u);
+    let du_extensive = m * total_du;
+    if (has_ledger_capacity && snc_finite_f32(du_extensive) && snc_finite_f32(vel_u.w)) {
+      let u_word = idx * EM_WORDS;
+      let s_word = params.particle_count * EM_WORDS + u_word;
+      let ledger_u = snc_energy_load(u_word);
+      let ledger_s = snc_energy_load(s_word);
+      let heat = mechanics_heat_packet(ledger_u, m, vel_u.w);
+      let exact_du = el_from_f32_bits(bitcast<u32>(du_extensive));
+      let with_heat_u = el_add(ledger_u, heat.value);
+      let with_heat_s = el_add(ledger_s, heat.value);
+      let sum_u = el_add(with_heat_u.value, exact_du.value);
+      let sum_s = el_add(with_heat_s.value, exact_du.value);
+      let proj = el_project_f32_bits(sum_u.value);
+      let projected_u = bitcast<f32>(proj.bits) / m;
+      let err = heat.error | exact_du.error | with_heat_u.error | with_heat_s.error | sum_u.error | sum_s.error | proj.error;
+      if (err == 0u && snc_finite_f32(projected_u)) {
+        if (heat.recorded != 0u) {
+          atomicOr(&exact_energy_rows[ctrl_word + 1u], ${SPH_EXACT_THERMAL_ENERGY_STATUS_MECHANICS_HEAT}u);
+        }
+        snc_energy_store(u_word, sum_u.value);
+        snc_energy_store(s_word, sum_s.value);
+        vel_u.w = projected_u;
+        state_rows[idx * 2u + 1u] = vel_u;
+      } else {
+        atomicOr(&exact_energy_rows[ctrl_word], ${SPH_EXACT_THERMAL_ENERGY_ERROR.ARITHMETIC}u);
+      }
+    }
+  } else {
+    let next_u = vel_u.w + total_du;
+    if (snc_finite_f32(next_u)) {
+      vel_u.w = next_u;
+      state_rows[idx * 2u + 1u] = vel_u;
+    }
+  }
+}
+`;
+
+const RIGID_NUCLEAR_PARAMS_BYTES = 64;
+
+export const sphNuclearRigidDepositWgsl = /* wgsl */ `
+struct RigidNuclearParams {
+  counts: vec4<u32>,  // [member_count, source_count, 0, 0]
+  solid: vec4<f32>,   // [refT, refU, cv, energyMax]
+  liquid: vec4<f32>,  // [refT, refU, cv, energyMin]
+  melt: vec4<f32>,    // [meltT, 0, 0, 0]
+};
+
+struct SourceSpec {
+  meta0: vec4<f32>, // [domain_id, delta_u_j_per_kg, fallback_radius_m, beta]
+  meta1: vec4<f32>, // [attenuation_range_m, radiance_scale, active_flag, rigid_body_index_or_neg1]
+  meta2: vec4<f32>, // [nonlocal_dose_prefactor_jm2_per_kg, nonlocal_energy_j, 0, 0]
+};
+
+@group(0) @binding(0) var<uniform> rparams: RigidNuclearParams;
+@group(0) @binding(1) var<storage, read> source_specs: array<SourceSpec>;
+@group(0) @binding(2) var<storage, read> rigid_members: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> member_thermo: array<vec4<f32>>;
+
+fn rigid_caloric(u: f32) -> vec2<f32> {
+  if (u <= rparams.solid.w) {
+    return vec2<f32>(rparams.solid.x + (u - rparams.solid.y) / max(1.0, rparams.solid.z), 0.0);
+  }
+  if (u < rparams.liquid.w) {
+    let denom = max(1.0, rparams.liquid.w - rparams.solid.w);
+    return vec2<f32>(rparams.melt.x, clamp((u - rparams.solid.w) / denom, 0.0, 1.0));
+  }
+  return vec2<f32>(rparams.liquid.x + (u - rparams.liquid.y) / max(1.0, rparams.liquid.z), 1.0);
+}
+
+@compute @workgroup_size(64)
+fn snc_deposit_rigid_members(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= rparams.counts.x || i >= arrayLength(&member_thermo) || (i * 2u + 1u) >= arrayLength(&rigid_members)) {
+    return;
+  }
+  let state = member_thermo[i];
+  if (state.w == 0.0) { return; }
+  let body_idx = bitcast<u32>(rigid_members[i * 2u + 1u].x);
+  let scount = min(rparams.counts.y, ${SPH_NUCLEAR_CHERENKOV_MAX_SOURCES}u);
+  var delta_u = 0.0;
+  for (var s = 0u; s < scount; s = s + 1u) {
+    let spec = source_specs[s];
+    let ridx_f = spec.meta1.w;
+    if (ridx_f >= 0.0 && u32(round(ridx_f)) == body_idx && spec.meta0.y > 0.0) {
+      delta_u = delta_u + spec.meta0.y;
+    }
+  }
+  if (!(delta_u > 0.0)) { return; }
+  let u_next = state.x + delta_u;
+  if (u_next == u_next && abs(u_next) <= 3.4028234e38) {
+    let cal = rigid_caloric(u_next);
+    member_thermo[i] = vec4<f32>(u_next, cal.x, cal.y, state.w);
   }
 }
 `;
@@ -909,15 +1055,33 @@ function ensureNuclearGpuState(device) {
       computeBufferBinding(7, 'read-only-storage')
     ];
     const mk = (entryPoint) => createCachedExplicitComputePipeline(keyDevice, {
-      cacheKey: `ulg-sph-nuclear-cherenkov-${entryPoint}.v5`,
+      cacheKey: `ulg-sph-nuclear-cherenkov-${entryPoint}.v6`,
       label: `ulg-sph-nuclear-cherenkov-${entryPoint}`,
       code: sphNuclearDecayAndCentroidWgsl,
       entryPoint,
       bindings
     });
+    const rigidBindings = [
+      computeBufferBinding(0, 'uniform'),
+      computeBufferBinding(1, 'read-only-storage'),
+      computeBufferBinding(2, 'read-only-storage'),
+      computeBufferBinding(3, 'storage')
+    ];
+    const rigidDepositPipe = createCachedExplicitComputePipeline(keyDevice, {
+      cacheKey: 'ulg-sph-nuclear-cherenkov-snc_deposit_rigid_members.v1',
+      label: 'ulg-sph-nuclear-cherenkov-snc_deposit_rigid_members',
+      code: sphNuclearRigidDepositWgsl,
+      entryPoint: 'snc_deposit_rigid_members',
+      bindings: rigidBindings
+    });
     const paramsBuffer = keyDevice.createBuffer({
       label: 'ulg-sph-nuclear-params',
       size: 32,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+    });
+    const rigidParamsBuffer = keyDevice.createBuffer({
+      label: 'ulg-sph-nuclear-rigid-params',
+      size: RIGID_NUCLEAR_PARAMS_BYTES,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
     });
     const sourceSpecsBuffer = keyDevice.createBuffer({
@@ -950,9 +1114,12 @@ function ensureNuclearGpuState(device) {
       pipes: {
         clear: mk('snc_clear'),
         deposit: mk('snc_deposit_and_reduce'),
-        finalize: mk('snc_finalize')
+        finalize: mk('snc_finalize'),
+        radialGamma: mk('snc_deposit_radial_gamma'),
+        rigidDeposit: rigidDepositPipe
       },
       paramsBuffer,
+      rigidParamsBuffer,
       sourceSpecsBuffer,
       centroidAccumBuffer,
       cherenkovSourcesBuffer,
@@ -969,6 +1136,8 @@ function ensureNuclearGpuState(device) {
       refractiveIndex: 1.0,
       descriptorSignature: null,
       remainingAtomsByKey: new Map(),
+      inventoryByKey: new Map(),
+      mergedChannels: { ...NUCLEAR_DECAY_CHANNELS },
       lastSnapshot: null
     };
     deviceStateCache.set(keyDevice, state);
@@ -1038,6 +1207,7 @@ export function clearSphNuclearCherenkovState(device) {
   state.refractiveIndex = 1.0;
   state.descriptorSignature = null;
   state.remainingAtomsByKey.clear();
+  state.inventoryByKey?.clear?.();
   state.lastSnapshot = null;
   const zeros = new Float32Array(CHERENKOV_SOURCES_VEC4_COUNT * 4);
   keyDevice.queue.writeBuffer(state.cherenkovSourcesBuffer, 0, zeros);
@@ -1050,6 +1220,7 @@ export function destroySphNuclearCherenkovGpuResources(device) {
   const state = deviceStateCache.get(keyDevice);
   if (!state) return false;
   state.paramsBuffer?.destroy?.();
+  state.rigidParamsBuffer?.destroy?.();
   state.sourceSpecsBuffer?.destroy?.();
   state.centroidAccumBuffer?.destroy?.();
   state.cherenkovSourcesBuffer?.destroy?.();
@@ -1158,6 +1329,8 @@ export function seedSphNuclearCherenkovSources(device, {
   state.thermalPowerW = 0;
   state.maxNucleonRelError = 0;
   state.remainingAtomsByKey.clear();
+  state.inventoryByKey.clear();
+  state.mergedChannels = { ...NUCLEAR_DECAY_CHANNELS };
 
   const initBuf = new Float32Array(CHERENKOV_SOURCES_VEC4_COUNT * 4);
   const nRgbInit = Array.isArray(nuclearDescriptor?.refractiveIndexRgb) && nuclearDescriptor.refractiveIndexRgb.length >= 3
@@ -1170,7 +1343,19 @@ export function seedSphNuclearCherenkovSources(device, {
   for (let i = 0; i < clamped.length; i += 1) {
     const s = clamped[i];
     const key = `${i}:${s.bodyId ?? ''}:${s.domainId ?? 0}:${s.isotope ?? ''}`;
-    state.remainingAtomsByKey.set(key, Number(s.initialAtomCount) || 0);
+    const initAtoms = Number(s.initialAtomCount) || 0;
+    state.remainingAtomsByKey.set(key, initAtoms);
+    if (s.isotope) {
+      const ch0 = resolveNuclearDecayChannel(s.isotope, null, { channels: state.mergedChannels });
+      if (ch0 && ch0.mode !== 'stable') {
+        state.mergedChannels[ch0.isotope] = ch0;
+        const chain = deriveNuclearDecayChain(ch0.Z, ch0.A, { maxDepth: 16, channels: state.mergedChannels });
+        for (const stepCh of chain.steps) {
+          state.mergedChannels[stepCh.isotope] = stepCh;
+        }
+        state.inventoryByKey.set(key, [{ isotope: ch0.isotope, A: ch0.A, atomCount: initAtoms }]);
+      }
+    }
     const base = (1 + i * 2) * 4;
     initBuf[base + 0] = Number(s.centerM?.[0]) || 0;
     initBuf[base + 1] = Number(s.centerM?.[1]) || 0;
@@ -1266,6 +1451,8 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
     state.medium = 'vacuum';
     state.refractiveIndex = 1.0;
     state.remainingAtomsByKey.clear();
+    state.inventoryByKey.clear();
+    state.mergedChannels = { ...NUCLEAR_DECAY_CHANNELS };
     state.sources = clamped.map((s) => ({ ...s, centerM: [...(s.centerM || [0, 0, 0])] }));
   } else if (state.sources.length !== clamped.length || !state.descriptorSignature) {
     if (!state.descriptorSignature) {
@@ -1284,6 +1471,12 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
     : null;
   const usedRigidIndices = new Set();
 
+  const mediumDensityKgM3 = Number(nuclearDescriptor?.mediumDensityKgPerM3) > 0
+    ? Number(nuclearDescriptor.mediumDensityKgPerM3)
+    : 0;
+  const enableRadialGamma = dt > 0 && mediumDensityKgM3 > 0 && nuclearDescriptor?.radialGammaHeating !== false;
+  let anyRigidHeated = false;
+
   const specs = new Float32Array(SPH_NUCLEAR_CHERENKOV_MAX_SOURCES * SOURCE_SPECS_FLOATS_PER_SOURCE);
   let stepDecays = 0;
   let stepDepositedJ = 0;
@@ -1292,35 +1485,90 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
   for (let i = 0; i < clamped.length; i += 1) {
     const src = clamped[i];
     const key = `${i}:${src.bodyId ?? ''}:${src.domainId ?? 0}:${src.isotope ?? ''}`;
-    const prevAtoms = state.remainingAtomsByKey.has(key)
-      ? state.remainingAtomsByKey.get(key)
-      : (Number(src.initialAtomCount) || 0);
-    const lambda = Math.max(0, Number(src.lambdaPerS) || 0);
-    const decayed = dt > 0 && lambda > 0 && prevAtoms > 0
-      ? prevAtoms * (-Math.expm1(-lambda * dt))
-      : 0;
-    const remaining = Math.max(0, prevAtoms - decayed);
-    const nucleonErr = prevAtoms > 0
-      ? Math.abs((remaining + decayed) - prevAtoms) / prevAtoms
-      : 0;
-    if (nucleonErr > state.maxNucleonRelError) state.maxNucleonRelError = nucleonErr;
-    state.remainingAtomsByKey.set(key, remaining);
+    let decayed = 0;
+    let remaining = 0;
+    let energyReleasedJ = 0;
+    let depositedJ = 0;
+    let activityBq = 0;
 
+    // Multi-step Bateman daughter decay chain tracking via stepIsotopeInventoryLedger when
+    // channel metadata matches; preserves exact single-source override parameters when passed.
+    const lambda = Math.max(0, Number(src.lambdaPerS) || 0);
     const qMeV = Math.max(0, Number(src.qValueMeV) || 0);
     const depFrac = parseLocalDepositionFraction(src.localDepositionFraction);
-    const energyReleasedJ = decayed * qMeV * MEV_TO_JOULE;
-    const depositedJ = energyReleasedJ * depFrac;
+    if (src.isotope && !state.inventoryByKey.has(key)) {
+      const chInit = resolveNuclearDecayChannel(src.isotope, null, { channels: state.mergedChannels });
+      if (chInit && chInit.mode !== 'stable') {
+        state.mergedChannels[chInit.isotope] = chInit;
+        const chain = deriveNuclearDecayChain(chInit.Z, chInit.A, { maxDepth: 16, channels: state.mergedChannels });
+        for (const stepCh of chain.steps) {
+          state.mergedChannels[stepCh.isotope] = stepCh;
+        }
+        state.inventoryByKey.set(key, [{ isotope: chInit.isotope, A: chInit.A, atomCount: Number(src.initialAtomCount) || 0 }]);
+      }
+    }
+    const existingInv = state.inventoryByKey.get(key);
+    const chParent = existingInv ? state.mergedChannels[src.isotope] : null;
+    const customParentOverride = Boolean(
+      chParent
+      && ((lambda > 0 && Math.abs(lambda - (Math.LN2 / chParent.halfLifeS)) > 1e-3 * lambda)
+        || (qMeV > 0 && Math.abs(qMeV - chParent.qValueMeV) > 1e-3 * qMeV)
+        || Math.abs(depFrac - parseLocalDepositionFraction(chParent.localDepositionFraction)) > 1e-3)
+    );
+    if (existingInv && chParent && !customParentOverride) {
+      const ledger = stepIsotopeInventoryLedger(existingInv, dt, { channels: state.mergedChannels });
+      state.inventoryByKey.set(key, ledger.nextInventory.map((item) => ({ ...item })));
+      decayed = ledger.totalDecays;
+      energyReleasedJ = ledger.totalReleasedEnergyJ;
+      depositedJ = ledger.depositedThermalEnergyJ;
+      if (ledger.nucleonConservationRelError > state.maxNucleonRelError) {
+        state.maxNucleonRelError = ledger.nucleonConservationRelError;
+      }
+      for (const item of ledger.nextInventory) {
+        const chItem = state.mergedChannels[item.isotope];
+        if (chItem && chItem.mode !== 'stable' && chItem.halfLifeS > 0) {
+          activityBq += item.atomCount * (Math.LN2 / chItem.halfLifeS);
+          if (item.isotope === src.isotope) remaining = item.atomCount;
+        }
+      }
+      state.remainingAtomsByKey.set(key, remaining);
+    } else {
+      const prevAtoms = state.remainingAtomsByKey.has(key)
+        ? state.remainingAtomsByKey.get(key)
+        : (Number(src.initialAtomCount) || 0);
+      decayed = dt > 0 && lambda > 0 && prevAtoms > 0
+        ? prevAtoms * (-Math.expm1(-lambda * dt))
+        : 0;
+      remaining = Math.max(0, prevAtoms - decayed);
+      const nucleonErr = prevAtoms > 0
+        ? Math.abs((remaining + decayed) - prevAtoms) / prevAtoms
+        : 0;
+      if (nucleonErr > state.maxNucleonRelError) state.maxNucleonRelError = nucleonErr;
+      state.remainingAtomsByKey.set(key, remaining);
+      energyReleasedJ = decayed * qMeV * MEV_TO_JOULE;
+      depositedJ = energyReleasedJ * depFrac;
+      activityBq = remaining * lambda;
+    }
+
+    const nonlocalEnergyJ = Math.max(0, energyReleasedJ - depositedJ);
+    const attenRangeM = Math.max(0.02, Number(src.attenuationRangeM) || 0.18);
+    const nonlocalPrefactor = enableRadialGamma && nonlocalEnergyJ > 0
+      ? nonlocalEnergyJ / (4.0 * Math.PI * mediumDensityKgM3 * attenRangeM)
+      : 0;
+
     const massKg = Math.max(1e-12, Number(src.massKg) || 1);
     const deltaSpecificEnergyJPerKg = depositedJ / massKg;
     stepDecays += decayed;
-    stepDepositedJ += depositedJ;
-    if (dt > 0) stepPowerW += depositedJ / dt;
+    stepDepositedJ += depositedJ + (enableRadialGamma ? nonlocalEnergyJ : 0);
+    if (dt > 0) stepPowerW += (depositedJ + (enableRadialGamma ? nonlocalEnergyJ : 0)) / dt;
 
-    const activityBq = remaining * lambda;
     const radianceScale = activityBq > 0
       ? Math.min(24.0, Math.max(1.5, Math.log10(Math.max(10, activityBq)) * 1.15))
       : 0;
     const rigidIdx = resolveRigidBodyIndexForSource(src, validRigid, usedRigidIndices);
+    if (rigidIdx >= 0 && deltaSpecificEnergyJPerKg > 0) {
+      anyRigidHeated = true;
+    }
 
     const b = i * SOURCE_SPECS_FLOATS_PER_SOURCE;
     const rawDomainId = Number(src.domainId);
@@ -1330,10 +1578,14 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
     specs[b + 1] = deltaSpecificEnergyJPerKg;
     specs[b + 2] = Math.max(0.02, Number(src.radiusM) || 0.12);
     specs[b + 3] = Number(src.beta) || 0;
-    specs[b + 4] = Math.max(0.02, Number(src.attenuationRangeM) || 0.18);
+    specs[b + 4] = attenRangeM;
     specs[b + 5] = radianceScale;
     specs[b + 6] = src.beta > 0 && activityBq > 0 ? 1.0 : 0.0;
     specs[b + 7] = rigidIdx;
+    specs[b + 8] = nonlocalPrefactor;
+    specs[b + 9] = nonlocalEnergyJ;
+    specs[b + 10] = 0;
+    specs[b + 11] = 0;
   }
 
   state.elapsedS += dt;
@@ -1344,11 +1596,12 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
   const nRgbTick = Array.isArray(nuclearDescriptor?.refractiveIndexRgb) && nuclearDescriptor.refractiveIndexRgb.length >= 3
     ? nuclearDescriptor.refractiveIndexRgb
     : [state.refractiveIndex, state.refractiveIndex, state.refractiveIndex];
+  const heatMask = (dt > 0 ? 1 : 0) | (enableRadialGamma ? 2 : 0);
   const pAb = new ArrayBuffer(32);
   new Uint32Array(pAb, 0, 5).set([
     particleCount >>> 0,
     clamped.length >>> 0,
-    dt > 0 ? 1 : 0,
+    heatMask >>> 0,
     exactEnergyBuffer ? 1 : 0,
     validRigid ? (validRigid.bodyCount >>> 0) : 0
   ]);
@@ -1377,6 +1630,56 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
     ]
   });
 
+  // Prepare rigid-body member decay heating inside the SAME compute pass when a rigid source is radioactive
+  let rigidBg = null;
+  let rigidMemberCount = 0;
+  if (
+    anyRigidHeated
+    && dt > 0
+    && validRigid?.thermalStage?.thermoBuffer
+    && validRigid?.memberBuffer
+    && validRigid.memberCount > 0
+  ) {
+    rigidMemberCount = validRigid.memberCount >>> 0;
+    const sb = validRigid.thermal?.solidBranch ?? {
+      referenceTemperatureK: 293.15,
+      referenceInternalEnergyJPerKg: 0,
+      cvJPerKgK: 450,
+      energyMaxJPerKg: 3.4e38
+    };
+    const lb = validRigid.thermal?.liquidBranch ?? {
+      referenceTemperatureK: Number(validRigid.thermal?.meltTemperatureK) || 1768,
+      referenceInternalEnergyJPerKg: sb.energyMaxJPerKg,
+      cvJPerKgK: sb.cvJPerKgK || 450,
+      energyMinJPerKg: sb.energyMaxJPerKg
+    };
+    const rAb = new ArrayBuffer(RIGID_NUCLEAR_PARAMS_BYTES);
+    new Uint32Array(rAb, 0, 4).set([rigidMemberCount, clamped.length >>> 0, 0, 0]);
+    new Float32Array(rAb, 16, 12).set([
+      Number(sb.referenceTemperatureK) || 293.15,
+      Number(sb.referenceInternalEnergyJPerKg) || 0,
+      Math.max(1, Number(sb.cvJPerKgK) || 450),
+      Number(sb.energyMaxJPerKg) || 3.4e38,
+      Number(lb.referenceTemperatureK) || 1768,
+      Number(lb.referenceInternalEnergyJPerKg) || 0,
+      Math.max(1, Number(lb.cvJPerKgK) || 450),
+      Number(lb.energyMinJPerKg) || 3.4e38,
+      Number(validRigid.thermal?.meltTemperatureK) || 1768,
+      0, 0, 0
+    ]);
+    state.device.queue.writeBuffer(state.rigidParamsBuffer, 0, rAb);
+    rigidBg = createCachedExplicitBindGroup(state.device, {
+      label: 'ulg-sph-nuclear-rigid-deposit-bg',
+      layout: state.pipes.rigidDeposit.bindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: state.rigidParamsBuffer } },
+        { binding: 1, resource: { buffer: state.sourceSpecsBuffer } },
+        { binding: 2, resource: { buffer: validRigid.memberBuffer } },
+        { binding: 3, resource: { buffer: validRigid.thermalStage.thermoBuffer } }
+      ]
+    });
+  }
+
   const pass = encoder.beginComputePass({ label: 'ulg-sph-nuclear-decay-and-cherenkov-pass' });
   pass.setPipeline(state.pipes.clear.pipeline);
   pass.setBindGroup(0, bg);
@@ -1389,6 +1692,18 @@ export function encodeSphNuclearDecayAndCherenkovTick(device, encoder, {
   pass.setPipeline(state.pipes.finalize.pipeline);
   pass.setBindGroup(0, bg);
   pass.dispatchWorkgroups(1);
+
+  if (enableRadialGamma) {
+    pass.setPipeline(state.pipes.radialGamma.pipeline);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(particleCount / 64)));
+  }
+
+  if (rigidBg && rigidMemberCount > 0) {
+    pass.setPipeline(state.pipes.rigidDeposit.pipeline);
+    pass.setBindGroup(0, rigidBg);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(rigidMemberCount / 64)));
+  }
   pass.end();
 
   state.lastSnapshot = buildLiveRuntimeSnapshot(state);

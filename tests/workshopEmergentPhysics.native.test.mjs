@@ -87,6 +87,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         let tel = null;
         let tel0 = null;
         let peakCombustionPowerW = 0;
+        let peakFissionPowerW = 0;
         let peakTempK = 0;
         let peakPressurePa = 0;
         let peakContactCount = 0;
@@ -103,6 +104,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
             if (i === 0 && doRead) tel0 = tel;
             if (doRead && tel) {
               peakCombustionPowerW = Math.max(peakCombustionPowerW, tel.fvmCombustionPowerW || 0);
+              peakFissionPowerW = Math.max(peakFissionPowerW, tel.nucFissionPowerW || 0);
               peakTempK = Math.max(peakTempK, tel.fvmPeakTempK || 0);
               peakPressurePa = Math.max(peakPressurePa, tel.fvmPeakPressurePa || 0);
               peakContactCount = Math.max(peakContactCount, tel.contactCount || 0);
@@ -121,7 +123,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         }
         if (!trackPeak && !trackRevs) return tel;
         const dxM = tel0 ? tel.bodies.map((b, bi) => (b.pos[0] - (tel0.bodies[bi]?.pos?.[0] ?? 0))) : [];
-        return { ...tel, peakCombustionPowerW, peakTempK, peakPressurePa, peakContactCount, peakEmJ, revsX, revsZ, dxM };
+        return { ...tel, peakCombustionPowerW, peakFissionPowerW, peakTempK, peakPressurePa, peakContactCount, peakEmJ, revsX, revsZ, dxM };
       }
 
       // 1. Gear & Bearing Bench + Tight Translation Invariance (+8, 0, -6 m) + Multi-Rev Proof
@@ -163,19 +165,30 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         ))
       });
       const rxScramTel = await runSteps(rxScramAsm, 18);
+      const rxScramLongTel = await runSteps(rxScramAsm, 180, { trackRevs: true });
+      const rxNoCasingAsm = normalizeWorkshopAssembly({
+        ...byId['fission-reactor-turbine'],
+        parts: byId['fission-reactor-turbine'].parts.filter((p) => p.id !== 'rx-wall')
+      });
+      const rxNoCasingTel = await runSteps(rxNoCasingAsm, 180, { trackRevs: true });
+      const rxNoLidAsm = normalizeWorkshopAssembly({
+        ...byId['fission-reactor-turbine'],
+        parts: byId['fission-reactor-turbine'].parts.filter((p) => p.id !== 'rx-lid')
+      });
+      const rxNoLidTel = await runSteps(rxNoLidAsm, 180, { trackRevs: true });
       // Isotope-specific live GPU neutronics A/B: UO2@U-235 vs UO2@U-238, and B4C@B-10 vs B4C@B-11!
       const rxU235Tel = await runSteps(normalizeWorkshopAssembly({
         ...byId['fission-reactor-turbine'],
         parts: byId['fission-reactor-turbine'].parts.map((p) => (
           p.material === 'UO2' ? { ...p, isotope: 'U-235' } : p
         ))
-      }), 18);
+      }), 18, { trackPeak: true });
       const rxU238Tel = await runSteps(normalizeWorkshopAssembly({
         ...byId['fission-reactor-turbine'],
         parts: byId['fission-reactor-turbine'].parts.map((p) => (
           p.material === 'UO2' ? { ...p, isotope: 'U-238' } : p
         ))
-      }), 18);
+      }), 18, { trackPeak: true });
       const rxB10Tel = await runSteps(normalizeWorkshopAssembly({
         ...rxScramAsm,
         parts: rxScramAsm.parts.map((p) => (
@@ -801,6 +814,9 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         rxWithdrawnTel,
         rxLongTel,
         rxScramTel,
+        rxScramLongTel,
+        rxNoCasingTel,
+        rxNoLidTel,
         rxU235Tel,
         rxU238Tel,
         rxB10Tel,
@@ -916,8 +932,10 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         J: Number(gpuProof.cartBrokenTel.emPeakJ.toFixed(1)),
         tauRotor: Number((gpuProof.cartBrokenTel.bodies[1]?.emTorqueNm || 0).toFixed(4))
       },
-      rxOut: { phi2: gpuProof.rxWithdrawnTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxWithdrawnTel.nucFissionPowerW.toExponential(2), turbRevX: Number((gpuProof.rxLongTel.revsX[3] || 0).toFixed(3)) },
-      rxIn: { phi2: gpuProof.rxScramTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxScramTel.nucFissionPowerW.toExponential(2) },
+      rxOut: { phi2: gpuProof.rxWithdrawnTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxWithdrawnTel.nucFissionPowerW.toExponential(2), turbRevX: Number((gpuProof.rxLongTel.revsX[3] || 0).toFixed(3)), endWx: Number((gpuProof.rxLongTel.bodies[3]?.omega?.[0] || 0).toFixed(2)) },
+      rxIn: { phi2: gpuProof.rxScramTel.nucPeakPhi2.toExponential(2), pW: gpuProof.rxScramTel.nucFissionPowerW.toExponential(2), turbRevX: Number((gpuProof.rxScramLongTel.revsX[3] || 0).toFixed(3)) },
+      rxNoCasing: { keff: Number((gpuProof.rxNoCasingTel.nucPeakKInf || 0).toFixed(3)), pW: gpuProof.rxNoCasingTel.nucFissionPowerW.toExponential(2), turbRevX: Number((gpuProof.rxNoCasingTel.revsX[3] || 0).toFixed(3)) },
+      rxNoLid: { pBar: Number((gpuProof.rxNoLidTel.fvmPeakPressurePa / 1e5).toFixed(2)), turbRevX: Number((gpuProof.rxNoLidTel.revsX[3] || 0).toFixed(3)) },
       tokCold: { B: Number(gpuProof.tokColdTel.emPeakBT.toFixed(3)), fusW: gpuProof.tokColdTel.fusionPowerW.toExponential(2), eshkolHits: gpuProof.tokColdTel.eshkolReceipt?.hits || 0 },
       tokQuench: { B: Number(gpuProof.tokQuenchTel.emPeakBT.toFixed(3)), fusW: gpuProof.tokQuenchTel.fusionPowerW.toExponential(2) },
       steam: { pBar: Number((gpuProof.steamTel.peakPressurePa / 1e5).toFixed(2)), coldPBar: Number((gpuProof.steamColdTel.fvmPeakPressurePa / 1e5).toFixed(2)), crankRev: Number((gpuProof.steamTel.revsZ[1] || 0).toFixed(2)) },
@@ -993,9 +1011,11 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       gpuProof.rxScramTel.nucFissionPowerW < gpuProof.rxWithdrawnTel.nucFissionPowerW * 0.85,
       `Lowering actual-size B4C control rod must suppress fission power! out=${gpuProof.rxWithdrawnTel.nucFissionPowerW}, in=${gpuProof.rxScramTel.nucFissionPowerW}`
     );
+    const u235Pow = Math.max(gpuProof.rxU235Tel.nucFissionPowerW || 0, gpuProof.rxU235Tel.peakFissionPowerW || 0);
+    const u238Pow = Math.max(gpuProof.rxU238Tel.nucFissionPowerW || 0, gpuProof.rxU238Tel.peakFissionPowerW || 0);
     assert.ok(
-      gpuProof.rxU235Tel.nucFissionPowerW > Math.max(1e4, gpuProof.rxU238Tel.nucFissionPowerW * 5.0),
-      `Selecting fissile U-235 vs fertile U-238 must drive real GPU fission power difference! U235=${gpuProof.rxU235Tel.nucFissionPowerW} W, U238=${gpuProof.rxU238Tel.nucFissionPowerW} W`
+      u235Pow > Math.max(1e4, u238Pow * 5.0),
+      `Selecting fissile U-235 vs fertile U-238 must drive real GPU fission power difference! U235=${u235Pow} W, U238=${u238Pow} W`
     );
     assert.ok(
       gpuProof.rxB10Tel.nucFissionPowerW < gpuProof.rxB11Tel.nucFissionPowerW * 0.90,
@@ -1004,6 +1024,25 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     assert.ok(
       (gpuProof.rxLongTel.revsX[3] || 0) >= 0.5 && (gpuProof.rxLongTel.bodies[3]?.omega?.[0] || 0) > 0.8,
       `Fission steam turbine rotor must spin cleanly and keep accelerating around +X! revX=${gpuProof.rxLongTel.revsX[3]}, endWx=${gpuProof.rxLongTel.bodies[3]?.omega?.[0]}`
+    );
+    // Physical containment & SCRAM causality: deleting reactor casing (rx-wall), deleting vessel head lid (rx-lid),
+    // or inserting B4C control rod (SCRAM) must genuinely stop steam pressurization and turbine rotation!
+    assert.ok(
+      (gpuProof.rxNoCasingTel.nucPeakKInf || 0) < 0.25
+      && (gpuProof.rxNoCasingTel.nucFissionPowerW || 0) < 1.0
+      && Math.abs(gpuProof.rxNoCasingTel.revsX[3] || 0) < 0.05
+      && Math.abs(gpuProof.rxNoCasingTel.bodies[3]?.omega?.[0] || 0) < 0.2,
+      `Deleting reactor pressure vessel (rx-wall) must kill criticality and stop turbine! keff=${gpuProof.rxNoCasingTel.nucPeakKInf}, pow=${gpuProof.rxNoCasingTel.nucFissionPowerW}, revX=${gpuProof.rxNoCasingTel.revsX[3]}, wx=${gpuProof.rxNoCasingTel.bodies[3]?.omega?.[0]}`
+    );
+    assert.ok(
+      Math.abs(gpuProof.rxNoLidTel.revsX[3] || 0) < 0.15
+      && Math.abs(gpuProof.rxNoLidTel.bodies[3]?.omega?.[0] || 0) < 0.4,
+      `Deleting reactor head lid (rx-lid) must vent steam upward and stop turbine! pBar=${(gpuProof.rxNoLidTel.fvmPeakPressurePa || 0) / 1e5}, revX=${gpuProof.rxNoLidTel.revsX[3]}, wx=${gpuProof.rxNoLidTel.bodies[3]?.omega?.[0]}`
+    );
+    assert.ok(
+      (gpuProof.rxScramLongTel.nucFissionPowerW || 0) < 1.0
+      && Math.abs(gpuProof.rxScramLongTel.revsX[3] || 0) < Math.min(0.20, (gpuProof.rxLongTel.revsX[3] || 0) * 0.15),
+      `Sustained B4C SCRAM must keep reactor subcritical and stop turbine! pow=${gpuProof.rxScramLongTel.nucFissionPowerW}, scramRevX=${gpuProof.rxScramLongTel.revsX[3]}, intactRevX=${gpuProof.rxLongTel.revsX[3]}`
     );
 
     // 4. Fusion Tokamak + Live GPU Eshkol Bosch-Hale + Thermal Quench A/B assertions

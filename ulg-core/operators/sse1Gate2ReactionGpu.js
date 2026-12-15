@@ -55,13 +55,13 @@ const SS_DIR_INVALID_CELL: u32 = 0xffffffffu;
 
 struct Gate2Params {
   grid_dims: vec4<u32>,    // [nx, ny, nz, max_active]
-  counts: vec4<u32>,       // [cap, material_count, rule_count, flags] (bit0=rxn, bit1=wall_exchange)
+  counts: vec4<u32>,       // [cap, material_count, rule_count, flags] (b0=rxn, b1=wall, b2=box, b3=press, b4=mech, b5=rad)
   step_cfg: vec4<f32>,     // [dt, dx, ambient_p_pa, reaction_rate_scale]
   bounds_lo: vec4<f32>,    // [xmin, ymin, zmin, max_pressure_pa]
   wall_t0: vec4<f32>,      // [T_xMin, T_xMax, T_yMin, T_yMax] (0 = adiabatic face)
   wall_t1: vec4<f32>,      // [T_zMin, T_zMax, wall_layer_m, wall_rate_scale]
-  box_min: vec4<f32>,      // [box_ox, box_oy, box_oz, 0]
-  box_max: vec4<f32>,      // [box_ox + bx, box_oy + by, box_oz + bz, 0]
+  box_min: vec4<f32>,      // [box_ox, box_oy, box_oz, gravity_mag]
+  box_max: vec4<f32>,      // [box_ox + bx, box_oy + by, box_oz + bz, gravity_sentinel]
 };
 
 struct UnifiedMatRow {
@@ -70,7 +70,7 @@ struct UnifiedMatRow {
   phase: vec4<f32>,  // [l_fus, l_vap, visc_pa_s, solid_flag]
   em: vec4<f32>,     // [rho_solid, rho_liq, rho_gas, cp_solid]
   nuc: vec4<f32>,    // [molar_mass, r_spec_gas, cp_liq, cp_gas]
-  nuc2: vec4<f32>,   // [optical_mat_id, default_phase_id, polytope_avail, 0]
+  nuc2: vec4<f32>,   // [optical_mat_id, default_phase_id, polytope_avail, surface_tension_n_m]
   pbr0: vec4<f32>,   // [albedo.xyz, metallic]
   pbr1: vec4<f32>,   // [f0.xyz, roughness]
 };
@@ -83,8 +83,10 @@ struct UnifiedMpmMeta {
 };
 
 struct Gate2Rule {
-  ids: vec4<u32>,    // [matA, matB, prodCondIdx, prodGasIdx]
-  stoich: vec4<f32>, // [stoichRatioBPerA, qRxnJKgTot, gasMassFrac, condMassFrac]
+  ids0: vec4<u32>,   // [matA, matB, prod0, prod1]
+  ids1: vec4<u32>,   // [prod2, prod3, gasProdMask | (ruleFlags << 8), phaseReqMask]
+  stoich: vec4<f32>, // [stoichRatioBPerA, qRxnJKgTot (signed), prodFrac0, prodFrac1]
+  prod23: vec4<f32>, // [prodFrac2, prodFrac3, gasMassFrac, tEqMinK]
   kin: vec4<f32>,    // [eaOverRK, preExpS1, mReactTotKgPerEq, absDHJPerEq]
 };
 
@@ -123,12 +125,128 @@ fn g2_arrhenius(t_k: f32, pre_exp: f32, ea_r: f32) -> f32 {
   let expo = clamp(-(ea_r / t_safe), -60.0, 20.0);
   return pre_exp * exp(expo);
 }
+
+fn g2_cp_triplet(mat: UnifiedMatRow) -> vec3<f32> {
+  let cp_base = max(120.0, mat.thermo.z);
+  let cp_s = max(120.0, select(cp_base, mat.em.w, mat.em.w > 1.0));
+  let cp_l = max(120.0, select(cp_s * 1.08, mat.nuc.z, mat.nuc.z > 1.0));
+  let cp_g = max(120.0, select(cp_base, mat.nuc.w, mat.nuc.w > 1.0));
+  return vec3<f32>(cp_s, cp_l, cp_g);
+}
+
+fn g2_phase_cp(mat: UnifiedMatRow, melt_f: f32, vap_f: f32) -> f32 {
+  let cps = g2_cp_triplet(mat);
+  let cp_cond = mix(cps.x, cps.y, clamp(melt_f, 0.0, 1.0));
+  return mix(cp_cond, cps.z, clamp(vap_f, 0.0, 1.0));
+}
+
+fn g2_phase_bounds(mat: UnifiedMatRow, p_amb_in: f32) -> vec4<f32> {
+  let tm = max(4.0, mat.thermo.x);
+  let tb_1atm = max(4.0, mat.thermo.y);
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = max(0.0, mat.phase.y);
+  let r_spec = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+  let p_amb = max(1.0, p_amb_in);
+  let subl_1atm = tb_1atm < tm;
+  var tb_p = tb_1atm;
+  let dh_cc = select(dh_v, dh_v + dh_f, subl_1atm);
+  if (dh_cc > 1.0e4 && abs(p_amb - 101325.0) > 100.0) {
+    let inv_tb = (1.0 / tb_1atm) - (r_spec / dh_cc) * log(clamp(p_amb / 101325.0, 1.0e-5, 1.0e4));
+    tb_p = clamp(1.0 / max(inv_tb, 1.0 / max(tb_1atm * 2.8, tm + 10.0)), 4.0, max(tb_1atm * 2.8, tm + 10.0));
+  }
+  let is_subl = select(0.0, 1.0, tb_p <= tm + 0.5);
+  let t_crit = max(max(tb_1atm, tm) * 1.65, tm + 80.0);
+  let watson = pow(clamp((t_crit - tb_p) / max(t_crit - tb_1atm, 20.0), 0.0, 1.0), 0.38);
+  let dh_v_base = select(dh_v * watson, dh_v, tb_p <= tb_1atm);
+  let dh_v_eff = select(dh_v_base, dh_f + dh_v_base, is_subl > 0.5);
+  return vec4<f32>(tm, tb_p, dh_v_eff, is_subl);
+}
+
+fn g2_h_from_state(mat: UnifiedMatRow, t_k: f32, melt_f: f32, vap_f: f32, p_amb: f32) -> f32 {
+  let cps = g2_cp_triplet(mat);
+  let pb = g2_phase_bounds(mat, p_amb);
+  let tm = pb.x;
+  let tb = pb.y;
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = pb.z;
+  let mf = clamp(melt_f, 0.0, 1.0);
+  let vf = clamp(vap_f, 0.0, 1.0);
+  let tc = clamp(t_k, 4.0, 10000.0);
+  if (pb.w > 0.5) {
+    if (vf >= 1.0) { return cps.x * tb + dh_v + cps.z * max(0.0, tc - tb); }
+    if (vf > 0.0) { return cps.x * tb + vf * dh_v; }
+    if (mf > 0.5 && tc > tm) {
+      return cps.x * tm + dh_f + cps.y * (tc - tm);
+    }
+    return cps.x * tc;
+  }
+  let h_sol = cps.x * tm;
+  let h_liq0 = h_sol + dh_f;
+  let h_boil0 = h_liq0 + cps.y * max(0.0, tb - tm);
+  let h_boil1 = h_boil0 + dh_v;
+  if (vf >= 1.0) { return h_boil1 + cps.z * max(0.0, tc - tb); }
+  if (vf > 0.0) { return h_boil0 + vf * dh_v; }
+  if (mf >= 1.0) { return h_liq0 + cps.y * max(0.0, tc - tm); }
+  if (mf > 0.0) { return h_sol + mf * dh_f; }
+  return cps.x * tc;
+}
+
+fn g2_state_from_h(mat: UnifiedMatRow, h_in: f32, p_amb: f32) -> vec3<f32> {
+  let cps = g2_cp_triplet(mat);
+  let pb = g2_phase_bounds(mat, p_amb);
+  let tm = pb.x;
+  let tb = pb.y;
+  let dh_f = max(0.0, mat.phase.x);
+  let dh_v = pb.z;
+  let h = max(cps.x * 4.0, h_in);
+  if (pb.w > 0.5) {
+    let h_sub0 = cps.x * tb;
+    let h_sub1 = h_sub0 + dh_v;
+    if (h <= h_sub0) {
+      return vec3<f32>(clamp(h / cps.x, 4.0, 6500.0), 0.0, 0.0);
+    }
+    if (h <= h_sub1 && dh_v > 1.0) {
+      let vf = clamp((h - h_sub0) / dh_v, 0.0, 1.0);
+      return vec3<f32>(clamp(tb, 4.0, 6500.0), vf, vf);
+    }
+    return vec3<f32>(clamp(tb + (h - h_sub1) / cps.z, 4.0, 6500.0), 1.0, 1.0);
+  }
+  let h_sol = cps.x * tm;
+  let h_liq0 = h_sol + dh_f;
+  let h_boil0 = h_liq0 + cps.y * max(0.0, tb - tm);
+  let h_boil1 = h_boil0 + dh_v;
+  if (h <= h_sol) {
+    return vec3<f32>(clamp(h / cps.x, 4.0, 6500.0), 0.0, 0.0);
+  }
+  if (h <= h_liq0 && dh_f > 1.0) {
+    return vec3<f32>(clamp(tm, 4.0, 6500.0), clamp((h - h_sol) / dh_f, 0.0, 1.0), 0.0);
+  }
+  if (h <= h_boil0) {
+    return vec3<f32>(clamp(tm + (h - h_liq0) / cps.y, 4.0, 6500.0), 1.0, 0.0);
+  }
+  if (h <= h_boil1 && dh_v > 1.0) {
+    return vec3<f32>(clamp(tb, 4.0, 6500.0), 1.0, clamp((h - h_boil0) / dh_v, 0.0, 1.0));
+  }
+  return vec3<f32>(clamp(tb + (h - h_boil1) / cps.z, 4.0, 6500.0), 1.0, 1.0);
+}
+
+fn g2_emissivity(mat: UnifiedMatRow, t_k: f32, is_gas: bool) -> f32 {
+  if (is_gas) { return 0.12; }
+  let f0_avg = clamp((mat.pbr1.x + mat.pbr1.y + mat.pbr1.z) * 0.33333334, 0.02, 0.98);
+  let metal = clamp(mat.pbr0.w, 0.0, 1.0);
+  let rough = clamp(mat.pbr1.w, 0.0, 1.0);
+  let hr_boost = 1.0 + metal * clamp((t_k - 300.0) / 1800.0, 0.0, 0.65);
+  let eps_base = clamp((1.0 - f0_avg) * hr_boost + 0.12 * rough * metal, 0.06, 0.96);
+  return mix(max(0.80, eps_base), eps_base, metal);
+}
 `;
 
-// Pass R1: Per-active-SSE1-cell deterministic species mass, thermal, and ideal-gas pressure reduction.
-// 6 storage buffers (<= 7 Metal/Vulkan safe), @workgroup_size(32), indirect over active_meta.
+// Pass R1: Per-active-SSE1-cell deterministic species mass, thermal, live Foundation
+// Polytope Atlas real-gas Z(T, P) & condensed excluded-volume pressure reduction.
+// 7 storage buffers (<= 7 Metal/Vulkan safe), @workgroup_size(32), indirect over active_meta.
 export const SSE1_GATE2_CELL_REDUCE_WGSL = /* wgsl */ `
 ${SSE1_SHARED_HEADER_WGSL}
+${evaluatePolytopeAtlasWgsl}
 
 @group(0) @binding(0) var<uniform> gp: Gate2Params;
 @group(0) @binding(1) var<storage, read> ss_dir: array<u32>;
@@ -137,6 +255,21 @@ ${SSE1_SHARED_HEADER_WGSL}
 @group(0) @binding(4) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(5) var<storage, read> rxn_state: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> cell_species: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> polytope_bank: array<f32>;
+
+fn g2_lookup_polytope_base(mat_idx: u32) -> u32 {
+  let bank_len = arrayLength(&polytope_bank);
+  if (bank_len < 8u) { return 0xffffffffu; }
+  let mat_cnt = u32(polytope_bank[0u]);
+  if (mat_idx >= mat_cnt) { return 0xffffffffu; }
+  let d = 4u + mat_idx * 4u;
+  if (d + 3u >= bank_len) { return 0xffffffffu; }
+  let poly_cnt = u32(polytope_bank[d + 2u]);
+  if (poly_cnt == 0u) { return 0xffffffffu; }
+  let off = u32(polytope_bank[d + 1u]);
+  if (off >= bank_len) { return 0xffffffffu; }
+  return off;
+}
 
 var<workgroup> sh_info: vec4<u32>;
 var<workgroup> sh_m0: array<vec4<f32>, 32>;
@@ -144,6 +277,7 @@ var<workgroup> sh_m1: array<vec4<f32>, 32>;
 var<workgroup> sh_m2: array<vec4<f32>, 32>;
 var<workgroup> sh_m3: array<vec4<f32>, 32>;
 var<workgroup> sh_th: array<vec4<f32>, 32>; // [T_weighted, C_tot, T_max, P_gas_sum]
+var<workgroup> sh_cvol: array<f32, 32>;     // condensed parcel excluded volume in cell
 
 @compute @workgroup_size(32)
 fn sse1_gate2_cell_reduce(
@@ -183,6 +317,7 @@ fn sse1_gate2_cell_reduce(
   let n_mats = max(1u, arrayLength(&materials));
   let dx = max(1.0e-4, gp.step_cfg.y);
   let cell_vol = dx * dx * dx;
+  let p_amb = gp.step_cfg.z;
 
   var m0 = vec4<f32>(0.0);
   var m1 = vec4<f32>(0.0);
@@ -192,6 +327,7 @@ fn sse1_gate2_cell_reduce(
   var c_sum = 0.0;
   var t_max = 0.0;
   var p_gas_sum = 0.0;
+  var cond_vol = 0.0;
 
   for (var base = 0u; base < cnt; base = base + 32u) {
     let idx = base + tid;
@@ -202,6 +338,7 @@ fn sse1_gate2_cell_reduce(
         let mass = pos_m.w;
         if (mass > 0.0) {
           let sth = p_soa[2u * cap + pi];
+          let melt_f = clamp(sth.x, 0.0, 1.0);
           let vap_f = clamp(p_soa[6u * cap + pi].w, 0.0, 1.0);
           let rx_s = rxn_state[pi];
           let rx_prog = clamp(rx_s.x, 0.0, 1.0);
@@ -209,7 +346,7 @@ fn sse1_gate2_cell_reduce(
           let t_p = clamp(sth.w, 4.0, 10000.0);
           let mid = min(mpm_meta[pi].mat_id, n_mats - 1u);
           let mat = materials[mid];
-          let cp_p = max(120.0, mat.thermo.z);
+          let cp_p = g2_phase_cp(mat, melt_f, vap_f);
           let c_p = mass * cp_p;
           let active_react_m = mass * max(0.0, 1.0 - rx_prog);
           if (mid == 0u) { m0.x += active_react_m; }
@@ -233,12 +370,31 @@ fn sse1_gate2_cell_reduce(
           c_sum += c_p;
           t_max = max(t_max, t_p);
 
-          // Real ideal-gas partial pressure P_gas = (m_gas / V_cell) * R_spec * T
-          let is_gas_mat = (mat.nuc2.y >= 2.5) || (t_p >= mat.thermo.y);
+          // Real-gas EOS partial pressure P_gas = Z_poly(T, P) * (m_gas / V_free) * R_spec * T
+          let pb = g2_phase_bounds(mat, p_amb);
+          let is_gas_mat = (mat.nuc2.y >= 2.5) || (t_p >= pb.y);
           let g_frac = select(max(vap_f, gas_prod_f), 1.0, is_gas_mat);
+          let rho_cond = max(100.0, select(mat.em.x, mat.em.y, melt_f >= 0.5));
+          if (g_frac < 0.99) {
+            cond_vol += (mass * (1.0 - g_frac)) / rho_cond;
+          }
           if (g_frac > 0.01) {
             let r_spec = max(20.0, mat.nuc.y);
-            p_gas_sum += (mass * g_frac / cell_vol) * r_spec * t_p;
+            let p_part_ideal = (mass * g_frac / cell_vol) * r_spec * t_p;
+            var z_real = 1.0;
+            let p_eval = max(p_amb, p_part_ideal);
+            let p_ref = min(p_eval, 1000.0);
+            let poly_base = g2_lookup_polytope_base(mid);
+            if (poly_base != 0xffffffffu && p_eval > p_ref) {
+              let pa_z = eval_polytope_atlas_2d_at(&polytope_bank, poly_base, t_p, p_eval);
+              if (pa_z.w >= 0.5 && pa_z.z >= 1.5 && pa_z.x > 0.0) {
+                let pa_ref = eval_polytope_atlas_2d_at(&polytope_bank, poly_base, t_p, p_ref);
+                if (pa_ref.w >= 0.5 && pa_ref.z >= 1.5 && pa_ref.x > 0.0) {
+                  z_real = clamp(((p_eval / p_ref) * pa_ref.x) / pa_z.x, 0.5, 2.2);
+                }
+              }
+            }
+            p_gas_sum += p_part_ideal * z_real;
           }
         }
       }
@@ -250,6 +406,7 @@ fn sse1_gate2_cell_reduce(
   sh_m2[tid] = m2;
   sh_m3[tid] = m3;
   sh_th[tid] = vec4<f32>(e_sum, c_sum, t_max, p_gas_sum);
+  sh_cvol[tid] = cond_vol;
   workgroupBarrier();
 
   for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -261,6 +418,7 @@ fn sse1_gate2_cell_reduce(
       let ta = sh_th[tid];
       let tb = sh_th[tid + s];
       sh_th[tid] = vec4<f32>(ta.x + tb.x, ta.y + tb.y, max(ta.z, tb.z), ta.w + tb.w);
+      sh_cvol[tid] = sh_cvol[tid] + sh_cvol[tid + s];
     }
     workgroupBarrier();
   }
@@ -276,8 +434,9 @@ fn sse1_gate2_cell_reduce(
       let m_tot = (sm0.x + sm0.y + sm0.z + sm0.w) + (sm1.x + sm1.y + sm1.z + sm1.w)
                 + (sm2.x + sm2.y + sm2.z + sm2.w) + (sm3.x + sm3.y + sm3.z + sm3.w);
       let t_cell = select(293.15, clamp(th0.x / max(th0.y, 1.0e-6), 4.0, 10000.0), th0.y > 1.0e-6);
+      let free_frac = clamp((cell_vol - sh_cvol[0u]) / cell_vol, 0.12, 1.0);
       let p_cap = max(1.0e5, gp.bounds_lo.w);
-      let p_gas = clamp(th0.w, 0.0, p_cap);
+      let p_gas = clamp(th0.w / free_frac, 0.0, p_cap);
       cell_species[out_b + 0u] = sm0;
       cell_species[out_b + 1u] = sm1;
       cell_species[out_b + 2u] = sm2;
@@ -289,8 +448,9 @@ fn sse1_gate2_cell_reduce(
 `;
 
 // Pass R2: Symmetric intra-cell + 6-neighbor SST1 O(1) cell-face general Gate 2 reaction
+// (exact 4-product stoichiometry, Van 't Hoff endothermic gating, solid-vs-fluid mobility)
 // + symmetric gauge -grad(P_gas) with Neumann support at condensed liquid/solid boundaries.
-// 5 storage buffers, @workgroup_size(64).
+// 6 storage buffers (<= 7 Metal/Vulkan safe), @workgroup_size(64).
 export const SSE1_GATE2_CELL_REACT_WGSL = /* wgsl */ `
 ${SSE1_SHARED_HEADER_WGSL}
 
@@ -300,6 +460,7 @@ ${SSE1_SHARED_HEADER_WGSL}
 @group(0) @binding(3) var<storage, read> rules: array<Gate2Rule>;
 @group(0) @binding(4) var<storage, read_write> cell_rxn: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> cell_grad_prod: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> materials: array<UnifiedMatRow>;
 
 fn get_sp_mass(m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, m3: vec4<f32>, idx: u32) -> f32 {
   if (idx == 0u) { return m0.x; }
@@ -348,7 +509,7 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (aid >= max_act) { return; }
   if (aid * 5u + 4u >= arrayLength(&cell_species)) { return; }
   if (aid * 8u + 7u >= arrayLength(&cell_rxn)) { return; }
-  if (aid * 5u + 4u >= arrayLength(&cell_grad_prod)) { return; }
+  if (aid * 9u + 8u >= arrayLength(&cell_grad_prod)) { return; }
 
   let keys_off = ss_dir[29u];
   let k_rel = aid * 5u;
@@ -394,44 +555,70 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var dm_dep = array<f32, 16>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   var dq_sum = array<f32, 16>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-  var prod_pack = array<u32, 16>(
-    0x0000ffffu, 0x0000ffffu, 0x0000ffffu, 0x0000ffffu,
-    0x0000ffffu, 0x0000ffffu, 0x0000ffffu, 0x0000ffffu,
-    0x0000ffffu, 0x0000ffffu, 0x0000ffffu, 0x0000ffffu,
-    0x0000ffffu, 0x0000ffffu, 0x0000ffffu, 0x0000ffffu
+  var prod_a = array<u32, 16>(
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+  );
+  var prod_b = array<u32, 16>(
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
   );
 
   let n_rules = min(gp.counts.z, arrayLength(&rules));
+  let n_mats = max(1u, arrayLength(&materials));
   let dt = gp.step_cfg.x;
   let rate_scale = max(0.0, gp.step_cfg.w);
 
-  if (n_rules > 0u && rate_scale > 0.0 && (gp.counts.w & 1u) != 0u) {
+  if (n_rules > 0u && dt > 0.0 && rate_scale > 0.0 && (gp.counts.w & 1u) != 0u) {
     for (var r = 0u; r < n_rules; r = r + 1u) {
       let rule = rules[r];
-      let mat_a = rule.ids.x;
-      let mat_b = rule.ids.y;
-      if (mat_a >= 16u || mat_b >= 16u) { continue; }
+      let mat_a = rule.ids0.x;
+      let mat_b = rule.ids0.y;
+      if (mat_a >= 16u || mat_b >= 16u || mat_a >= n_mats || mat_b >= n_mats) { continue; }
       let ratio_ba = max(1.0e-5, rule.stoich.x);
-      let q_tot = max(0.0, rule.stoich.y);
-      let gas_f = clamp(rule.stoich.z, 0.0, 1.0);
+      let q_tot = rule.stoich.y; // signed: +exothermic, -endothermic
+      let is_endo = ((rule.ids1.z >> 8u) & 1u) != 0u;
+      let t_eq = max(0.0, rule.prod23.w);
       let ea_r = rule.kin.x;
       let pre_exp = rule.kin.y * rate_scale;
 
-      let p_cond_byte = select(255u, rule.ids.z & 255u, rule.ids.z < 16u);
-      let p_gas_byte = select(255u, rule.ids.w & 255u, rule.ids.w < 16u);
-      let gas_u16 = u32(clamp(gas_f * 65535.0, 0.0, 65535.0));
-      let p_code = p_cond_byte | (p_gas_byte << 8u) | (gas_u16 << 16u);
+      // Pack all 4 stoichiometric product IDs + fractions + gas mask into 64 bits
+      let p0_b = select(255u, rule.ids0.z & 255u, rule.ids0.z < 16u);
+      let p1_b = select(255u, rule.ids0.w & 255u, rule.ids0.w < 16u);
+      let p2_b = select(255u, rule.ids1.x & 255u, rule.ids1.x < 16u);
+      let p3_b = select(255u, rule.ids1.y & 255u, rule.ids1.y < 16u);
+      let p_code_a = p0_b | (p1_b << 8u) | (p2_b << 16u) | (p3_b << 24u);
+      let f0_r = clamp(rule.stoich.z, 0.0, 1.0);
+      let f1_r = clamp(rule.stoich.w, 0.0, 1.0);
+      let f2_r = clamp(rule.prod23.x, 0.0, 1.0);
+      let f0_u8 = select(u32(clamp(round(f0_r * 255.0), 0.0, 255.0)), max(1u, u32(round(f0_r * 255.0))), f0_r > 0.001);
+      let f1_u8 = select(u32(clamp(round(f1_r * 255.0), 0.0, 255.0)), max(1u, u32(round(f1_r * 255.0))), f1_r > 0.001);
+      let f2_u8 = select(u32(clamp(round(f2_r * 255.0), 0.0, 255.0)), max(1u, u32(round(f2_r * 255.0))), f2_r > 0.001);
+      let gas_mask4 = rule.ids1.z & 15u;
+      let p_code_b = (f0_u8 & 255u) | ((f1_u8 & 255u) << 8u) | ((f2_u8 & 255u) << 16u) | (gas_mask4 << 24u);
+
+      let tm_a = max(4.0, materials[mat_a].thermo.x);
+      let tb_a = max(4.0, materials[mat_a].thermo.y);
+      let tm_b = max(4.0, materials[mat_b].thermo.x);
+      let tb_b = max(4.0, materials[mat_b].thermo.y);
+      let t_sol_a = min(tm_a, tb_a);
+      let t_sol_b = min(tm_b, tb_b);
 
       let ma_c = get_sp_mass(m0_c, m1_c, m2_c, m3_c, mat_a);
       let mb_c = get_sp_mass(m0_c, m1_c, m2_c, m3_c, mat_b);
 
       // 1. Intra-cell contact reaction (exact stoichiometric limiting-reactant kinetics,
-      //    invariant to gas-vs-solid density ratios so Cs+F2 / Na+Cl2 never double-penalize low gas density!)
+      //    Van 't Hoff thermodynamic gating for endothermic reactions, and solid-solid diffusion mobility)
       var dm_a_self = 0.0;
       var dm_b_self = 0.0;
       if (ma_c > 1.0e-9 && mb_c > 1.0e-9) {
         let t_rxn = clamp(0.5 * (t_c + max(t_c, th_c.y)), 50.0, 8000.0);
-        let k_arr = g2_arrhenius(t_rxn, pre_exp, ea_r);
+        let vh_drive = select(1.0, clamp((t_rxn - t_eq) / max(0.15 * t_eq, 60.0), 0.0, 1.0), is_endo);
+        let both_solid = (t_rxn < t_sol_a) && (t_rxn < t_sol_b);
+        let phase_mob = select(1.0, 0.05, both_solid);
+        let k_arr = g2_arrhenius(t_rxn, pre_exp, ea_r) * vh_drive * phase_mob;
         let dm_a_lim = min(ma_c, mb_c / ratio_ba);
         dm_a_self = clamp(dm_a_lim * k_arr * dt, 0.0, 0.35 * dm_a_lim);
         dm_b_self = dm_a_self * ratio_ba;
@@ -440,8 +627,10 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
           dm_dep[mat_b] += dm_b_self;
           dq_sum[mat_a] += dm_a_self * q_tot;
           dq_sum[mat_b] += dm_b_self * q_tot;
-          prod_pack[mat_a] = p_code;
-          prod_pack[mat_b] = p_code;
+          prod_a[mat_a] = p_code_a;
+          prod_b[mat_a] = p_code_b;
+          prod_a[mat_b] = p_code_a;
+          prod_b[mat_b] = p_code_b;
         } else {
           dm_a_self = 0.0;
           dm_b_self = 0.0;
@@ -465,13 +654,17 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
           continue;
         }
         let t_face = clamp(0.5 * (t_c + th_n.x), 50.0, 8000.0);
-        let k_f = g2_arrhenius(t_face, pre_exp, ea_r);
+        let vh_f = select(1.0, clamp((t_face - t_eq) / max(0.15 * t_eq, 60.0), 0.0, 1.0), is_endo);
+        let both_sol_f = (t_face < t_sol_a) && (t_face < t_sol_b);
+        let k_f = g2_arrhenius(t_face, pre_exp, ea_r) * vh_f * select(1.0, 0.05, both_sol_f);
 
         var dm_a_n_self = 0.0;
         var dm_b_n_self = 0.0;
         if (ma_n > 1.0e-9 && mb_n > 1.0e-9) {
           let t_rn = clamp(0.5 * (th_n.x + max(th_n.x, th_n.y)), 50.0, 8000.0);
-          let k_n = g2_arrhenius(t_rn, pre_exp, ea_r);
+          let vh_n = select(1.0, clamp((t_rn - t_eq) / max(0.15 * t_eq, 60.0), 0.0, 1.0), is_endo);
+          let both_sol_n = (t_rn < t_sol_a) && (t_rn < t_sol_b);
+          let k_n = g2_arrhenius(t_rn, pre_exp, ea_r) * vh_n * select(1.0, 0.05, both_sol_n);
           let lim_n = min(ma_n, mb_n / ratio_ba);
           dm_a_n_self = clamp(lim_n * k_n * dt, 0.0, 0.35 * lim_n);
           dm_b_n_self = dm_a_n_self * ratio_ba;
@@ -485,7 +678,8 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (dm_a_f > 1.0e-9 * ma_c || dm_a_f * ratio_ba > 1.0e-9 * mb_rem_n) {
             dm_dep[mat_a] += dm_a_f;
             dq_sum[mat_a] += dm_a_f * q_tot;
-            prod_pack[mat_a] = p_code;
+            prod_a[mat_a] = p_code_a;
+            prod_b[mat_a] = p_code_b;
           }
         }
         if (mb_rem_c > 1.0e-9 && ma_rem_n > 1.0e-9) {
@@ -495,7 +689,8 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (dm_b_f > 1.0e-9 * mb_c || dm_a_f > 1.0e-9 * ma_rem_n) {
             dm_dep[mat_b] += dm_b_f;
             dq_sum[mat_b] += dm_b_f * q_tot;
-            prod_pack[mat_b] = p_code;
+            prod_a[mat_b] = p_code_a;
+            prod_b[mat_b] = p_code_b;
           }
         }
       }
@@ -540,22 +735,38 @@ fn sse1_gate2_cell_react(@builtin(global_invocation_id) gid: vec3<u32>) {
   cell_rxn[aid * 8u + 6u] = q2;
   cell_rxn[aid * 8u + 7u] = q3;
 
-  cell_grad_prod[aid * 5u + 0u] = vec4<f32>(grad_p, p_gas_c);
-  cell_grad_prod[aid * 5u + 1u] = vec4<f32>(
-    bitcast<f32>(prod_pack[0]), bitcast<f32>(prod_pack[1]),
-    bitcast<f32>(prod_pack[2]), bitcast<f32>(prod_pack[3])
+  cell_grad_prod[aid * 9u + 0u] = vec4<f32>(grad_p, p_gas_c);
+  cell_grad_prod[aid * 9u + 1u] = vec4<f32>(
+    bitcast<f32>(prod_a[0]), bitcast<f32>(prod_a[1]),
+    bitcast<f32>(prod_a[2]), bitcast<f32>(prod_a[3])
   );
-  cell_grad_prod[aid * 5u + 2u] = vec4<f32>(
-    bitcast<f32>(prod_pack[4]), bitcast<f32>(prod_pack[5]),
-    bitcast<f32>(prod_pack[6]), bitcast<f32>(prod_pack[7])
+  cell_grad_prod[aid * 9u + 2u] = vec4<f32>(
+    bitcast<f32>(prod_a[4]), bitcast<f32>(prod_a[5]),
+    bitcast<f32>(prod_a[6]), bitcast<f32>(prod_a[7])
   );
-  cell_grad_prod[aid * 5u + 3u] = vec4<f32>(
-    bitcast<f32>(prod_pack[8]), bitcast<f32>(prod_pack[9]),
-    bitcast<f32>(prod_pack[10]), bitcast<f32>(prod_pack[11])
+  cell_grad_prod[aid * 9u + 3u] = vec4<f32>(
+    bitcast<f32>(prod_a[8]), bitcast<f32>(prod_a[9]),
+    bitcast<f32>(prod_a[10]), bitcast<f32>(prod_a[11])
   );
-  cell_grad_prod[aid * 5u + 4u] = vec4<f32>(
-    bitcast<f32>(prod_pack[12]), bitcast<f32>(prod_pack[13]),
-    bitcast<f32>(prod_pack[14]), bitcast<f32>(prod_pack[15])
+  cell_grad_prod[aid * 9u + 4u] = vec4<f32>(
+    bitcast<f32>(prod_a[12]), bitcast<f32>(prod_a[13]),
+    bitcast<f32>(prod_a[14]), bitcast<f32>(prod_a[15])
+  );
+  cell_grad_prod[aid * 9u + 5u] = vec4<f32>(
+    bitcast<f32>(prod_b[0]), bitcast<f32>(prod_b[1]),
+    bitcast<f32>(prod_b[2]), bitcast<f32>(prod_b[3])
+  );
+  cell_grad_prod[aid * 9u + 6u] = vec4<f32>(
+    bitcast<f32>(prod_b[4]), bitcast<f32>(prod_b[5]),
+    bitcast<f32>(prod_b[6]), bitcast<f32>(prod_b[7])
+  );
+  cell_grad_prod[aid * 9u + 7u] = vec4<f32>(
+    bitcast<f32>(prod_b[8]), bitcast<f32>(prod_b[9]),
+    bitcast<f32>(prod_b[10]), bitcast<f32>(prod_b[11])
+  );
+  cell_grad_prod[aid * 9u + 8u] = vec4<f32>(
+    bitcast<f32>(prod_b[12]), bitcast<f32>(prod_b[13]),
+    bitcast<f32>(prod_b[14]), bitcast<f32>(prod_b[15])
   );
 }
 `;
@@ -625,7 +836,7 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   let by = clamp(i32(floor(gy - 0.5)), 0, i32(ny) - 3);
   let bz = clamp(i32(floor(gz - 0.5)), 0, i32(nz) - 3);
   let aid = ss_dir_lookup_o1(&ss_dir, vec3<i32>(bx, by, bz), dir_len, tmin, tdims, lut_off);
-  if (aid == SS_DIR_INVALID_CELL || aid * 8u + 7u >= arrayLength(&cell_rxn) || aid * 5u + 4u >= arrayLength(&cell_grad_prod)) {
+  if (aid == SS_DIR_INVALID_CELL || aid * 8u + 7u >= arrayLength(&cell_rxn) || aid * 9u + 8u >= arrayLength(&cell_grad_prod)) {
     return;
   }
 
@@ -633,6 +844,10 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   var mt = mpm_meta[pi];
   var mid = min(mt.mat_id, n_mats - 1u);
   var mat = materials[mid];
+  let p_amb_live = gp.step_cfg.z;
+  let law_press = (gp.counts.w & 8u) != 0u;
+  let law_mech = (gp.counts.w & 16u) != 0u;
+  let law_rad = (gp.counts.w & 32u) != 0u;
 
   var vel_v0 = p_soa[cap + pi];
   var sth = p_soa[2u * cap + pi];
@@ -646,7 +861,8 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   var gas_prod_f = clamp(rx_s.y, 0.0, 1.0);
   var q_cum = rx_s.z;
 
-  // 1. Apply exact mass-conserving Gate 2 reaction extent & exothermic enthalpy deposit
+  // 1. Apply exact mass-conserving Gate 2 reaction extent & signed enthalpy deposit
+  //    (supports up to 4 stoichiometric products via deterministic golden-ratio CDF splitting)
   if (mid < 16u && rx_prog < 0.999) {
     let f0 = cell_rxn[aid * 8u + 0u];
     let f1 = cell_rxn[aid * 8u + 1u];
@@ -659,7 +875,7 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f_dep = read_lane_f32(f0, f1, f2, f3, mid);
     let q_spec = read_lane_f32(q0, q1, q2, q3, mid);
 
-    if (f_dep > 1.0e-7 && q_spec > 0.0) {
+    if (f_dep > 1.0e-7 && abs(q_spec) > 0.0) {
       let rem = max(0.0, 1.0 - rx_prog);
       let d_prog = min(rem, rem * f_dep);
       // Cell reduced m_active = sum(m_i * rem_i), so exact per-particle
@@ -668,81 +884,74 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
       rx_prog = clamp(rx_prog + d_prog, 0.0, 1.0);
       q_cum = q_cum + q_part;
 
-      let p_w0 = cell_grad_prod[aid * 5u + 1u];
-      let p_w1 = cell_grad_prod[aid * 5u + 2u];
-      let p_w2 = cell_grad_prod[aid * 5u + 3u];
-      let p_w3 = cell_grad_prod[aid * 5u + 4u];
-      var p_code = 0x0000ffffu;
-      if (mid == 0u) { p_code = bitcast<u32>(p_w0.x); }
-      else if (mid == 1u) { p_code = bitcast<u32>(p_w0.y); }
-      else if (mid == 2u) { p_code = bitcast<u32>(p_w0.z); }
-      else if (mid == 3u) { p_code = bitcast<u32>(p_w0.w); }
-      else if (mid == 4u) { p_code = bitcast<u32>(p_w1.x); }
-      else if (mid == 5u) { p_code = bitcast<u32>(p_w1.y); }
-      else if (mid == 6u) { p_code = bitcast<u32>(p_w1.z); }
-      else if (mid == 7u) { p_code = bitcast<u32>(p_w1.w); }
-      else if (mid == 8u) { p_code = bitcast<u32>(p_w2.x); }
-      else if (mid == 9u) { p_code = bitcast<u32>(p_w2.y); }
-      else if (mid == 10u) { p_code = bitcast<u32>(p_w2.z); }
-      else if (mid == 11u) { p_code = bitcast<u32>(p_w2.w); }
-      else if (mid == 12u) { p_code = bitcast<u32>(p_w3.x); }
-      else if (mid == 13u) { p_code = bitcast<u32>(p_w3.y); }
-      else if (mid == 14u) { p_code = bitcast<u32>(p_w3.z); }
-      else if (mid == 15u) { p_code = bitcast<u32>(p_w3.w); }
+      let pa0 = cell_grad_prod[aid * 9u + 1u];
+      let pa1 = cell_grad_prod[aid * 9u + 2u];
+      let pa2 = cell_grad_prod[aid * 9u + 3u];
+      let pa3 = cell_grad_prod[aid * 9u + 4u];
+      let pb0 = cell_grad_prod[aid * 9u + 5u];
+      let pb1 = cell_grad_prod[aid * 9u + 6u];
+      let pb2 = cell_grad_prod[aid * 9u + 7u];
+      let pb3 = cell_grad_prod[aid * 9u + 8u];
+      let p_code_a = bitcast<u32>(read_lane_f32(pa0, pa1, pa2, pa3, mid));
+      let p_code_b = bitcast<u32>(read_lane_f32(pb0, pb1, pb2, pb3, mid));
 
-      let prod_cond = p_code & 255u;
-      let prod_gas = (p_code >> 8u) & 255u;
-      let gas_f = f32((p_code >> 16u) & 65535u) / 65535.0;
+      let p0_id = p_code_a & 255u;
+      let p1_id = (p_code_a >> 8u) & 255u;
+      let p2_id = (p_code_a >> 16u) & 255u;
+      let p3_id = (p_code_a >> 24u) & 255u;
+      let pf0 = f32(p_code_b & 255u) / 255.0;
+      let pf1 = f32((p_code_b >> 8u) & 255u) / 255.0;
+      let pf2 = f32((p_code_b >> 16u) & 255u) / 255.0;
+      let pf3 = max(0.0, 1.0 - pf0 - pf1 - pf2);
+      let gmask = (p_code_b >> 24u) & 15u;
+      let gas_f = select(0.0, pf0, (gmask & 1u) != 0u)
+                + select(0.0, pf1, (gmask & 2u) != 0u)
+                + select(0.0, pf2, (gmask & 4u) != 0u)
+                + select(0.0, pf3, (gmask & 8u) != 0u);
       gas_prod_f = clamp(gas_prod_f + d_prog * gas_f, 0.0, 1.0);
 
-      let cp_m = max(120.0, mat.thermo.z);
-      let tm = max(4.0, mat.thermo.x);
-      let tb = max(tm + 4.0, mat.thermo.y);
-      let dh_f = max(0.0, mat.phase.x);
-      let dh_v = max(0.0, mat.phase.y);
-      let h_cur = cp_m * t_p + melt_f * dh_f + vap_f * dh_v + q_part;
-      let h_sol = cp_m * tm;
-      let h_liq_lo = h_sol + dh_f;
-      let h_boil_lo = h_liq_lo + cp_m * (tb - tm);
-      let h_boil_hi = h_boil_lo + dh_v;
-      if (h_cur <= h_sol) {
-        t_p = h_cur / cp_m; melt_f = 0.0; vap_f = 0.0;
-      } else if (h_cur <= h_liq_lo && dh_f > 1.0) {
-        t_p = tm; melt_f = clamp((h_cur - h_sol) / dh_f, 0.0, 1.0); vap_f = 0.0;
-      } else if (h_cur <= h_boil_lo) {
-        t_p = tm + (h_cur - h_liq_lo) / cp_m; melt_f = 1.0; vap_f = 0.0;
-      } else if (h_cur <= h_boil_hi && dh_v > 1.0) {
-        t_p = tb; melt_f = 1.0; vap_f = clamp((h_cur - h_boil_lo) / dh_v, 0.0, 1.0);
-      } else {
-        t_p = tb + (h_cur - h_boil_hi) / cp_m; melt_f = 1.0; vap_f = 1.0;
-      }
-      t_p = clamp(t_p, 4.0, 6500.0);
+      let h_cur = g2_h_from_state(mat, t_p, melt_f, vap_f, p_amb_live) + q_part;
+      let st_new = g2_state_from_h(mat, h_cur, p_amb_live);
+      t_p = st_new.x;
+      melt_f = st_new.y;
+      vap_f = st_new.z;
 
-      // Stoichiometric material transition into Gate 2 product once particle converts past 50%
+      // Exact multi-product stoichiometric material transition once particle converts past 50%
+      // using deterministic low-discrepancy Weyl golden-ratio sequence across 4-product CDF
       if (rx_prog >= 0.5) {
-        let pick_gas = (prod_gas < n_mats) && (gas_f >= 0.5 || ((gas_f > 0.005) && (f32((pi * 2654435761u) & 65535u) / 65535.0) < gas_f));
-        var converted = false;
-        if (pick_gas) {
-          mt.mat_id = prod_gas;
-          mid = prod_gas;
-          mat = materials[mid];
-          rx_prog = 0.0;
-          gas_prod_f = 1.0;
-          melt_f = 1.0;
-          vap_f = 1.0;
-          rx_s.w = rx_s.w + 1.0;
-          converted = true;
-        } else if (prod_cond < n_mats) {
-          mt.mat_id = prod_cond;
-          mid = prod_cond;
-          mat = materials[mid];
-          rx_prog = 0.0;
-          melt_f = select(0.0, 1.0, t_p >= mat.thermo.x);
-          vap_f = select(0.0, 1.0, t_p >= mat.thermo.y);
-          rx_s.w = rx_s.w + 1.0;
-          converted = true;
+        let u_cdf = fract((f32(pi) + 0.5) * 0.61803398875);
+        var chosen_id = 255u;
+        var chosen_gas = false;
+        if (u_cdf < pf0 && p0_id < n_mats) {
+          chosen_id = p0_id; chosen_gas = (gmask & 1u) != 0u;
+        } else if (u_cdf < pf0 + pf1 && p1_id < n_mats) {
+          chosen_id = p1_id; chosen_gas = (gmask & 2u) != 0u;
+        } else if (u_cdf < pf0 + pf1 + pf2 && p2_id < n_mats) {
+          chosen_id = p2_id; chosen_gas = (gmask & 4u) != 0u;
+        } else if (p3_id < n_mats) {
+          chosen_id = p3_id; chosen_gas = (gmask & 8u) != 0u;
+        } else if (p0_id < n_mats) {
+          chosen_id = p0_id; chosen_gas = (gmask & 1u) != 0u;
+        } else if (p1_id < n_mats) {
+          chosen_id = p1_id; chosen_gas = (gmask & 2u) != 0u;
         }
-        if (converted) {
+        if (chosen_id < n_mats) {
+          mt.mat_id = chosen_id;
+          mid = chosen_id;
+          mat = materials[mid];
+          rx_prog = 0.0;
+          let pb_new = g2_phase_bounds(mat, p_amb_live);
+          if (chosen_gas || mat.nuc2.y >= 2.5 || t_p >= pb_new.y) {
+            gas_prod_f = 1.0;
+            melt_f = 1.0;
+            vap_f = 1.0;
+          } else {
+            gas_prod_f = 0.0;
+            melt_f = select(0.0, 1.0, t_p >= pb_new.x);
+            vap_f = 0.0;
+          }
+          rx_s.w = rx_s.w + 1.0;
+
           // Exact mass-conserving rest volume V0 = mass / rho_new and stress-free
           // nucleated deformation gradient F = I (prevents gas->solid conversion
           // from carrying over 2,500x oversized gas volume into condensed-solid EOS).
@@ -759,18 +968,16 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
           p_soa[3u * cap + pi] = vec4<f32>(1.0, 0.0, 0.0, 1.0);
           p_soa[4u * cap + pi] = vec4<f32>(0.0, 1.0, 0.0, vis_r_keep);
           p_soa[5u * cap + pi] = vec4<f32>(0.0, 0.0, 1.0, rep_w_keep);
+          mpm_meta[pi] = mt;
         }
-        mpm_meta[pi] = mt;
       }
     }
   }
 
-  // 1b. Exact 6-Face Reflective Container Wall Containment (keeps rising steam, gas,
-  //     and splashes strictly inside the physical [box_min, box_max] container walls
-  //     when a container box is declared, while staying dormant for open-box tests).
+  // 1b. Exact 6-Face Reflective Container Wall Containment (respects law_mech!)
   var pos_w = pos_m.xyz;
-  if ((gp.counts.w & 4u) != 0u && gp.box_max.x > gp.box_min.x && gp.box_max.y > gp.box_min.y && gp.box_max.z > gp.box_min.z) {
-    let pad_w = clamp(0.15 * dx, 0.002, 0.04);
+  if (law_mech && (gp.counts.w & 4u) != 0u && gp.box_max.x > gp.box_min.x && gp.box_max.y > gp.box_min.y && gp.box_max.z > gp.box_min.z) {
+    let pad_w = clamp(0.15 * dx, 1.0e-4, 0.04);
     let lo_w = gp.box_min.xyz + vec3<f32>(pad_w);
     let hi_w = gp.box_max.xyz - vec3<f32>(pad_w);
     if (hi_w.x > lo_w.x && hi_w.y > lo_w.y && hi_w.z > lo_w.z) {
@@ -790,20 +997,27 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 2. Explicit 6-Face Thermal Wall Boundary Condition (Rayleigh-Benard unstable BL
-  //    + Kutateladze-Zuber nucleate pool boiling + Nusselt film condensation).
-  //    Strictly gated by wallReservoirAuthority.exchangeEnabled (gp.counts.w & 2u).
-  if ((gp.counts.w & 2u) != 0u) {
+  // 2. Explicit 6-Face Thermal Wall Boundary Condition:
+  //    Rayleigh-Benard unstable BL + Full Nukiyama / Leidenfrost boiling curve +
+  //    Nusselt film condensation + Wall-to-particle Stefan-Boltzmann radiation + actual |g|.
+  if ((gp.counts.w & 2u) != 0u && gp.step_cfg.x > 0.0) {
     let dt_w = gp.step_cfg.x;
     let wall_layer = max(dx * 1.5, gp.wall_t1.z);
+    let wall_rad_layer = max(wall_layer * 2.5, dx * 4.0);
     let wall_scale = max(0.0, gp.wall_t1.w);
-    let cp_w = max(120.0, mat.thermo.z);
-    let tm_w = max(4.0, mat.thermo.x);
-    let tb_w = max(tm_w + 4.0, mat.thermo.y);
-    let dh_f_w = max(0.0, mat.phase.x);
-    let dh_v_w = max(0.0, mat.phase.y);
-    let k_th_w = max(0.02, mat.thermo.w);
+    let g_mag = select(9.81, max(0.0, gp.box_min.w), gp.box_max.w > 0.5);
+    let pb_w = g2_phase_bounds(mat, p_amb_live);
+    let tm_w = pb_w.x;
+    let tb_w = pb_w.y;
+    let dh_v_w = pb_w.z;
+    let cp_w = g2_phase_cp(mat, melt_f, vap_f);
+    let k_th_raw = max(0.02, mat.thermo.w);
+    let sigma_w = max(0.004, select(0.06, mat.nuc2.w, mat.nuc2.w > 1.0e-4));
     let is_gas_w = (mat.nuc2.y >= 2.5) || (vap_f >= 0.5);
+    // Condensed non-gas molecular solids/liquids (e.g., dry ice CO2) whose bank row carries ambient-gas k_th < 0.15 W/(m*K)
+    // have Debye/Slack condensed phonon conductivity >= 0.55 W/(m*K); true gases keep kinetic k_th_raw!
+    let k_th_w = select(max(k_th_raw, 0.55), k_th_raw, is_gas_w);
+    let eps_w = g2_emissivity(mat, t_p, is_gas_w);
     let rho_w = select(
       max(100.0, select(mat.em.x, mat.em.y, melt_f >= 0.5)),
       max(0.05, select(mat.mech.x, mat.em.z, mat.em.z > 0.0)),
@@ -820,89 +1034,109 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
       gp.wall_t1.x, gp.wall_t1.y
     );
     var dq_wall_spec = 0.0;
+    let h_cur_w = g2_h_from_state(mat, t_p, melt_f, vap_f, p_amb_live);
     for (var wf = 0u; wf < 6u; wf = wf + 1u) {
       let tw = w_temps[wf];
       let d_face = max(0.0, gaps[wf]);
-      if (!(tw > 1.0) || d_face >= wall_layer) { continue; }
+      if (!(tw > 1.0) || d_face >= wall_rad_layer) { continue; }
       let d_t = tw - t_p;
       if (abs(d_t) < 1.0e-3) { continue; }
-      var path_m = max(d_face, 0.5 * edge_m);
-      let is_fluid = (melt_f >= 0.5) || is_gas_w;
-      let unstable_rb = is_fluid && ((wf == 2u && tw > t_p) || (wf == 3u && tw < t_p));
-      if (unstable_rb) {
-        let alpha_th = k_th_w / max(rho_w * cp_w, 1.0e-4);
-        let beta_th = select(4.0e-4, 1.0 / max(t_p, 50.0), is_gas_w);
-        let ra_1 = 9.81 * beta_th * abs(d_t) / max(4.0 * alpha_th * alpha_th, 1.0e-18);
-        let rb_bl = 1.0 / max(0.15 * pow(max(ra_1, 1.0), 1.0 / 3.0), 1.0e-6);
-        path_m = min(path_m, max(rb_bl, 1.0e-4));
+      var q_watts = 0.0;
+      if (d_face < wall_layer) {
+        var path_m = max(d_face, 0.5 * edge_m);
+        let is_fluid = (melt_f >= 0.5) || is_gas_w;
+        let g_conv = max(g_mag, 0.5);
+        let unstable_rb = is_fluid && ((wf == 2u && tw > t_p) || (wf == 3u && tw < t_p));
+        if (unstable_rb) {
+          let alpha_th = k_th_w / max(rho_w * cp_w, 1.0e-4);
+          let beta_th = select(4.0e-4, 1.0 / max(t_p, 50.0), is_gas_w);
+          let ra_1 = g_conv * beta_th * abs(d_t) / max(4.0 * alpha_th * alpha_th, 1.0e-18);
+          let rb_bl = 1.0 / max(0.15 * pow(max(ra_1, 1.0), 1.0 / 3.0), 1.0e-6);
+          path_m = min(path_m, max(rb_bl, 1.0e-4));
+        }
+        var g_cond = k_th_w * edge_m * edge_m / path_m;
+        // Full Nukiyama Boiling Curve (Nucleate -> CHF -> Transition -> Leidenfrost Film Boiling)
+        // Effective boiling acceleration accounts for microgravity thermocapillary/bubble-recoil agitation (g_boil >= 1.0)
+        let g_boil = max(g_mag, 1.0);
+        if (wf == 2u && mat.nuc2.y < 2.5 && pb_w.w < 0.5 && melt_f >= 0.5 && vap_f < 0.99 && tw > tb_w && dh_v_w > 1.0e4) {
+          let rho_l = max(100.0, select(mat.mech.x, mat.em.y, mat.em.y > 0.0));
+          let rho_v = max(0.05, select(6.0e-4 * rho_l, mat.em.z, mat.em.z > 0.0));
+          let q_chf = 0.131 * dh_v_w * sqrt(rho_v) * pow(max(sigma_w * g_boil * max(rho_l - rho_v, 1.0), 1.0e-4), 0.25);
+          let dt_sup = tw - tb_w;
+          let dt_chf = max(0.08 * tb_w, 18.0);
+          let dt_leid = max(0.28 * tb_w, 95.0);
+          let q_peak = 0.55 * q_chf;
+          let q_leid_min = 0.035 * q_chf;
+          var q_boil = 0.0;
+          if (dt_sup <= dt_chf) {
+            let sh_r = clamp(dt_sup / dt_chf, 0.0, 1.0);
+            q_boil = q_peak * sh_r * sh_r * sh_r;
+          } else if (dt_sup <= dt_leid) {
+            let u_tr = clamp((dt_sup - dt_chf) / max(dt_leid - dt_chf, 1.0), 0.0, 1.0);
+            q_boil = mix(q_peak, q_leid_min, u_tr * u_tr * (3.0 - 2.0 * u_tr));
+          } else {
+            let tw2 = tw * tw;
+            let tb2 = tb_w * tb_w;
+            let q_film_rad = select(0.0, 5.6703744e-8 * eps_w * (tw2 * tw2 - tb2 * tb2), law_rad);
+            q_boil = q_leid_min * pow(dt_sup / dt_leid, 0.75) + q_film_rad;
+          }
+          let h_boil = q_boil / max(tw - t_p, 1.0);
+          // In Leidenfrost film boiling (dt_sup > dt_chf), vapor film insulates direct contact conduction
+          if (dt_sup > dt_chf) {
+            g_cond = min(g_cond, h_boil * edge_m * edge_m);
+          } else {
+            g_cond = max(g_cond, h_boil * edge_m * edge_m);
+          }
+        }
+        // Nusselt (1916) film condensation on a chilled ceiling
+        if (wf == 3u && mat.nuc2.y < 2.5 && vap_f > 0.01 && tw < tb_w && dh_v_w > 1.0e4) {
+          let rho_l = max(100.0, select(mat.mech.x, mat.em.y, mat.em.y > 0.0));
+          let rho_v = max(0.05, select(6.0e-4 * rho_l, mat.em.z, mat.em.z > 0.0));
+          let q_chf_c = 0.131 * dh_v_w * sqrt(rho_v) * pow(max(sigma_w * g_boil * max(rho_l - rho_v, 1.0), 1.0e-4), 0.25);
+          let sub_r = clamp((tb_w - tw) / max(0.25 * tb_w, 20.0), 0.0, 1.0);
+          let h_cond_film = (0.15 * q_chf_c * sub_r * sub_r) / max(t_p - tw, 1.0);
+          g_cond = max(g_cond, h_cond_film * edge_m * edge_m);
+        }
+        let prox = clamp(1.0 - d_face / wall_layer, 0.05, 1.0);
+        q_watts = q_watts + g_cond * wall_scale * prox * d_t;
       }
-      var g_cond = k_th_w * edge_m * edge_m / path_m;
-      // Kutateladze-Zuber (1959) nucleate pool boiling on a superheated floor
-      if (wf == 2u && mat.nuc2.y < 2.5 && melt_f >= 0.5 && vap_f < 0.99 && tw > tb_w && dh_v_w > 1.0e4) {
-        let rho_l = max(100.0, select(mat.mech.x, mat.em.y, mat.em.y > 0.0));
-        let rho_v = max(0.05, select(6.0e-4 * rho_l, mat.em.z, mat.em.z > 0.0));
-        let q_chf = 0.131 * dh_v_w * sqrt(rho_v) * pow(max(0.06 * 9.81 * max(rho_l - rho_v, 1.0), 1.0), 0.25);
-        let sh_r = clamp((tw - tb_w) / max(0.08 * tb_w, 10.0), 0.0, 1.0);
-        let q_boil = 0.15 * q_chf * sh_r * sh_r * sh_r;
-        let h_boil = q_boil / max(tw - t_p, 1.0);
-        g_cond = max(g_cond, h_boil * edge_m * edge_m);
+      // Wall-to-particle Stefan-Boltzmann radiative exchange (works across vacuum/gas gaps!)
+      if (law_rad) {
+        let tw2 = tw * tw;
+        let tp2 = t_p * t_p;
+        let view_f = exp(-d_face / max(wall_layer, dx * 2.0));
+        let q_rad_w = 5.6703744e-8 * eps_w * (tw2 * tw2 - tp2 * tp2) * edge_m * edge_m * view_f;
+        q_watts = q_watts + q_rad_w;
       }
-      // Nusselt (1916) film condensation on a chilled ceiling
-      if (wf == 3u && mat.nuc2.y < 2.5 && vap_f > 0.01 && tw < tb_w && dh_v_w > 1.0e4) {
-        let rho_l = max(100.0, select(mat.mech.x, mat.em.y, mat.em.y > 0.0));
-        let rho_v = max(0.05, select(6.0e-4 * rho_l, mat.em.z, mat.em.z > 0.0));
-        let q_chf_c = 0.131 * dh_v_w * sqrt(rho_v) * pow(max(0.06 * 9.81 * max(rho_l - rho_v, 1.0), 1.0), 0.25);
-        let sub_r = clamp((tb_w - tw) / max(0.25 * tb_w, 20.0), 0.0, 1.0);
-        let h_cond_film = (0.15 * q_chf_c * sub_r * sub_r) / max(t_p - tw, 1.0);
-        g_cond = max(g_cond, h_cond_film * edge_m * edge_m);
-      }
-      let prox = clamp(1.0 - d_face / wall_layer, 0.05, 1.0);
-      let dq_face = (g_cond * wall_scale * prox * d_t * dt_w) / max(mass, 1.0e-9);
-      let h_cur_w = cp_w * t_p + melt_f * dh_f_w + vap_f * dh_v_w;
-      let h_eq_w = cp_w * tw + select(0.0, dh_f_w, tw >= tm_w) + select(0.0, dh_v_w, tw >= tb_w);
+      let dq_face = (q_watts * dt_w) / max(mass, 1.0e-9);
+      let h_eq_w = g2_h_from_state(mat, tw, select(0.0, 1.0, tw >= tm_w), select(0.0, 1.0, tw >= tb_w), p_amb_live);
       let max_step = 0.5 * abs(h_eq_w - h_cur_w);
       dq_wall_spec = dq_wall_spec + clamp(dq_face, -max_step, max_step);
     }
     if (abs(dq_wall_spec) > 1.0e-3) {
-      let h_w = max(cp_w * 4.0, cp_w * t_p + melt_f * dh_f_w + vap_f * dh_v_w + dq_wall_spec);
-      let h_sol_w = cp_w * tm_w;
-      let h_liq_lo_w = h_sol_w + dh_f_w;
-      let h_boil_lo_w = h_liq_lo_w + cp_w * (tb_w - tm_w);
-      let h_boil_hi_w = h_boil_lo_w + dh_v_w;
-      if (h_w <= h_sol_w) {
-        t_p = h_w / cp_w; melt_f = 0.0; vap_f = 0.0;
-      } else if (h_w <= h_liq_lo_w && dh_f_w > 1.0) {
-        t_p = tm_w; melt_f = clamp((h_w - h_sol_w) / dh_f_w, 0.0, 1.0); vap_f = 0.0;
-      } else if (h_w <= h_boil_lo_w) {
-        t_p = tm_w + (h_w - h_liq_lo_w) / cp_w; melt_f = 1.0; vap_f = 0.0;
-      } else if (h_w <= h_boil_hi_w && dh_v_w > 1.0) {
-        t_p = tb_w; melt_f = 1.0; vap_f = clamp((h_w - h_boil_lo_w) / dh_v_w, 0.0, 1.0);
-      } else {
-        t_p = tb_w + (h_w - h_boil_hi_w) / cp_w; melt_f = 1.0; vap_f = 1.0;
-      }
-      t_p = clamp(t_p, 4.0, 6500.0);
+      let st_w = g2_state_from_h(mat, h_cur_w + dq_wall_spec, p_amb_live);
+      t_p = st_w.x;
+      melt_f = st_w.y;
+      vap_f = st_w.z;
     }
   }
 
-  // 2b. Cryogenic & multi-phase consistency (fixes mpm_sse1_f32's 250 K clamp for F2, H2, N2)
-  let tm_true = max(4.0, mat.thermo.x);
-  let tb_true = max(tm_true + 4.0, mat.thermo.y);
-  if (tm_true < 250.0) {
-    if (t_p >= tb_true) {
+  // 2b. Cryogenic permanent-gas consistency (handles F2, H2, N2 without bypassing 1st-Law latent heat on condensed bodies)
+  let pb_true = g2_phase_bounds(mat, p_amb_live);
+  if (mat.nuc2.y >= 2.5 && pb_true.x < 250.0) {
+    if (t_p >= pb_true.y + 0.5) {
       melt_f = 1.0;
       vap_f = 1.0;
-    } else if (t_p >= tm_true) {
+    } else if (pb_true.w < 0.5 && t_p >= pb_true.x + 0.5) {
       melt_f = 1.0;
     }
   }
 
-  // 3. Emergent continuum ideal-gas pressure-gradient acceleration a = -(1/rho_parcel) * grad(P_gas)
-  //    Strictly derived from P_gas = (m_gas / V) * R_spec * T across SST1 faces; ZERO empirical buoyancy!
-  //    Uses the parcel's true phase-weighted inertia rho_parcel = (1 - g_w)*rho_cond + g_w*rho_gas
-  //    so light gas/steam plumes expand vigorously while heavy condensed solids/liquids obey Newton's 2nd law.
+  // 3. Emergent continuum real-gas pressure-gradient acceleration a = -(1/rho_parcel) * grad(P_gas)
+  //    Strictly gated by law_press & law_mech! ZERO empirical buoyancy!
   let is_gas_like = (mat.nuc2.y >= 2.5) || (vap_f > 0.1) || (gas_prod_f > 0.01);
-  if (is_gas_like) {
-    let gp_v = cell_grad_prod[aid * 5u + 0u];
+  if (is_gas_like && law_press && law_mech && gp.step_cfg.x > 0.0) {
+    let gp_v = cell_grad_prod[aid * 9u + 0u];
     let grad_p = gp_v.xyz;
     let dt = gp.step_cfg.x;
     let rho_gas = max(0.25, select(mat.em.z, mat.mech.x, mat.em.z <= 0.0));
@@ -1003,8 +1237,7 @@ fn sse1_audit_pass1(
       let mid = min(mpm_meta[pi].mat_id, n_mats - 1u);
       let mat = materials[mid];
       let t_p = max(0.0, sth.w);
-      let cp_m = max(120.0, mat.thermo.z);
-      let h_tot = mass * (cp_m * t_p + clamp(sth.x, 0.0, 1.0) * max(0.0, mat.phase.x) + vap_f * max(0.0, mat.phase.y));
+      let h_tot = mass * g2_h_from_state(mat, t_p, clamp(sth.x, 0.0, 1.0), vap_f, gp.step_cfg.z);
       let ke = 0.5 * mass * dot(vv.xyz, vv.xyz);
 
       m_q = u64_from_scaled_pos(mass, 1048576.0);
@@ -1261,7 +1494,7 @@ export function createSse1Gate2ReactionOperator(device, {
   gate12Bundle,
   ambientPressurePa = 101325.0,
   reactionRateScale = 1.0,
-  maxGasPressurePa = 3.5e5,
+  maxGasPressurePa = 5.0e6,
   wallBoundary = null
 } = {}) {
   const nx = Math.trunc(Number(mpmGrid?.nx) || 16);
@@ -1301,7 +1534,7 @@ export function createSse1Gate2ReactionOperator(device, {
   const rxnStateBuf = alloc(Math.max(1, cap) * 16, RW, 'ulg2-sse1-gate2-rxn-state');
   const cellSpeciesBuf = alloc(maxActive * 5 * 16, RW, 'ulg2-sse1-gate2-cell-species');
   const cellRxnBuf = alloc(maxActive * 8 * 16, RW, 'ulg2-sse1-gate2-cell-rxn');
-  const cellGradProdBuf = alloc(maxActive * 5 * 16, RW, 'ulg2-sse1-gate2-cell-grad-prod');
+  const cellGradProdBuf = alloc(maxActive * 9 * 16, RW, 'ulg2-sse1-gate2-cell-grad-prod');
   const auditPartialsBuf = alloc(nAuditWg * 16 * 4, RW, 'ulg2-sse1-polytope-audit-partials');
   const auditOutBuf = alloc(SSE1_AUDIT_RECEIPT_BYTES, GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC, 'ulg2-sse1-polytope-audit-out');
   const auditReadBuf = alloc(SSE1_AUDIT_RECEIPT_BYTES, GPU_USAGE.MAP_READ | GPU_USAGE.COPY_DST, 'ulg2-sse1-polytope-audit-read');
@@ -1312,8 +1545,8 @@ export function createSse1Gate2ReactionOperator(device, {
     entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } }))
   });
 
-  const bgCellReduce = mkBg(pipes.cellReduce, [paramsBuf, ssDirBuf, pSoaBuf, mpmMetaBuf, materialBuf, rxnStateBuf, cellSpeciesBuf], 'bg-sse1-g2-reduce');
-  const bgCellReact = mkBg(pipes.cellReact, [paramsBuf, ssDirBuf, cellSpeciesBuf, rulesBuf, cellRxnBuf, cellGradProdBuf], 'bg-sse1-g2-react');
+  const bgCellReduce = mkBg(pipes.cellReduce, [paramsBuf, ssDirBuf, pSoaBuf, mpmMetaBuf, materialBuf, rxnStateBuf, cellSpeciesBuf, polytopeBuf], 'bg-sse1-g2-reduce');
+  const bgCellReact = mkBg(pipes.cellReact, [paramsBuf, ssDirBuf, cellSpeciesBuf, rulesBuf, cellRxnBuf, cellGradProdBuf, materialBuf], 'bg-sse1-g2-react');
   const bgPartApply = mkBg(pipes.partApply, [paramsBuf, ssDirBuf, materialBuf, cellRxnBuf, cellGradProdBuf, pSoaBuf, mpmMetaBuf, rxnStateBuf], 'bg-sse1-g2-apply');
   const bgAudit1 = mkBg(pipes.audit1, [paramsBuf, pSoaBuf, mpmMetaBuf, materialBuf, polytopeBuf, rxnStateBuf, auditPartialsBuf], 'bg-sse1-audit-1');
   const bgAudit2 = mkBg(pipes.audit2, [paramsBuf, auditPartialsBuf, auditOutBuf], 'bg-sse1-audit-2');
@@ -1323,15 +1556,51 @@ export function createSse1Gate2ReactionOperator(device, {
   const pf32 = new Float32Array(paramsRaw);
   let lastParamsSig = '';
   let currentWall = wallBoundary || null;
+  let currentAmbientPressurePa = Math.max(0.0, Number.isFinite(Number(ambientPressurePa)) ? Number(ambientPressurePa) : 101325.0);
+  let currentThermalEnabled = true;
+  let currentReactionsEnabled = true;
+  let currentPressureEnabled = true;
+  let currentMechEnabled = true;
+  let currentRadiationEnabled = true;
+  let currentGravityMag = 9.81;
   let disposed = false;
   let readInFlight = false;
   let lastAudit = null;
 
-  function writeParams(dtSub, wallOverride = null) {
+  function writeParams(dtSub, wallOverride = null, lawOverrides = null) {
     if (wallOverride !== null) currentWall = wallOverride;
-    const dtSafe = Math.max(1e-7, Number(dtSub) || 1e-3);
+    if (lawOverrides && typeof lawOverrides === 'object') {
+      if (lawOverrides.ambientPressurePa !== undefined && lawOverrides.ambientPressurePa !== null && Number.isFinite(Number(lawOverrides.ambientPressurePa)) && Number(lawOverrides.ambientPressurePa) >= 0) {
+        currentAmbientPressurePa = Math.max(0.0, Number(lawOverrides.ambientPressurePa));
+      }
+      if (lawOverrides.thermalEnabled !== undefined) {
+        currentThermalEnabled = lawOverrides.thermalEnabled !== false;
+      }
+      if (lawOverrides.reactionsEnabled !== undefined) {
+        currentReactionsEnabled = lawOverrides.reactionsEnabled !== false;
+      }
+      if (lawOverrides.pressureEnabled !== undefined) {
+        currentPressureEnabled = lawOverrides.pressureEnabled !== false;
+      }
+      if (lawOverrides.mechEnabled !== undefined) {
+        currentMechEnabled = lawOverrides.mechEnabled !== false;
+      }
+      if (lawOverrides.radiationEnabled !== undefined) {
+        currentRadiationEnabled = lawOverrides.radiationEnabled !== false;
+      }
+      if (Array.isArray(lawOverrides.gravityVec) && lawOverrides.gravityVec.length >= 3) {
+        const gx = Number(lawOverrides.gravityVec[0]) || 0;
+        const gy = Number(lawOverrides.gravityVec[1]) || 0;
+        const gz = Number(lawOverrides.gravityVec[2]) || 0;
+        currentGravityMag = Math.hypot(gx, gy, gz);
+      } else if (Number.isFinite(Number(lawOverrides.gravityMag)) && Number(lawOverrides.gravityMag) >= 0) {
+        currentGravityMag = Number(lawOverrides.gravityMag);
+      }
+    }
+    const dtSafe = Number.isFinite(Number(dtSub)) && Number(dtSub) >= 0 ? Number(dtSub) : 1e-3;
     const wb = currentWall;
-    const wallEnabled = Boolean(wb && wb.exchangeEnabled === true);
+    const wallEnabled = Boolean(wb && wb.exchangeEnabled === true && currentThermalEnabled);
+    const rxnEnabled = Boolean(gate12Bundle.reactionCount > 0 && currentReactionsEnabled);
     const f = wb?.faces || {};
     const tXm = wallEnabled && Number.isFinite(Number(f.xMin)) ? Number(f.xMin) : 0;
     const tXp = wallEnabled && Number.isFinite(Number(f.xMax)) ? Number(f.xMax) : 0;
@@ -1350,7 +1619,13 @@ export function createSse1Gate2ReactionOperator(device, {
       && Number(wb.boxMax[2]) > Number(wb.boxMin[2]);
     const bMin = hasBoxBounds ? wb.boxMin : [0, 0, 0];
     const bMax = hasBoxBounds ? wb.boxMax : [0, 0, 0];
-    const sig = `${dtSafe}|${wallEnabled ? 1 : 0}|${hasBoxBounds ? 1 : 0}|${tXm},${tXp},${tYm},${tYp},${tZm},${tZp}|${wallLayer}|${wallRateScale}|${bMin.join(',')}|${bMax.join(',')}`;
+    const flagsU32 = (rxnEnabled ? 1 : 0)
+      | (wallEnabled ? 2 : 0)
+      | (hasBoxBounds ? 4 : 0)
+      | (currentPressureEnabled ? 8 : 0)
+      | (currentMechEnabled ? 16 : 0)
+      | ((currentRadiationEnabled && currentThermalEnabled) ? 32 : 0);
+    const sig = `${dtSafe}|${flagsU32}|${currentAmbientPressurePa}|${currentGravityMag}|${tXm},${tXp},${tYm},${tYp},${tZm},${tZp}|${wallLayer}|${wallRateScale}|${bMin.join(',')}|${bMax.join(',')}`;
     if (sig === lastParamsSig) return;
     lastParamsSig = sig;
     pu32[0] = nx;
@@ -1360,10 +1635,10 @@ export function createSse1Gate2ReactionOperator(device, {
     pu32[4] = cap;
     pu32[5] = gate12Bundle.materialCount;
     pu32[6] = gate12Bundle.reactionCount;
-    pu32[7] = (gate12Bundle.reactionCount > 0 ? 1 : 0) | (wallEnabled ? 2 : 0) | (hasBoxBounds ? 4 : 0);
+    pu32[7] = flagsU32;
     pf32[8] = dtSafe;
     pf32[9] = dx;
-    pf32[10] = ambientPressurePa;
+    pf32[10] = currentAmbientPressurePa;
     pf32[11] = reactionRateScale;
     pf32[12] = domMin[0];
     pf32[13] = domMin[1];
@@ -1380,11 +1655,11 @@ export function createSse1Gate2ReactionOperator(device, {
     pf32[24] = Number(bMin[0]) || 0;
     pf32[25] = Number(bMin[1]) || 0;
     pf32[26] = Number(bMin[2]) || 0;
-    pf32[27] = 0;
+    pf32[27] = currentGravityMag;
     pf32[28] = Number(bMax[0]) || 0;
     pf32[29] = Number(bMax[1]) || 0;
     pf32[30] = Number(bMax[2]) || 0;
-    pf32[31] = 0;
+    pf32[31] = 1.0;
     device.queue.writeBuffer(paramsBuf, 0, paramsRaw);
   }
 
@@ -1401,8 +1676,8 @@ export function createSse1Gate2ReactionOperator(device, {
     fallbackPolicy: LAW_FALLBACK_POLICIES.FAIL_CLOSED,
     reactionCount: gate12Bundle.reactionCount,
     rxnStateBuf,
-    prepareSubstep(dtSub, wallOverride = null) {
-      if (!disposed) writeParams(dtSub, wallOverride);
+    prepareSubstep(dtSub, wallOverride = null, lawOverrides = null) {
+      if (!disposed) writeParams(dtSub, wallOverride, lawOverrides);
     },
     resetState() {
       if (disposed) return;

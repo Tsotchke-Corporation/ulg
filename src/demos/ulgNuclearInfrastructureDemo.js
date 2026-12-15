@@ -52,6 +52,7 @@ import {
 } from '../runtime/nuclear/infrastructureMachineMaterialsGpu.js';
 import { getUnifiedMaterialRow } from '../runtime/unified/materialClosureBank.js';
 import { createUlgNuclearInfrastructureRenderer } from './ulgNuclearInfrastructureRenderer.js';
+import { createTargetOrbitControls } from '../runtime/shared/targetOrbitControls.js';
 import { ClosureRegistry } from '../runtime/ClosureRegistry.js';
 import { createSimulationModuleRegistry } from '../runtime/simulationModuleRegistry.js';
 import {
@@ -915,6 +916,7 @@ export async function bootNuclearInfrastructureDemo() {
   const lawsonTrail = [];
 
   const camera = { yaw: 0.78, pitch: 0.42, distance: 26.0, target: [0, -0.35, 0] };
+  let orbitControls = null;
 
   function fitCameraToPreset(p) {
     if (p.facility === 'tokamak') {
@@ -938,6 +940,10 @@ export async function bootNuclearInfrastructureDemo() {
       camera.distance = 10.6;
       camera.target = [-0.35, -0.1, 0];
     }
+    orbitControls?.setPose(
+      { yaw: camera.yaw, pitch: camera.pitch, dist: camera.distance, target: camera.target },
+      { immediate: true, updateHome: true }
+    );
   }
 
   function resolveUnifiedTierCounts(tierId) {
@@ -1790,8 +1796,8 @@ export async function bootNuclearInfrastructureDemo() {
   btnShare?.addEventListener('click', copyShareUrl);
   btnCopy?.addEventListener('click', copyShareUrl);
   btnResetCam?.addEventListener('click', () => fitCameraToPreset(PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0]));
-  btnZoomIn?.addEventListener('click', () => { camera.distance = Math.max(4.5, camera.distance * 0.84); });
-  btnZoomOut?.addEventListener('click', () => { camera.distance = Math.min(68, camera.distance * 1.18); });
+  btnZoomIn?.addEventListener('click', () => { orbitControls?.dollyByFactor(0.84); });
+  btnZoomOut?.addEventListener('click', () => { orbitControls?.dollyByFactor(1.18); });
   btnZoomReset?.addEventListener('click', () => fitCameraToPreset(PRESET_BY_ID.get(activePresetId) || NUCLEAR_PRESETS[0]));
   btnHelp?.addEventListener('click', () => { if (helpModal) helpModal.hidden = false; });
   btnHelpClose?.addEventListener('click', () => { if (helpModal) helpModal.hidden = true; });
@@ -1804,45 +1810,25 @@ export async function bootNuclearInfrastructureDemo() {
     shellEl?.classList.toggle('mobile-right-open');
   });
 
-  // Pointer Orbit + Two-Finger Pinch Zoom
-  const pointers = new Map();
-  let prevPinchDist = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      prevPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+  // Unified ULG Target-Anchored OrbitControls (desktop orbit/pan/wheel + mobile 1-finger orbit / 2-finger pinch+pan + keyboard zoom!)
+  orbitControls = createTargetOrbitControls(canvas, {
+    yaw: camera.yaw,
+    pitch: camera.pitch,
+    dist: camera.distance,
+    target: camera.target,
+    minDist: 4.5,
+    maxDist: 68.0,
+    minPitch: -1.25,
+    maxPitch: 1.25,
+    enablePan: true,
+    enableDamping: true,
+    onChange: (pose) => {
+      camera.yaw = pose.yaw;
+      camera.pitch = pose.pitch;
+      camera.distance = pose.dist;
+      camera.target = [...pose.target];
     }
   });
-  canvas.addEventListener('pointermove', (e) => {
-    const prev = pointers.get(e.pointerId);
-    if (!prev) return;
-    const dx = e.clientX - prev.x; const dy = e.clientY - prev.y;
-    prev.x = e.clientX; prev.y = e.clientY;
-    if (pointers.size === 1) {
-      camera.yaw -= dx * 0.0075;
-      camera.pitch = Math.max(-1.25, Math.min(1.25, camera.pitch + dy * 0.0065));
-    } else if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (prevPinchDist && dist > 10) {
-        camera.distance = Math.max(4.5, Math.min(68, camera.distance * (prevPinchDist / dist)));
-      }
-      prevPinchDist = dist;
-    }
-  });
-  const endPtr = (e) => {
-    pointers.delete(e.pointerId);
-    if (pointers.size < 2) prevPinchDist = null;
-  };
-  canvas.addEventListener('pointerup', endPtr);
-  canvas.addEventListener('pointercancel', endPtr);
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const dy = normalizeWheelDeltaY(e);
-    camera.distance = Math.max(4.5, Math.min(68, camera.distance * Math.exp(dy * 0.0012)));
-  }, { passive: false });
 
   function resizeCanvas() {
     const rect = canvas.getBoundingClientRect();
@@ -1906,6 +1892,7 @@ export async function bootNuclearInfrastructureDemo() {
       }
     }
 
+    orbitControls?.update(1 / 60);
     renderer.render({
       facility: activeFacility,
       session,
@@ -2058,6 +2045,7 @@ export async function bootNuclearInfrastructureDemo() {
     capturePng: () => canvas.toDataURL('image/png'),
     dispose: () => {
       disposed = true;
+      orbitControls?.dispose?.();
       const oldSess = session;
       Promise.allSettled([stepPromise, samplePromise]).then(() => {
         try { oldSess?.dispose?.(); } catch {}

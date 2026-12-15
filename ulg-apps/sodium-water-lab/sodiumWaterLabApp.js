@@ -17,6 +17,7 @@ import {
   createSodiumWaterGpuEngine,
   SW_CONSTANTS,
 } from '../../ulg-core/runtime/sodiumWaterGpuEngine.js';
+import { createTargetOrbitControls } from '../../src/runtime/shared/targetOrbitControls.js';
 
 const isViteProd = Boolean(import.meta.env && import.meta.env.PROD);
 
@@ -817,11 +818,24 @@ async function initSodiumWaterLabApp() {
     target: [...DEFAULT_CAMERA.target],
   };
 
+  let orbitControls = null;
   function resetCamera() {
-    camera.yaw = DEFAULT_CAMERA.yaw;
-    camera.pitch = DEFAULT_CAMERA.pitch;
-    camera.distance = DEFAULT_CAMERA.distance;
-    camera.target = [...DEFAULT_CAMERA.target];
+    if (orbitControls) {
+      orbitControls.setPose(
+        {
+          yaw: DEFAULT_CAMERA.yaw,
+          pitch: DEFAULT_CAMERA.pitch,
+          dist: DEFAULT_CAMERA.distance,
+          target: [...DEFAULT_CAMERA.target]
+        },
+        { immediate: true, updateHome: true }
+      );
+    } else {
+      camera.yaw = DEFAULT_CAMERA.yaw;
+      camera.pitch = DEFAULT_CAMERA.pitch;
+      camera.distance = DEFAULT_CAMERA.distance;
+      camera.target = [...DEFAULT_CAMERA.target];
+    }
   }
 
   // Application state
@@ -1340,81 +1354,27 @@ async function initSodiumWaterLabApp() {
     return canvas.toDataURL('image/png');
   }
 
-  // Unified multi-touch & mouse Orbit / Pinch-Zoom pointer tracking
-  const activePointers = new Map();
-  let pinchDist = 0;
-
-  function currentPinchDistance() {
-    if (activePointers.size !== 2) return 0;
-    const pts = Array.from(activePointers.values());
-    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-  }
-
-  const onPointerDown = (ev) => {
-    activePointers.set(ev.pointerId, {
-      x: ev.clientX,
-      y: ev.clientY,
-      isPrimary: ev.isPrimary !== false,
-    });
-    pinchDist = activePointers.size === 2 ? currentPinchDistance() : 0;
-    if (canvas.setPointerCapture) {
-      try {
-        canvas.setPointerCapture(ev.pointerId);
-      } catch (_ignore) {
-        // Ignore capture errors
-      }
+  // Unified ULG Target-Anchored OrbitControls (consistent orbit, pan, wheel, mobile pinch+pan, double-click reset & keyboard zoom!)
+  orbitControls = createTargetOrbitControls(canvas, {
+    yaw: camera.yaw,
+    pitch: camera.pitch,
+    dist: camera.distance,
+    target: camera.target,
+    minDist: 2.0,
+    maxDist: 24.0,
+    minPitch: -0.35,
+    maxPitch: 1.38,
+    minTargetY: 0.0,
+    enablePan: true,
+    enableDamping: false,
+    onChange: (pose) => {
+      camera.yaw = pose.yaw;
+      camera.pitch = pose.pitch;
+      camera.distance = pose.dist;
+      camera.target = [...pose.target];
+      if (!playing) renderFrameOnly();
     }
-  };
-  const onPointerMove = (ev) => {
-    const prev = activePointers.get(ev.pointerId);
-    if (!prev) return;
-    const dx = ev.clientX - prev.x;
-    const dy = ev.clientY - prev.y;
-    prev.x = ev.clientX;
-    prev.y = ev.clientY;
-
-    if (activePointers.size === 1) {
-      if (prev.isPrimary) {
-        camera.yaw -= dx * 0.0065;
-        camera.pitch = Math.max(-0.35, Math.min(1.38, camera.pitch + dy * 0.0065));
-        if (!playing) renderFrameOnly();
-      }
-    } else if (activePointers.size === 2) {
-      const nextDist = currentPinchDistance();
-      if (pinchDist > 0 && nextDist > 0) {
-        camera.distance = Math.max(2.5, Math.min(11.5, camera.distance * (pinchDist / nextDist)));
-        if (!playing) renderFrameOnly();
-      }
-      pinchDist = nextDist;
-    }
-  };
-  const onPointerUp = (ev) => {
-    activePointers.delete(ev.pointerId);
-    pinchDist = activePointers.size === 2 ? currentPinchDistance() : 0;
-    if (canvas.releasePointerCapture) {
-      try {
-        canvas.releasePointerCapture(ev.pointerId);
-      } catch (_ignore) {
-        // Ignore release errors
-      }
-    }
-  };
-  const onWheel = (ev) => {
-    ev.preventDefault();
-    camera.distance = Math.max(2.5, Math.min(11.5, camera.distance * Math.exp(ev.deltaY * 0.0012)));
-    if (!playing) renderFrameOnly();
-  };
-  const onDblClick = () => {
-    resetCamera();
-    if (!playing) renderFrameOnly();
-  };
-
-  canvas.addEventListener('pointerdown', onPointerDown, { signal: listenerAc.signal });
-  canvas.addEventListener('pointermove', onPointerMove, { signal: listenerAc.signal });
-  canvas.addEventListener('pointerup', onPointerUp, { signal: listenerAc.signal });
-  canvas.addEventListener('pointercancel', onPointerUp, { signal: listenerAc.signal });
-  canvas.addEventListener('wheel', onWheel, { passive: false, signal: listenerAc.signal });
-  canvas.addEventListener('dblclick', onDblClick, { signal: listenerAc.signal });
+  });
 
   window.addEventListener(
     'resize',
@@ -1521,6 +1481,8 @@ async function initSodiumWaterLabApp() {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    orbitControls?.dispose?.();
+    orbitControls = null;
     lifecycleEpoch += 1;
     playing = false;
     if (rafId) {

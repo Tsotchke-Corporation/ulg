@@ -1239,7 +1239,9 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
     let rho_g = (k_eff_global - 1.0) / k_eff_global;
     if (rho_g > beta_eff) {
       let rho_p = rho_g - beta_eff;
-      let rate_p = mix(2400.0, 28000.0, fast_frac);
+      // Fast-spectrum metallic assemblies (fast_frac -> 1) have sub-microsecond prompt lifetimes (vs thermal ~ms),
+      // ensuring dt-consistent prompt excursion yield whether viewed at 16.7 ms real-time or 0.2–2 ms slow-motion!
+      let rate_p = mix(2400.0, 400000.0, fast_frac);
       let max_exp = mix(1.05, 16.0, fast_frac);
       amp = exp(clamp(rho_p * rate_p * dt, 0.0, max_exp));
     } else {
@@ -1278,12 +1280,16 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (q_fiss > 1.0 && xs.fv > 0.005 && vc.occ_ids.y >= 0.0) {
     let bi = u32(round(vc.occ_ids.y));
     if (bi < bcnt) {
-      let q_core_w = clamp(0.85 * q_fiss * dvol, 0.0, 1.2e8);
+      let q_core_w = clamp(0.85 * q_fiss * dvol, 0.0, 5.0e10);
       vn_atomic_add_f32(&wrenches[bi * 8u + 6u], q_core_w);
 
-      // Prompt supercritical thermal-expansion / vapor-pressure disassembly recoil along -grad(q_fiss):
-      // physically pushes supercritical pieces apart when prompt fission heating surges past 10 MW/m^3!
-      if (q_fiss > 1.0e7) {
+      // Bethe-Tait prompt-critical hydrodynamic / vapor-pressure disassembly recoil along -grad(q_fiss):
+      // Solid metallic fuel at ambient 300 K stays mechanically intact until real fission heating pushes
+      // local temperature past the melt/vaporization threshold (~1,250 K), preventing cold-solid premature
+      // ejection while vigorously disassembling genuinely superheated prompt-critical cores!
+      let e_dep_vol = 0.85 * q_fiss * dt;
+      let t_est_k = vc.vel_t.w + e_dep_vol / 2.2e6;
+      if (q_fiss > 1.0e8 && t_est_k > 1250.0) {
         let q_xm = n_curr[vn_idx(gid.x - 1u, gid.y, gid.z)].phi_p.z;
         let q_xp = n_curr[vn_idx(gid.x + 1u, gid.y, gid.z)].phi_p.z;
         let q_ym = n_curr[vn_idx(gid.x, gid.y - 1u, gid.z)].phi_p.z;
@@ -1297,9 +1303,10 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
         let gq_len = length(gq);
         if (gq_len > 1.0) {
-          // Volumetric thermal-shock pressure ~ (gamma_G * q_fiss * dt) -> outward force F = -grad(P) * dV
-          let p_shock = min(8.0e6, 0.18 * q_fiss * dt);
-          let f_disasm = (-gq / gq_len) * clamp(p_shock * (dvol / max(0.02, grid.spacing_g.x)), 0.0, 2.5e4);
+          // Excess superheated energy density above 1,250 K drives Bethe-Tait vapor disassembly pressure P = gamma_G * e_excess
+          let e_excess = max(0.0, (t_est_k - 1250.0) * 2.2e6);
+          let p_shock = min(2.0e8, 0.35 * e_excess);
+          let f_disasm = (-gq / gq_len) * clamp(p_shock * (dvol / max(0.02, grid.spacing_g.x)), 0.0, 8.0e5);
           let woff = bi * 8u;
           vn_atomic_add_f32(&wrenches[woff + 0u], f_disasm.x);
           vn_atomic_add_f32(&wrenches[woff + 1u], f_disasm.y);
@@ -1310,8 +1317,8 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 2. Non-local prompt gamma (~15% of fission Q) + fast-neutron recoil/capture radiation heating
-  //    deposited directly into surrounding air/water (driving real FVM supersonic blast shockwaves!)
-  //    and into adjacent non-fissile solid bodies!
+  //    + prompt supercritical vapor-expansion fireball energy deposited directly into surrounding air/water
+  //    (driving real energy-conserving supersonic FVM blast shockwaves!) and adjacent non-fissile solid bodies!
   let nb_q_sum = n_curr[vn_idx(gid.x - 1u, gid.y, gid.z)].phi_p.z
                + n_curr[vn_idx(gid.x + 1u, gid.y, gid.z)].phi_p.z
                + n_curr[vn_idx(gid.x, gid.y - 1u, gid.z)].phi_p.z
@@ -1319,36 +1326,41 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
                + n_curr[vn_idx(gid.x, gid.y, gid.z - 1u)].phi_p.z
                + n_curr[vn_idx(gid.x, gid.y, gid.z + 1u)].phi_p.z;
   let q_n_dep = xs.ss12 * 1.6e-13 * nc.phi_p.x + xs.sa2 * 8.0e-13 * nc.phi_p.y;
-  let q_gamma_adj = 0.045 * (q_fiss + nb_q_sum);
+  let q_gamma_adj = 0.15 * (q_fiss + nb_q_sum * (1.0 / 6.0));
+  // Above prompt supercritical vaporization threshold (> 100 MW/m^3 in adjacent fissile voxels),
+  // expanding superheated metallic vapor couples fireball thermal energy directly into surrounding air!
+  let q_vapor_fireball = select(0.0, 0.35 * (nb_q_sum * (1.0 / 6.0)), nb_q_sum > 1.0e8);
   let q_rad_vol = q_n_dep + q_gamma_adj;
 
-  if (q_rad_vol > 10.0) {
+  if (q_rad_vol + q_vapor_fireball > 10.0) {
     if (vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
       // Non-fissile adjacent solid absorbs gamma & neutron radiation heat directly
       if (xs.sf1 + xs.sf2 <= 1.0e-4) {
         let bi_s = u32(round(vc.occ_ids.y));
         if (bi_s < bcnt) {
-          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol, 0.0, 2.0e8));
+          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol, 0.0, 5.0e9));
         }
       }
     } else if (fc.prim.w > 0.5) {
-      // Open fluid / air cell: deposit real prompt radiation & thermal-flash energy into FVM total energy cons1.x!
+      // Open fluid / air cell: deposit real prompt radiation & vapor-fireball energy into FVM total energy cons1.x!
       let rho_f = max(0.05, fc.cons0.x);
       let rho_h2o_f = max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w);
       let eos_mode_f = u32(round(grid.mode_p.x));
       let is_air_f = (eos_mode_f != 0u) || (rho_h2o_f < 1.0);
       let cv_f = select(4186.0, 717.5, is_air_f);
       let ke_f = 0.5 * dot(fc.cons0.yzw, fc.cons0.yzw) / rho_f;
-      let max_e_int = rho_f * cv_f * select(2200.0, 9000.0, is_air_f);
+      let max_e_int = rho_f * cv_f * select(2200.0, 50000.0, is_air_f);
       let cur_e_int = max(0.0, fc.cons1.x - ke_f);
-      let de_rad = clamp(q_rad_vol * dt, 0.0, max(0.0, max_e_int - cur_e_int));
+      let q_fluid_dep = q_rad_vol + select(0.0, q_vapor_fireball, is_air_f);
+      let de_rad = clamp(q_fluid_dep * dt, 0.0, max(0.0, max_e_int - cur_e_int));
       if (de_rad > 1.0e-3) {
         let next_e_int = cur_e_int + de_rad;
         fc.cons1.x = ke_f + next_e_int;
         if (is_air_f) {
-          let t_new = clamp(next_e_int / max(1.0, rho_f * cv_f), 200.0, 9000.0);
+          let t_new = clamp(next_e_int / max(1.0, rho_f * cv_f), 200.0, 50000.0);
           fc.prim.y = t_new;
-          fc.prim.x = clamp(rho_f * 287.0 * t_new, 1.0e4, 2.5e7);
+          fc.prim.x = clamp(rho_f * 287.0 * t_new, 1.0e4, 2.5e8);
+          fc.aux.z = max(fc.aux.z, fc.prim.x);
         }
         fluid_cells[idx] = fc;
       }

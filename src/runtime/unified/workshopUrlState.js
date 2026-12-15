@@ -5,6 +5,44 @@
 
 export const WORKSHOP_CAMERA_MIN_DIST = 0.6;
 export const WORKSHOP_CAMERA_MAX_DIST = 48.0;
+export const WORKSHOP_SIM_DT_DEFAULT_S = 1 / 60;
+export const WORKSHOP_SIM_DT_MIN_S = 0.0001; // 0.1 ms (0.006x bullet-time slow-mo for shockwaves & prompt criticality)
+export const WORKSHOP_SIM_DT_MAX_S = 0.025;  // 25.0 ms (1.5x)
+
+export function clampWorkshopSimDtS(dtSec) {
+  const n = Number(dtSec);
+  if (!Number.isFinite(n) || n <= 0) return WORKSHOP_SIM_DT_DEFAULT_S;
+  return Math.max(WORKSHOP_SIM_DT_MIN_S, Math.min(WORKSHOP_SIM_DT_MAX_S, n));
+}
+
+export function parseWorkshopSimDtParam(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return null;
+  if (s.endsWith('ms')) {
+    const ms = Number(s.slice(0, -2));
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+    return clampWorkshopSimDtS(ms * 1e-3);
+  }
+  if (s.endsWith('s')) {
+    const sec = Number(s.slice(0, -1));
+    if (!Number.isFinite(sec) || sec <= 0) return null;
+    return clampWorkshopSimDtS(sec);
+  }
+  const num = Number(s);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  // Values > 0.05 without unit suffix are treated as milliseconds (e.g. ?dt=0.5 or ?dt=2 -> 0.5 ms / 2 ms)
+  return clampWorkshopSimDtS(num > 0.05 ? num * 1e-3 : num);
+}
+
+export function formatWorkshopSimDtLabel(dtSec) {
+  const safe = clampWorkshopSimDtS(dtSec);
+  const ms = safe * 1e3;
+  const rate = safe / WORKSHOP_SIM_DT_DEFAULT_S;
+  const msStr = ms < 1 ? ms.toFixed(2) : (ms < 10 ? ms.toFixed(1) : ms.toFixed(1));
+  const rateStr = rate < 0.1 ? rate.toFixed(3) : rate.toFixed(2);
+  return `${msStr} ms · ${rateStr}×`;
+}
 
 export const WORKSHOP_PRESET_ALIASES = Object.freeze({
   '1': 'gear-bearing-bench',
@@ -105,17 +143,22 @@ export function parseWorkshopUrlOptions(
   const rawSim = query.has('sim') ? query.get('sim') : hashParams.get('sim');
   const autoStartSim = !startEmpty && parseWorkshopBooleanParam(rawSim) === true;
 
+  const rawDt = query.has('dt') ? query.get('dt') : hashParams.get('dt');
+  const parsedDtS = parseWorkshopSimDtParam(rawDt);
+
   return {
     startEmpty,
     rawPreset: rawPreset == null ? null : String(rawPreset),
     presetMatched: Boolean(matchedPreset),
     resolvedPreset,
     resolvedPresetId: resolvedPreset?.id ?? null,
-    autoStartSim
+    autoStartSim,
+    simDtSec: parsedDtS ?? WORKSHOP_SIM_DT_DEFAULT_S,
+    hasCustomDt: parsedDtS !== null
   };
 }
 
-export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false } = {}) {
+export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null } = {}) {
   const url = new URL(String(currentHref || 'http://localhost/workshop.html'));
   if (empty) {
     url.searchParams.delete('preset');
@@ -133,10 +176,19 @@ export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = f
   } else {
     url.searchParams.delete('sim');
   }
+  if (dtSec !== null && dtSec !== undefined) {
+    const safeDt = clampWorkshopSimDtS(dtSec);
+    if (Math.abs(safeDt - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025) {
+      const ms = safeDt * 1e3;
+      url.searchParams.set('dt', `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`);
+    } else {
+      url.searchParams.delete('dt');
+    }
+  }
   return url.toString();
 }
 
-export function buildWorkshopRelativePresetHref({ presetId = null, empty = false, sim = false, baseSearch = '' } = {}) {
+export function buildWorkshopRelativePresetHref({ presetId = null, empty = false, sim = false, dtSec = null, baseSearch = '' } = {}) {
   const params = new URLSearchParams(String(baseSearch || ''));
   if (empty) {
     params.delete('preset');
@@ -153,6 +205,15 @@ export function buildWorkshopRelativePresetHref({ presetId = null, empty = false
     params.set('sim', 'true');
   } else {
     params.delete('sim');
+  }
+  if (dtSec !== null && dtSec !== undefined) {
+    const safeDt = clampWorkshopSimDtS(dtSec);
+    if (Math.abs(safeDt - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025) {
+      const ms = safeDt * 1e3;
+      params.set('dt', `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`);
+    } else {
+      params.delete('dt');
+    }
   }
   const qs = params.toString();
   return qs ? `./workshop.html?${qs}` : './workshop.html';

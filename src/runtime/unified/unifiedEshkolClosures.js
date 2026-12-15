@@ -841,13 +841,13 @@ fn eshkol_eval_unified_h2o_dalton_eos(
   let r_h2 = 4124.0;
   let c_inert = rho_nc * cv_nc + rho_h2 * cv_h2 + rho_solid_c * cv_nc;
 
-  if (rho_h2o <= 1.0e-7) {
-    let t_g = clamp(e_vol / max(1.0e-4, c_inert), 200.0, 3500.0);
+  if (rho_h2o <= 1.0e-4) {
+    let t_g = clamp(e_vol / max(1.0e-4, c_inert), 200.0, 50000.0);
     let p_g = (rho_nc * r_nc + rho_h2 * r_h2) * t_g;
     let rho_gas = max(0.02, rho_nc + rho_h2);
     let r_mix = (rho_nc * r_nc + rho_h2 * r_h2) / rho_gas;
     let c_g = sqrt(1.40 * max(100.0, r_mix) * t_g);
-    return vec4<f32>(clamp(p_g, 1.0e3, 80.0e6), t_g, 1.0, c_g);
+    return vec4<f32>(clamp(p_g, 1.0e3, 2.5e8), t_g, 1.0, c_g);
   }
 
   let t_dew = eshkol_iapws_find_t_dew(rho_h2o, enabled, rec);
@@ -860,7 +860,8 @@ fn eshkol_eval_unified_h2o_dalton_eos(
 
   var t_eq = 300.0;
   if (e_vol >= e_dew_tot) {
-    t_eq = clamp(t_dew + (e_vol - e_dew_tot) / max(1.0e-4, rho_h2o * cv_eff + c_inert), t_dew, 3500.0);
+    let t_sup_max = select(3500.0, 50000.0, rho_h2o < 1.0);
+    t_eq = clamp(t_dew + (e_vol - e_dew_tot) / max(1.0e-4, rho_h2o * cv_eff + c_inert), t_dew, t_sup_max);
   } else if (e_vol <= e_273_tot) {
     t_eq = clamp(273.16 + (e_vol - e_273_tot) / max(1.0e-4, rho_h2o * 2100.0 + c_inert), 200.0, 273.16);
   } else {
@@ -903,7 +904,8 @@ fn eshkol_eval_unified_h2o_dalton_eos(
   let r_gas_mix = select(r_nc, (rho_nc * r_nc + rho_h2 * r_h2) / max(1e-4, rho_gas), rho_gas > 1e-4);
   let c_gas = sqrt(1.40 * r_gas_mix * t_eq);
   let y_gas = rho_gas / max(0.02, rho_h2o + rho_gas);
-  return vec4<f32>(clamp(p_w + p_gas, 1.0e3, 80.0e6), t_eq, x_w, mix(c_w, c_gas, y_gas));
+  let p_max_cap = select(80.0e6, 2.5e8, rho_h2o < 1.0);
+  return vec4<f32>(clamp(p_w + p_gas, 1.0e3, p_max_cap), t_eq, x_w, mix(c_w, c_gas, y_gas));
 }
 
 // Eshkol 1-D Chebyshev Bosch-Hale (1992 Table IV) reactivities in m^3/s

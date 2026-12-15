@@ -62,6 +62,11 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         let peakTempK = 0;
         let peakPressurePa = 0;
         let peakMpmActive = 0;
+        let peakFvmTempK = 0;
+        let peakWindMS = 0;
+        let maxExpansions = 0;
+        const initSpanX = sess.compiled.domainMaxM[0] - sess.compiled.domainMinM[0];
+        let endSpanX = initSpanX;
         let earlyKeff = 0;
         let earlyPowerW = 0;
         let witnessInitPos = null;
@@ -83,6 +88,12 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
             peakTempK = Math.max(peakTempK, tmax);
             peakPressurePa = Math.max(peakPressurePa, pmax);
             peakMpmActive = Math.max(peakMpmActive, mpmCnt);
+            peakFvmTempK = Math.max(peakFvmTempK, Number(tel.fvmPeakTempK) || 0);
+            peakWindMS = Math.max(peakWindMS, Number(tel.fvmPeakWindMS) || 0);
+            maxExpansions = Math.max(maxExpansions, Number(tel.gridExpansionCount) || 0);
+            if (Array.isArray(tel.gridDomainMaxM) && Array.isArray(tel.gridDomainMinM)) {
+              endSpanX = tel.gridDomainMaxM[0] - tel.gridDomainMinM[0];
+            }
             if (f <= 8) {
               earlyKeff = Math.max(earlyKeff, keff);
               earlyPowerW = Math.max(earlyPowerW, pow);
@@ -126,6 +137,11 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
           peakTempK,
           peakPressurePa,
           peakMpmActive,
+          peakFvmTempK,
+          peakWindMS,
+          maxExpansions,
+          initSpanX,
+          endSpanX,
           witnessMaxTempK,
           witnessMaxDispM,
           witnessInitPos,
@@ -206,14 +222,16 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     assert.equal(proof.gpuErrors.length, 0, `GPU errors: ${proof.gpuErrors.join('; ')}`);
 
-    // 1 & 2. Each piece alone is strictly subcritical, cold, zero flash
+    // 1 & 2. Each piece alone is strictly subcritical, cold, zero flash, zero dynamic domain expansion
     assert.ok(proof.sphereAlone.peakKeff < 1.0, `U-235 sphere alone subcritical (k_eff=${proof.sphereAlone.peakKeff})`);
     assert.ok(proof.sphereAlone.peakPowerW < 100.0, `U-235 sphere alone cold/no flash (${proof.sphereAlone.peakPowerW} W)`);
     assert.ok(proof.sphereAlone.peakTempK < 310.0, `U-235 sphere alone stays near ambient (${proof.sphereAlone.peakTempK} K)`);
+    assert.equal(proof.sphereAlone.maxExpansions, 0, `Subcritical sphere alone must not expand voxel domain (${proof.sphereAlone.maxExpansions})`);
 
     assert.ok(proof.cylAlone.peakKeff < 1.0, `U-235 hollow cylinder alone subcritical (k_eff=${proof.cylAlone.peakKeff})`);
     assert.ok(proof.cylAlone.peakPowerW < 100.0, `U-235 hollow cylinder alone cold/no flash (${proof.cylAlone.peakPowerW} W)`);
     assert.ok(proof.cylAlone.peakTempK < 310.0, `U-235 hollow cylinder alone stays near ambient (${proof.cylAlone.peakTempK} K)`);
+    assert.equal(proof.cylAlone.maxExpansions, 0, `Subcritical hollow cylinder alone must not expand voxel domain (${proof.cylAlone.maxExpansions})`);
 
     // 3. Drop-through: separated start is subcritical, assembly crossing triggers real supercritical excursion + blast + melt + witness impact!
     assert.ok(proof.dropU235.earlyKeff < 1.0, `Separated U-235 pieces start subcritical (earlyKeff=${proof.dropU235.earlyKeff})`);
@@ -231,11 +249,12 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       `Excursion physically blasts & heats nearby Al witness block (U-235 disp=${proof.dropU235.witnessMaxDispM.toFixed(4)}m T=${proof.dropU235.witnessMaxTempK.toFixed(1)}K vs U-238 disp=${proof.dropU238.witnessMaxDispM.toFixed(4)}m T=${proof.dropU238.witnessMaxTempK.toFixed(1)}K)`
     );
 
-    // 4. U-238 control stays completely inert
+    // 4. U-238 control stays completely inert with zero dynamic domain expansion
     assert.ok(proof.dropU238.peakKeff < 0.75, `Fertile U-238 control strictly subcritical (k_eff=${proof.dropU238.peakKeff})`);
     assert.ok(proof.dropU238.peakPowerW < 10.0, `Fertile U-238 control zero fission flash (${proof.dropU238.peakPowerW} W)`);
     assert.ok(proof.dropU238.peakTempK < 310.0, `Fertile U-238 control stays cold (${proof.dropU238.peakTempK} K)`);
     assert.ok(proof.dropU238.peakPressurePa < 1.1e5, `Fertile U-238 control zero blast wave (${(proof.dropU238.peakPressurePa / 1e5).toFixed(2)} bar)`);
+    assert.equal(proof.dropU238.maxExpansions, 0, `Inert U-238 control must not expand voxel domain (${proof.dropU238.maxExpansions})`);
 
     // 5. Reflector A/B: Be neutron reflector measurably raises 3D k_eff of bare Pu-239 sphere
     assert.ok(
@@ -275,22 +294,36 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       let peakPowW = 0;
       let peakTempK = 0;
       let peakPBar = 0;
+      let peakFvmTempK = 0;
+      let peakWindMS = 0;
       let peakMpm = 0;
+      let maxExpansions = 0;
+      const initSpanX = compiled.domainMaxM[0] - compiled.domainMinM[0];
+      let endSpanX = initSpanX;
       const maxDispByBody = new Map();
       const maxTiltByBody = new Map();
-      for (let f = 1; f <= 52; f += 1) {
+      for (let f = 1; f <= 80; f += 1) {
         const tel = await window.__ulgWorkshop.stepOnce(1);
         const k = Number(tel?.nucPeakKInf) || 0;
         const p = Number(tel?.nucFissionPowerW) || 0;
         const t = Number(tel?.maxSolidTempK) || 0;
         const pb = (Number(tel?.fvmPeakPressurePa) || 0) / 1e5;
+        const ft = Number(tel?.fvmPeakTempK) || 0;
+        const fw = Number(tel?.fvmPeakWindMS) || 0;
         const mc = Number(tel?.mpm?.activeCount) || 0;
+        const ec = Number(tel?.gridExpansionCount) || 0;
         if (f <= 6) earlyKeff = Math.max(earlyKeff, k);
         peakKeff = Math.max(peakKeff, k);
         peakPowW = Math.max(peakPowW, p);
         peakTempK = Math.max(peakTempK, t);
         peakPBar = Math.max(peakPBar, pb);
+        peakFvmTempK = Math.max(peakFvmTempK, ft);
+        peakWindMS = Math.max(peakWindMS, fw);
         peakMpm = Math.max(peakMpm, mc);
+        maxExpansions = Math.max(maxExpansions, ec);
+        if (Array.isArray(tel?.gridDomainMaxM) && Array.isArray(tel?.gridDomainMinM)) {
+          endSpanX = tel.gridDomainMaxM[0] - tel.gridDomainMinM[0];
+        }
         for (const b of tel?.bodies || []) {
           const p0 = initPos.get(b.bodyIdx);
           if (!p0) continue;
@@ -304,14 +337,23 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         }
       }
       let knockedCount = 0;
+      let outerPropCount = 0;
+      let outerKnockedCount = 0;
       let maxPropDispM = 0;
       let maxPropTiltDeg = 0;
       for (const bi of propIndices) {
+        const p0 = initPos.get(bi) || [0, 0, 0];
+        const r0 = Math.hypot(p0[0], p0[2]);
         const d = maxDispByBody.get(bi) || 0;
         const tilt = maxTiltByBody.get(bi) || 0;
         if (d > maxPropDispM) maxPropDispM = d;
         if (tilt > maxPropTiltDeg) maxPropTiltDeg = tilt;
-        if (d >= 0.08 || tilt >= 12.0) knockedCount += 1;
+        const knocked = d >= 0.15 || tilt >= 30.0;
+        if (knocked) knockedCount += 1;
+        if (r0 >= 1.45) {
+          outerPropCount += 1;
+          if (knocked) outerKnockedCount += 1;
+        }
       }
       // Verify extended wheel zoom-out past old 12 m limit!
       const canvas = document.getElementById('ws-canvas');
@@ -328,6 +370,8 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         partCount: asm.parts.length,
         propCount: propIndices.length,
         knockedCount,
+        outerPropCount,
+        outerKnockedCount,
         maxPropDispM,
         maxPropTiltDeg,
         selVal: document.getElementById('sel-preset')?.value || '',
@@ -340,22 +384,38 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         peakPowW,
         peakTempK,
         peakPBar,
-        peakMpm
+        peakFvmTempK,
+        peakWindMS,
+        peakMpm,
+        initSpanX,
+        endSpanX,
+        maxExpansions
       };
     });
     console.log('WORKSHOP_CRITICAL_MASS_LIVE_UI=' + JSON.stringify(liveUiRun));
     assert.equal(liveUiRun.id, 'u235-critical-drop');
     assert.equal(liveUiRun.startMode, 'build');
-    assert.equal(liveUiRun.partCount, 22);
+    assert.equal(liveUiRun.partCount, 28);
     assert.equal(liveUiRun.selVal, 'u235-critical-drop');
     assert.ok(liveUiRun.earlyKeff < 1.0, `Live UI u235-critical-drop starts subcritical (earlyKeff=${liveUiRun.earlyKeff})`);
     assert.ok(liveUiRun.peakKeff > 1.0, `Live UI u235-critical-drop crosses supercriticality (peakKeff=${liveUiRun.peakKeff})`);
-    assert.ok(liveUiRun.peakPowW > 1.0e6, `Live UI u235-critical-drop erupts > 1 MW (${liveUiRun.peakPowW} W)`);
+    assert.ok(liveUiRun.peakPowW > 1.0e8, `Live UI u235-critical-drop erupts > 100 MW (${liveUiRun.peakPowW} W)`);
     assert.ok(liveUiRun.peakTempK > 1405.0, `Live UI u235-critical-drop melts uranium (${liveUiRun.peakTempK} K)`);
+    assert.ok(liveUiRun.peakPBar > 15.0, `Unclamped blast overpressure must exceed 15 bar (got ${liveUiRun.peakPBar.toFixed(1)} bar)`);
+    assert.ok(liveUiRun.peakFvmTempK > 4000.0, `Unclamped fireball plasma must exceed old 3500 K clamp (got ${liveUiRun.peakFvmTempK.toFixed(0)} K)`);
+    assert.ok(liveUiRun.peakWindMS > 120.0, `Supersonic/high-speed blast wind must exceed 120 m/s (got ${liveUiRun.peakWindMS.toFixed(1)} m/s)`);
     assert.ok(liveUiRun.peakMpm > 0, `Live UI u235-critical-drop spawns molten MPM debris (${liveUiRun.peakMpm})`);
     assert.ok(
-      liveUiRun.knockedCount >= 8 && liveUiRun.maxPropDispM > 0.20,
-      `Blast wave must knock over / displace >= 8 surrounding props (knocked=${liveUiRun.knockedCount}/${liveUiRun.propCount}, maxDisp=${liveUiRun.maxPropDispM.toFixed(3)}m, maxTilt=${liveUiRun.maxPropTiltDeg.toFixed(1)}deg)`
+      liveUiRun.maxExpansions >= 1 && liveUiRun.endSpanX > liveUiRun.initSpanX * 1.4,
+      `Dynamic voxel zone must expand outward conservatively (expansions=${liveUiRun.maxExpansions}, spanX ${liveUiRun.initSpanX.toFixed(2)} -> ${liveUiRun.endSpanX.toFixed(2)}m)`
+    );
+    assert.ok(
+      liveUiRun.knockedCount >= 20 && liveUiRun.maxPropDispM > 1.0,
+      `Blast wave must knock over / displace >= 20/24 props (knocked=${liveUiRun.knockedCount}/${liveUiRun.propCount}, maxDisp=${liveUiRun.maxPropDispM.toFixed(3)}m, maxTilt=${liveUiRun.maxPropTiltDeg.toFixed(1)}deg)`
+    );
+    assert.ok(
+      liveUiRun.outerPropCount === 6 && liveUiRun.outerKnockedCount >= 4,
+      `Dynamically expanded shockwave must knock over outer-ring targets outside initial t=0 voxel box (${liveUiRun.outerKnockedCount}/${liveUiRun.outerPropCount})`
     );
     assert.ok(
       liveUiRun.camDistAfterZoomOut > 24.0 && liveUiRun.camDistAfterZoomOut <= 48.0,
@@ -363,6 +423,35 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     );
     assert.ok(liveUiRun.linkDirectHref.includes('preset=u235-critical-drop'), `Direct link must target preset (${liveUiRun.linkDirectHref})`);
     assert.ok(liveUiRun.linkSimHref.includes('preset=u235-critical-drop') && liveUiRun.linkSimHref.includes('sim=true'), `Auto-sim link must include sim=true (${liveUiRun.linkSimHref})`);
+
+    // 7b. Adjustable dt UI + ?dt=1ms URL param + slow-motion stepping precision
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&dt=1ms`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
+    const dtCheck = await page.evaluate(async () => {
+      const initDtMs = window.__ulgWorkshop.getSimDt() * 1e3;
+      const initBadge = document.getElementById('val-sim-dt')?.textContent || '';
+      const tel10 = await window.__ulgWorkshop.stepOnce(10);
+      document.querySelector('#dt-presets button[data-dt-ms="0.2"]')?.click();
+      const afterDtMs = window.__ulgWorkshop.getSimDt() * 1e3;
+      const afterBadge = document.getElementById('val-sim-dt')?.textContent || '';
+      const tel15 = await window.__ulgWorkshop.stepOnce(5);
+      return {
+        initDtMs,
+        initBadge,
+        t10: tel10?.simTimeS || 0,
+        afterDtMs,
+        afterBadge,
+        t15: tel15?.simTimeS || 0,
+        searchNow: window.location.search
+      };
+    });
+    console.log('WORKSHOP_DT_CONTROL_CHECK=' + JSON.stringify(dtCheck));
+    assert.ok(Math.abs(dtCheck.initDtMs - 1.0) < 0.01, `?dt=1ms must initialize simDt to 1.0 ms (got ${dtCheck.initDtMs})`);
+    assert.ok(dtCheck.initBadge.includes('1.0 ms'), `dt badge must show 1.0 ms (${dtCheck.initBadge})`);
+    assert.ok(Math.abs(dtCheck.t10 - 0.010) < 1e-4, `10 steps at 1ms must advance simTimeS to 0.010s (got ${dtCheck.t10})`);
+    assert.ok(Math.abs(dtCheck.afterDtMs - 0.2) < 0.01, `Clicking 0.2ms preset must set simDt to 0.2 ms (got ${dtCheck.afterDtMs})`);
+    assert.ok(Math.abs(dtCheck.t15 - 0.011) < 1e-4, `5 more steps at 0.2ms must advance simTimeS to 0.011s (got ${dtCheck.t15})`);
+    assert.ok(dtCheck.searchNow.includes('dt=0.20ms'), `Changing dt must sync URL ?dt= (${dtCheck.searchNow})`);
 
     // 8. Direct preset link + ?sim=true immediately starts simulation on load (zero clicks!) & switching presets updates URL
     await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&sim=true`, { waitUntil: 'load', timeout: 60_000 });

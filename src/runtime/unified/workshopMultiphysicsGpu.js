@@ -270,7 +270,7 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Already melted & transferred to flowing MLS-MPM liquid continuum: stay inert in rigid pass!
   if (b.thermo.y < 0.05) {
-    b.diag.w = 0.0;
+    b.diag = vec4<f32>(0.0);
     prev_bodies[bi * 4u + 2u] = vec4<f32>(0.0);
     prev_bodies[bi * 4u + 3u] = vec4<f32>(0.0);
     bodies[bi] = b;
@@ -318,7 +318,7 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t4 = t_k * t_k * t_k * t_k;
   let ta4 = u.env_p.y * u.env_p.y * u.env_p.y * u.env_p.y;
   let q_rad = 0.65 * WS_SIGMA_SB * area_est * cryoshield * (t4 - ta4);
-  t_k = clamp(t_k + ((q_heat_w + q_inter - q_conv - q_rad) / cap_j_k) * dt, 1.8, 12000.0);
+  t_k = clamp(t_k + ((q_heat_w + q_inter - q_conv - q_rad) / cap_j_k) * dt, 1.8, 25000.0);
   b.thermo.x = t_k;
   b.thermo.w = 0.0;
   b.diag.x = length(tau_ext);
@@ -370,13 +370,13 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var v = P / m;
   let v_spd = length(v);
-  if (v_spd > 28.0) { v = v * (28.0 / v_spd); P = v * m; }
+  if (v_spd > 65.0) { v = v * (65.0 / v_spd); P = v * m; }
 
   let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5));
   var w = apply_inv_I_world(b.quat, inv_I, L);
   let w_spd = length(w);
-  if (w_spd > 45.0) {
-    w = w * (45.0 / w_spd);
+  if (w_spd > 80.0) {
+    w = w * (80.0 / w_spd);
     L = q_rot(b.quat, q_rot_inv(b.quat, w) * max(b.inertia_r.xyz, vec3<f32>(1.0e-5)));
   }
 
@@ -435,8 +435,8 @@ const GRAM_DV_SCALE: f32 = 4096.0;
 const GRAM_TAU_SCALE: f32 = 4096.0;
 const REST_IMP_PER_CONTACT_CAP: f32 = 8.0e3;
 const REST_TAU_PER_CONTACT_CAP: f32 = 8.0e3;
-const MAX_PAIRWISE_LIN_SPEED: f32 = 28.0;
-const MAX_PAIRWISE_ANG_SPEED: f32 = 45.0;
+const MAX_PAIRWISE_LIN_SPEED: f32 = 65.0;
+const MAX_PAIRWISE_ANG_SPEED: f32 = 80.0;
 
 fn pairwise_speed_impulse_cap(v: vec3<f32>, dir_scale: vec3<f32>, vmax: f32) -> f32 {
   let a2 = dot(dir_scale, dir_scale);
@@ -984,11 +984,18 @@ var<workgroup> sh_keff: array<f32, 64>;
 var<workgroup> sh_tau: array<f32, 64>;
 var<workgroup> sh_fsi: array<f32, 64>;
 var<workgroup> sh_pow: array<f32, 64>;
+var<workgroup> sh_bndp: array<f32, 64>;
+var<workgroup> sh_bndphi: array<f32, 64>;
+var<workgroup> sh_wave: array<f32, 64>;
+var<workgroup> sh_fvel: array<f32, 64>;
 
 @compute @workgroup_size(64)
 fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   let tid = lid.x;
   let bcnt = u.counts.x;
+  let nx = max(1u, u.grid_dims.x);
+  let ny = max(1u, u.grid_dims.y);
+  let nz = max(1u, u.grid_dims.z);
   let ccnt = u.grid_dims.w;
   let dvol = u.spacing_g.x * u.spacing_g.y * u.spacing_g.z;
 
@@ -1013,7 +1020,13 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   var max_j = 0.0; var max_b = 0.0; var sum_fus = 0.0;
   var max_p = 0.0; var max_tfl = 0.0; var sum_comb = 0.0;
   var max_phi2 = 0.0; var sum_fiss = 0.0; var max_keff = 0.0;
+  var bnd_max_p = 0.0; var bnd_max_phi = 0.0; var max_wave = 0.0; var max_fvel = 0.0;
   for (var ci = tid; ci < ccnt; ci = ci + 64u) {
+    let ix = ci % nx;
+    let iy = (ci / nx) % ny;
+    let iz = ci / (nx * ny);
+    let in_outer_shell = (ix <= 1u) || (ix + 2u >= nx) || (iy + 2u >= ny) || (iz <= 1u) || (iz + 2u >= nz);
+
     let ec = em_cells[ci];
     max_j = max(max_j, length(ec.j_eta.xyz));
     max_b = max(max_b, length(ec.b_psi.xyz));
@@ -1026,15 +1039,29 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 
     let fc = fluid_cells[ci];
     if (fc.prim.w > 0.5) {
-      max_p = max(max_p, max(fc.prim.x, fc.aux.z));
+      let pk_p = max(fc.prim.x, fc.aux.z);
+      max_p = max(max_p, pk_p);
       max_tfl = max(max_tfl, fc.prim.y);
       sum_comb += max(0.0, fc.aux.w) * dvol;
+      let rho_fl = max(0.05, fc.cons0.x);
+      let u_fl = length(fc.cons0.yzw) / rho_fl;
+      let c_fl = sqrt(1.40 * 287.0 * clamp(fc.prim.y, 200.0, 50000.0));
+      max_fvel = max(max_fvel, u_fl);
+      max_wave = max(max_wave, u_fl + c_fl);
+      if (in_outer_shell) {
+        // Trigger dynamic domain expansion strictly from LIVE outer-shell overpressure (not lagged aux.z peak-hold)
+        // so expansion tracks the real outward shockwave front step-by-step without overshooting!
+        bnd_max_p = max(bnd_max_p, fc.prim.x);
+      }
     }
 
     let nc = n_cells[ci];
     max_phi2 = max(max_phi2, nc.phi_p.y);
     sum_fiss += max(0.0, nc.phi_p.z) * dvol;
     max_keff = max(max_keff, nc.phi_p.w);
+    if (in_outer_shell) {
+      bnd_max_phi = max(bnd_max_phi, nc.phi_p.x + nc.phi_p.y);
+    }
   }
 
   sh_ke[tid] = ke; sh_v[tid] = max_v; sh_w[tid] = max_w; sh_t[tid] = max_t;
@@ -1042,6 +1069,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
   sh_pmax[tid] = max_p; sh_tfl[tid] = max_tfl; sh_comb[tid] = sum_comb;
   sh_phi2[tid] = max_phi2; sh_qfiss[tid] = sum_fiss; sh_keff[tid] = max_keff;
   sh_tau[tid] = sum_tau; sh_fsi[tid] = sum_fsi; sh_pow[tid] = sum_pow;
+  sh_bndp[tid] = bnd_max_p; sh_bndphi[tid] = bnd_max_phi; sh_wave[tid] = max_wave; sh_fvel[tid] = max_fvel;
   workgroupBarrier();
 
   for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
@@ -1062,6 +1090,10 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       sh_tau[tid] += sh_tau[tid + stride];
       sh_fsi[tid] += sh_fsi[tid + stride];
       sh_pow[tid] += sh_pow[tid + stride];
+      sh_bndp[tid] = max(sh_bndp[tid], sh_bndp[tid + stride]);
+      sh_bndphi[tid] = max(sh_bndphi[tid], sh_bndphi[tid + stride]);
+      sh_wave[tid] = max(sh_wave[tid], sh_wave[tid + stride]);
+      sh_fvel[tid] = max(sh_fvel[tid], sh_fvel[tid + stride]);
     }
     workgroupBarrier();
   }
@@ -1072,6 +1104,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics[2u] = vec4<f32>(sh_pmax[0u], sh_tfl[0u], sh_comb[0u], sh_fsi[0u]);
     metrics[3u] = vec4<f32>(sh_phi2[0u], sh_qfiss[0u], sh_keff[0u], f32(contact_stream_words[0u]));
     metrics[4u] = vec4<f32>(sh_pow[0u], f32(bcnt), f32(u.counts.y), u.domain_max.w);
+    metrics[5u] = vec4<f32>(sh_bndp[0u], sh_bndphi[0u], sh_wave[0u], sh_fvel[0u]);
   }
 }
 `;
@@ -1506,14 +1539,26 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   // Canonical GPU Schroeder (SS) coarse sub-primitive directory (`0x53534531` SSE1) replacing O(N^2) mesh scans!
   // Inflate each sub-prim AABB by `maxEdgeHalfLen + ghat + 0.02` and size `cellSizeM >= 2.08 * maxInflatedR`
   // so every vertex and every edge midpoint within contact distance is 100% guaranteed to land in its cell!
+  // Size canonical SSE1 rigid-body broadphase to cover the FULL assembly extent (+ generous blast/debris margin)
+  // so distant targets and flying debris never clip out of triangle-mesh PPF collision even as the Eulerian grid adapts!
+  const meshDirMin = [
+    Math.min(compiled.domainMinM[0], compiled.assemblyBoundsMinM?.[0] ?? compiled.domainMinM[0]) - 6.0,
+    0.0,
+    Math.min(compiled.domainMinM[2], compiled.assemblyBoundsMinM?.[2] ?? compiled.domainMinM[2]) - 6.0
+  ];
+  const meshDirMax = [
+    Math.max(compiled.domainMaxM[0], compiled.assemblyBoundsMaxM?.[0] ?? compiled.domainMaxM[0]) + 6.0,
+    Math.max(compiled.domainMaxM[1], compiled.assemblyBoundsMaxM?.[1] ?? compiled.domainMaxM[1]) + 4.0,
+    Math.max(compiled.domainMaxM[2], compiled.assemblyBoundsMaxM?.[2] ?? compiled.domainMaxM[2]) + 6.0
+  ];
   const meshBroadphasePadM = collisionMeshes.maxEdgeHalfLen + 0.025;
   const meshBroadphaseCellSizeM = Math.max(0.5, 2.08 * (collisionMeshes.maxSubBoundR + meshBroadphasePadM) + 0.04);
   const meshSubDirectory = createSchroederSpatialDirectoryBuilderGpu(device, {
     label: `${label}-mesh-subs-ss`,
     chart: world.scaleChart,
     level: 1,
-    domainMinM: compiled.domainMinM,
-    domainMaxM: compiled.domainMaxM,
+    domainMinM: meshDirMin,
+    domainMaxM: meshDirMax,
     cellSizeM: meshBroadphaseCellSizeM,
     entityBuf: meshSubDescBuf,
     auxBodiesBuf: bodiesBuf,
@@ -1618,6 +1663,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   let simTimeS = 0;
   let stepCount = 0;
   let resetEpoch = 0;
+  let gridExpansionCount = 0;
+  let totalFissionEnergyJ = 0;
+  let peakFissionPowerSeenW = 0;
   let disposed = false;
   let readingTelemetry = false;
   let interaction = { mode: 0, bodyIdx: -1, pos: [0, 0, 0], strength: 60, radius: 0.35 };
@@ -1870,9 +1918,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       fvmPeakTempK: compiled.environment.ambientTempK,
       fvmCombustionPowerW: 0,
       fvmFsiForceN: 0,
+      fvmPeakWindMS: 0,
+      fvmMaxWaveSpeedMS: 0,
       nucPeakPhi2: 0,
       nucFissionPowerW: 0,
       nucPeakKInf: 0,
+      totalFissionEnergyJ: 0,
+      gridDomainMinM: [...compiled.domainMinM],
+      gridDomainMaxM: [...compiled.domainMaxM],
+      gridExpansionCount: 0,
       contactCount: 0,
       totalHeatPowerW: 0,
       activePhysics: compiled.activePhysics,
@@ -1982,6 +2036,23 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         });
       }
 
+      const bndMaxP = Number.isFinite(mArr[20]) ? mArr[20] : 0;
+      const bndMaxPhi = Number.isFinite(mArr[21]) ? mArr[21] : 0;
+      const liveMaxWave = Number.isFinite(mArr[22]) ? mArr[22] : 0;
+      const livePeakWind = Number.isFinite(mArr[23]) ? mArr[23] : 0;
+      const stepFissW = Number.isFinite(mArr[13]) ? Math.max(0, mArr[13]) : 0;
+      totalFissionEnergyJ += stepFissW * safeDtFrame;
+      if (stepFissW > peakFissionPowerSeenW) peakFissionPowerSeenW = stepFissW;
+
+      // Feed live GPU wave/wind speed into FVM CFL controller strictly when supersonic blast/plasma waves are
+      // active (zero substep overhead on subsonic engines/reactors, 100% stable on Mach 3+ criticality blasts!)
+      if (fvmOp && typeof fvmOp.setParams === 'function') {
+        const supersonicActive = stepFissW > 1.0e7 || mArr[9] > 3600.0 || livePeakWind > 140.0;
+        const waveHint = supersonicActive ? Math.max(liveMaxWave, stepFissW > 1.0e7 ? 2400.0 : 0.0) : 0.0;
+        const windHint = supersonicActive ? Math.max(livePeakWind, stepFissW > 1.0e7 ? 900.0 : 0.0) : 0.0;
+        fvmOp.setParams({ liveMaxWaveSpeedMs: waveHint, liveMaxWindSpeedMs: windHint });
+      }
+
       lastTelemetry = {
         schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
         simTimeS,
@@ -2000,9 +2071,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         fvmPeakTempK: mArr[9],
         fvmCombustionPowerW: Math.max(mArr[10], chemTel?.combustionPowerW || 0),
         fvmFsiForceN: mArr[11],
+        fvmPeakWindMS: livePeakWind,
+        fvmMaxWaveSpeedMS: liveMaxWave,
         nucPeakPhi2: mArr[12],
-        nucFissionPowerW: mArr[13],
+        nucFissionPowerW: stepFissW,
         nucPeakKInf: mArr[14],
+        totalFissionEnergyJ,
+        gridDomainMinM: [...world.grid.domainMinM],
+        gridDomainMaxM: [...world.grid.domainMaxM],
+        gridExpansionCount,
         contactCount: Math.round(mArr[15]),
         totalHeatPowerW: mArr[16],
         activePhysics: compiled.activePhysics,
@@ -2012,40 +2089,113 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         bodies: bodyStates
       };
 
-      // Exact integer-voxel Galilean grid recentering for unanchored mobile assemblies (e.g. rolling carts/vehicles):
-      // shifts ActiveGrid3D + canonical SSE1 meshSubDirectory origin by exact multiples of (dx, dz) when dynamic COM
-      // moves >= 0.40 m from grid center, keeping 3D EM/PPF/rasterization centered around moving machines indefinitely!
-      if (!hasStaticAnchor && bodyStates.length > 0 && !(mpmTel?.activeCount > 0) && typeof world.recenterGridOrigin === 'function') {
-        let mSum = 0;
-        let cx = 0;
-        let cz = 0;
-        for (let bi = 0; bi < bodyStates.length; bi += 1) {
-          const st = bodyStates[bi];
-          const bDesc = compiled.bodies[bi];
-          const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
-          if (m > 0 && st.intactFrac >= 0.05) {
-            mSum += m;
-            cx += st.pos[0] * m;
-            cz += st.pos[2] * m;
+      // Dynamic Adaptive Voxel Zone Controller (100% GPU conservative remap, ZERO preset hacks!):
+      //   1. Shockwave / Radiation Expansion: Whenever an overpressure wave (> 1.25*P_amb) or prompt radiation
+      //      flux (> 5e14 n/m^2/s) reaches the outer 2 voxel shells — OR post-burst dynamic debris expands
+      //      beyond the current voxel box — expand the Eulerian domain outward (up to 24x14x24 m) via exact
+      //      volume-overlap conservative GPU remapping (`world.adaptGridDomain`) so shockwaves & radiation
+      //      never get clipped by a static box and reach distant structures!
+      //   2. Galilean Recentering: Unanchored moving vehicles/machines (e.g. rolling carts) translate the
+      //      active voxel zone by exact integer multiples of (dx, dz) with conservative GPU field remap.
+      if (typeof world.adaptGridDomain === 'function') {
+        const gMin = world.grid.domainMinM;
+        const gMax = world.grid.domainMaxM;
+        const curSpanX = gMax[0] - gMin[0];
+        const curSpanY = gMax[1] - gMin[1];
+        const curSpanZ = gMax[2] - gMin[2];
+        const ambP = dynEnv.ambientPressurePa;
+        const blastAtBoundary = bndMaxP > Math.max(ambP * 1.25, ambP + 2.5e4);
+        const radAtBoundary = peakFissionPowerSeenW > 5.0e7 && bndMaxPhi > 5.0e15;
+        // Hold the tight high-res core grid while the assembly is actively supercritical (k_eff >= 0.95)
+        // so prompt criticality yield is dt-independent; expand immediately once disassembly drops k_eff < 0.95!
+        const safeToExpand = mArr[14] < 0.95;
+
+        let bodiesExceed = false;
+        let dynMinX = Infinity, dynMaxX = -Infinity, dynMinZ = Infinity, dynMaxZ = -Infinity, dynMaxY = 0;
+        const midXCur = 0.5 * (gMin[0] + gMax[0]);
+        const midZCur = 0.5 * (gMin[2] + gMax[2]);
+        if (peakFissionPowerSeenW > 1.0e6 && safeToExpand && bodyStates.length > 0) {
+          for (let bi = 0; bi < bodyStates.length; bi += 1) {
+            const st = bodyStates[bi];
+            const bDesc = compiled.bodies[bi];
+            if (bDesc && !bDesc.isStatic && st.intactFrac >= 0.05) {
+              const radFromMid = Math.hypot(st.pos[0] - midXCur, st.pos[2] - midZCur);
+              if (radFromMid > 6.5) continue;
+              const rB = bDesc.boundR || 0.15;
+              dynMinX = Math.min(dynMinX, st.pos[0] - rB);
+              dynMaxX = Math.max(dynMaxX, st.pos[0] + rB);
+              dynMinZ = Math.min(dynMinZ, st.pos[2] - rB);
+              dynMaxZ = Math.max(dynMaxZ, st.pos[2] + rB);
+              dynMaxY = Math.max(dynMaxY, st.pos[1] + rB);
+            }
+          }
+          if (Number.isFinite(dynMinX)) {
+            const margin = 0.25;
+            if (
+              dynMinX < gMin[0] + margin || dynMaxX > gMax[0] - margin
+              || dynMinZ < gMin[2] + margin || dynMaxZ > gMax[2] - margin
+              || dynMaxY > gMax[1] - margin
+            ) {
+              bodiesExceed = true;
+            }
           }
         }
-        if (mSum > 0) {
-          cx /= mSum;
-          cz /= mSum;
-          const gMin = world.grid.domainMinM;
-          const gMax = world.grid.domainMaxM;
-          const midX = 0.5 * (gMin[0] + gMax[0]);
-          const midZ = 0.5 * (gMin[2] + gMax[2]);
-          const dxCell = world.grid.dx;
-          const dzCell = world.grid.dz;
-          const shiftX = Math.abs(cx - midX) >= 0.40 ? Math.round((cx - midX) / dxCell) * dxCell : 0;
-          const shiftZ = Math.abs(cz - midZ) >= 0.40 ? Math.round((cz - midZ) / dzCell) * dzCell : 0;
-          if (shiftX !== 0 || shiftZ !== 0) {
-            const nextMin = [gMin[0] + shiftX, gMin[1], gMin[2] + shiftZ];
-            const nextMax = [gMax[0] + shiftX, gMax[1], gMax[2] + shiftZ];
-            world.recenterGridOrigin(nextMin, nextMax);
-            meshSubDirectory.writeParams({ chartOrigin: nextMin });
-            if (emOp && typeof emOp.resetPotentials === 'function') emOp.resetPotentials();
+
+        if (safeToExpand && (blastAtBoundary || radAtBoundary || bodiesExceed) && (curSpanX < 13.5 || curSpanZ < 13.5)) {
+          const midX = midXCur;
+          const midZ = midZCur;
+          const growFactor = 1.45;
+          let targetSpanX = Math.min(14.0, curSpanX * growFactor);
+          let targetSpanY = Math.min(9.0, curSpanY * 1.35);
+          let targetSpanZ = Math.min(14.0, curSpanZ * growFactor);
+          if (bodiesExceed && Number.isFinite(dynMinX)) {
+            targetSpanX = Math.min(14.0, Math.max(targetSpanX, (dynMaxX - dynMinX) + 1.2));
+            targetSpanZ = Math.min(14.0, Math.max(targetSpanZ, (dynMaxZ - dynMinZ) + 1.2));
+            targetSpanY = Math.min(9.0, Math.max(targetSpanY, dynMaxY + 0.8));
+          }
+          const nextMin = [midX - 0.5 * targetSpanX, 0.0, midZ - 0.5 * targetSpanZ];
+          const nextMax = [midX + 0.5 * targetSpanX, targetSpanY, midZ + 0.5 * targetSpanZ];
+          world.adaptGridDomain(nextMin, nextMax, { remapFields: true, pAmbPa: ambP, tAmbK: dynEnv.ambientTempK });
+          gridExpansionCount += 1;
+          lastTelemetry.gridDomainMinM = [...world.grid.domainMinM];
+          lastTelemetry.gridDomainMaxM = [...world.grid.domainMaxM];
+          lastTelemetry.gridExpansionCount = gridExpansionCount;
+        } else if (!hasStaticAnchor && bodyStates.length > 0 && !(mpmTel?.activeCount > 0)) {
+          let mSum = 0;
+          let cx = 0;
+          let cz = 0;
+          for (let bi = 0; bi < bodyStates.length; bi += 1) {
+            const st = bodyStates[bi];
+            const bDesc = compiled.bodies[bi];
+            const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
+            if (m > 0 && st.intactFrac >= 0.05) {
+              mSum += m;
+              cx += st.pos[0] * m;
+              cz += st.pos[2] * m;
+            }
+          }
+          if (mSum > 0) {
+            cx /= mSum;
+            cz /= mSum;
+            const midX = 0.5 * (gMin[0] + gMax[0]);
+            const midZ = 0.5 * (gMin[2] + gMax[2]);
+            const dxCell = world.grid.dx;
+            const dzCell = world.grid.dz;
+            const shiftX = Math.abs(cx - midX) >= 0.40 ? Math.round((cx - midX) / dxCell) * dxCell : 0;
+            const shiftZ = Math.abs(cz - midZ) >= 0.40 ? Math.round((cz - midZ) / dzCell) * dzCell : 0;
+            if (shiftX !== 0 || shiftZ !== 0) {
+              const nextMin = [gMin[0] + shiftX, gMin[1], gMin[2] + shiftZ];
+              const nextMax = [gMax[0] + shiftX, gMax[1], gMax[2] + shiftZ];
+              world.adaptGridDomain(nextMin, nextMax, { remapFields: true, pAmbPa: ambP, tAmbK: dynEnv.ambientTempK });
+              meshSubDirectory.writeParams({
+                chartOrigin: [
+                  meshDirMin[0] + (nextMin[0] - compiled.domainMinM[0]),
+                  0.0,
+                  meshDirMin[2] + (nextMin[2] - compiled.domainMinM[2])
+                ]
+              });
+              if (emOp && typeof emOp.resetPotentials === 'function') emOp.resetPotentials();
+            }
           }
         }
       }
@@ -2059,11 +2209,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     resetEpoch += 1;
     simTimeS = 0;
     stepCount = 0;
+    gridExpansionCount = 0;
+    totalFissionEnergyJ = 0;
+    peakFissionPowerSeenW = 0;
+    if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ liveMaxWaveSpeedMs: 0, liveMaxWindSpeedMs: 0 });
     world.resetClock();
     if (typeof world.recenterGridOrigin === 'function') {
       world.recenterGridOrigin(compiled.domainMinM, compiled.domainMaxM);
     }
-    meshSubDirectory.writeParams({ chartOrigin: compiled.domainMinM });
+    meshSubDirectory.writeParams({ chartOrigin: meshDirMin });
     device.queue.writeBuffer(bodiesBuf, 0, compiled.bodiesPacked);
     device.queue.writeBuffer(subsBuf, 0, compiled.subsPacked);
     device.queue.writeBuffer(contactsBuf, 0, new Uint32Array(4));

@@ -251,13 +251,13 @@ fn eval_h2o_dalton_sound_speed_fast(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: 
   let r_nc = 287.0;
   let r_h2 = 4124.0;
   let rho_gas = rho_nc + rho_h2;
-  if (rho_h2o <= 1.0e-7) {
+  if (rho_h2o <= 1.0e-4) {
     let rho_g_eff = max(0.02, rho_gas);
     let r_mix0 = (rho_nc * r_nc + rho_h2 * r_h2) / rho_g_eff;
-    return sqrt(1.40 * max(100.0, r_mix0) * clamp(t_eq, 200.0, 3500.0));
+    return sqrt(1.40 * max(100.0, r_mix0) * clamp(t_eq, 200.0, 50000.0));
   }
   let r_gas_mix = select(r_nc, (rho_nc * r_nc + rho_h2 * r_h2) / max(1e-4, rho_gas), rho_gas > 1e-4);
-  let c_gas = sqrt(1.40 * max(100.0, r_gas_mix) * clamp(t_eq, 200.0, 3500.0));
+  let c_gas = sqrt(1.40 * max(100.0, r_gas_mix) * clamp(t_eq, 200.0, select(3500.0, 50000.0, rho_h2o < 1.0)));
   let c_vap = sqrt(1.30 * R_H2O_VAP * clamp(t_eq, 200.0, 2400.0));
   let c_liq = sqrt(2.5e7 / max(160.0, rho_h2o));
   var c_w = mix(c_vap, c_liq, smoothstep(160.0, 520.0, rho_h2o));
@@ -288,13 +288,13 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
   let c_inert = rho_nc * cv_nc + rho_h2 * cv_h2 + rho_solid_c * cv_nc;
 
   // Exact closed-form limit when H2O is absent (solid C has heat capacity but ZERO gas partial pressure!)
-  if (rho_h2o <= 1.0e-7) {
-    let t_g = clamp(e_vol / max(1.0e-4, c_inert), 200.0, 3500.0);
+  if (rho_h2o <= 1.0e-4) {
+    let t_g = clamp(e_vol / max(1.0e-4, c_inert), 200.0, 50000.0);
     let p_g = (rho_nc * r_nc + rho_h2 * r_h2) * t_g;
     let rho_gas = max(0.02, rho_nc + rho_h2);
     let r_mix = (rho_nc * r_nc + rho_h2 * r_h2) / rho_gas;
     let c_g = sqrt(1.40 * max(100.0, r_mix) * t_g);
-    return vec4<f32>(clamp(p_g, 1.0e3, 80.0e6), t_g, 1.0, c_g);
+    return vec4<f32>(clamp(p_g, 1.0e3, 2.5e8), t_g, 1.0, c_g);
   }
 
   let t_dew = iapws_find_t_dew(rho_h2o);
@@ -305,7 +305,8 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
   var t_eq = 300.0;
   if (e_vol >= e_dew_tot) {
     // O(1) exact closed-form superheated vapor / supercritical fluid solve!
-    t_eq = clamp(t_dew + (e_vol - e_dew_tot) / max(1.0e-4, rho_h2o * cv_eff + c_inert), t_dew, 3500.0);
+    let t_sup_max = select(3500.0, 50000.0, rho_h2o < 1.0);
+    t_eq = clamp(t_dew + (e_vol - e_dew_tot) / max(1.0e-4, rho_h2o * cv_eff + c_inert), t_dew, t_sup_max);
   } else if (e_vol <= e_273_tot) {
     // O(1) exact closed-form sub-triple ice/cold solve (0.000 J/kg jump at 273.16 K)!
     t_eq = clamp(273.16 + (e_vol - e_273_tot) / max(1.0e-4, rho_h2o * 2100.0 + c_inert), 200.0, 273.16);
@@ -364,7 +365,8 @@ fn eval_unified_h2o_dalton_eos(rho_h2o_in: f32, rho_nc_in: f32, rho_h2_in: f32, 
   let r_gas_mix = select(r_nc, (rho_nc * r_nc + rho_h2 * r_h2) / max(1e-4, rho_gas), rho_gas > 1e-4);
   let c_gas = sqrt(1.40 * r_gas_mix * t_eq);
   let y_gas = rho_gas / max(0.02, rho_h2o + rho_gas);
-  return vec4<f32>(clamp(p_w + p_gas, 1.0e3, 80.0e6), t_eq, x_w, mix(c_w, c_gas, y_gas));
+  let p_max_cap = select(80.0e6, 2.5e8, rho_h2o < 1.0);
+  return vec4<f32>(clamp(p_w + p_gas, 1.0e3, p_max_cap), t_eq, x_w, mix(c_w, c_gas, y_gas));
 }
 
 // Pure IAPWS-97 Water/Steam wrapper — delegates directly to unified Clausius-Clapeyron EOS (ZERO threshold cliff!)
@@ -378,10 +380,10 @@ fn eval_iapws_water_steam_eos(rho_in: f32, e_in: f32) -> vec4<f32> {
 fn eval_ideal_gas_eos(rho_in: f32, e_in: f32, r_spec: f32, gamma_g: f32) -> vec4<f32> {
   let rho = max(0.02, rho_in);
   let cv = r_spec / max(0.05, gamma_g - 1.0);
-  let t_k = clamp(e_in / cv, 200.0, 3500.0);
+  let t_k = clamp(e_in / cv, 200.0, 50000.0);
   let p_pa = rho * r_spec * t_k;
   let c_s = sqrt(gamma_g * r_spec * t_k);
-  return vec4<f32>(clamp(p_pa, 1.0e3, 50.0e6), t_k, 1.0, c_s);
+  return vec4<f32>(clamp(p_pa, 1.0e3, 2.5e8), t_k, 1.0, c_s);
 }
 
 // Exact Continuous Two-Component FLiBe Molten Salt + Argon Cover-Gas Enthalpy-Porosity EOS

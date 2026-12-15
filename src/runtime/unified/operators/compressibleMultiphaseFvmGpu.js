@@ -845,6 +845,8 @@ fn eval_vf_eos(cons0: vec4<f32>, cons1: vec4<f32>, eos_mode: u32, rec: ptr<funct
   let r_gas = 287.0;
   let gamma = 1.34;
   let cv = r_gas / (gamma - 1.0);
+  // Hydrocarbon combustion gas (eos_mode != 0) respects real CO2/H2O thermal dissociation ceiling (~4,000 K);
+  // open-air / dry-gas shockwaves run on eos_mode == 0 (eshkol_eval_unified_h2o_dalton_eos up to 50,000 K / 250 MPa).
   let t_k = clamp(e_int / cv, 220.0, 4000.0);
   let p_pa = clamp(rho * r_gas * t_k, 1.0e4, 3.5e7);
   let burn_frac = clamp(cons1.w / max(0.05, rho), 0.0, 1.0);
@@ -874,6 +876,7 @@ fn step_voxel_fvm_fsi(
     let bcnt = u32(max(0.0, round(vf.p0.z)));
     let c_cap = max(80.0, vf.p1.x);
     let wall_time_ratio = clamp(vf.p1.z, 0.0, 1.0);
+    let v_cap = max(180.0, vf.p1.w);
 
     if (vc.occ_ids.x > 0.5) {
       var cout = cin;
@@ -904,7 +907,7 @@ fn step_voxel_fvm_fsi(
       let z_c = cin.prim.z;
       let cell_is_h2o = (eos_mode == 0u && cin.cons1.y < 1.0e-4);
       let c_s_raw = select(
-        sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 4000.0)),
+        sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 50000.0)),
         eval_h2o_dalton_sound_speed_fast(max(0.0, rho_c - cin.cons1.z - cin.cons1.w), cin.cons1.z, cin.cons1.w, t_c, z_c),
         cell_is_h2o
       );
@@ -962,35 +965,51 @@ fn step_voxel_fvm_fsi(
         let vn = vox[nidx];
 
         if (vn.occ_ids.x > 0.5) {
-          // Exact 1:1 ALE moving-wall swept-volume flux (ZERO synthetic work_sync multiplier!) + 1st-Law wall heat + 2-way FSI
+          // Exact 1:1 ALE moving-wall swept-volume flux + sub-voxel projected cross-section + energy-passive 2-way FSI!
+          // When dynamic voxel expansion enlarges cell faces beyond a small body's physical cross-section (pi*R^2),
+          // area_eff caps at pi*R^2 and phi_occ scales fluid-side moving-wall work proportionally (1.0 when voxel <= body).
+          var area_eff = area_f[f];
+          var phi_occ = 1.0;
+          if (vn.occ_ids.y >= 0.0) {
+            let bi_c = u32(round(vn.occ_ids.y));
+            if (bi_c < bcnt) {
+              let bc = bodies[bi_c];
+              if (bc.inertia_r.w > 0.0) {
+                let a_body = 3.14159265 * bc.inertia_r.w * bc.inertia_r.w;
+                area_eff = min(area_f[f], a_body);
+                phi_occ = clamp(area_eff / max(1.0e-6, area_f[f]), 0.02, 1.0);
+              }
+            }
+          }
           let v_wall = vn.vel_t.xyz;
           let v_into_fluid = -dot(v_wall, n_out);
-          let p_wall = clamp(p_c + rho_c * min(c_s, 450.0) * clamp(v_into_fluid, -30.0, 30.0), 1.0e4, 3.0e7);
+          let z_ac = rho_c * min(c_s, c_cap);
+          let p_wall = clamp(p_c + z_ac * clamp(v_into_fluid, -30.0, 30.0) * phi_occ, 1.0e4, 2.5e8);
           dc0 = dc0 - vec4<f32>(0.0, n_out * p_wall) * inv_d[f];
           if (!cell_is_h2o) {
             // Swept-volume adiabatic compression strictly inside enclosed fluid/fuel cavities (cav_id > 0.5):
             // open unconfined ambient air around rotating crank webs/gears must NEVER exponentially manufacture mass!
             if (cav_id > 0.5) {
               let s_max = 0.065 / max(1.0e-6, dt);
-              let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * inv_d[f], -s_max, s_max);
+              let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * phi_occ * inv_d[f], -s_max, s_max);
               dc0 = dc0 + cin.cons0 * s_rate;
               dc1.x = dc1.x + (cin.cons1.x + p_wall) * s_rate;
               dc1.y = dc1.y + cin.cons1.y * s_rate;
               dc1.z = dc1.z + cin.cons1.z * s_rate;
               dc1.w = dc1.w + cin.cons1.w * s_rate;
             } else {
-              dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * inv_d[f];
+              dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
             }
           } else {
-            dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * inv_d[f];
+            dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
           }
           let t_w = vn.vel_t.w;
           max_solid_wall_t = max(max_solid_wall_t, t_w);
           min_solid_wall_t = min(min_solid_wall_t, t_w);
           // Real Rohsenow/Thom nucleate pool-boiling HTC in liquid H2O (3.2 kW/m^2K single-phase -> 14 kW/m^2K onset -> 48 kW/m^2K vigorous boiling > 460 K)
           let h_conv = select(210.0, select(3200.0, select(14000.0, 48000.0, t_w > 460.0), t_w > 395.0), cell_is_h2o);
-          let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_f[f], !cell_is_h2o && t_w > 900.0);
-          let q_face_w = h_conv * (t_w - t_c) * area_f[f] + q_rad_w;
+          let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_eff, !cell_is_h2o && t_w > 900.0);
+          let q_face_w = h_conv * (t_w - t_c) * area_eff + q_rad_w;
           q_wall_sum = q_wall_sum + q_face_w / dvol;
 
           var n_in = n_out;
@@ -1004,20 +1023,30 @@ fn step_voxel_fvm_fsi(
           let v_rel = u_c - v_wall;
           let v_n_in = max(0.0, dot(v_rel, n_in));
           let v_t_vec = v_rel - n_in * dot(v_rel, n_in);
-          let f_deflect = n_in * (1.35 * rho_c * v_n_in * v_n_in * area_f[f]);
-          let f_skin = v_t_vec * (0.25 * rho_c * length(v_t_vec) * area_f[f]);
-          let f_aero = clamp(f_deflect + f_skin, vec3<f32>(-2.5e3), vec3<f32>(2.5e3));
+          let f_deflect = n_in * (1.35 * rho_c * v_n_in * v_n_in * area_eff);
+          let f_skin = v_t_vec * (0.25 * rho_c * length(v_t_vec) * area_eff);
+          let is_open_blast = (cav_id < 0.5) && (eos_mode == 0u) && (p_c > 3.0e5 || t_c > 1200.0 || length(u_c) > 100.0);
+          let f_aero_cap = select(2.5e3, 2.5e5, is_open_blast);
+          let f_tot_cap = select(3.2e3, 5.0e5, is_open_blast);
+          let q_face_cap = select(5.0e6, 5.0e7, is_open_blast);
+          let f_aero = clamp(f_deflect + f_skin, vec3<f32>(-f_aero_cap), vec3<f32>(f_aero_cap));
           dc0 = dc0 - vec4<f32>(0.0, f_aero / dvol);
 
           if (vn.occ_ids.y >= 0.0) {
             let bi = u32(round(vn.occ_ids.y));
             if (bi < bcnt) {
               let b = bodies[bi];
-              vf_atomic_add_f32(&wrenches[bi * 8u + 6u], clamp(-q_face_w * inv_fvm_n * wall_time_ratio, -5.0e6, 5.0e6));
+              vf_atomic_add_f32(&wrenches[bi * 8u + 6u], clamp(-q_face_w * inv_fvm_n * wall_time_ratio, -q_face_cap, q_face_cap));
               if (b.pos_m.w > 0.0) {
-                let dp_gauge = p_wall - grid.mode_p.y;
-                let f_press = n_in * (dp_gauge * area_f[f]);
-                let f_tot = clamp(f_press + f_aero, vec3<f32>(-3.2e3), vec3<f32>(3.2e3)) * inv_fvm_n;
+                // Exact backward-Euler implicit-drag stabilization on the acoustic impedance damping term
+                // guarantees energy-passive FSI across ALL voxel resolutions, body masses, and frame dt values!
+                let frame_dt = max(1.0e-4, vf.p1.y);
+                let dp_static = p_c - grid.mode_p.y;
+                let alpha_ac = (z_ac * area_eff * frame_dt) / max(0.05, b.pos_m.w);
+                let dp_ac_body = (z_ac * clamp(v_into_fluid, -30.0, 30.0)) / (1.0 + alpha_ac);
+                let dp_gauge = clamp(dp_static + dp_ac_body, -2.5e8, 2.5e8);
+                let f_press = n_in * (dp_gauge * area_eff);
+                let f_tot = clamp(f_press + f_aero, vec3<f32>(-f_tot_cap), vec3<f32>(f_tot_cap)) * inv_fvm_n;
                 let r_rel = vf_cell_center(u32(nx_i), u32(ny_i), u32(nz_i)) - b.pos_m.xyz;
                 let tau_tot = cross(r_rel, f_tot);
                 let woff = bi * 8u;
@@ -1043,7 +1072,7 @@ fn step_voxel_fvm_fsi(
           let un_r = dot(u_n, n_out);
           let nb_is_h2o = (eos_mode == 0u && cnb.cons1.y < 1.0e-4);
           let c_sn = min(c_cap, select(
-            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 4000.0)),
+            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 50000.0)),
             eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
             nb_is_h2o
           ));
@@ -1102,7 +1131,7 @@ fn step_voxel_fvm_fsi(
       next0.x = clamp(next0.x, 0.05, 1100.0);
       let v_new = next0.yzw / next0.x;
       let v_mag = length(v_new);
-      if (v_mag > 180.0) { next0 = vec4<f32>(next0.x, v_new * (180.0 / v_mag) * next0.x); }
+      if (v_mag > v_cap) { next0 = vec4<f32>(next0.x, v_new * (v_cap / v_mag) * next0.x); }
       next1.y = clamp(next1.y, 0.0, next0.x * 0.25);
       next1.z = clamp(next1.z, 0.0, next0.x - next1.y);
       next1.w = clamp(next1.w, 0.0, max(0.0, next0.x - next1.y - next1.z));
@@ -1223,6 +1252,8 @@ function createSolidVoxelFvmOperator(world, {
 
   const state = {
     cflAcousticCap: Math.max(120.0, Number(cflAcousticCap) || 450.0),
+    liveMaxWaveSpeedMs: 0.0,
+    liveMaxWindSpeedMs: 0.0,
     enableEshkolClosures: Boolean(enableEshkolClosures),
     active: Boolean(active),
     _resolvedSubsteps: 16
@@ -1235,14 +1266,20 @@ function createSolidVoxelFvmOperator(world, {
     after: Object.freeze([...after]),
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(state.active && w.hasFluid && w.hasSolidVoxels),
-    prepareStep(w, dtS) {
+    prepareStep(w, dtS, opts = {}) {
       if (disposed) return;
       const safeDt = Math.max(1e-5, Number(dtS) || (1 / 60));
       const minDx = Math.min(grid.dx, grid.dy, grid.dz);
-      const cCap = state.cflAcousticCap;
-      // Exact 3D unsplit Rusanov CFL: 3 * (|u| + c_s) * subDt / minDx <= 0.72 -> subDt * nSub === safeDt (1:1 physical clock!)
-      const maxStableDt = (0.24 * minDx) / (cCap + 180.0);
-      const nSub = Math.min(384, Math.max(8, Math.ceil(safeDt / maxStableDt)));
+      const liveWave = Math.max(0, Number(opts.liveMaxWaveSpeedMs ?? state.liveMaxWaveSpeedMs) || 0);
+      const liveWind = Math.max(0, Number(opts.liveMaxWindSpeedMs ?? state.liveMaxWindSpeedMs) || 0);
+      // Dynamically unlock supersonic sound speed & shock wind speed strictly when a real supersonic/plasma wave
+      // is active (zero substep overhead on subsonic engines/reactors!), preserving exact 3D Rusanov CFL!
+      const cCap = liveWave > 0 ? Math.min(3600.0, Math.max(state.cflAcousticCap, liveWave * 1.15)) : state.cflAcousticCap;
+      const vCap = liveWind > 0 ? Math.min(1800.0, Math.max(180.0, liveWind * 1.35 + 150.0)) : 180.0;
+      const maxStableDt = (0.24 * minDx) / (cCap + vCap);
+      const minSub = safeDt < 0.004 ? 2 : 8;
+      const maxSub = liveWave > 0 ? 512 : 384;
+      const nSub = Math.min(maxSub, Math.max(minSub, Math.ceil(safeDt / maxStableDt)));
       const subDt = safeDt / nSub;
       state._resolvedSubsteps = nSub;
       pArr.set([
@@ -1253,7 +1290,7 @@ function createSolidVoxelFvmOperator(world, {
         cCap,
         safeDt,
         Math.min(1.0, (subDt * nSub) / safeDt),
-        0.0
+        vCap
       ]);
       device.queue.writeBuffer(paramsBuf, 0, pArr);
     },

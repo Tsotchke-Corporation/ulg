@@ -257,6 +257,12 @@
         color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: 11px;
         font-family: ui-monospace, monospace;
       }
+      input[type="range"] {
+        width: 100%; accent-color: var(--accent); cursor: pointer; margin: 2px 0;
+      }
+      .dt-header {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
       .part-form { display: flex; flex-direction: column; gap: 5px; }
       .parts-list {
         display: flex; flex-direction: column; gap: 3px; max-height: 145px; overflow-y: auto;
@@ -755,6 +761,19 @@
                 <option value="3">Cherenkov / Neutron Flux</option>
                 <option value="4">Off (Solids Only)</option>
               </select>
+            </div>
+            <div class="field-row">
+              <div class="dt-header">
+                <label for="rng-sim-dt">Time Step (dt)</label>
+                <span id="val-sim-dt" class="badge">16.7 ms · 1.00×</span>
+              </div>
+              <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
+              <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
+                <button class="btn" type="button" data-dt-ms="0.2" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
+                <button class="btn" type="button" data-dt-ms="1" title="1.0 ms slow-motion (0.06×)">1ms</button>
+                <button class="btn" type="button" data-dt-ms="5" title="5.0 ms slow-motion (0.30×)">5ms</button>
+                <button class="btn active" type="button" data-dt-ms="16.6667" title="16.7 ms real-time (1.00×)">1×</button>
+              </div>
             </div>
             <div class="grid-4" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
               <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>

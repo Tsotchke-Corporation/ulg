@@ -46,9 +46,15 @@ import {
 import {
   WORKSHOP_CAMERA_MAX_DIST,
   WORKSHOP_CAMERA_MIN_DIST,
+  WORKSHOP_SIM_DT_DEFAULT_S,
+  WORKSHOP_SIM_DT_MAX_S,
+  WORKSHOP_SIM_DT_MIN_S,
   buildWorkshopPresetUrl,
   buildWorkshopRelativePresetHref,
   clampWorkshopCameraDistance,
+  clampWorkshopSimDtS,
+  formatWorkshopSimDtLabel,
+  parseWorkshopSimDtParam,
   parseWorkshopUrlOptions,
   resolveWorkshopPresetByQuery
 } from '../src/runtime/unified/workshopUrlState.js';
@@ -888,14 +894,45 @@ test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-st
   assert.equal(clampWorkshopCameraDistance(30.0), 30.0);
   assert.equal(clampWorkshopCameraDistance(999.0), WORKSHOP_CAMERA_MAX_DIST);
 
-  // 4. u235-critical-drop blast arena: 22 pure-material parts, zero initial dynamic-dynamic overlaps, preserved domain span
+  // 3b. Adjustable simulation dt bounds, query parsing (?dt=0.5ms / ?dt=2 / ?dt=0.001) & clean URL round-trip
+  assert.equal(clampWorkshopSimDtS(1e-7), WORKSHOP_SIM_DT_MIN_S);
+  assert.equal(clampWorkshopSimDtS(1.0), WORKSHOP_SIM_DT_MAX_S);
+  assert.equal(clampWorkshopSimDtS(Number.NaN), WORKSHOP_SIM_DT_DEFAULT_S);
+  assert.ok(Math.abs(parseWorkshopSimDtParam('0.5ms') - 0.0005) < 1e-9);
+  assert.ok(Math.abs(parseWorkshopSimDtParam('2') - 0.002) < 1e-9);
+  assert.ok(Math.abs(parseWorkshopSimDtParam('0.001') - 0.001) < 1e-9);
+  assert.equal(parseWorkshopSimDtParam('invalid'), null);
+  assert.ok(formatWorkshopSimDtLabel(0.001).includes('1.0 ms'));
+  const parsedWithDt = parseWorkshopUrlOptions('?preset=u235-critical-drop&sim=true&dt=0.5ms', '', presets);
+  assert.equal(parsedWithDt.hasCustomDt, true);
+  assert.ok(Math.abs(parsedWithDt.simDtSec - 0.0005) < 1e-9);
+  const builtWithDt = new URL(buildWorkshopPresetUrl('https://example.test/ulg/workshop.html', {
+    presetId: 'u235-critical-drop',
+    sim: true,
+    dtSec: 0.0005
+  }));
+  assert.equal(builtWithDt.searchParams.get('dt'), '0.50ms');
+  const builtDefaultDt = new URL(buildWorkshopPresetUrl('https://example.test/ulg/workshop.html?dt=0.50ms', {
+    presetId: 'u235-critical-drop',
+    sim: true,
+    dtSec: WORKSHOP_SIM_DT_DEFAULT_S
+  }));
+  assert.equal(builtDefaultDt.searchParams.get('dt'), null, 'Default 1/60s dt should omit ?dt from clean URLs');
+
+  // 4. u235-critical-drop blast arena: 28 pure-material parts (inner + outer blast ring), zero initial dynamic-dynamic
+  //    overlaps, tight initial 3.5x2.5m core voxel domain around energetic U-235 core + wide full assemblyBounds!
   const crit = presets.find((p) => p.id === 'u235-critical-drop');
-  assert.ok(crit && crit.parts.length >= 18, `Expected rich blast-range props in u235-critical-drop, got ${crit?.parts?.length}`);
+  assert.ok(crit && crit.parts.length === 28, `Expected 28 blast-range parts (inner + outer ring) in u235-critical-drop, got ${crit?.parts?.length}`);
   const compiledCrit = compileWorkshopAssembly(crit);
   assert.ok(
     Math.abs((compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]) - 3.5) < 1e-5
       && Math.abs((compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]) - 2.5) < 1e-5,
-    `Blast props must preserve exact 3.5x2.5m neutronics grid span (got ${(compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]).toFixed(2)}x${(compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]).toFixed(2)})`
+    `Initial t=0 neutronics domain must stay tightly focused 3.5x2.5m around U-235 core (got ${(compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]).toFixed(2)}x${(compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]).toFixed(2)})`
+  );
+  assert.ok(
+    (compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]) >= 3.5
+      && (compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]) >= 3.5,
+    `Full assemblyBounds must span outer blast ring (>= 3.5m), got ${(compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]).toFixed(2)}x${(compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]).toFixed(2)}`
   );
   // Check no two independent dynamic parts deeply overlap at t=0 (touching vertical stacks allowed!)
   const dynParts = crit.parts.filter((p) => !p.isStatic);

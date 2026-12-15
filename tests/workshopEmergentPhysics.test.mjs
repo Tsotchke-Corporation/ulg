@@ -159,9 +159,9 @@ test('Gate 1-2 Workshop material bank derives Mulliken E°, electrolytes, ferrom
   assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C6H6') - lhvMethane) < 1e3, 'Aromatic C6H6 must not enter saturated alkane homologous series');
 });
 
-test('Workshop compiler: all 8 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
+test('Workshop compiler: all 9 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 8);
+  assert.equal(presets.length, 9);
 
   for (const preset of presets) {
     assert.ok(preset.parts.length >= 4, `Preset ${preset.id} should have multiple primitives`);
@@ -667,7 +667,7 @@ test('Unified Mesh PPF compiler: all 8 shapes produce watertight closed manifold
   }
 });
 
-test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 8 presets & hanger removal physically detaches front cart bearings', () => {
+test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 9 presets & hanger removal physically detaches front cart bearings', () => {
   const presets = buildWorkshopPresets();
   for (const preset of presets) {
     const compiled = compileWorkshopAssembly(preset);

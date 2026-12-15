@@ -46,7 +46,7 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       const gpuErrors = [];
       device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
 
-      const { normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
+      const { buildWorkshopPresets, normalizeWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
       const { createWorkshopMultiphysicsSessionWebGpu } = await import('/src/runtime/unified/workshopMultiphysicsGpu.js');
 
       async function runScenario(asmSpec, { frames = 48, sampleEvery = 2, gridDims = [24, 24, 24] } = {}) {
@@ -194,7 +194,12 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         ]
       }, { frames: 16, sampleEvery: 1 });
 
-      return { gpuErrors, sphereAlone, cylAlone, dropU235, dropU238, barePu, reflectedPu };
+      // 6. Live Workshop Preset `u235-critical-drop` directly from buildWorkshopPresets()
+      const presetSpec = buildWorkshopPresets().find((p) => p.id === 'u235-critical-drop');
+      if (!presetSpec) throw new Error('Missing Workshop preset u235-critical-drop');
+      const presetDrop = await runScenario(presetSpec, { frames: 48, sampleEvery: 1 });
+
+      return { gpuErrors, sphereAlone, cylAlone, dropU235, dropU238, barePu, reflectedPu, presetDrop };
     });
 
     console.log('WORKSHOP_CRITICAL_MASS_PROOF=' + JSON.stringify(proof));
@@ -237,6 +242,64 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       proof.reflectedPu.peakKeff > proof.barePu.peakKeff + 0.05,
       `Be reflector raises Pu-239 k_eff (${proof.reflectedPu.peakKeff.toFixed(4)} vs bare ${proof.barePu.peakKeff.toFixed(4)})`
     );
+
+    // 6. Built-in Workshop preset `u235-critical-drop` reproduces the complete critical mass drop & blast excursion
+    assert.ok(proof.presetDrop.earlyKeff < 1.0, `Preset u235-critical-drop starts subcritical (earlyKeff=${proof.presetDrop.earlyKeff})`);
+    assert.ok(proof.presetDrop.earlyPowerW < 100.0, `Preset u235-critical-drop zero early flash (${proof.presetDrop.earlyPowerW} W)`);
+    assert.ok(proof.presetDrop.peakKeff > 1.0, `Preset u235-critical-drop crosses supercriticality (peakKeff=${proof.presetDrop.peakKeff})`);
+    assert.ok(proof.presetDrop.peakPowerW > 1.0e6, `Preset u235-critical-drop erupts > 1 MW (${proof.presetDrop.peakPowerW} W)`);
+    assert.ok(proof.presetDrop.peakTempK > 1405.0, `Preset u235-critical-drop melts uranium (${proof.presetDrop.peakTempK} K)`);
+    assert.ok(proof.presetDrop.peakPressurePa > 1.3e5, `Preset u235-critical-drop drives FVM blast wave (${(proof.presetDrop.peakPressurePa / 1e5).toFixed(3)} bar)`);
+    assert.ok(proof.presetDrop.peakMpmActive > 0, `Preset u235-critical-drop spawns molten MPM debris (${proof.presetDrop.peakMpmActive})`);
+    assert.ok(proof.presetDrop.witnessMaxDispM > 0.15 && proof.presetDrop.witnessMaxTempK > 305.0, `Preset u235-critical-drop blasts & heats Al witness (disp=${proof.presetDrop.witnessMaxDispM.toFixed(3)}m, T=${proof.presetDrop.witnessMaxTempK.toFixed(1)}K)`);
+
+    // 7. Live workshop.html?preset=u235-critical-drop runs the REAL interactive UI session (gridDims [24,22,24]) cleanly!
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
+    const liveUiRun = await page.evaluate(async () => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      window.__ulgWorkshop.setMode('simulate');
+      let earlyKeff = 0;
+      let peakKeff = 0;
+      let peakPowW = 0;
+      let peakTempK = 0;
+      let peakPBar = 0;
+      let peakMpm = 0;
+      for (let f = 1; f <= 42; f += 1) {
+        const tel = await window.__ulgWorkshop.stepOnce(1);
+        const k = Number(tel?.nucPeakKInf) || 0;
+        const p = Number(tel?.nucFissionPowerW) || 0;
+        const t = Number(tel?.maxSolidTempK) || 0;
+        const pb = (Number(tel?.fvmPeakPressurePa) || 0) / 1e5;
+        const mc = Number(tel?.mpm?.activeCount) || 0;
+        if (f <= 6) earlyKeff = Math.max(earlyKeff, k);
+        peakKeff = Math.max(peakKeff, k);
+        peakPowW = Math.max(peakPowW, p);
+        peakTempK = Math.max(peakTempK, t);
+        peakPBar = Math.max(peakPBar, pb);
+        peakMpm = Math.max(peakMpm, mc);
+      }
+      return {
+        id: asm.id,
+        partCount: asm.parts.length,
+        selVal: document.getElementById('sel-preset')?.value || '',
+        earlyKeff,
+        peakKeff,
+        peakPowW,
+        peakTempK,
+        peakPBar,
+        peakMpm
+      };
+    });
+    console.log('WORKSHOP_CRITICAL_MASS_LIVE_UI=' + JSON.stringify(liveUiRun));
+    assert.equal(liveUiRun.id, 'u235-critical-drop');
+    assert.equal(liveUiRun.partCount, 6);
+    assert.equal(liveUiRun.selVal, 'u235-critical-drop');
+    assert.ok(liveUiRun.earlyKeff < 1.0, `Live UI u235-critical-drop starts subcritical (earlyKeff=${liveUiRun.earlyKeff})`);
+    assert.ok(liveUiRun.peakKeff > 1.0, `Live UI u235-critical-drop crosses supercriticality (peakKeff=${liveUiRun.peakKeff})`);
+    assert.ok(liveUiRun.peakPowW > 1.0e6, `Live UI u235-critical-drop erupts > 1 MW (${liveUiRun.peakPowW} W)`);
+    assert.ok(liveUiRun.peakTempK > 1405.0, `Live UI u235-critical-drop melts uranium (${liveUiRun.peakTempK} K)`);
+    assert.ok(liveUiRun.peakMpm > 0, `Live UI u235-critical-drop spawns molten MPM debris (${liveUiRun.peakMpm})`);
 
     await ctx.close();
   } finally {

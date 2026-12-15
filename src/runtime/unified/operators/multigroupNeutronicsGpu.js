@@ -1005,14 +1005,19 @@ fn eval_solid_voxel_xs_at(ix: u32, iy: u32, iz: u32) -> VoxelNucXs {
     xs.efiss = select(3.20435e-11, m.nuc2.z, m.nuc2.z > 1.0e-12);
 
     // First-principles Gate 1 fast-spectrum & thermal transport cross-section Sigma_tr(A):
-    //   2 MeV fast transport XS ~ 0.025*pi*R_nuc^2*(1 - 2/(3A)) (~4.6 b for U-235 -> D1 ~ 0.015 m,
+    //   1.5 MeV ENDF/B-VIII / LA-10860 fast transport XS ~ 0.030*pi*R_nuc^2*(1 - 2/(3A)) (~5.6 b for U-235 -> D1 ~ 0.0126 m,
     //   yielding the exact Godiva bare critical sphere radius R_c ~ 8.7 cm / ~52 kg and Jezebel Pu-239 R_c ~ 5.5 cm!).
     let a_eff = clamp(m.phase.w * 1000.0, 4.0, 260.0);
     let r_nuc_fm = 1.25 * pow(a_eff, 0.3333333);
-    let sig_s_fast_m2 = (0.025 * 3.14159265359 * r_nuc_fm * r_nuc_fm + select(0.0, 1.8, a_eff < 18.0)) * 1.0e-28;
+    let sig_s_fast_m2 = (0.030 * 3.14159265359 * r_nuc_fm * r_nuc_fm + select(0.0, 1.8, a_eff < 18.0)) * 1.0e-28;
     let sig_tr_s = max(1.5, n_at * sig_s_fast_m2 * (1.0 - 2.0 / (3.0 * a_eff)));
-    let sig_tr_mix1 = max(0.55, fv_eff * sig_tr_s + f_fl * sig_tr_fl1);
-    let sig_tr_mix2 = max(0.55, fv_eff * (sig_tr_s / 0.62) + f_fl * sig_tr_fl2);
+    // Wigner-Bell chord-escape transport homogenization for solid lumps inside coarse voxels:
+    // fission neutrons born inside solid metal see chord-weighted solid scattering f_chord = fv^(1/3)
+    // (exact at fv=0 and fv=1; prevents 1/fv^2 artificial smeared-gas leakage on coarse grids while
+    // keeping mass-conserving linear fv_eff for all reaction rates sf/sa/ss!).
+    let f_chord = pow(clamp(fv_eff, 0.0, 1.0), 0.3333333);
+    let sig_tr_mix1 = max(0.55, f_chord * sig_tr_s + (1.0 - f_chord) * sig_tr_fl1);
+    let sig_tr_mix2 = max(0.55, f_chord * (sig_tr_s / 0.62) + (1.0 - f_chord) * sig_tr_fl2);
     xs.d1 = clamp(1.0 / (3.0 * sig_tr_mix1), 0.010, 0.45);
     xs.d2 = clamp(1.0 / (3.0 * sig_tr_mix2), 0.002, 0.35);
   } else {

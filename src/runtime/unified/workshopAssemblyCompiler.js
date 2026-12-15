@@ -1702,6 +1702,22 @@ export function buildWorkshopPresets() {
     })
   };
 
+  // 9. Critical Mass Drop (Subcritical U-235 sphere falling through a subcritical U-235 hollow cylinder!)
+  const criticalMassDrop = {
+    id: 'u235-critical-drop',
+    name: '9. Critical Mass Drop (U-235 Sphere + Cylinder)',
+    description: 'First-principles 3D critical mass excursion! Alone, both the U-235 sphere (23 kg, k_eff < 0.2) and the U-235 hollow cylinder (k_eff ~ 0.8) stay cold and subcritical. Dropping the sphere through the bore crosses prompt criticality (k_eff > 1), erupting in a multi-GW flash, melting uranium into expanding MPM debris, and driving an FVM air shockwave that heats and blasts both Al witness blocks outward. Try swapping either piece to U-238 in the Inspector to see it stay completely inert!',
+    environment: 'earth_lab',
+    parts: [
+      { id: 'hollow-cyl', name: 'U-235 Hollow Cylinder', shape: 'Tube', material: 'U@U-235', pos: [0, 0.22, 0], scale: [0.122, 0.105, 0.122], innerRadiusRatio: 0.630, isStatic: true },
+      { id: 'stand-leg-r', name: 'Al Support Leg (+X)', shape: 'Box', material: 'Al', pos: [0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
+      { id: 'stand-leg-l', name: 'Al Support Leg (-X)', shape: 'Box', material: 'Al', pos: [-0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
+      { id: 'drop-sphere', name: 'U-235 Falling Sphere', shape: 'Sphere', material: 'U@U-235', pos: [0, 0.50, 0], scale: [0.066, 0.066, 0.066], isStatic: false },
+      { id: 'witness-al', name: 'Al Witness Block (+X)', shape: 'Box', material: 'Al', pos: [0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false },
+      { id: 'witness-al-l', name: 'Al Witness Block (-X)', shape: 'Box', material: 'Al', pos: [-0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false }
+    ]
+  };
+
   return Object.freeze([
     gearBearingBench,
     electricMotorCart,
@@ -1710,7 +1726,8 @@ export function buildWorkshopPresets() {
     steamEngine,
     twoStrokeEngine,
     fourStrokeEngine,
-    dieselEngine
+    dieselEngine,
+    criticalMassDrop
   ].map((p) => normalizeWorkshopAssembly(p)));
 }
 

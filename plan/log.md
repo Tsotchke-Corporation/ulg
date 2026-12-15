@@ -46619,3 +46619,23 @@ failures are retained. Full G6 and campaign scope remain open. Next is real
 worker publication/acknowledgement and complete thermal/exact-energy integration,
 with G4 uncertainty and original source/backend/visual/resource gates retained.
 Evidence: ~/.cache/icc/repos/ulg/g6-thermal-potential-20261119/.
+
+
+### 2026-12-09–11 — `ulg2` Branch Cutover, ULG 2.0 Phases 0–10, Gate 1 Isotopes & 43-Defect Live-Video Audit
+
+Migrated official GitHub Pages deployment to the `ulg2` branch and reconciled ULG 2.0 Phases 0–10 (`feat/ulg2-proof-slice-mpm`) with fastbox Linux/NVIDIA Vulkan fixes (`d4420856`, `2949a8a1`, `1864516d`, `555818c3`, `43987003`, `fbe1dcd9`). Integrated 5-backend Eshkol GPU emitters, `libulg_core` ABI v2.2 C11/CUDA/Vulkan/Metal multiphysics + 5/5 exact reverse-mode adjoints, live browser `.esk` Law Lab across Quantum Chip Lab/Workshop/Studio, Eshkol/MoonLab `v1.4.0` WASM, 5-backend reacting sodium-water lab, monolith burn-down rounds 1–3, Gate 1 `(Z, A)` isotope selection in Workshop, all 43 Pass 1 live-video first-principles fixes across all 10 demos, iron-ice steam condensation, `P2-001` Studio 95% cold-boot remediation, and Toychest PPF FPS recovery. Detailed branch log: `plan/done/ulg2-devlog-2026-12.md`.
+
+
+### 2026-12-12–13 — Workshop Wings3D Modeling, Native WebXR+WebGPU & 10-Round VR UX, Astro PeerCompute MP & Workshop Bridge
+
+Merged `feat/workshop-wings3d-webxr-astro-mp` (`3b3844b0`), `feat/quest-webxr-stereo-and-astro-xr` (`51f43603`), `feat/vr-spatial-ui-and-navigation` (`e78f4067`, `30e2f35e`, `3296df04`), and `feat/vr-10-rounds-wings3d-workshop-and-space` (`839b1855`) onto `ulg2`. Delivered winged-edge Wings3D body/face/edge/vertex CAD modeling, PeerCompute multiplayer in ULG Universes, live Workshop↔Universes machine creation & deployment bridge, Meta Quest stereo texture-array & 6-DOF WebXR fixes, rig-anchored 3D spatial VR tablets, and tactile Wings3D-in-VR sculpting.
+
+
+### 2026-12-13–14 — Studio SSE1 Gate 1–2 Convergence, Wave A Law Envelopes, Workshop 3D Critical Mass Drop & BWR Causality
+
+Merged `feat/path-a-sse1-gate12-convergence` (`afe0cc2c`, `ef4c1f32`, `5ca63324`) and Wave A law-envelope + nuclear criticality work (`d2e68a97`, `dd12c80f`, `c58042d5`) onto `ulg2`. Converged Eshkol SSE1 MLS-MPM onto Gate 1–2 materials, Polytope Atlas, Gate 2 reactions, temperature-dependent viscosity/phase change, and all 7 Studio presets (default-ON toggle); added Workshop `4×4×4` sub-voxel quadrature & Wigner–Bell homogenization for 3D critical mass (`u235-critical-drop` + subcritical/U-238/Be-reflector proofs) and fixed BWR turbine blade orientation & reactor-casing depressurization causality.
+
+
+### 2026-12-15 — Direct Preset Links, Unified Orbit & Mobile Pinch Fix, Unclamped Criticality Blast, Dynamic GPU Voxel Zone & Adjustable `dt`
+
+Landed Workshop direct preset links (`?preset=`), `?sim=true` autostart, `48 m` zoom-out, unified `targetOrbitControls` + mobile 2-finger pinch-zoom across all 3D demos, mobile Studio `sodium-water` SSE1 continuation fix (`db600677`..`70959972`), and Workshop mobile touch/pinch `NaN` camera blackout fix (`8ed9d2bf`, `4e14350a`). Followed immediately by `feat/dynamic-voxel-zone-and-unclamped-criticality-blast` (`33eea93b`, merged `4ac84470`, Pages `0e61ef96`): dynamic conservative 3D volume-overlap GPU voxel remapping (`world.adaptGridDomain`, `3.5 m → 14.0 m` post-disassembly `k_eff < 0.95`), lifted dry/dilute-air plasma EOS (`50,000 K / 250 MPa`), Bethe–Tait melt/vapor disassembly + fast-spectrum `dt`-consistent prompt kinetics, sub-voxel projected area + backward-Euler implicit-drag passive FSI, unconfined open-air supersonic blast envelope, 28-part inner+outer blast arena, and log-scale `Time Step (dt)` UI (`0.1 ms .. 25 ms`, `?dt=` URL persistence). Verified across sequential live WebGPU frames, `5/5` native Vulkan suites (`workshopCriticalMassExcursion`: `24/24` props & `6/6` outer targets knocked flat, `605.5 bar`, `38,649 K`, `578.9 m/s`, `4` dynamic expansions; `workshopEmergentPhysics` `8/8` machines + `68/68` narrowphase; `workshopContinuumAndChemistry` incl. `10.0 s` zero-NaN soak; `unifiedSixFacilities`; `unifiedEshkolClosures`), and full host `npm test` (`6,329 pass / 0 fail`). Detailed branch log: `plan/done/ulg2-devlog-2026-12.md`.

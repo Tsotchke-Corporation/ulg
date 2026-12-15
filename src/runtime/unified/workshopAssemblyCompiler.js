@@ -921,6 +921,8 @@ export function compileWorkshopAssembly(assemblyIn, {
   const subPrims = [];
   let minX = Infinity, minY = 0, minZ = Infinity;
   let maxX = -Infinity, maxY = 1.6, maxZ = -Infinity;
+  let srcMinX = Infinity, srcMinZ = Infinity;
+  let srcMaxX = -Infinity, srcMaxY = 1.6, srcMaxZ = -Infinity;
 
   for (let i = 0; i < continuumParts.length; i += 1) {
     const cp = continuumParts[i];
@@ -1061,6 +1063,22 @@ export function compileWorkshopAssembly(assemblyIn, {
       maxY = Math.max(maxY, m.part.pos[1] + m.geom.boundR);
       minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
       maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
+      const isFieldSource = Boolean(
+        m.mat.nuclear.macroSigF2 > 1e-4
+        || m.mat.nuclear.macroSigF1 > 1e-4
+        || m.part.cavityFill !== 'none'
+        || m.mat.isElectrolyte
+        || (m.mat.mSatT > 0.05 && Math.hypot(m.part.magnetizationT[0], m.part.magnetizationT[1], m.part.magnetizationT[2]) > 1e-4)
+        || Math.abs(m.part.coilCurrentA) > 1.0
+        || Math.abs(m.part.tempK - env.ambientTempK) > 25.0
+      );
+      if (isFieldSource) {
+        srcMinX = Math.min(srcMinX, m.part.pos[0] - m.geom.boundR);
+        srcMaxX = Math.max(srcMaxX, m.part.pos[0] + m.geom.boundR);
+        srcMaxY = Math.max(srcMaxY, m.part.pos[1] + m.geom.boundR);
+        srcMinZ = Math.min(srcMinZ, m.part.pos[2] - m.geom.boundR);
+        srcMaxZ = Math.max(srcMaxZ, m.part.pos[2] + m.geom.boundR);
+      }
 
       // Remanent magnetization physically capped by Gate 1 material mSatT (0 for non-ferromagnets!)
       const rawM = m.part.magnetizationT;
@@ -1200,15 +1218,37 @@ export function compileWorkshopAssembly(assemblyIn, {
   }
 
   // Dynamic translation-invariant ActiveGrid3D domain covering the assembly cleanly!
+  // If an assembly spans a wide arena (> 4.0 m) around a compact energetic source core (fissile/EM/cavity),
+  // start the initial t=0 voxel zone tightly around the energetic core + immediate neighborhood (preserving
+  // crisp dx <= 0.15 m for exact criticality/combustion resolution) and let the GPU dynamic domain expand
+  // outward across `assemblyBoundsMinM..assemblyBoundsMaxM` as shockwaves, radiation, or debris propagate!
   if (!Number.isFinite(minX)) {
     minX = -1.2; maxX = 1.2; minZ = -1.2; maxZ = 1.2; maxY = 1.8;
   }
+  const fullSpanX = Math.ceil(Math.max(2.2, (maxX - minX) + 2 * domainPaddingM) * 2.0) * 0.5;
+  const fullSpanY = Math.ceil(Math.max(1.8, maxY + domainPaddingM) * 2.0) * 0.5;
+  const fullSpanZ = Math.ceil(Math.max(2.2, (maxZ - minZ) + 2 * domainPaddingM) * 2.0) * 0.5;
+  const fullMidX = 0.5 * (minX + maxX);
+  const fullMidZ = 0.5 * (minZ + maxZ);
+  const assemblyBoundsMinM = [fullMidX - 0.5 * fullSpanX - 0.25, 0.0, fullMidZ - 0.5 * fullSpanZ];
+  const assemblyBoundsMaxM = [fullMidX + 0.5 * fullSpanX + 0.75, fullSpanY, fullMidZ + 0.5 * fullSpanZ];
+
+  const hasCompactSourceInWideArena = Boolean(
+    Number.isFinite(srcMinX)
+    && (fullSpanX > 4.0 || fullSpanZ > 4.0)
+    && ((srcMaxX - srcMinX) + 2 * domainPaddingM) < fullSpanX - 0.5
+  );
+  const initMinX = hasCompactSourceInWideArena ? (srcMinX - 0.52) : minX;
+  const initMaxX = hasCompactSourceInWideArena ? (srcMaxX + 0.52) : maxX;
+  const initMinZ = hasCompactSourceInWideArena ? (srcMinZ - 0.52) : minZ;
+  const initMaxZ = hasCompactSourceInWideArena ? (srcMaxZ + 0.52) : maxZ;
+  const initMaxY = hasCompactSourceInWideArena ? Math.max(1.6, srcMaxY + 0.25) : maxY;
   // Quantize domain spans to 0.5 m increments (translation-invariant, prevents grid-aliasing jumps when moving rods/parts!)
-  const spanX = Math.ceil(Math.max(2.2, (maxX - minX) + 2 * domainPaddingM) * 2.0) * 0.5;
-  const spanY = Math.ceil(Math.max(1.8, maxY + domainPaddingM) * 2.0) * 0.5;
-  const spanZ = Math.ceil(Math.max(2.2, (maxZ - minZ) + 2 * domainPaddingM) * 2.0) * 0.5;
-  const midX = 0.5 * (minX + maxX);
-  const midZ = 0.5 * (minZ + maxZ);
+  const spanX = Math.ceil(Math.max(2.2, (initMaxX - initMinX) + 2 * domainPaddingM) * 2.0) * 0.5;
+  const spanY = Math.ceil(Math.max(1.8, initMaxY + domainPaddingM) * 2.0) * 0.5;
+  const spanZ = Math.ceil(Math.max(2.2, (initMaxZ - initMinZ) + 2 * domainPaddingM) * 2.0) * 0.5;
+  const midX = 0.5 * (initMinX + initMaxX);
+  const midZ = 0.5 * (initMinZ + initMaxZ);
   // Extra +X runway when assembly is an unanchored vehicle/mechanism
   const domainMinM = [midX - 0.5 * spanX - 0.25, 0.0, midZ - 0.5 * spanZ];
   const domainMaxM = [midX + 0.5 * spanX + 0.75, spanY, midZ + 0.5 * spanZ];
@@ -1234,6 +1274,8 @@ export function compileWorkshopAssembly(assemblyIn, {
     gridDims: [...gridDims],
     domainMinM,
     domainMaxM,
+    assemblyBoundsMinM,
+    assemblyBoundsMaxM,
     eosMode,
     disconnectedWeldSplits,
     activePhysics: Object.freeze({
@@ -1735,7 +1777,15 @@ export function buildWorkshopPresets() {
       { id: 'stack-al-rn-bot', name: 'Al Crate Base (+X,-Z)', shape: 'Box', material: 'Al', pos: [0.44, 0.07, -0.22], scale: [0.045, 0.07, 0.045], isStatic: false },
       { id: 'stack-ti-rn-top', name: 'Ti Crate Top (+X,-Z)', shape: 'Box', material: 'Ti', pos: [0.44, 0.20, -0.22], scale: [0.036, 0.06, 0.036], isStatic: false },
       { id: 'stack-al-ln-bot', name: 'Al Crate Base (-X,-Z)', shape: 'Box', material: 'Al', pos: [-0.44, 0.07, -0.22], scale: [0.045, 0.07, 0.045], isStatic: false },
-      { id: 'stack-ti-ln-top', name: 'Ti Crate Top (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-0.44, 0.20, -0.22], scale: [0.036, 0.06, 0.036], isStatic: false }
+      { id: 'stack-ti-ln-top', name: 'Ti Crate Top (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-0.44, 0.20, -0.22], scale: [0.036, 0.06, 0.036], isStatic: false },
+      // Outer blast-range structures (1.65-1.85 m away, outside the initial tight t=0 core voxel zone,
+      // engulfed dynamically as the GPU radiation & supersonic shockwave domain expands outward!)
+      { id: 'far-monolith-al-r', name: 'Far Al Monolith (+X)', shape: 'Box', material: 'Al', pos: [1.75, 0.22, 0.0], scale: [0.04, 0.22, 0.14], isStatic: false },
+      { id: 'far-monolith-al-l', name: 'Far Al Monolith (-X)', shape: 'Box', material: 'Al', pos: [-1.75, 0.22, 0.0], scale: [0.04, 0.22, 0.14], isStatic: false },
+      { id: 'far-window-sio2-b', name: 'Far SiO2 Blast Wall (-Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.18, -1.75], scale: [0.22, 0.18, 0.025], isStatic: false },
+      { id: 'far-window-sio2-f', name: 'Far SiO2 Blast Wall (+Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.14, 1.85], scale: [0.22, 0.14, 0.025], isStatic: false },
+      { id: 'far-pillar-ti-pn', name: 'Far Ti Tower (+X,-Z)', shape: 'Box', material: 'Ti', pos: [1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false },
+      { id: 'far-pillar-ti-nn', name: 'Far Ti Tower (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false }
     ]
   };
 

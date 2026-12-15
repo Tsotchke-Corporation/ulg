@@ -45,9 +45,14 @@ import {
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
+  WORKSHOP_SIM_DT_DEFAULT_S,
+  WORKSHOP_SIM_DT_MAX_S,
+  WORKSHOP_SIM_DT_MIN_S,
   buildWorkshopPresetUrl,
   buildWorkshopRelativePresetHref,
   clampWorkshopCameraDistance,
+  clampWorkshopSimDtS,
+  formatWorkshopSimDtLabel,
   parseWorkshopUrlOptions
 } from '../runtime/unified/workshopUrlState.js';
 import {
@@ -290,6 +295,9 @@ export async function mountUlgWorkshopDemo() {
   const fieldCoil = $('field-coil');
   const fieldCavity = $('field-cavity');
   const selEnv = $('sel-env'); const selOverlay = $('sel-overlay');
+  const rngSimDt = $('rng-sim-dt');
+  const valSimDt = $('val-sim-dt');
+  const dtPresets = $('dt-presets');
 
   const hudMode = $('hud-mode');
   const hudBodies = $('hud-bodies');
@@ -378,6 +386,7 @@ export async function mountUlgWorkshopDemo() {
 
   let mode = 'build'; // 'build' | 'simulate'
   let simPlaying = true;
+  let simDtSec = clampWorkshopSimDtS(urlOpts.simDtSec ?? WORKSHOP_SIM_DT_DEFAULT_S);
   let gpuBusy = false;
   let pendingGpuOps = 0;
   let distillInFlight = false;
@@ -650,6 +659,7 @@ export async function mountUlgWorkshopDemo() {
       linkPresetDirect.setAttribute('href', buildWorkshopRelativePresetHref({
         presetId: resolvedId,
         sim: false,
+        dtSec: simDtSec,
         baseSearch
       }));
     }
@@ -657,6 +667,7 @@ export async function mountUlgWorkshopDemo() {
       linkPresetSim.setAttribute('href', buildWorkshopRelativePresetHref({
         presetId: resolvedId,
         sim: true,
+        dtSec: simDtSec,
         baseSearch
       }));
     }
@@ -673,7 +684,8 @@ export async function mountUlgWorkshopDemo() {
       const nextHref = buildWorkshopPresetUrl(window.location.href, {
         presetId: activePresetId,
         empty: isEmpty,
-        sim: isSim
+        sim: isSim,
+        dtSec: simDtSec
       });
       if (nextHref !== window.location.href) {
         window.history.replaceState(null, '', nextHref);
@@ -683,6 +695,36 @@ export async function mountUlgWorkshopDemo() {
     }
     syncPresetLinksUi(activePresetId);
   }
+
+  const LOG_DT_MIN = Math.log(WORKSHOP_SIM_DT_MIN_S);
+  const LOG_DT_MAX = Math.log(WORKSHOP_SIM_DT_MAX_S);
+  function dtSecToSliderPos(dtS) {
+    const safe = clampWorkshopSimDtS(dtS);
+    return Math.round(((Math.log(safe) - LOG_DT_MIN) / (LOG_DT_MAX - LOG_DT_MIN)) * 1000);
+  }
+  function sliderPosToDtSec(pos) {
+    const frac = Math.max(0, Math.min(1, Number(pos) / 1000));
+    return clampWorkshopSimDtS(Math.exp(LOG_DT_MIN + frac * (LOG_DT_MAX - LOG_DT_MIN)));
+  }
+  function syncSimDtUi() {
+    if (valSimDt) valSimDt.textContent = formatWorkshopSimDtLabel(simDtSec);
+    if (rngSimDt) rngSimDt.value = String(dtSecToSliderPos(simDtSec));
+    if (dtPresets) {
+      for (const btn of dtPresets.querySelectorAll('button[data-dt-ms]')) {
+        const targetS = Number(btn.getAttribute('data-dt-ms')) * 1e-3;
+        const isActive = Number.isFinite(targetS) && Math.abs(Math.log(simDtSec / targetS)) < 0.08;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      }
+    }
+  }
+  function setSimDt(nextDtSec, { syncUrl = true } = {}) {
+    simDtSec = clampWorkshopSimDtS(nextDtSec);
+    syncSimDtUi();
+    if (syncUrl) syncBrowserUrl({});
+    return simDtSec;
+  }
+  syncSimDtUi();
 
   function recompilePreview() {
     compiledPreview = compileWorkshopAssembly(assembly);
@@ -1107,9 +1149,21 @@ export async function mountUlgWorkshopDemo() {
     telContacts.textContent = String(tel.contactCount || 0);
     telEm.textContent = `${fmtSi(tel.emPeakJ, 'A/m²')} · ${fmtNum(tel.emPeakBT, 2)} T`;
     telTau.textContent = `${fmtNum(tel.emLorentzTorqueNm, 2)} N·m`;
-    telFvm.textContent = `${fmtNum((tel.fvmPeakPressurePa || 101325) / 1e5, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
+    const fvmPBar = (tel.fvmPeakPressurePa || 101325) / 1e5;
+    if ((tel.fvmCombustionPowerW || 0) > 100) {
+      telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
+    } else if ((tel.fvmPeakWindMS || 0) > 25 || (tel.gridExpansionCount || 0) > 0) {
+      const spanM = Array.isArray(tel.gridDomainMaxM) && Array.isArray(tel.gridDomainMinM)
+        ? (tel.gridDomainMaxM[0] - tel.gridDomainMinM[0])
+        : 0;
+      telFvm.textContent = `${fmtNum(fvmPBar, fvmPBar >= 10 ? 1 : 2)} bar · ${Math.round(tel.fvmPeakWindMS || 0)}m/s${spanM > 0 ? ` · ${spanM.toFixed(1)}m` : ''}`;
+    } else {
+      telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
+    }
     const nucW = (tel.nucFissionPowerW || 0) + (tel.fusionPowerW || 0);
-    telNuc.textContent = `${fmtSi(nucW, 'W')}`;
+    telNuc.textContent = (tel.nucPeakKInf || 0) > 0.01
+      ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}`
+      : `${fmtSi(nucW, 'W')}`;
   }
 
   function setSimPlayingUi(playing) {
@@ -2668,7 +2722,8 @@ export async function mountUlgWorkshopDemo() {
       const activeSess = session;
       enqueueGpuOp(async () => {
         if (disposed || deviceLost || session !== activeSess) return;
-        const tel = await activeSess.step(1 / 60, { readTelemetry: (telemetryFrameMod++ % 6) === 0 });
+        const fastTrackXr = Boolean(activeSess.compiled?.activePhysics?.neutronics);
+        const tel = await activeSess.step(simDtSec, { readTelemetry: fastTrackXr || (telemetryFrameMod++ % 6) === 0 });
         if (tel && session === activeSess) updateTelemetryDom(tel);
       }).catch(() => {});
     }
@@ -2761,9 +2816,24 @@ export async function mountUlgWorkshopDemo() {
     await enqueueGpuOp(async () => {
       if (disposed || deviceLost || distillInFlight || !session) return;
       const activeSess = session;
-      const tel = await activeSess.step(1 / 60, { readTelemetry: true });
+      const tel = await activeSess.step(simDtSec, { readTelemetry: true });
       if (!disposed && !deviceLost && session === activeSess) updateTelemetryDom(tel);
     });
+  }, { signal: sig });
+
+  rngSimDt?.addEventListener('input', () => {
+    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: false });
+  }, { signal: sig });
+  rngSimDt?.addEventListener('change', () => {
+    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: true });
+  }, { signal: sig });
+  dtPresets?.addEventListener('click', (ev) => {
+    const btn = ev.target?.closest?.('button[data-dt-ms]');
+    if (!btn) return;
+    const ms = Number(btn.getAttribute('data-dt-ms'));
+    if (Number.isFinite(ms) && ms > 0) {
+      setSimDt(ms * 1e-3, { syncUrl: true });
+    }
   }, { signal: sig });
 
   btnSimReset.addEventListener('click', () => {
@@ -2816,7 +2886,8 @@ export async function mountUlgWorkshopDemo() {
     const shareUrl = buildWorkshopPresetUrl(window.location.href, {
       presetId: targetPresetId,
       empty: false,
-      sim: mode === 'simulate'
+      sim: mode === 'simulate',
+      dtSec: simDtSec
     });
     try {
       if (navigator.clipboard?.writeText) {
@@ -3784,23 +3855,39 @@ export async function mountUlgWorkshopDemo() {
 
     if (mode === 'simulate' && session && simPlaying && !gpuBusy && !distillInFlight && !deviceLost) {
       telemetryFrameMod = (telemetryFrameMod + 1) % 6;
-      const doRead = telemetryFrameMod === 0;
+      const prevTel = session.getTelemetry?.();
+      const fastTrackDomain = Boolean(
+        session.compiled?.activePhysics?.neutronics
+        || (prevTel && (
+          prevTel.fvmPeakPressurePa > 1.5e5
+          || prevTel.fvmMaxWaveSpeedMS > 750
+          || prevTel.nucFissionPowerW > 1e6
+        ))
+      );
+      const doRead = fastTrackDomain || telemetryFrameMod === 0;
+      const doDom = telemetryFrameMod === 0;
       const activeSess = session;
+      const stepDt = simDtSec;
       enqueueGpuOp(async () => {
         if (disposed || deviceLost || distillInFlight || session !== activeSess) return;
-        const tel = await activeSess.step(1 / 60, { readTelemetry: doRead });
+        const tel = await activeSess.step(stepDt, { readTelemetry: doRead });
         // Single-flight GPU backpressure so rAF never piles up multi-second unrendered frame backlogs
         // behind interactive Step/Pause/Tool actions on throttled or mobile GPUs.
         if (!doRead && !disposed && !deviceLost) await device.queue.onSubmittedWorkDone();
-        if (!disposed && !deviceLost && session === activeSess && doRead) updateTelemetryDom(tel);
+        if (!disposed && !deviceLost && session === activeSess && doRead && (doDom || tel?.gridExpansionCount !== prevTel?.gridExpansionCount)) {
+          updateTelemetryDom(tel);
+        }
       }).catch((err) => {
         console.error('[ulg-workshop-step-error]', err);
       });
     }
 
+    const dtSuffix = Math.abs(simDtSec - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025
+      ? ` · dt=${(simDtSec * 1e3).toFixed(simDtSec < 0.001 ? 2 : 1)}ms`
+      : '';
     hudFps.textContent = mode === 'simulate' && session
-      ? `${fpsAvg.toFixed(0)} FPS · t=${session.simTimeS.toFixed(2)}s`
-      : `${fpsAvg.toFixed(0)} FPS · CAD`;
+      ? `${fpsAvg.toFixed(0)} FPS · t=${session.simTimeS.toFixed(simDtSec < 0.002 ? 3 : 2)}s${dtSuffix}`
+      : `${fpsAvg.toFixed(0)} FPS · CAD${dtSuffix}`;
   }
   rafId = requestAnimationFrame(tick);
 
@@ -3860,23 +3947,27 @@ export async function mountUlgWorkshopDemo() {
       camera.distance = clampWorkshopCameraDistance(distance);
       return camera.distance;
     },
-    getPresetUrl: (presetId = null, { sim = mode === 'simulate' } = {}) => buildWorkshopPresetUrl(
+    getPresetUrl: (presetId = null, { sim = mode === 'simulate', dtSec = simDtSec } = {}) => buildWorkshopPresetUrl(
       window.location.href,
       {
         presetId: presetId || (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id),
         empty: false,
-        sim
+        sim,
+        dtSec
       }
     ),
+    getSimDt: () => simDtSec,
+    setSimDt: (dtSec) => setSimDt(dtSec, { syncUrl: true }),
     setMode,
     clearAssembly: clearAssemblyForVr,
     loadPreset: (id) => {
       const f = presets.find((p) => p.id === id);
       if (f) loadAssembly(f);
     },
-    stepOnce: (n = 1) => {
+    stepOnce: (n = 1, dtOverrideS = null) => {
       if (disposed || deviceLost) return Promise.resolve(null);
       setSimPlayingUi(false);
+      const dtUse = dtOverrideS != null ? clampWorkshopSimDtS(dtOverrideS) : simDtSec;
       return enqueueGpuOp(async () => {
         if (disposed || deviceLost) return null;
         if (!session) setMode('simulate');
@@ -3886,7 +3977,7 @@ export async function mountUlgWorkshopDemo() {
         let tel = null;
         for (let i = 0; i < n; i += 1) {
           if (disposed || deviceLost || session !== activeSess) break;
-          tel = await activeSess.step(1 / 60, { readTelemetry: i === n - 1 });
+          tel = await activeSess.step(dtUse, { readTelemetry: i === n - 1 });
         }
         if (!disposed && !deviceLost && session === activeSess && tel) {
           updateTelemetryDom(tel);

@@ -32,6 +32,9 @@ import {
   UNIFIED_MPM_GRID_NODE_BYTES,
   UNIFIED_SOLID_VOXEL_BYTES,
   UNIFIED_WRENCH_BYTES,
+  UNIFIED_FLUID_ABI_WGSL,
+  UNIFIED_EM_ABI_WGSL,
+  UNIFIED_NEUTRON_ABI_WGSL,
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { buildUnifiedMaterialClosureBank } from './materialClosureBank.js';
@@ -48,6 +51,265 @@ import {
 } from '../sph/schroederSpatialDirectoryGpu.js';
 
 export const ULG_SPATIAL_WORLD_SCHEMA = 'ulg.unified.spatial-world.v1';
+
+// Exact 3D Volume-Overlap Conservative Eulerian Domain Remap (`@workgroup_size(4, 4, 4)`)
+// Conserves total fluid mass/momentum/energy, neutron population/precursors, and EM fields
+// across dynamic voxel-zone expansions and Galilean shifts (newly uncovered outer cells
+// initialize seamlessly to exact ambient atmosphere / zero radiation).
+const REMAP_DOMAIN_HEADER_WGSL = /* wgsl */ `
+struct DomainRemapParams {
+  dims: vec4<u32>,     // xyz = nx, ny, nz, w = eos_mode
+  old_min: vec4<f32>,  // xyz = old domain min (m), w = p_amb (Pa)
+  old_dx: vec4<f32>,   // xyz = old dx, dy, dz (m), w = t_amb (K)
+  new_min: vec4<f32>,  // xyz = new domain min (m), w = rho_amb (kg/m^3)
+  new_dx: vec4<f32>,   // xyz = new dx, dy, dz (m), w = cv_amb (J/kg/K)
+};
+
+fn r_idx(ix: u32, iy: u32, iz: u32, dims: vec3<u32>) -> u32 {
+  return (iz * dims.y + iy) * dims.x + ix;
+}
+`;
+
+const REMAP_FLUID_DOMAIN_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${REMAP_DOMAIN_HEADER_WGSL}
+@group(0) @binding(0) var<uniform> rp: DomainRemapParams;
+@group(0) @binding(1) var<storage, read> fluid_in: array<UnifiedFluidCell>;
+@group(0) @binding(2) var<storage, read_write> fluid_out: array<UnifiedFluidCell>;
+
+@compute @workgroup_size(4, 4, 4)
+fn remap_fluid_domain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = rp.dims.xyz;
+  if (gid.x >= dims.x || gid.y >= dims.y || gid.z >= dims.z) { return; }
+  let dst_idx = r_idx(gid.x, gid.y, gid.z, dims);
+
+  let n0 = rp.new_min.xyz + vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * rp.new_dx.xyz;
+  let n1 = n0 + rp.new_dx.xyz;
+  let inv_new_d = vec3<f32>(1.0) / max(rp.new_dx.xyz, vec3<f32>(1.0e-5));
+  let inv_old_d = vec3<f32>(1.0) / max(rp.old_dx.xyz, vec3<f32>(1.0e-5));
+
+  let ox_lo = max(0i, i32(floor((n0.x - rp.old_min.x) * inv_old_d.x)));
+  let ox_hi = min(i32(dims.x) - 1i, i32(floor((n1.x - rp.old_min.x) * inv_old_d.x)));
+  let oy_lo = max(0i, i32(floor((n0.y - rp.old_min.y) * inv_old_d.y)));
+  let oy_hi = min(i32(dims.y) - 1i, i32(floor((n1.y - rp.old_min.y) * inv_old_d.y)));
+  let oz_lo = max(0i, i32(floor((n0.z - rp.old_min.z) * inv_old_d.z)));
+  let oz_hi = min(i32(dims.z) - 1i, i32(floor((n1.z - rp.old_min.z) * inv_old_d.z)));
+
+  var sum_c0 = vec4<f32>(0.0);
+  var sum_c1 = vec4<f32>(0.0);
+  var sum_aux_xyw = vec3<f32>(0.0);
+  var sum_prim_z = 0.0;
+  var max_peak_p = rp.old_min.w;
+  var w_sum = 0.0;
+
+  if (ox_lo <= ox_hi && oy_lo <= oy_hi && oz_lo <= oz_hi) {
+    let cx_end = min(ox_hi, ox_lo + 7i);
+    let cy_end = min(oy_hi, oy_lo + 7i);
+    let cz_end = min(oz_hi, oz_lo + 7i);
+    for (var oz = oz_lo; oz <= cz_end; oz = oz + 1i) {
+      let o_z0 = rp.old_min.z + f32(oz) * rp.old_dx.z;
+      let wz = max(0.0, min(n1.z, o_z0 + rp.old_dx.z) - max(n0.z, o_z0)) * inv_new_d.z;
+      if (wz <= 0.0) { continue; }
+      for (var oy = oy_lo; oy <= cy_end; oy = oy + 1i) {
+        let o_y0 = rp.old_min.y + f32(oy) * rp.old_dx.y;
+        let wy = max(0.0, min(n1.y, o_y0 + rp.old_dx.y) - max(n0.y, o_y0)) * inv_new_d.y;
+        if (wy <= 0.0) { continue; }
+        let wyz = wy * wz;
+        for (var ox = ox_lo; ox <= cx_end; ox = ox + 1i) {
+          let o_x0 = rp.old_min.x + f32(ox) * rp.old_dx.x;
+          let wx = max(0.0, min(n1.x, o_x0 + rp.old_dx.x) - max(n0.x, o_x0)) * inv_new_d.x;
+          if (wx <= 0.0) { continue; }
+          let w = wx * wyz;
+          let src = fluid_in[r_idx(u32(ox), u32(oy), u32(oz), dims)];
+          sum_c0 = sum_c0 + w * src.cons0;
+          sum_c1 = sum_c1 + w * src.cons1;
+          sum_aux_xyw = sum_aux_xyw + w * vec3<f32>(src.aux.x, src.aux.y, src.aux.w);
+          sum_prim_z = sum_prim_z + w * src.prim.z;
+          max_peak_p = max(max_peak_p, max(src.prim.x, src.aux.z));
+          w_sum = w_sum + w;
+        }
+      }
+    }
+  }
+
+  let p_amb = rp.old_min.w;
+  let t_amb = max(200.0, rp.old_dx.w);
+  let rho_amb = max(0.05, rp.new_min.w);
+  let cv_amb = max(200.0, rp.new_dx.w);
+  let e_amb = rho_amb * cv_amb * t_amb;
+  let w_amb = clamp(1.0 - w_sum, 0.0, 1.0);
+  let next_c0 = sum_c0 + w_amb * vec4<f32>(rho_amb, 0.0, 0.0, 0.0);
+  let next_c1 = sum_c1 + w_amb * vec4<f32>(e_amb, 0.0, rho_amb, 0.0);
+  let rho_n = max(0.05, next_c0.x);
+  let ke_n = 0.5 * dot(next_c0.yzw, next_c0.yzw) / rho_n;
+  let e_int_n = max(2.0e4 * rho_n, next_c1.x - ke_n);
+  let t_n = clamp(e_int_n / max(1.0, rho_n * cv_amb), 200.0, 50000.0);
+  let p_n = clamp(rho_n * 287.0 * t_n, 1.0e3, 2.5e8);
+  let z_n = clamp(sum_prim_z + w_amb, 0.0, 1.0);
+
+  var out_cell: UnifiedFluidCell;
+  out_cell.cons0 = next_c0;
+  out_cell.cons1 = next_c1;
+  out_cell.prim = vec4<f32>(p_n, t_n, z_n, 1.0);
+  out_cell.aux = vec4<f32>(sum_aux_xyw.x, sum_aux_xyw.y, max(p_n, max_peak_p), sum_aux_xyw.z);
+  fluid_out[dst_idx] = out_cell;
+}
+`;
+
+const REMAP_NEUTRON_DOMAIN_WGSL = /* wgsl */ `
+${UNIFIED_NEUTRON_ABI_WGSL}
+${REMAP_DOMAIN_HEADER_WGSL}
+@group(0) @binding(0) var<uniform> rp_n: DomainRemapParams;
+@group(0) @binding(1) var<storage, read> nuc_in: array<UnifiedNeutronCell>;
+@group(0) @binding(2) var<storage, read_write> nuc_out: array<UnifiedNeutronCell>;
+
+@compute @workgroup_size(4, 4, 4)
+fn remap_neutron_domain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = rp_n.dims.xyz;
+  if (gid.x >= dims.x || gid.y >= dims.y || gid.z >= dims.z) { return; }
+  let dst_idx = r_idx(gid.x, gid.y, gid.z, dims);
+
+  let n0 = rp_n.new_min.xyz + vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * rp_n.new_dx.xyz;
+  let n1 = n0 + rp_n.new_dx.xyz;
+  let inv_new_d = vec3<f32>(1.0) / max(rp_n.new_dx.xyz, vec3<f32>(1.0e-5));
+  let inv_old_d = vec3<f32>(1.0) / max(rp_n.old_dx.xyz, vec3<f32>(1.0e-5));
+
+  let ox_lo = max(0i, i32(floor((n0.x - rp_n.old_min.x) * inv_old_d.x)));
+  let ox_hi = min(i32(dims.x) - 1i, i32(floor((n1.x - rp_n.old_min.x) * inv_old_d.x)));
+  let oy_lo = max(0i, i32(floor((n0.y - rp_n.old_min.y) * inv_old_d.y)));
+  let oy_hi = min(i32(dims.y) - 1i, i32(floor((n1.y - rp_n.old_min.y) * inv_old_d.y)));
+  let oz_lo = max(0i, i32(floor((n0.z - rp_n.old_min.z) * inv_old_d.z)));
+  let oz_hi = min(i32(dims.z) - 1i, i32(floor((n1.z - rp_n.old_min.z) * inv_old_d.z)));
+
+  var phi_p = vec4<f32>(0.0);
+  var prec0 = vec4<f32>(0.0);
+  var prec1 = vec4<f32>(0.0);
+  var comp = vec4<f32>(0.0);
+
+  if (ox_lo <= ox_hi && oy_lo <= oy_hi && oz_lo <= oz_hi) {
+    let cx_end = min(ox_hi, ox_lo + 7i);
+    let cy_end = min(oy_hi, oy_lo + 7i);
+    let cz_end = min(oz_hi, oz_lo + 7i);
+    for (var oz = oz_lo; oz <= cz_end; oz = oz + 1i) {
+      let o_z0 = rp_n.old_min.z + f32(oz) * rp_n.old_dx.z;
+      let wz = max(0.0, min(n1.z, o_z0 + rp_n.old_dx.z) - max(n0.z, o_z0)) * inv_new_d.z;
+      if (wz <= 0.0) { continue; }
+      for (var oy = oy_lo; oy <= cy_end; oy = oy + 1i) {
+        let o_y0 = rp_n.old_min.y + f32(oy) * rp_n.old_dx.y;
+        let wy = max(0.0, min(n1.y, o_y0 + rp_n.old_dx.y) - max(n0.y, o_y0)) * inv_new_d.y;
+        if (wy <= 0.0) { continue; }
+        let wyz = wy * wz;
+        for (var ox = ox_lo; ox <= cx_end; ox = ox + 1i) {
+          let o_x0 = rp_n.old_min.x + f32(ox) * rp_n.old_dx.x;
+          let wx = max(0.0, min(n1.x, o_x0 + rp_n.old_dx.x) - max(n0.x, o_x0)) * inv_new_d.x;
+          if (wx <= 0.0) { continue; }
+          let w = wx * wyz;
+          let src = nuc_in[r_idx(u32(ox), u32(oy), u32(oz), dims)];
+          phi_p = phi_p + w * src.phi_p;
+          prec0 = prec0 + w * src.prec0;
+          prec1 = prec1 + w * src.prec1;
+          comp = comp + w * src.comp;
+        }
+      }
+    }
+  }
+  var out_n: UnifiedNeutronCell;
+  out_n.phi_p = phi_p;
+  out_n.prec0 = prec0;
+  out_n.prec1 = prec1;
+  out_n.comp = comp;
+  nuc_out[dst_idx] = out_n;
+}
+`;
+
+const REMAP_EM_DOMAIN_WGSL = /* wgsl */ `
+${UNIFIED_EM_ABI_WGSL}
+${REMAP_DOMAIN_HEADER_WGSL}
+@group(0) @binding(0) var<uniform> rp_e: DomainRemapParams;
+@group(0) @binding(1) var<storage, read> em_in: array<UnifiedEmCell>;
+@group(0) @binding(2) var<storage, read_write> em_out: array<UnifiedEmCell>;
+
+@compute @workgroup_size(4, 4, 4)
+fn remap_em_domain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = rp_e.dims.xyz;
+  if (gid.x >= dims.x || gid.y >= dims.y || gid.z >= dims.z) { return; }
+  let dst_idx = r_idx(gid.x, gid.y, gid.z, dims);
+
+  let n0 = rp_e.new_min.xyz + vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * rp_e.new_dx.xyz;
+  let n1 = n0 + rp_e.new_dx.xyz;
+  let inv_new_d = vec3<f32>(1.0) / max(rp_e.new_dx.xyz, vec3<f32>(1.0e-5));
+  let inv_old_d = vec3<f32>(1.0) / max(rp_e.old_dx.xyz, vec3<f32>(1.0e-5));
+
+  let ox_lo = max(0i, i32(floor((n0.x - rp_e.old_min.x) * inv_old_d.x)));
+  let ox_hi = min(i32(dims.x) - 1i, i32(floor((n1.x - rp_e.old_min.x) * inv_old_d.x)));
+  let oy_lo = max(0i, i32(floor((n0.y - rp_e.old_min.y) * inv_old_d.y)));
+  let oy_hi = min(i32(dims.y) - 1i, i32(floor((n1.y - rp_e.old_min.y) * inv_old_d.y)));
+  let oz_lo = max(0i, i32(floor((n0.z - rp_e.old_min.z) * inv_old_d.z)));
+  let oz_hi = min(i32(dims.z) - 1i, i32(floor((n1.z - rp_e.old_min.z) * inv_old_d.z)));
+
+  var b_psi = vec4<f32>(0.0);
+  var j_eta = vec4<f32>(0.0);
+  var te_ti = vec4<f32>(0.0);
+
+  if (ox_lo <= ox_hi && oy_lo <= oy_hi && oz_lo <= oz_hi) {
+    let cx_end = min(ox_hi, ox_lo + 7i);
+    let cy_end = min(oy_hi, oy_lo + 7i);
+    let cz_end = min(oz_hi, oz_lo + 7i);
+    for (var oz = oz_lo; oz <= cz_end; oz = oz + 1i) {
+      let o_z0 = rp_e.old_min.z + f32(oz) * rp_e.old_dx.z;
+      let wz = max(0.0, min(n1.z, o_z0 + rp_e.old_dx.z) - max(n0.z, o_z0)) * inv_new_d.z;
+      if (wz <= 0.0) { continue; }
+      for (var oy = oy_lo; oy <= cy_end; oy = oy + 1i) {
+        let o_y0 = rp_e.old_min.y + f32(oy) * rp_e.old_dx.y;
+        let wy = max(0.0, min(n1.y, o_y0 + rp_e.old_dx.y) - max(n0.y, o_y0)) * inv_new_d.y;
+        if (wy <= 0.0) { continue; }
+        let wyz = wy * wz;
+        for (var ox = ox_lo; ox <= cx_end; ox = ox + 1i) {
+          let o_x0 = rp_e.old_min.x + f32(ox) * rp_e.old_dx.x;
+          let wx = max(0.0, min(n1.x, o_x0 + rp_e.old_dx.x) - max(n0.x, o_x0)) * inv_new_d.x;
+          if (wx <= 0.0) { continue; }
+          let w = wx * wyz;
+          let src = em_in[r_idx(u32(ox), u32(oy), u32(oz), dims)];
+          b_psi = b_psi + w * src.b_psi;
+          j_eta = j_eta + w * src.j_eta;
+          te_ti = te_ti + w * src.te_ti;
+        }
+      }
+    }
+  }
+  var out_e: UnifiedEmCell;
+  out_e.b_psi = b_psi;
+  out_e.j_eta = j_eta;
+  out_e.te_ti = te_ti;
+  em_out[dst_idx] = out_e;
+}
+`;
+
+const REMAP_PIPELINE_CACHE = new WeakMap();
+function getDomainRemapPipelines(device) {
+  let cached = REMAP_PIPELINE_CACHE.get(device);
+  if (cached) return cached;
+  const fMod = device.createShaderModule({ label: 'ulg-remap-fluid-wgsl', code: REMAP_FLUID_DOMAIN_WGSL });
+  const nMod = device.createShaderModule({ label: 'ulg-remap-neutron-wgsl', code: REMAP_NEUTRON_DOMAIN_WGSL });
+  const eMod = device.createShaderModule({ label: 'ulg-remap-em-wgsl', code: REMAP_EM_DOMAIN_WGSL });
+  const bgl = device.createBindGroupLayout({
+    label: 'ulg-spatial-domain-remap-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+    ]
+  });
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+  cached = {
+    bgl,
+    fluidPipe: device.createComputePipeline({ label: 'ulg-remap-fluid', layout, compute: { module: fMod, entryPoint: 'remap_fluid_domain' } }),
+    nucPipe: device.createComputePipeline({ label: 'ulg-remap-neutron', layout, compute: { module: nMod, entryPoint: 'remap_neutron_domain' } }),
+    emPipe: device.createComputePipeline({ label: 'ulg-remap-em', layout, compute: { module: eMod, entryPoint: 'remap_em_domain' } })
+  };
+  REMAP_PIPELINE_CACHE.set(device, cached);
+  return cached;
+}
 
 /**
  * Create a strict-SI, GPU-resident `SpatialWorld` on the given `GPUDevice`.
@@ -101,9 +363,9 @@ export function createSpatialWorldGpu(device, {
 
   const minM = [Number(domainMinM[0]) || 0, Number(domainMinM[1]) || 0, Number(domainMinM[2]) || 0];
   const maxM = [Number(domainMaxM[0]) || 1, Number(domainMaxM[1]) || 1, Number(domainMaxM[2]) || 1];
-  const dx = Math.max(1e-4, (maxM[0] - minM[0]) / nx);
-  const dy = Math.max(1e-4, (maxM[1] - minM[1]) / ny);
-  const dz = Math.max(1e-4, (maxM[2] - minM[2]) / nz);
+  let dx = Math.max(1e-4, (maxM[0] - minM[0]) / nx);
+  let dy = Math.max(1e-4, (maxM[1] - minM[1]) / ny);
+  let dz = Math.max(1e-4, (maxM[2] - minM[2]) / nz);
 
   const maxBind = Number(device.limits?.maxStorageBufferBindingSize) || 128 * 1024 * 1024;
   const allocStorage = (name, byteSize, extraUsage = 0) => {
@@ -129,8 +391,8 @@ export function createSpatialWorldGpu(device, {
   // 1b. Canonical Schroeder (SS) 48-OOM Scale Chart Descriptor & GPU Record (ADR-0003)
   // Every derived view of this SpatialWorld (Eulerian leaf grid, MPM mechanics field,
   // and SSE1 exact-near / coarse-body directories) anchors to this single Schroeder chart!
-  const baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
-  const scaleChart = createSchroederScaleChartDescriptor({
+  let baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
+  let scaleChart = createSchroederScaleChartDescriptor({
     chartId: 0,
     globalBaseLevel: 0,
     localMinLevel: -2,
@@ -471,15 +733,111 @@ export function createSpatialWorldGpu(device, {
     return dir;
   }
 
-  function recenterGridOrigin(nextMin, nextMax) {
-    if (disposed || !Array.isArray(nextMin) || !Array.isArray(nextMax)) return;
-    minM[0] = Number(nextMin[0]) || 0;
-    minM[1] = Number(nextMin[1]) || 0;
-    minM[2] = Number(nextMin[2]) || 0;
-    maxM[0] = Number(nextMax[0]) || (minM[0] + nx * dx);
-    maxM[1] = Number(nextMax[1]) || (minM[1] + ny * dy);
-    maxM[2] = Number(nextMax[2]) || (minM[2] + nz * dz);
-    const nextChart = createSchroederScaleChartDescriptor({
+  const remapParamsBuf = device.createBuffer({
+    label: `${label}-remap-params`,
+    size: 80,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const remapParamsAb = new ArrayBuffer(80);
+  let remapPipes = null;
+  let remapBgFluidAB = null;
+  let remapBgFluidBA = null;
+  let remapBgNucAB = null;
+  let remapBgEmAB = null;
+
+  function ensureRemapPipelines() {
+    if (remapPipes) return remapPipes;
+    remapPipes = getDomainRemapPipelines(device);
+    const mk = (src, dst) => device.createBindGroup({
+      layout: remapPipes.bgl,
+      entries: [
+        { binding: 0, resource: { buffer: remapParamsBuf } },
+        { binding: 1, resource: { buffer: src } },
+        { binding: 2, resource: { buffer: dst } }
+      ]
+    });
+    if (hasFluid) {
+      remapBgFluidAB = mk(fluidBufA, fluidBufB);
+      remapBgFluidBA = mk(fluidBufB, fluidBufA);
+    }
+    if (hasNeutrons) remapBgNucAB = mk(neutronBufA, neutronBufB);
+    if (hasEm) remapBgEmAB = mk(emBufA, emBufB);
+    return remapPipes;
+  }
+
+  function adaptGridDomain(nextMin, nextMax, { encoder = null, remapFields = true, pAmbPa = ambientPressurePa, tAmbK = ambientTempK } = {}) {
+    if (disposed || !Array.isArray(nextMin) || !Array.isArray(nextMax)) return false;
+    const oldMin = [minM[0], minM[1], minM[2]];
+    const oldDx = [dx, dy, dz];
+    const nMin0 = Number.isFinite(Number(nextMin[0])) ? Number(nextMin[0]) : minM[0];
+    const nMin1 = Number.isFinite(Number(nextMin[1])) ? Number(nextMin[1]) : minM[1];
+    const nMin2 = Number.isFinite(Number(nextMin[2])) ? Number(nextMin[2]) : minM[2];
+    const nMax0 = Number.isFinite(Number(nextMax[0])) ? Math.max(nMin0 + 0.5, Number(nextMax[0])) : (nMin0 + nx * dx);
+    const nMax1 = Number.isFinite(Number(nextMax[1])) ? Math.max(nMin1 + 0.5, Number(nextMax[1])) : (nMin1 + ny * dy);
+    const nMax2 = Number.isFinite(Number(nextMax[2])) ? Math.max(nMin2 + 0.5, Number(nextMax[2])) : (nMin2 + nz * dz);
+    const newDx0 = Math.max(1e-4, (nMax0 - nMin0) / nx);
+    const newDy0 = Math.max(1e-4, (nMax1 - nMin1) / ny);
+    const newDz0 = Math.max(1e-4, (nMax2 - nMin2) / nz);
+
+    if (remapFields && (hasFluid || hasNeutrons || hasEm)) {
+      const pipes = ensureRemapPipelines();
+      const safeP = Math.max(1e3, Number(pAmbPa) || ambientPressurePa);
+      const safeT = Math.max(200, Number(tAmbK) || ambientTempK);
+      const safeRho = Math.max(0.05, safeP / (287.0 * safeT));
+      const safeCv = eosMode === 0 ? 717.5 : (287.0 / 0.34);
+      const u32 = new Uint32Array(remapParamsAb, 0, 4);
+      const f32 = new Float32Array(remapParamsAb, 16, 16);
+      u32[0] = nx >>> 0; u32[1] = ny >>> 0; u32[2] = nz >>> 0; u32[3] = eosMode >>> 0;
+      f32[0] = oldMin[0]; f32[1] = oldMin[1]; f32[2] = oldMin[2]; f32[3] = safeP;
+      f32[4] = oldDx[0]; f32[5] = oldDx[1]; f32[6] = oldDx[2]; f32[7] = safeT;
+      f32[8] = nMin0; f32[9] = nMin1; f32[10] = nMin2; f32[11] = safeRho;
+      f32[12] = newDx0; f32[13] = newDy0; f32[14] = newDz0; f32[15] = safeCv;
+      device.queue.writeBuffer(remapParamsBuf, 0, remapParamsAb);
+
+      const ownEnc = !encoder;
+      const enc = encoder || device.createCommandEncoder({ label: `${label}-adapt-domain` });
+      const wgX = Math.ceil(nx / 4);
+      const wgY = Math.ceil(ny / 4);
+      const wgZ = Math.ceil(nz / 4);
+      const pass = enc.beginComputePass({ label: `${label}-remap-eulerian` });
+      if (hasFluid) {
+        pass.setPipeline(pipes.fluidPipe);
+        pass.setBindGroup(0, fluidPing === 0 ? remapBgFluidAB : remapBgFluidBA);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
+      if (hasNeutrons) {
+        pass.setPipeline(pipes.nucPipe);
+        pass.setBindGroup(0, remapBgNucAB);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
+      if (hasEm) {
+        pass.setPipeline(pipes.emPipe);
+        pass.setBindGroup(0, remapBgEmAB);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
+      pass.end();
+      if (hasFluid) {
+        fluidPing = 1 - fluidPing;
+        const srcF = fluidPing === 0 ? fluidBufA : fluidBufB;
+        const dstF = fluidPing === 0 ? fluidBufB : fluidBufA;
+        enc.copyBufferToBuffer(srcF, 0, dstF, 0, fluidBytes);
+      }
+      if (hasNeutrons) {
+        enc.copyBufferToBuffer(neutronBufB, 0, neutronBufA, 0, neutronBytes);
+        neutronPing = 0;
+      }
+      if (hasEm) {
+        enc.copyBufferToBuffer(emBufB, 0, emBufA, 0, emBytes);
+        emPing = 0;
+      }
+      if (ownEnc) device.queue.submit([enc.finish()]);
+    }
+
+    minM[0] = nMin0; minM[1] = nMin1; minM[2] = nMin2;
+    maxM[0] = nMax0; maxM[1] = nMax1; maxM[2] = nMax2;
+    dx = newDx0; dy = newDy0; dz = newDz0;
+    baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
+    scaleChart = createSchroederScaleChartDescriptor({
       chartId: 0,
       globalBaseLevel: 0,
       localMinLevel: -2,
@@ -491,20 +849,26 @@ export function createSpatialWorldGpu(device, {
     });
     const nextPlan = createSchroederScaleAtlasPlan({
       referenceSpacingM: baseSpacingM,
-      charts: [nextChart]
+      charts: [scaleChart]
     });
     device.queue.writeBuffer(scaleChartBuf, 0, packSchroederScaleAtlasChartTable(nextPlan));
     writeGridHeader(1e-3, simTimeS);
+    return true;
+  }
+
+  function recenterGridOrigin(nextMin, nextMax, opts = {}) {
+    return adaptGridDomain(nextMin, nextMax, { remapFields: false, ...opts });
   }
 
   return {
     schema: ULG_SPATIAL_WORLD_SCHEMA,
     abiSchema: ULG_UNIFIED_ABI_SCHEMA,
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
-    scaleChart,
+    get scaleChart() { return scaleChart; },
     get scaleChartBuf() { return scaleChartBuf; },
     createSpatialDirectory,
     recenterGridOrigin,
+    adaptGridDomain,
     derivedViews: Object.freeze({
       eulerianLeafGrid: 'active-grid-leaf-tile',
       mpmMechanicsField: 'mpm-bspline-field',
@@ -516,8 +880,10 @@ export function createSpatialWorldGpu(device, {
       nx, ny, nz, cellCount,
       get domainMinM() { return minM; },
       get domainMaxM() { return maxM; },
-      dx, dy, dz,
-      cellVolumeM3: dx * dy * dz
+      get dx() { return dx; },
+      get dy() { return dy; },
+      get dz() { return dz; },
+      get cellVolumeM3() { return dx * dy * dz; }
     }),
     eosMode,
     ambientPressurePa,
@@ -626,6 +992,7 @@ export function createSpatialWorldGpu(device, {
       for (const b of ownedBuffers) {
         try { b.destroy(); } catch {}
       }
+      try { remapParamsBuf.destroy(); } catch {}
     }
   };
 }

@@ -767,11 +767,17 @@ export function createSolidWorldRasterizerOperator(world, {
         || pF32[1] !== grid.domainMinM[1]
         || pF32[2] !== grid.domainMinM[2]
         || pF32[3] !== world.ambientTempK
+        || pF32[4] !== grid.dx
+        || pF32[5] !== grid.dy
+        || pF32[6] !== grid.dz
       ) {
         pF32[0] = grid.domainMinM[0];
         pF32[1] = grid.domainMinM[1];
         pF32[2] = grid.domainMinM[2];
         pF32[3] = world.ambientTempK;
+        pF32[4] = grid.dx;
+        pF32[5] = grid.dy;
+        pF32[6] = grid.dz;
         device.queue.writeBuffer(paramsBuf, 0, pAb);
       }
     },

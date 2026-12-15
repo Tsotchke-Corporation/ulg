@@ -19,6 +19,13 @@ Authoritative catalog linking every planning, milestone, ADR, note, and historic
 - [`validation-scorecard.md`](validation-scorecard.md)
 - [`workshop-canonical-architecture.md`](workshop-canonical-architecture.md)
 
+## Branch & Summary Development Logs (`plan/log/` — `vibe-plan`) (4)
+
+- [`log/log-summary.md`](log/log-summary.md)
+- [`log/detail/_template.md`](log/detail/_template.md)
+- [`log/detail/ulg2.md`](log/detail/ulg2.md)
+- [`log/detail/feat--dynamic-voxel-zone-and-unclamped-criticality-blast.md`](log/detail/feat--dynamic-voxel-zone-and-unclamped-criticality-blast.md)
+
 ## Active & Queued Trackers (`plan/todo/`) (11)
 
 - [`todo/README.md`](todo/README.md)
@@ -33,7 +40,7 @@ Authoritative catalog linking every planning, milestone, ADR, note, and historic
 - [`todo/scale-adaptive-law-activation-plan.md`](todo/scale-adaptive-law-activation-plan.md)
 - [`todo/sol-critic.md`](todo/sol-critic.md)
 
-## Completed Gate & Milestone Archives (`plan/done/`) (165)
+## Completed Gate & Milestone Archives (`plan/done/`) (164)
 
 - [`done/6-16-audit.md`](done/6-16-audit.md)
 - [`done/SS/dynamic-hierarchy-lod.md`](done/SS/dynamic-hierarchy-lod.md)
@@ -185,7 +192,6 @@ Authoritative catalog linking every planning, milestone, ADR, note, and historic
 - [`done/transmissive-h2o-depth-policy-2026-06-17.md`](done/transmissive-h2o-depth-policy-2026-06-17.md)
 - [`done/transparent-renderer-depth-order-2026-06-15.md`](done/transparent-renderer-depth-order-2026-06-15.md)
 - [`done/ulg-cross-layer-dogfooding-audit-2026-11-27.md`](done/ulg-cross-layer-dogfooding-audit-2026-11-27.md)
-- [`done/ulg2-devlog-2026-12.md`](done/ulg2-devlog-2026-12.md)
 - [`done/webgpu-console-harness-and-buffer-limits-2026-06-18.md`](done/webgpu-console-harness-and-buffer-limits-2026-06-18.md)
 - [`done/webgpu-material-property-resolvers-plan.md`](done/webgpu-material-property-resolvers-plan.md)
 - [`done/webgpu-ocean-mlsmpm-reference-audit-2026-06-18.md`](done/webgpu-ocean-mlsmpm-reference-audit-2026-06-18.md)

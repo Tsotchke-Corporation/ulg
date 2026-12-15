@@ -298,7 +298,8 @@ derived stores via CLI after commits:
 | **Active Work Index** | [`plan/todo/README.md`](plan/todo/README.md) | Scale-Ladder index of all 33 active `plan/todo/*.md` and `plan/todo/SS/*.md` files (`Gate 0` Foundation → `Gate 1` Periodic Table `Z=1..118` → `Gate 2` Reactions & Polytope Atlas → `Gate 3–4` Continuum & Studio → `Gate 5` Planetary to Supergalactic). |
 | **Completed Archive** | `plan/done/` (incl. `done/g5-reservation.md`, `done/g7-release-audit.md`, `done/SS/`, `done/handoffs/`, `done/audits/`, `done/refactor/`) | Completed items, accepted G5/G7 records, archived handoffs, critiques, and audits. Do not load unless verifying history. |
 | **Superseded Archive** | `plan/moot/` (incl. `moot/SS/`, `moot/superseded-todo-readme-log-2026-11-22.md`) | Superseded plans and deprecated queues preserved for reference only. |
-| **Historical Logs & Notes** | `plan/log.md`, `plan/plan.md`, `plan/implementation-status.md`, `plan/tests.md`, `plan/notes/` (start at `plan/notes/BRIEF.md`) | Do **not** load wholesale. Consult only when auditing a specific past decision or regression. |
+| **Branch Dev Logs (`vibe-plan`)** | [`plan/log/log-summary.md`](plan/log/log-summary.md), `plan/log/detail/<branch>.md` (`/` → `--`, from [`plan/log/detail/_template.md`](plan/log/detail/_template.md)) | Maintain per-branch prompt/attempt/pivot log (do not load `detail/` routinely) & record durable outcomes in `log-summary.md`. |
+| **Historical Logs & Notes** | `plan/log.md`, `plan/plan.md`, `plan/implementation-status.md`, `plan/tests.md`, `plan/notes/` (start at `plan/notes/BRIEF.md`) | Do **not** load wholesale. Consult only when auditing a past regression. |
 | **Active Assets** | `plan/background-1.jpeg`, `plan/background-2.jpg`, `plan/background-3.jpg`, `plan/background-4.jpg`, `plan/cubic-barrier.pdf` | Referenced directly by runtime/build checks — do not move. |
 
 **Todo hygiene rule:** When an item in `plan/todo/` passes all its live-code

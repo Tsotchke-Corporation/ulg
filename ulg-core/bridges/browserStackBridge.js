@@ -31,15 +31,15 @@ export const LIBIRREP_POINT_GROUPS = Object.freeze({
   O: 6,
 });
 
+const resolveSiblingModuleUrl = (relPath) => new URL(relPath, import.meta.url).href;
+
 export const DEFAULT_STACK_MODULE_URLS = Object.freeze({
-  moonlab: new URL(
-    '../../../moonlab/bindings/javascript/packages/core/dist/index.mjs',
-    import.meta.url
-  ).href,
-  tensorcoreWebgpu: new URL(
-    '../../../../../tensorcore/bindings/webgpu/src/tensorcore_webgpu.js',
-    import.meta.url
-  ).href,
+  moonlab: resolveSiblingModuleUrl(
+    '../../../moonlab/bindings/javascript/packages/core/dist/index.mjs'
+  ),
+  tensorcoreWebgpu: resolveSiblingModuleUrl(
+    '../../../../../tensorcore/bindings/webgpu/src/tensorcore_webgpu.js'
+  ),
   ulgMpmEmitter: new URL(
     '../generated/ulg_mpm_emitter.mjs',
     import.meta.url

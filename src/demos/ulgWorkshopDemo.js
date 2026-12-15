@@ -497,6 +497,21 @@ export async function mountUlgWorkshopDemo() {
     target: [0, 0.55, 0]
   };
 
+  function sanitizeWorkshopCamera() {
+    if (!Number.isFinite(camera.yaw)) camera.yaw = 0.62;
+    if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
+    camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch));
+    camera.distance = clampWorkshopCameraDistance(Number.isFinite(camera.distance) ? camera.distance : 2.65);
+    if (!Array.isArray(camera.target) || camera.target.length < 3) {
+      camera.target = [0, 0.55, 0];
+    } else {
+      if (!Number.isFinite(camera.target[0])) camera.target[0] = 0;
+      if (!Number.isFinite(camera.target[1])) camera.target[1] = 0.55;
+      if (!Number.isFinite(camera.target[2])) camera.target[2] = 0;
+      camera.target[1] = Math.max(0.05, camera.target[1]);
+    }
+  }
+
   // Live theme reader — automatically stays in sync with standalone toggle AND ExoWebTUI postMessage!
   function isLightThemeNow() {
     const root = document.documentElement;
@@ -592,8 +607,8 @@ export async function mountUlgWorkshopDemo() {
     }
   }
 
-  function clearDrag() {
-    if (dragState && dragState.pointerId !== undefined) {
+  function clearDrag({ releaseCapture = true } = {}) {
+    if (releaseCapture && dragState && dragState.pointerId !== undefined && dragState.pointerType !== 'touch') {
       try {
         if (canvas.hasPointerCapture?.(dragState.pointerId)) {
           canvas.releasePointerCapture(dragState.pointerId);
@@ -606,9 +621,12 @@ export async function mountUlgWorkshopDemo() {
   }
 
   function frameCameraToAssembly() {
+    if (!Number.isFinite(camera.yaw)) camera.yaw = 0.62;
+    if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
     if (!assembly.parts.length) {
       camera.target = [0, 0.35, 0];
       camera.distance = 2.4;
+      sanitizeWorkshopCamera();
       return;
     }
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -620,6 +638,7 @@ export async function mountUlgWorkshopDemo() {
     camera.target = [0.5 * (minX + maxX), Math.max(0.25, 0.5 * (minY + maxY)), 0.5 * (minZ + maxZ)];
     const span = Math.max(0.9, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
     camera.distance = clampWorkshopCameraDistance(Math.max(1.6, Math.min(12.0, span * 1.55)));
+    sanitizeWorkshopCamera();
   }
 
   function syncPresetLinksUi(presetId = null) {
@@ -3138,6 +3157,8 @@ export async function mountUlgWorkshopDemo() {
   let lastGestureScale = 1.0;
 
   function applyWorkshopScreenPan(dxPx, dyPx) {
+    if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+    sanitizeWorkshopCamera();
     // Canonical ULG targetOrbitControls screen-space pan (matches Organic/Life/Locomotive/Nuclear/Dynamics/Studio!)
     const cp = Math.cos(camera.pitch);
     const sp = Math.sin(camera.pitch);
@@ -3152,9 +3173,12 @@ export async function mountUlgWorkshopDemo() {
     camera.target[0] += (-dxPx * rx + dyPx * ux) * scale;
     camera.target[1] = Math.max(0.05, camera.target[1] + (dyPx * uy) * scale);
     camera.target[2] += (-dxPx * rz + dyPx * uz) * scale;
+    sanitizeWorkshopCamera();
   }
 
   function applyWorkshopZoomFactor(factor) {
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    sanitizeWorkshopCamera();
     camera.distance = clampWorkshopCameraDistance(camera.distance * factor);
   }
 
@@ -3167,7 +3191,7 @@ export async function mountUlgWorkshopDemo() {
   canvas.addEventListener('touchstart', (ev) => {
     if (ev.touches && ev.touches.length >= 2) {
       ev.preventDefault();
-      clearDrag();
+      clearDrag({ releaseCapture: false });
       const a = ev.touches[0];
       const b = ev.touches[1];
       lastTouchPinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -3201,6 +3225,13 @@ export async function mountUlgWorkshopDemo() {
     if (!ev.touches || ev.touches.length < 2) {
       lastTouchPinchDist = 0;
     }
+    if (!ev.touches || ev.touches.length === 0) {
+      activeTouchPointers.clear();
+      pinchState = null;
+      if (dragState?.pointerType === 'touch') {
+        clearDrag({ releaseCapture: false });
+      }
+    }
   };
   canvas.addEventListener('touchend', onTouchEndOrCancel, { passive: true, signal: sig });
   canvas.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true, signal: sig });
@@ -3224,13 +3255,12 @@ export async function mountUlgWorkshopDemo() {
       activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (activeTouchPointers.size >= 2) {
         const pts = [...activeTouchPointers.values()];
-        clearDrag();
+        clearDrag({ releaseCapture: false });
         pinchState = {
           lastSpan: Math.max(8, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
           lastMidX: 0.5 * (pts[0].x + pts[1].x),
           lastMidY: 0.5 * (pts[0].y + pts[1].y)
         };
-        try { canvas.setPointerCapture(ev.pointerId); } catch {}
         return;
       }
     }
@@ -3247,7 +3277,9 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     wingsCtrl.hideContextMenu();
-    try { canvas.setPointerCapture(ev.pointerId); } catch {}
+    if (ev.pointerType !== 'touch') {
+      try { canvas.setPointerCapture(ev.pointerId); } catch {}
+    }
     const { ndcX, ndcY, aspect } = canvasNdc(ev);
     const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
 
@@ -3260,6 +3292,7 @@ export async function mountUlgWorkshopDemo() {
             wingsCtrl.pushUndoSnapshot('Tweak');
             dragState = {
               pointerId: ev.pointerId,
+              pointerType: ev.pointerType || 'mouse',
               kind: 'tweak',
               startX: ev.clientX,
               startY: ev.clientY,
@@ -3279,6 +3312,7 @@ export async function mountUlgWorkshopDemo() {
           const startProj = projectRayOntoAxis(ray, selPart.pos, axis);
           dragState = {
             pointerId: ev.pointerId,
+            pointerType: ev.pointerType || 'mouse',
             kind: 'gizmo',
             gizmoMode: wingsCtrl.getGizmoMode(),
             axis,
@@ -3300,11 +3334,17 @@ export async function mountUlgWorkshopDemo() {
         if (changed) wingsCtrl.onPartSelectionChanged();
         dragState = {
           pointerId: ev.pointerId,
+          pointerType: ev.pointerType || 'mouse',
           kind: 'orbit',
+          wasRmb: false,
+          movedPx: 0,
           startX: ev.clientX,
           startY: ev.clientY,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
           startYaw: camera.yaw,
-          startPitch: camera.pitch
+          startPitch: camera.pitch,
+          startTarget: [...camera.target]
         };
         return;
       }
@@ -3344,7 +3384,7 @@ export async function mountUlgWorkshopDemo() {
         strength,
         radius: 0.42
       });
-      dragState = { pointerId: ev.pointerId, kind: 'interact', bodyIdx: bestBi, distT, toolCode, strength, pos: hitPos };
+      dragState = { pointerId: ev.pointerId, pointerType: ev.pointerType || 'mouse', kind: 'interact', bodyIdx: bestBi, distT, toolCode, strength, pos: hitPos };
       updateCanvasCursor();
       return;
     }
@@ -3428,16 +3468,24 @@ export async function mountUlgWorkshopDemo() {
         markAssemblyMutated({ refreshInspector: false });
       }
     } else if (dragState.kind === 'orbit') {
-      const dx = ev.clientX - dragState.lastX;
-      const dy = ev.clientY - dragState.lastY;
+      const prevX = Number.isFinite(dragState.lastX) ? dragState.lastX : dragState.startX;
+      const prevY = Number.isFinite(dragState.lastY) ? dragState.lastY : dragState.startY;
+      const dx = ev.clientX - prevX;
+      const dy = ev.clientY - prevY;
       dragState.lastX = ev.clientX;
       dragState.lastY = ev.clientY;
-      const sens = dragState.pointerType === 'touch' ? 0.0068 * 1.25 : 0.0068;
-      camera.yaw -= dx * sens;
-      camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch + dy * sens));
+      if (Number.isFinite(dx) && Number.isFinite(dy)) {
+        sanitizeWorkshopCamera();
+        const sens = dragState.pointerType === 'touch' ? 0.0068 * 1.25 : 0.0068;
+        camera.yaw -= dx * sens;
+        camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch + dy * sens));
+        sanitizeWorkshopCamera();
+      }
     } else if (dragState.kind === 'pan') {
-      const dx = ev.clientX - dragState.lastX;
-      const dy = ev.clientY - dragState.lastY;
+      const prevX = Number.isFinite(dragState.lastX) ? dragState.lastX : dragState.startX;
+      const prevY = Number.isFinite(dragState.lastY) ? dragState.lastY : dragState.startY;
+      const dx = ev.clientX - prevX;
+      const dy = ev.clientY - prevY;
       dragState.lastX = ev.clientX;
       dragState.lastY = ev.clientY;
       applyWorkshopScreenPan(dx, dy);

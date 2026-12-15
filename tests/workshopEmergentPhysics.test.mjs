@@ -62,6 +62,7 @@ import {
   compileWorkshopCollisionMeshes
 } from '../src/runtime/unified/workshopMeshPpfGpu.js';
 import {
+  buildCameraViewProj,
   buildGearMesh,
   pickPartAtRay
 } from '../src/demos/ulgWorkshopRenderer.js';
@@ -908,4 +909,15 @@ test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-st
       assert.ok(!(ox > 0.002 && oy > 0.002 && oz > 0.002), `Initial overlap between ${a.id} and ${b.id}: [${ox.toFixed(4)}, ${oy.toFixed(4)}, ${oz.toFixed(4)}]`);
     }
   }
+
+  // 5. Camera matrix builder must stay 100% finite (never produce black-screen NaN matrices) even on poisoned inputs
+  const safeCam = buildCameraViewProj({
+    yaw: Number.NaN,
+    pitch: Number.NaN,
+    distance: Number.NaN,
+    target: [Number.NaN, Number.POSITIVE_INFINITY, undefined]
+  }, Number.NaN);
+  assert.equal(safeCam.eye.every((v) => Number.isFinite(v)), true, 'eye must remain finite');
+  assert.equal(Array.from(safeCam.vp).every((v) => Number.isFinite(v)), true, 'vp must remain finite');
+  assert.equal(Array.from(safeCam.invVp).every((v) => Number.isFinite(v)), true, 'invVp must remain finite');
 });

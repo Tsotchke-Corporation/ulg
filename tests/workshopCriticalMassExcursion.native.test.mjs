@@ -389,55 +389,105 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.equal(autoSimCheck.loadedId, 'steam-piston-engine');
     assert.ok(autoSimCheck.hrefAfter.includes('preset=steam-piston-engine'), `Switching preset must sync URL (${autoSimCheck.hrefAfter})`);
 
-    // 9. Mobile 390x844 Workshop zoom-out proof (2-finger touch pinch-in + tap zoom-out button, zero overflow!)
+    // 9. Mobile 390x844 Workshop REAL CDP multi-touch zoom-out/zoom-in + part-touch non-blackout proof
     const mobileCtx = await browser.newContext({
       ignoreHTTPSErrors: true,
       viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
       isMobile: true,
       hasTouch: true
     });
     try {
       const mPage = await mobileCtx.newPage();
+      const cdp = await mobileCtx.newCDPSession(mPage);
       await mPage.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
       await mPage.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
-      const mobileZoomCheck = await mPage.evaluate(() => {
-        const canvas = document.getElementById('ws-canvas');
-        const distStart = window.__ulgWorkshop.getCamera().distance;
-        // 2-finger PointerEvent pinch-together (span 220 -> 90) must zoom camera OUT cleanly!
-        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 101, pointerType: 'touch', clientX: 80, clientY: 400, bubbles: true, cancelable: true }));
-        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 102, pointerType: 'touch', clientX: 300, clientY: 400, bubbles: true, cancelable: true }));
-        for (let step = 1; step <= 4; step += 1) {
-          const x1 = 80 + step * 16;
-          const x2 = 300 - step * 16;
-          canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 101, pointerType: 'touch', clientX: x1, clientY: 400, bubbles: true, cancelable: true }));
-          canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 102, pointerType: 'touch', clientX: x2, clientY: 400, bubbles: true, cancelable: true }));
-        }
-        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 102, pointerType: 'touch', clientX: 236, clientY: 400, bubbles: true }));
-        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 101, pointerType: 'touch', clientX: 144, clientY: 400, bubbles: true }));
-        const distAfterPinch = window.__ulgWorkshop.getCamera().distance;
+      await mPage.waitForTimeout(400);
+      const box = await mPage.locator('#ws-canvas').boundingBox();
+      const cx = Math.round(box.x + box.width * 0.5);
+      const cy = Math.round(box.y + box.height * 0.52);
 
+      // 9a. Touch directly on 3D machine parts (hitIdx >= 0) with 1st finger, jitter, then 2-finger pinch OUT & IN via real Chrome CDP TouchEvents!
+      const camStart = await mPage.evaluate(() => window.__ulgWorkshop.getCamera());
+      const distStart = camStart.distance;
+      for (const [ox, oy] of [[-25, 10], [20, 5], [0, -15]]) {
+        const x1 = cx + ox;
+        const y1 = cy + oy;
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x1, y: y1, id: 1 }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x1 + 6, y: y1 + 4, id: 1 }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      }
+      const camAfterPartTouch = await mPage.evaluate(() => window.__ulgWorkshop.getCamera());
+      // Real 2-finger pinch TOGETHER (span 220 -> 90) must zoom OUT smoothly WITHOUT spinning yaw or poisoning camera with NaN!
+      const yawBeforePinch = camAfterPartTouch.yaw;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: cy, id: 10 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: cy, id: 10 }, { x: 300, y: cy, id: 11 }] });
+      for (let step = 1; step <= 4; step += 1) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: 80 + step * 16, y: cy, id: 10 }, { x: 300 - step * 16, y: cy, id: 11 }]
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await mPage.waitForTimeout(250);
+      const camAfterPinchOut = await mPage.evaluate(() => window.__ulgWorkshop.getCamera());
+
+      // Real 2-finger spread APART (span 90 -> 210) must zoom IN smoothly!
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 145, y: cy, id: 12 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 145, y: cy, id: 12 }, { x: 235, y: cy, id: 13 }] });
+      for (let step = 1; step <= 4; step += 1) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: 145 - step * 15, y: cy, id: 12 }, { x: 235 + step * 15, y: cy, id: 13 }]
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await mPage.waitForTimeout(250);
+      const camAfterPinchIn = await mPage.evaluate(() => window.__ulgWorkshop.getCamera());
+
+      const mobileZoomCheck = await mPage.evaluate(({ distStart, yawBeforePinch, camAfterPinchOut, camAfterPinchIn }) => {
+        const pngAfterPinchLen = (window.__ulgWorkshop.capturePng?.() || '').length;
         // Tapping mobile zoom-out button (#btn-cam-zoom-out) zooms out further cleanly
         const btnOut = document.getElementById('btn-cam-zoom-out');
         for (let i = 0; i < 4; i += 1) btnOut?.click();
-        const distAfterBtns = window.__ulgWorkshop.getCamera().distance;
+        const camAfterBtns = window.__ulgWorkshop.getCamera();
         document.getElementById('btn-cam-frame')?.click();
-        const distAfterFrame = window.__ulgWorkshop.getCamera().distance;
+        const camAfterFrame = window.__ulgWorkshop.getCamera();
+        const isFiniteCam = (c) => Number.isFinite(c?.yaw) && Number.isFinite(c?.pitch) && Number.isFinite(c?.distance)
+          && Array.isArray(c?.target) && c.target.every((v) => Number.isFinite(v));
         return {
           distStart,
-          distAfterPinch,
-          distAfterBtns,
-          distAfterFrame,
+          distAfterPinchOut: camAfterPinchOut.distance,
+          distAfterPinchIn: camAfterPinchIn.distance,
+          yawDeltaDuringPinch: Math.abs(camAfterPinchOut.yaw - yawBeforePinch),
+          distAfterBtns: camAfterBtns.distance,
+          distAfterFrame: camAfterFrame.distance,
+          allFinite: isFiniteCam(camAfterPinchOut) && isFiniteCam(camAfterPinchIn) && isFiniteCam(camAfterBtns) && isFiniteCam(camAfterFrame),
+          pngAfterPinchLen,
           overflowX: document.documentElement.scrollWidth > window.innerWidth + 1
         };
-      });
+      }, { distStart, yawBeforePinch, camAfterPinchOut, camAfterPinchIn });
       console.log('WORKSHOP_MOBILE_ZOOM_CHECK=' + JSON.stringify(mobileZoomCheck));
+      assert.equal(mobileZoomCheck.allFinite, true, 'Mobile touch/pinch must never produce NaN camera state');
       assert.ok(
-        mobileZoomCheck.distAfterPinch > mobileZoomCheck.distStart * 1.4,
-        `Mobile 2-finger pinch must zoom Workshop camera OUT (${mobileZoomCheck.distStart.toFixed(2)} -> ${mobileZoomCheck.distAfterPinch.toFixed(2)})`
+        mobileZoomCheck.pngAfterPinchLen > 120_000,
+        `Mobile WebGPU canvas must remain rendered (non-black) after part-touch + pinch (pngLen=${mobileZoomCheck.pngAfterPinchLen})`
       );
       assert.ok(
-        mobileZoomCheck.distAfterBtns > mobileZoomCheck.distAfterPinch * 1.5,
-        `Mobile zoom-out button must zoom further OUT (${mobileZoomCheck.distAfterPinch.toFixed(2)} -> ${mobileZoomCheck.distAfterBtns.toFixed(2)})`
+        mobileZoomCheck.yawDeltaDuringPinch < 0.05,
+        `2-finger pinch must NOT spin camera yaw via lostpointercapture (yawDelta=${mobileZoomCheck.yawDeltaDuringPinch.toFixed(4)})`
+      );
+      assert.ok(
+        mobileZoomCheck.distAfterPinchOut > mobileZoomCheck.distStart * 1.4,
+        `Mobile 2-finger pinch-in must zoom Workshop camera OUT (${mobileZoomCheck.distStart.toFixed(2)} -> ${mobileZoomCheck.distAfterPinchOut.toFixed(2)})`
+      );
+      assert.ok(
+        mobileZoomCheck.distAfterPinchIn < mobileZoomCheck.distAfterPinchOut * 0.85,
+        `Mobile 2-finger spread must zoom Workshop camera IN (${mobileZoomCheck.distAfterPinchOut.toFixed(2)} -> ${mobileZoomCheck.distAfterPinchIn.toFixed(2)})`
+      );
+      assert.ok(
+        mobileZoomCheck.distAfterBtns > mobileZoomCheck.distAfterPinchIn * 1.5,
+        `Mobile zoom-out button must zoom further OUT (${mobileZoomCheck.distAfterPinchIn.toFixed(2)} -> ${mobileZoomCheck.distAfterBtns.toFixed(2)})`
       );
       assert.ok(
         Math.abs(mobileZoomCheck.distAfterFrame - mobileZoomCheck.distStart) < 0.2,

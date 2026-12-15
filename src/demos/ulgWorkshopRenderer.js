@@ -68,7 +68,7 @@ function invertMat4(m) {
   const b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;
   const b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
   let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-  if (Math.abs(det) < 1e-12) return inv;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return inv;
   det = 1.0 / det;
   inv[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
   inv[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
@@ -90,17 +90,21 @@ function invertMat4(m) {
 }
 
 export function buildCameraViewProj(camera, aspect) {
-  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera.pitch) ? camera.pitch : 0.42));
-  const yaw = Number.isFinite(camera.yaw) ? camera.yaw : 0.62;
-  const dist = Math.max(0.25, Number.isFinite(camera.distance) ? camera.distance : 2.65);
+  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera?.pitch) ? camera.pitch : 0.42));
+  const yaw = Number.isFinite(camera?.yaw) ? camera.yaw : 0.62;
+  const dist = Math.max(0.25, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
+  const tx = Number.isFinite(camera?.target?.[0]) ? camera.target[0] : 0;
+  const ty = Number.isFinite(camera?.target?.[1]) ? camera.target[1] : 0.55;
+  const tz = Number.isFinite(camera?.target?.[2]) ? camera.target[2] : 0;
+  const safeAspect = Number.isFinite(aspect) && aspect > 0.05 ? aspect : 1.0;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
   const eye = [
-    camera.target[0] + dist * cp * sy,
-    camera.target[1] + dist * sp,
-    camera.target[2] + dist * cp * cy
+    tx + dist * cp * sy,
+    ty + dist * sp,
+    tz + dist * cp * cy
   ];
-  const f = normalize3([camera.target[0] - eye[0], camera.target[1] - eye[1], camera.target[2] - eye[2]]);
+  const f = normalize3([tx - eye[0], ty - eye[1], tz - eye[2]]);
   const rawR = cross3(f, [0, 1, 0]);
   const r = Math.hypot(rawR[0], rawR[1], rawR[2]) > 1e-5
     ? normalize3(rawR)
@@ -118,7 +122,7 @@ export function buildCameraViewProj(camera, aspect) {
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
-    t / Math.max(0.2, aspect), 0, 0, 0,
+    t / Math.max(0.2, safeAspect), 0, 0, 0,
     0, t, 0, 0,
     0, 0, far * nf, -1,
     0, 0, near * far * nf, 0

@@ -93,7 +93,7 @@ export function createTargetOrbitControls(domElement, {
   }
 
   function panByPixels(dx, dy) {
-    if (!enablePan) return;
+    if (!enablePan || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     // Compute orthonormal screen-space right & up vectors from current spherical orientation
     const cp = Math.cos(state.pitch);
     const sp = Math.sin(state.pitch);
@@ -120,7 +120,7 @@ export function createTargetOrbitControls(domElement, {
   }
 
   function rotateByPixels(dx, dy, pointerType = 'mouse') {
-    if (!enableRotate) return;
+    if (!enableRotate || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     const sens = pointerType === 'touch' ? rotateSpeed * 1.25 : rotateSpeed;
     const yawSign = invertYaw ? 1 : -1;
     desired.yaw += yawSign * dx * sens;
@@ -133,7 +133,7 @@ export function createTargetOrbitControls(domElement, {
   }
 
   function dollyByFactor(factor) {
-    if (!enableZoom) return;
+    if (!enableZoom || !Number.isFinite(factor) || factor <= 0) return;
     desired.dist = clamp(desired.dist * factor, minDist, maxDist);
     if (!enableDamping) {
       state.dist = desired.dist;
@@ -162,7 +162,9 @@ export function createTargetOrbitControls(domElement, {
   const onPointerDown = (e) => {
     if (disposed || shouldIgnorePointer?.(e)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
-    try { domElement.setPointerCapture?.(e.pointerId); } catch {}
+    if (e.pointerType !== 'touch') {
+      try { domElement.setPointerCapture?.(e.pointerId); } catch {}
+    }
 
     if (pointers.size === 1) {
       const wantsPan = enablePan && (
@@ -244,7 +246,9 @@ export function createTargetOrbitControls(domElement, {
     );
     const clickType = downInfo?.pointerType || e.pointerType;
     pointers.delete(e.pointerId);
-    try { domElement.releasePointerCapture?.(e.pointerId); } catch {}
+    if (e.pointerType !== 'touch') {
+      try { domElement.releasePointerCapture?.(e.pointerId); } catch {}
+    }
 
     if (pointers.size === 1) {
       const rem = [...pointers.values()][0];
@@ -320,6 +324,16 @@ export function createTargetOrbitControls(domElement, {
   const onTouchEndOrCancel = (e) => {
     if (!e.touches || e.touches.length < 2) {
       lastTouchPinchDist = 0;
+    }
+    if (!e.touches || e.touches.length === 0) {
+      for (const [id, pt] of [...pointers.entries()]) {
+        if (pt.type === 'touch') pointers.delete(id);
+      }
+      if (pointers.size === 0) {
+        mode = 'none';
+        lastPinchDist = 0;
+        downInfo = null;
+      }
     }
   };
 

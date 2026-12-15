@@ -773,6 +773,7 @@ export function resolveSphMountedArchitectureControlState({
 
 export function resolveSphResidentInterfaceRefreshContinuationPolicy({
   schroederSimulationEnabled = false,
+  eshkolSse1Engine = false,
   residentComputeManagerMode = 'direct',
   workerOwnedResidentLaneActive = false,
   pressureEnabled = true,
@@ -789,9 +790,11 @@ export function resolveSphResidentInterfaceRefreshContinuationPolicy({
     schroederSimulationEnabled === true
     && workerOwnedResidentLaneActive === true
   );
+  const canonicalEshkolSse1HotLoop = Boolean(eshkolSse1Engine === true);
   const canonicalSchroederHotLoop = Boolean(
     canonicalSchroederDirectHotLoop
     || canonicalSchroederWorkerHotLoop
+    || canonicalEshkolSse1HotLoop
   );
   const legacyPressureRowContinuationGate = Boolean(
     !canonicalSchroederHotLoop
@@ -3340,7 +3343,7 @@ function residentGpuReadbackParticipantControls(source) {
     valid: Boolean(
       backend.present
       && backend.data
-      && backend.value === 'webgpu'
+      && (backend.value === 'webgpu' || backend.value === 'eshkol-sse1')
       && readbackMode.present
       && readbackMode.data
       && typeof readbackMode.value === 'string'

@@ -253,19 +253,32 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.ok(proof.presetDrop.peakMpmActive > 0, `Preset u235-critical-drop spawns molten MPM debris (${proof.presetDrop.peakMpmActive})`);
     assert.ok(proof.presetDrop.witnessMaxDispM > 0.15 && proof.presetDrop.witnessMaxTempK > 305.0, `Preset u235-critical-drop blasts & heats Al witness (disp=${proof.presetDrop.witnessMaxDispM.toFixed(3)}m, T=${proof.presetDrop.witnessMaxTempK.toFixed(1)}K)`);
 
-    // 7. Live workshop.html?preset=u235-critical-drop runs the REAL interactive UI session (gridDims [24,22,24]) cleanly!
+    // 7. Live workshop.html?preset=u235-critical-drop runs the REAL interactive UI session (gridDims [24,22,24])
+    //    AND blasts/knocks over multiple surrounding blast-range props!
     await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
     const liveUiRun = await page.evaluate(async () => {
       const asm = window.__ulgWorkshop.getAssembly();
+      const startMode = window.__ulgWorkshop.getMode();
       window.__ulgWorkshop.setMode('simulate');
+      const tel0 = window.__ulgWorkshop.getTelemetry();
+      const compiled = window.__ulgWorkshop.getCompiled();
+      const propIndices = compiled.bodies
+        .filter((b) => !b.isStatic && !String(b.key || '').includes('drop-sphere'))
+        .map((b) => b.bodyIdx);
+      const initPos = new Map();
+      for (const b of tel0?.bodies || []) {
+        initPos.set(b.bodyIdx, [...b.pos]);
+      }
       let earlyKeff = 0;
       let peakKeff = 0;
       let peakPowW = 0;
       let peakTempK = 0;
       let peakPBar = 0;
       let peakMpm = 0;
-      for (let f = 1; f <= 42; f += 1) {
+      const maxDispByBody = new Map();
+      const maxTiltByBody = new Map();
+      for (let f = 1; f <= 52; f += 1) {
         const tel = await window.__ulgWorkshop.stepOnce(1);
         const k = Number(tel?.nucPeakKInf) || 0;
         const p = Number(tel?.nucFissionPowerW) || 0;
@@ -278,11 +291,50 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         peakTempK = Math.max(peakTempK, t);
         peakPBar = Math.max(peakPBar, pb);
         peakMpm = Math.max(peakMpm, mc);
+        for (const b of tel?.bodies || []) {
+          const p0 = initPos.get(b.bodyIdx);
+          if (!p0) continue;
+          const d = Math.hypot(b.pos[0] - p0[0], b.pos[1] - p0[1], b.pos[2] - p0[2]);
+          if (d > (maxDispByBody.get(b.bodyIdx) || 0)) maxDispByBody.set(b.bodyIdx, d);
+          const q = b.quat || [0, 0, 0, 1];
+          // World up-axis dot product of body local +Y axis: 1 - 2*(qx^2 + qz^2)
+          const upDot = Math.max(-1, Math.min(1, 1 - 2 * (q[0] * q[0] + q[2] * q[2])));
+          const tiltDeg = (Math.acos(upDot) * 180) / Math.PI;
+          if (tiltDeg > (maxTiltByBody.get(b.bodyIdx) || 0)) maxTiltByBody.set(b.bodyIdx, tiltDeg);
+        }
       }
+      let knockedCount = 0;
+      let maxPropDispM = 0;
+      let maxPropTiltDeg = 0;
+      for (const bi of propIndices) {
+        const d = maxDispByBody.get(bi) || 0;
+        const tilt = maxTiltByBody.get(bi) || 0;
+        if (d > maxPropDispM) maxPropDispM = d;
+        if (tilt > maxPropTiltDeg) maxPropTiltDeg = tilt;
+        if (d >= 0.08 || tilt >= 12.0) knockedCount += 1;
+      }
+      // Verify extended wheel zoom-out past old 12 m limit!
+      const canvas = document.getElementById('ws-canvas');
+      const camBefore = window.__ulgWorkshop.getCamera();
+      for (let w = 0; w < 22; w += 1) {
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 260, bubbles: true, cancelable: true }));
+      }
+      const camAfterZoomOut = window.__ulgWorkshop.getCamera();
+      const linkDirectHref = document.getElementById('link-preset-direct')?.getAttribute('href') || '';
+      const linkSimHref = document.getElementById('link-preset-sim')?.getAttribute('href') || '';
       return {
         id: asm.id,
+        startMode,
         partCount: asm.parts.length,
+        propCount: propIndices.length,
+        knockedCount,
+        maxPropDispM,
+        maxPropTiltDeg,
         selVal: document.getElementById('sel-preset')?.value || '',
+        camDistBefore: camBefore.distance,
+        camDistAfterZoomOut: camAfterZoomOut.distance,
+        linkDirectHref,
+        linkSimHref,
         earlyKeff,
         peakKeff,
         peakPowW,
@@ -293,13 +345,108 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     });
     console.log('WORKSHOP_CRITICAL_MASS_LIVE_UI=' + JSON.stringify(liveUiRun));
     assert.equal(liveUiRun.id, 'u235-critical-drop');
-    assert.equal(liveUiRun.partCount, 6);
+    assert.equal(liveUiRun.startMode, 'build');
+    assert.equal(liveUiRun.partCount, 22);
     assert.equal(liveUiRun.selVal, 'u235-critical-drop');
     assert.ok(liveUiRun.earlyKeff < 1.0, `Live UI u235-critical-drop starts subcritical (earlyKeff=${liveUiRun.earlyKeff})`);
     assert.ok(liveUiRun.peakKeff > 1.0, `Live UI u235-critical-drop crosses supercriticality (peakKeff=${liveUiRun.peakKeff})`);
     assert.ok(liveUiRun.peakPowW > 1.0e6, `Live UI u235-critical-drop erupts > 1 MW (${liveUiRun.peakPowW} W)`);
     assert.ok(liveUiRun.peakTempK > 1405.0, `Live UI u235-critical-drop melts uranium (${liveUiRun.peakTempK} K)`);
     assert.ok(liveUiRun.peakMpm > 0, `Live UI u235-critical-drop spawns molten MPM debris (${liveUiRun.peakMpm})`);
+    assert.ok(
+      liveUiRun.knockedCount >= 8 && liveUiRun.maxPropDispM > 0.20,
+      `Blast wave must knock over / displace >= 8 surrounding props (knocked=${liveUiRun.knockedCount}/${liveUiRun.propCount}, maxDisp=${liveUiRun.maxPropDispM.toFixed(3)}m, maxTilt=${liveUiRun.maxPropTiltDeg.toFixed(1)}deg)`
+    );
+    assert.ok(
+      liveUiRun.camDistAfterZoomOut > 24.0 && liveUiRun.camDistAfterZoomOut <= 48.0,
+      `Extended wheel zoom-out must exceed 24m (got ${liveUiRun.camDistAfterZoomOut.toFixed(2)}m)`
+    );
+    assert.ok(liveUiRun.linkDirectHref.includes('preset=u235-critical-drop'), `Direct link must target preset (${liveUiRun.linkDirectHref})`);
+    assert.ok(liveUiRun.linkSimHref.includes('preset=u235-critical-drop') && liveUiRun.linkSimHref.includes('sim=true'), `Auto-sim link must include sim=true (${liveUiRun.linkSimHref})`);
+
+    // 8. Direct preset link + ?sim=true immediately starts simulation on load (zero clicks!) & switching presets updates URL
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&sim=true`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
+    await page.waitForFunction(
+      () => (window.__ulgWorkshop?.getTelemetry?.()?.simTimeS || 0) > 0.05,
+      null,
+      { timeout: 15_000, polling: 100 }
+    );
+    const autoSimCheck = await page.evaluate(() => {
+      const modeNow = window.__ulgWorkshop.getMode();
+      const playingNow = window.__ulgWorkshop.isPlaying();
+      const simT = window.__ulgWorkshop.getTelemetry()?.simTimeS || 0;
+      const hrefBefore = window.location.search;
+      window.__ulgWorkshop.loadPreset('steam-piston-engine');
+      const hrefAfter = window.location.search;
+      const loadedId = window.__ulgWorkshop.getAssembly().id;
+      return { modeNow, playingNow, simT, hrefBefore, hrefAfter, loadedId };
+    });
+    console.log('WORKSHOP_AUTOSIM_AND_LINKS=' + JSON.stringify(autoSimCheck));
+    assert.equal(autoSimCheck.modeNow, 'simulate', '?sim=true must start immediately in simulate mode');
+    assert.equal(autoSimCheck.playingNow, true, '?sim=true must start playing immediately');
+    assert.ok(autoSimCheck.simT > 0.05, `?sim=true must advance simulation clock automatically (simT=${autoSimCheck.simT})`);
+    assert.equal(autoSimCheck.loadedId, 'steam-piston-engine');
+    assert.ok(autoSimCheck.hrefAfter.includes('preset=steam-piston-engine'), `Switching preset must sync URL (${autoSimCheck.hrefAfter})`);
+
+    // 9. Mobile 390x844 Workshop zoom-out proof (2-finger touch pinch-in + tap zoom-out button, zero overflow!)
+    const mobileCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true
+    });
+    try {
+      const mPage = await mobileCtx.newPage();
+      await mPage.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
+      await mPage.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
+      const mobileZoomCheck = await mPage.evaluate(() => {
+        const canvas = document.getElementById('ws-canvas');
+        const distStart = window.__ulgWorkshop.getCamera().distance;
+        // 2-finger PointerEvent pinch-together (span 220 -> 90) must zoom camera OUT cleanly!
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 101, pointerType: 'touch', clientX: 80, clientY: 400, bubbles: true, cancelable: true }));
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 102, pointerType: 'touch', clientX: 300, clientY: 400, bubbles: true, cancelable: true }));
+        for (let step = 1; step <= 4; step += 1) {
+          const x1 = 80 + step * 16;
+          const x2 = 300 - step * 16;
+          canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 101, pointerType: 'touch', clientX: x1, clientY: 400, bubbles: true, cancelable: true }));
+          canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 102, pointerType: 'touch', clientX: x2, clientY: 400, bubbles: true, cancelable: true }));
+        }
+        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 102, pointerType: 'touch', clientX: 236, clientY: 400, bubbles: true }));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 101, pointerType: 'touch', clientX: 144, clientY: 400, bubbles: true }));
+        const distAfterPinch = window.__ulgWorkshop.getCamera().distance;
+
+        // Tapping mobile zoom-out button (#btn-cam-zoom-out) zooms out further cleanly
+        const btnOut = document.getElementById('btn-cam-zoom-out');
+        for (let i = 0; i < 4; i += 1) btnOut?.click();
+        const distAfterBtns = window.__ulgWorkshop.getCamera().distance;
+        document.getElementById('btn-cam-frame')?.click();
+        const distAfterFrame = window.__ulgWorkshop.getCamera().distance;
+        return {
+          distStart,
+          distAfterPinch,
+          distAfterBtns,
+          distAfterFrame,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1
+        };
+      });
+      console.log('WORKSHOP_MOBILE_ZOOM_CHECK=' + JSON.stringify(mobileZoomCheck));
+      assert.ok(
+        mobileZoomCheck.distAfterPinch > mobileZoomCheck.distStart * 1.4,
+        `Mobile 2-finger pinch must zoom Workshop camera OUT (${mobileZoomCheck.distStart.toFixed(2)} -> ${mobileZoomCheck.distAfterPinch.toFixed(2)})`
+      );
+      assert.ok(
+        mobileZoomCheck.distAfterBtns > mobileZoomCheck.distAfterPinch * 1.5,
+        `Mobile zoom-out button must zoom further OUT (${mobileZoomCheck.distAfterPinch.toFixed(2)} -> ${mobileZoomCheck.distAfterBtns.toFixed(2)})`
+      );
+      assert.ok(
+        Math.abs(mobileZoomCheck.distAfterFrame - mobileZoomCheck.distStart) < 0.2,
+        `Reframe button must restore default framing (${mobileZoomCheck.distAfterFrame.toFixed(2)} vs ${mobileZoomCheck.distStart.toFixed(2)})`
+      );
+      assert.equal(mobileZoomCheck.overflowX, false, 'Mobile Workshop must have zero horizontal overflow');
+    } finally {
+      await mobileCtx.close();
+    }
 
     await ctx.close();
   } finally {

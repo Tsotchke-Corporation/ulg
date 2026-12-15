@@ -37,6 +37,12 @@ import {
   tagWebGpuBufferDevice
 } from '../../src/runtime/sph/sphGpuDeviceIdentity.js';
 import {
+  ensureSphGpuParticleBufferSetBorrowLifecycle
+} from '../../src/runtime/sph/sphGpuBuffers.js';
+import {
+  createGpuReadbackTelemetry
+} from '../../src/runtime/sph/sphGpuReadbackTelemetry.js';
+import {
   createCanonicalEshkolMpmOperator,
   compileEskLawModule
 } from './canonicalMpmEngine.js';
@@ -1622,27 +1628,46 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     ...terminalLineage,
     time: nextSimTimeS,
     stateBuffer: nextStateBuffer,
+    ownsStateBuffer: true,
     thermoBuffer: nextThermoBuffer || sourceSphUpload.thermoBuffer,
-    ...(nextThermoBuffer ? { ownsThermoBuffer: true } : {}),
-    ...(sourceSphUpload.dispersedMediumOptics != null || sourceSphUpload.ownsDispersedMediumOpticsBuffer === true
-      ? { ownsDispersedMediumOpticsBuffer: false }
-      : {}),
+    ownsThermoBuffer: Boolean(nextThermoBuffer),
     identityBuffer: sourceSphUpload.identityBuffer,
+    ownsIdentityBuffer: false,
     ...(deferIdentityTransfer
       ? {
-        ownsIdentityBuffer: false,
         identityOwnership: 'deferred-source-to-continuation-transfer'
       }
+      : {}),
+    ...(sourceSphUpload.materialPropertyBankWarmInputBuffer
+      ? { ownsMaterialPropertyBankWarmInputBuffer: false }
+      : {}),
+    ...(sourceSphUpload.materialPropertyBankParticleSizeBuffer
+      ? { ownsMaterialPropertyBankParticleSizeBuffer: false }
       : {}),
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
   delete nextSphUpload.exactMassInventory;
   delete nextSphUpload.exactMassInventoryRange;
+  delete nextSphUpload.exactMassBuffer;
+  delete nextSphUpload.exactMassLedger;
+  delete nextSphUpload.exactEnergyRows;
+  delete nextSphUpload.dispersedMediumOptics;
+  delete nextSphUpload.ownsDispersedMediumOpticsBuffer;
+  delete nextSphUpload.dispersedMediumOpticsBuffer;
+  delete nextSphUpload.dispersedMediumOpticsSidecar;
+  ensureSphGpuParticleBufferSetBorrowLifecycle(nextSphUpload);
   const nextMlsUpload = {
     ...sourceMlsUpload,
     ...terminalLineage,
     time: nextSimTimeS,
     mechanicsBuffer: nextMechanicsBuffer,
+    ownsMechanicsBuffer: true,
+    ...(sourceMlsUpload.materialPropertyBankWarmInputBuffer
+      ? { ownsMaterialPropertyBankWarmInputBuffer: false }
+      : {}),
+    ...(sourceMlsUpload.materialPropertyBankParticleSizeBuffer
+      ? { ownsMaterialPropertyBankParticleSizeBuffer: false }
+      : {}),
     ...(phaseCarrierPlan ? { phaseCarrierPlan } : {})
   };
   const nextParticleUploads = {
@@ -1712,15 +1737,30 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     engineBackend: 'eshkol-sse1'
   };
 
+  const readbackTelemetry = createGpuReadbackTelemetry({
+    scope: 'eshkol-sse1-fused-resident-steps',
+    mapAsyncCount: readPolytopeAudit ? 1 : 0,
+    readbackBytes: readPolytopeAudit ? 96 : 0,
+    hostQueueFenceCount: 0,
+    finalDiagnosticMapAsyncCount: readPolytopeAudit ? 1 : 0,
+    finalDiagnosticReadbackBytes: readPolytopeAudit ? 96 : 0,
+    complete: true
+  });
+
   const finalStep = {
     backend: 'eshkol-sse1',
+    engineBackend: 'eshkol-sse1',
     stepCount,
+    nextSphParticleState,
+    nextMlsMpmParticleState,
     nextParticleUploads,
     nextParticleBufferMode: 'resident-gpu-only',
     readbackMode,
     fullParticleReadbackPerformed: false,
     fullParticleReadbackFree: true,
     residentContinuationReady: true,
+    continuationAvailable: true,
+    ...readbackTelemetry,
     mapAsyncCount: readPolytopeAudit ? 1 : 0,
     readbackBytes: readPolytopeAudit ? 96 : 0,
     hostQueueFenceCount: 0,
@@ -1756,6 +1796,8 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     fullParticleReadbackPerformed: false,
     fullParticleReadbackFree: true,
     residentContinuationReady: true,
+    continuationAvailable: true,
+    ...readbackTelemetry,
     mapAsyncCount: readPolytopeAudit ? 1 : 0,
     readbackBytes: readPolytopeAudit ? 96 : 0,
     hostQueueFenceCount: 0,

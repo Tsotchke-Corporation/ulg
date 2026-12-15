@@ -37,6 +37,7 @@ import {
   resolveSphRendererSurfaceStartupSelection,
   resolveSphNativeWebGpuStartupPreflight,
   resolveSphResidentScheduleAdmission,
+  resolveSphResidentInterfaceRefreshContinuationPolicy,
   resolveSphResidentScheduleStepCount,
   resolveSphSimulationRuntimePrerequisite,
   isSphResidentTerminalAutoScheduleError,
@@ -4017,4 +4018,70 @@ test('resident stage-order trace is capped and stores compact execution summarie
   assert.equal(trace.lastEvent.status, 'resident-execution-complete');
   assert.equal(trace.lastEvent.executionSummary.backend, 'webgpu');
   assert.equal(trace.lastEvent.executionSummary.diagnostics.activeGridNodeCount, 12);
+});
+
+test('resident GPU continuation accepts certified eshkol-sse1 uploads and fails closed without telemetry', () => {
+  const sse1Execution = retainedGpuContinuationExecution({
+    backend: 'eshkol-sse1',
+    continuationAvailable: true,
+    finalStep: {
+      ...certifiedContinuationParticipant('eshkol-sse1-fused-resident-steps'),
+      backend: 'eshkol-sse1',
+      continuationAvailable: true
+    }
+  });
+  assert.equal(
+    residentGpuContinuationEvidenceReady(sse1Execution),
+    true,
+    'certified eshkol-sse1 resident execution must be admitted for mobile/main-native continuation'
+  );
+
+  const withoutTelemetry = withoutCanonicalReadbackTelemetry(sse1Execution);
+  assert.equal(
+    residentGpuContinuationEvidenceReady(withoutTelemetry),
+    false,
+    'eshkol-sse1 execution must still fail closed when canonical readback telemetry is absent'
+  );
+
+  const missingStateBuffer = retainedGpuContinuationExecution({
+    backend: 'eshkol-sse1',
+    nextParticleUploads: {
+      ...sse1Execution.nextParticleUploads,
+      sphParticleUpload: {
+        ...sse1Execution.nextParticleUploads.sphParticleUpload,
+        stateBuffer: null
+      }
+    }
+  });
+  assert.equal(
+    residentGpuContinuationEvidenceReady(missingStateBuffer),
+    false,
+    'eshkol-sse1 execution must still fail closed when stateBuffer is missing'
+  );
+});
+
+test('mobile/direct eshkol-sse1 reacting runs bypass legacy pressure-row continuation block', () => {
+  const sse1MobilePolicy = resolveSphResidentInterfaceRefreshContinuationPolicy({
+    schroederSimulationEnabled: false,
+    eshkolSse1Engine: true,
+    residentComputeManagerMode: 'direct',
+    pressureEnabled: true,
+    reactionsEnabled: true,
+    reactionCount: 2
+  });
+  assert.equal(sse1MobilePolicy.canonicalSchroederHotLoop, true);
+  assert.equal(sse1MobilePolicy.requireInterfaceBeforeNextResidentContinuation, false);
+  assert.equal(sse1MobilePolicy.startLegacyPostStepInterfaceRefresh, false);
+  assert.equal(sse1MobilePolicy.awaitLegacyPostStepInterfaceRefresh, false);
+
+  const legacyDirectPolicy = resolveSphResidentInterfaceRefreshContinuationPolicy({
+    schroederSimulationEnabled: false,
+    eshkolSse1Engine: false,
+    residentComputeManagerMode: 'direct',
+    pressureEnabled: true,
+    reactionsEnabled: true,
+    reactionCount: 2
+  });
+  assert.equal(legacyDirectPolicy.canonicalSchroederHotLoop, false);
+  assert.equal(legacyDirectPolicy.requireInterfaceBeforeNextResidentContinuation, true);
 });

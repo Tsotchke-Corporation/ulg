@@ -1706,7 +1706,7 @@ export function buildWorkshopPresets() {
   const criticalMassDrop = {
     id: 'u235-critical-drop',
     name: '9. Critical Mass Drop (U-235 Sphere + Cylinder)',
-    description: 'First-principles 3D critical mass excursion! Alone, both the U-235 sphere (23 kg, k_eff < 0.2) and the U-235 hollow cylinder (k_eff ~ 0.8) stay cold and subcritical. Dropping the sphere through the bore crosses prompt criticality (k_eff > 1), erupting in a multi-GW flash, melting uranium into expanding MPM debris, and driving an FVM air shockwave that heats and blasts both Al witness blocks outward. Try swapping either piece to U-238 in the Inspector to see it stay completely inert!',
+    description: 'First-principles 3D critical mass excursion! Alone, the U-235 sphere and hollow cylinder stay cold (k_eff < 1). Dropping the sphere through the bore triggers a multi-GW flash, molten MPM debris, and an FVM blast knocking over surrounding towers, dominoes, drums & glass panels. Swap either to U-238 to stay inert!',
     environment: 'earth_lab',
     parts: [
       { id: 'hollow-cyl', name: 'U-235 Hollow Cylinder', shape: 'Tube', material: 'U@U-235', pos: [0, 0.22, 0], scale: [0.122, 0.105, 0.122], innerRadiusRatio: 0.630, isStatic: true },
@@ -1714,7 +1714,28 @@ export function buildWorkshopPresets() {
       { id: 'stand-leg-l', name: 'Al Support Leg (-X)', shape: 'Box', material: 'Al', pos: [-0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
       { id: 'drop-sphere', name: 'U-235 Falling Sphere', shape: 'Sphere', material: 'U@U-235', pos: [0, 0.50, 0], scale: [0.066, 0.066, 0.066], isStatic: false },
       { id: 'witness-al', name: 'Al Witness Block (+X)', shape: 'Box', material: 'Al', pos: [0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false },
-      { id: 'witness-al-l', name: 'Al Witness Block (-X)', shape: 'Box', material: 'Al', pos: [-0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false }
+      { id: 'witness-al-l', name: 'Al Witness Block (-X)', shape: 'Box', material: 'Al', pos: [-0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false },
+      // Outer X-axis domino slabs behind the Al witness blocks (shockwave + rigid-body chain knockdown)
+      { id: 'domino-al-r', name: 'Al Blast Domino (+X)', shape: 'Box', material: 'Al', pos: [0.50, 0.145, 0], scale: [0.026, 0.145, 0.08], isStatic: false },
+      { id: 'domino-al-l', name: 'Al Blast Domino (-X)', shape: 'Box', material: 'Al', pos: [-0.50, 0.145, 0], scale: [0.026, 0.145, 0.08], isStatic: false },
+      // Back (-Z) two-tier Al/Cu block tower + SiO2 glass blast panel
+      { id: 'tower-al-b-bot', name: 'Al Tower Base (-Z)', shape: 'Box', material: 'Al', pos: [0, 0.09, -0.35], scale: [0.055, 0.09, 0.055], isStatic: false },
+      { id: 'tower-cu-b-top', name: 'Cu Tower Cap (-Z)', shape: 'Box', material: 'Cu', pos: [0, 0.24, -0.35], scale: [0.042, 0.06, 0.042], isStatic: false },
+      { id: 'monolith-sio2-b', name: 'SiO2 Glass Panel (-Z)', shape: 'Box', material: 'SiO2', pos: [0, 0.135, -0.50], scale: [0.115, 0.135, 0.024], isStatic: false },
+      // Front (+Z) flanked witness pillars + low SiO2 blast panel (preserves open camera sightline into bore)
+      { id: 'pillar-al-fl', name: 'Al Witness Pillar (-X,+Z)', shape: 'Box', material: 'Al', pos: [-0.22, 0.11, 0.37], scale: [0.042, 0.11, 0.042], isStatic: false },
+      { id: 'pillar-ti-fr', name: 'Ti Witness Pillar (+X,+Z)', shape: 'Box', material: 'Ti', pos: [0.22, 0.11, 0.37], scale: [0.042, 0.11, 0.042], isStatic: false },
+      { id: 'monolith-sio2-f', name: 'SiO2 Glass Panel (+Z)', shape: 'Box', material: 'SiO2', pos: [0, 0.095, 0.52], scale: [0.115, 0.095, 0.024], isStatic: false },
+      // Four diagonal metallic test drums around the perimeter
+      { id: 'drum-al-pp', name: 'Al Test Drum (+X,+Z)', shape: 'Cylinder', material: 'Al', pos: [0.42, 0.12, 0.42], scale: [0.052, 0.12, 0.052], isStatic: false },
+      { id: 'drum-al-np', name: 'Al Test Drum (-X,+Z)', shape: 'Cylinder', material: 'Al', pos: [-0.42, 0.12, 0.42], scale: [0.052, 0.12, 0.052], isStatic: false },
+      { id: 'drum-fe-pn', name: 'Fe Test Drum (+X,-Z)', shape: 'Cylinder', material: 'Fe', pos: [0.42, 0.12, -0.42], scale: [0.052, 0.12, 0.052], isStatic: false },
+      { id: 'drum-fe-nn', name: 'Fe Test Drum (-X,-Z)', shape: 'Cylinder', material: 'Fe', pos: [-0.42, 0.12, -0.42], scale: [0.052, 0.12, 0.052], isStatic: false },
+      // Side stacked Al + Ti target crates
+      { id: 'stack-al-rn-bot', name: 'Al Crate Base (+X,-Z)', shape: 'Box', material: 'Al', pos: [0.44, 0.07, -0.22], scale: [0.045, 0.07, 0.045], isStatic: false },
+      { id: 'stack-ti-rn-top', name: 'Ti Crate Top (+X,-Z)', shape: 'Box', material: 'Ti', pos: [0.44, 0.20, -0.22], scale: [0.036, 0.06, 0.036], isStatic: false },
+      { id: 'stack-al-ln-bot', name: 'Al Crate Base (-X,-Z)', shape: 'Box', material: 'Al', pos: [-0.44, 0.07, -0.22], scale: [0.045, 0.07, 0.045], isStatic: false },
+      { id: 'stack-ti-ln-top', name: 'Ti Crate Top (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-0.44, 0.20, -0.22], scale: [0.036, 0.06, 0.036], isStatic: false }
     ]
   };
 

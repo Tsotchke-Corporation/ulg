@@ -27,6 +27,8 @@ export function createTargetOrbitControls(domElement, {
   maxDist = 48.0,
   minPitch = -1.42,
   maxPitch = 1.42,
+  minTargetY = -Infinity,
+  maxTargetY = Infinity,
   rotateSpeed = 0.0068,
   zoomSpeed = 0.11,
   panSpeed = 0.0016,
@@ -35,6 +37,11 @@ export function createTargetOrbitControls(domElement, {
   enablePan = true,
   enableZoom = true,
   enableRotate = true,
+  allowShiftPan = true,
+  allowAltPan = false,
+  enableKeyboardZoom = true,
+  enableDoubleClickReset = true,
+  enableDoubleTapReset = true,
   invertYaw = false,
   shouldIgnorePointer = null,
   onClick = null,
@@ -42,11 +49,13 @@ export function createTargetOrbitControls(domElement, {
 } = {}) {
   let disposed = false;
 
+  const clampTargetY = (y) => clamp(y, minTargetY, maxTargetY);
+
   const state = {
     yaw,
     pitch: clamp(pitch, minPitch, maxPitch),
     dist: clamp(dist, minDist, maxDist),
-    target: [target[0] || 0, target[1] || 0, target[2] || 0]
+    target: [target[0] || 0, clampTargetY(target[1] || 0), target[2] || 0]
   };
   const desired = {
     yaw: state.yaw,
@@ -69,6 +78,9 @@ export function createTargetOrbitControls(domElement, {
   let lastPinchDist = 0;
   let lastPinchMidX = 0;
   let lastPinchMidY = 0;
+  let lastTouchPinchDist = 0;
+  let lastTouchMidX = 0;
+  let lastTouchMidY = 0;
   let lastCleanTap = null;
 
   function emitChange() {
@@ -97,7 +109,7 @@ export function createTargetOrbitControls(domElement, {
     const uz = -sp * cy;
     const scale = state.dist * panSpeed;
     desired.target[0] += (-dx * rx + dy * ux) * scale;
-    desired.target[1] += (dy * uy) * scale;
+    desired.target[1] = clampTargetY(desired.target[1] + (dy * uy) * scale);
     desired.target[2] += (-dx * rz + dy * uz) * scale;
     if (!enableDamping) {
       state.target[0] = desired.target[0];
@@ -153,7 +165,12 @@ export function createTargetOrbitControls(domElement, {
     try { domElement.setPointerCapture?.(e.pointerId); } catch {}
 
     if (pointers.size === 1) {
-      const wantsPan = enablePan && (e.button === 2 || e.button === 1 || e.shiftKey);
+      const wantsPan = enablePan && (
+        e.button === 2
+        || e.button === 1
+        || (allowShiftPan && e.shiftKey)
+        || (allowAltPan && e.altKey)
+      );
       mode = wantsPan ? 'pan' : 'rotate';
       lastSingleX = e.clientX;
       lastSingleY = e.clientY;
@@ -192,7 +209,8 @@ export function createTargetOrbitControls(domElement, {
     if (pointers.size >= 2) {
       const stats = getTwoPointerStats();
       if (stats && lastPinchDist > 4 && stats.dist > 4) {
-        dollyByFactor(lastPinchDist / stats.dist);
+        const ratio = clamp(lastPinchDist / stats.dist, 0.72, 1.38);
+        dollyByFactor(ratio);
         panByPixels(stats.midX - lastPinchMidX, stats.midY - lastPinchMidY);
       }
       if (stats) {
@@ -239,7 +257,7 @@ export function createTargetOrbitControls(domElement, {
       lastPinchDist = 0;
       downInfo = null;
       if (wasCleanClick) {
-        if (clickType === 'touch') {
+        if (clickType === 'touch' && enableDoubleTapReset) {
           const now = performance.now();
           if (lastCleanTap && (now - lastCleanTap.t) < 300 && Math.hypot(e.clientX - lastCleanTap.x, e.clientY - lastCleanTap.y) < 32) {
             lastCleanTap = null;
@@ -262,7 +280,50 @@ export function createTargetOrbitControls(domElement, {
     dollyByFactor(factor);
   };
 
-  // Safari macOS native trackpad pinch gestures fire non-standard `gesturestart`/`gesturechange`
+  // Suppress mobile browser page pinch-zoom AND provide a zero-double-count TouchEvent
+  // fallback when mobile browsers swallow the 2nd PointerEvent after pointer capture.
+  const onTouchStart = (e) => {
+    if (disposed || shouldIgnorePointer?.(e)) return;
+    if (e.touches && e.touches.length >= 2) {
+      e.preventDefault();
+      const a = e.touches[0];
+      const b = e.touches[1];
+      lastTouchPinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      lastTouchMidX = 0.5 * (a.clientX + b.clientX);
+      lastTouchMidY = 0.5 * (a.clientY + b.clientY);
+    }
+  };
+  const onTouchMove = (e) => {
+    if (disposed || shouldIgnorePointer?.(e)) return;
+    if (e.touches && e.touches.length >= 2) {
+      e.preventDefault();
+      // Only drive pinch/pan from TouchEvent if PointerEvents did not already track both fingers
+      if (pointers.size < 2) {
+        const a = e.touches[0];
+        const b = e.touches[1];
+        const distNow = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const midX = 0.5 * (a.clientX + b.clientX);
+        const midY = 0.5 * (a.clientY + b.clientY);
+        if (lastTouchPinchDist > 4 && distNow > 4) {
+          const ratio = clamp(lastTouchPinchDist / distNow, 0.72, 1.38);
+          dollyByFactor(ratio);
+          panByPixels(midX - lastTouchMidX, midY - lastTouchMidY);
+        }
+        lastTouchPinchDist = distNow;
+        lastTouchMidX = midX;
+        lastTouchMidY = midY;
+      }
+    } else if (pointers.size > 0) {
+      e.preventDefault();
+    }
+  };
+  const onTouchEndOrCancel = (e) => {
+    if (!e.touches || e.touches.length < 2) {
+      lastTouchPinchDist = 0;
+    }
+  };
+
+  // Safari macOS/iOS native trackpad/touch pinch gestures fire `gesturestart`/`gesturechange`
   let lastGestureScale = 1.0;
   const onGestureStart = (e) => {
     if (disposed || !enableZoom || shouldIgnorePointer?.(e)) return;
@@ -273,15 +334,40 @@ export function createTargetOrbitControls(domElement, {
     if (disposed || !enableZoom || shouldIgnorePointer?.(e)) return;
     e.preventDefault();
     const nextScale = Number(e.scale) || 1.0;
-    if (nextScale > 0.05 && lastGestureScale > 0.05) {
-      dollyByFactor(lastGestureScale / nextScale);
+    if (pointers.size < 2 && nextScale > 0.05 && lastGestureScale > 0.05) {
+      dollyByFactor(clamp(lastGestureScale / nextScale, 0.72, 1.38));
     }
     lastGestureScale = nextScale;
   };
 
   const onDblClick = (e) => {
-    if (disposed || shouldIgnorePointer?.(e)) return;
+    if (disposed || !enableDoubleClickReset || shouldIgnorePointer?.(e)) return;
     reset();
+  };
+
+  const onWindowBlur = () => {
+    pointers.clear();
+    mode = 'none';
+    downInfo = null;
+    lastPinchDist = 0;
+    lastTouchPinchDist = 0;
+  };
+
+  const onKeyDown = (e) => {
+    if (disposed || !enableZoom || !enableKeyboardZoom) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const tag = String(active?.tagName || '').toUpperCase();
+    if (active?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') {
+      return;
+    }
+    if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      dollyByFactor(1.18);
+    } else if (e.key === '=' || e.key === '+') {
+      e.preventDefault();
+      dollyByFactor(1 / 1.18);
+    }
   };
 
   domElement.addEventListener('contextmenu', onContextMenu);
@@ -289,10 +375,19 @@ export function createTargetOrbitControls(domElement, {
   domElement.addEventListener('pointermove', onPointerMove);
   domElement.addEventListener('pointerup', onPointerUpOrCancel);
   domElement.addEventListener('pointercancel', onPointerUpOrCancel);
+  domElement.addEventListener('lostpointercapture', onPointerUpOrCancel);
+  domElement.addEventListener('touchstart', onTouchStart, { passive: false });
+  domElement.addEventListener('touchmove', onTouchMove, { passive: false });
+  domElement.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+  domElement.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
   domElement.addEventListener('wheel', onWheel, { passive: false });
   domElement.addEventListener('gesturestart', onGestureStart, { passive: false });
   domElement.addEventListener('gesturechange', onGestureChange, { passive: false });
   domElement.addEventListener('dblclick', onDblClick);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur);
+    if (enableKeyboardZoom) window.addEventListener('keydown', onKeyDown);
+  }
 
   function update(dtSec = 1 / 60) {
     if (disposed) return false;
@@ -325,7 +420,7 @@ export function createTargetOrbitControls(domElement, {
     if (Number.isFinite(patch.pitch)) desired.pitch = clamp(patch.pitch, minPitch, maxPitch);
     if (Number.isFinite(patch.dist)) desired.dist = clamp(patch.dist, minDist, maxDist);
     if (Array.isArray(patch.target) && patch.target.length === 3) {
-      desired.target = [patch.target[0], patch.target[1], patch.target[2]];
+      desired.target = [patch.target[0], clampTargetY(patch.target[1]), patch.target[2]];
     }
     if (updateHome) {
       home.yaw = desired.yaw;
@@ -364,10 +459,19 @@ export function createTargetOrbitControls(domElement, {
     domElement.removeEventListener('pointermove', onPointerMove);
     domElement.removeEventListener('pointerup', onPointerUpOrCancel);
     domElement.removeEventListener('pointercancel', onPointerUpOrCancel);
+    domElement.removeEventListener('lostpointercapture', onPointerUpOrCancel);
+    domElement.removeEventListener('touchstart', onTouchStart);
+    domElement.removeEventListener('touchmove', onTouchMove);
+    domElement.removeEventListener('touchend', onTouchEndOrCancel);
+    domElement.removeEventListener('touchcancel', onTouchEndOrCancel);
     domElement.removeEventListener('wheel', onWheel);
     domElement.removeEventListener('gesturestart', onGestureStart);
     domElement.removeEventListener('gesturechange', onGestureChange);
     domElement.removeEventListener('dblclick', onDblClick);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', onWindowBlur);
+      if (enableKeyboardZoom) window.removeEventListener('keydown', onKeyDown);
+    }
   }
 
   return Object.freeze({
@@ -379,6 +483,10 @@ export function createTargetOrbitControls(domElement, {
         target: [state.target[0], state.target[1], state.target[2]]
       };
     },
+    dollyByFactor,
+    panByPixels,
+    rotateByPixels,
+    clearPointers: onWindowBlur,
     setPose,
     focusTarget,
     reset,

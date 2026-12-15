@@ -45,6 +45,12 @@ import {
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
+  buildWorkshopPresetUrl,
+  buildWorkshopRelativePresetHref,
+  clampWorkshopCameraDistance,
+  parseWorkshopUrlOptions
+} from '../runtime/unified/workshopUrlState.js';
+import {
   createWorkshopMultiphysicsSessionWebGpu,
   prewarmWorkshopPpfPipelines,
   registerWorkshopMultiphysicsModule
@@ -215,6 +221,9 @@ export async function mountUlgWorkshopDemo() {
   const btnSimPlay = $('btn-sim-play');
   const btnSimStep = $('btn-sim-step');
   const btnSimReset = $('btn-sim-reset');
+  const btnCamZoomIn = $('btn-cam-zoom-in');
+  const btnCamZoomOut = $('btn-cam-zoom-out');
+  const btnCamFrame = $('btn-cam-frame');
   const btnWorkshopXr = $('btn-workshop-xr');
   const embeddedDeployBar = $('embedded-deploy-bar');
   const embeddedPlanetChip = $('embedded-planet-chip');
@@ -230,6 +239,9 @@ export async function mountUlgWorkshopDemo() {
   const selPreset = $('sel-preset');
   const btnLoadPreset = $('btn-load-preset');
   const btnEmptyCanvas = $('btn-empty-canvas');
+  const linkPresetDirect = $('link-preset-direct');
+  const linkPresetSim = $('link-preset-sim');
+  const btnCopyPresetLink = $('btn-copy-preset-link');
   const presetDesc = $('preset-desc');
   const selAddMat = $('sel-add-mat');
   const selAddIsotope = $('sel-add-isotope');
@@ -359,10 +371,10 @@ export async function mountUlgWorkshopDemo() {
     selEnv.appendChild(el('option', { value: env.id }, env.label));
   }
 
-  // Mutable Application State
-  const urlParams = new URLSearchParams(window.location.search);
-  const urlPresetId = urlParams.get('preset') || 'electric-motor-cart';
-  const startEmpty = urlParams.get('empty') === '1';
+  // Mutable Application State (supports direct ?preset=<id|#>, ?empty=1, and ?sim=true across all 9 presets!)
+  const urlOpts = parseWorkshopUrlOptions(window.location.search, window.location.hash, presets, 'electric-motor-cart');
+  const startEmpty = urlOpts.startEmpty;
+  let suppressUrlSync = false;
 
   let mode = 'build'; // 'build' | 'simulate'
   let simPlaying = true;
@@ -397,7 +409,7 @@ export async function mountUlgWorkshopDemo() {
 
   let assembly = startEmpty
     ? normalizeWorkshopAssembly({ id: 'empty-workbench', name: 'Empty Workbench', description: 'Build from pure material primitives.', environment: 'earth_lab', parts: [] })
-    : normalizeWorkshopAssembly(presets.find((p) => p.id === urlPresetId) || presets[0]);
+    : normalizeWorkshopAssembly(urlOpts.resolvedPreset || presets[0]);
 
   let compiledPreview = compileWorkshopAssembly(assembly);
   let session = null;
@@ -607,7 +619,50 @@ export async function mountUlgWorkshopDemo() {
     }
     camera.target = [0.5 * (minX + maxX), Math.max(0.25, 0.5 * (minY + maxY)), 0.5 * (minZ + maxZ)];
     const span = Math.max(0.9, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
-    camera.distance = Math.max(1.6, Math.min(6.5, span * 1.48));
+    camera.distance = clampWorkshopCameraDistance(Math.max(1.6, Math.min(12.0, span * 1.55)));
+  }
+
+  function syncPresetLinksUi(presetId = null) {
+    const resolvedId = presetId
+      || (presets.some((p) => p.id === selPreset?.value) ? selPreset.value : null)
+      || (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id || 'electric-motor-cart');
+    const baseSearch = window.location.search;
+    if (linkPresetDirect) {
+      linkPresetDirect.setAttribute('href', buildWorkshopRelativePresetHref({
+        presetId: resolvedId,
+        sim: false,
+        baseSearch
+      }));
+    }
+    if (linkPresetSim) {
+      linkPresetSim.setAttribute('href', buildWorkshopRelativePresetHref({
+        presetId: resolvedId,
+        sim: true,
+        baseSearch
+      }));
+    }
+  }
+
+  function syncBrowserUrl({ presetId = undefined, empty = undefined, sim = undefined } = {}) {
+    if (suppressUrlSync) return;
+    const isEmpty = empty !== undefined ? Boolean(empty) : (assembly.parts.length === 0);
+    const activePresetId = presetId !== undefined
+      ? presetId
+      : (presets.some((p) => p.id === assembly.id) ? assembly.id : null);
+    const isSim = sim !== undefined ? Boolean(sim) : (mode === 'simulate');
+    try {
+      const nextHref = buildWorkshopPresetUrl(window.location.href, {
+        presetId: activePresetId,
+        empty: isEmpty,
+        sim: isSim
+      });
+      if (nextHref !== window.location.href) {
+        window.history.replaceState(null, '', nextHref);
+      }
+    } catch {
+      // Sandboxed iframes or non-history origins: ignore gracefully
+    }
+    syncPresetLinksUi(activePresetId);
   }
 
   function recompilePreview() {
@@ -1101,9 +1156,10 @@ export async function mountUlgWorkshopDemo() {
     }
     wingsCtrl?.syncToolbarUi?.();
     updateCanvasCursor();
+    syncBrowserUrl({ sim: mode === 'simulate' });
   }
 
-  function loadAssembly(nextAsm) {
+  function loadAssembly(nextAsm, { preserveSimParam = false } = {}) {
     const candidate = normalizeWorkshopAssembly(nextAsm);
     if (candidate.parts.length > MAX_WORKSHOP_SUB_PRIMS) {
       throw new RangeError(`Assembly exceeds ${MAX_WORKSHOP_SUB_PRIMS} primitive limit`);
@@ -1118,11 +1174,18 @@ export async function mountUlgWorkshopDemo() {
     const nextCompiled = compileWorkshopAssembly(candidate);
     inspectorDirty = false;
     clearDrag();
-    setMode('build');
+    const prevSuppress = suppressUrlSync;
+    suppressUrlSync = true;
+    try {
+      setMode('build');
+    } finally {
+      suppressUrlSync = prevSuppress;
+    }
     assembly = candidate;
     compiledPreview = nextCompiled;
     assemblyEpoch += 1;
-    if (presets.some((p) => p.id === assembly.id)) selPreset.value = assembly.id;
+    const isKnownPreset = presets.some((p) => p.id === assembly.id);
+    if (isKnownPreset) selPreset.value = assembly.id;
     selEnv.value = assembly.environment;
     inpTplName.value = assembly.name;
     selectedIdx = assembly.parts.length > 0 ? 0 : -1;
@@ -1135,6 +1198,11 @@ export async function mountUlgWorkshopDemo() {
     frameCameraToAssembly();
     wingsCtrl?.onPartSelectionChanged?.();
     closeMobileDrawers();
+    syncBrowserUrl({
+      presetId: isKnownPreset ? assembly.id : null,
+      empty: assembly.parts.length === 0,
+      sim: preserveSimParam && mode === 'simulate'
+    });
   }
 
   function addCustomMeshPart(kindLabel, wingsMesh, overrides = {}) {
@@ -2708,10 +2776,66 @@ export async function mountUlgWorkshopDemo() {
   btnCloseRight?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), { signal: sig });
   mobileBackdrop?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), { signal: sig });
 
+  selPreset?.addEventListener('change', () => {
+    const found = presets.find((p) => p.id === selPreset.value);
+    if (found) {
+      syncPresetLinksUi(found.id);
+      if (presetDesc) presetDesc.textContent = found.description || '';
+    }
+  }, { signal: sig });
+
   btnLoadPreset.addEventListener('click', () => {
     const found = presets.find((p) => p.id === selPreset.value) || presets[0];
     loadAssembly(found);
     showToast(`Loaded "${found.name}"`);
+  }, { signal: sig });
+
+  btnCopyPresetLink?.addEventListener('click', async () => {
+    const targetPresetId = presets.some((p) => p.id === selPreset?.value)
+      ? selPreset.value
+      : (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id);
+    const shareUrl = buildWorkshopPresetUrl(window.location.href, {
+      presetId: targetPresetId,
+      empty: false,
+      sim: mode === 'simulate'
+    });
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast(`Copied link: ?preset=${targetPresetId}${mode === 'simulate' ? '&sim=true' : ''}`);
+      } else {
+        showToast(shareUrl, 4000);
+      }
+    } catch {
+      showToast(shareUrl, 4000);
+    }
+  }, { signal: sig });
+
+  window.addEventListener('popstate', () => {
+    const nextOpts = parseWorkshopUrlOptions(window.location.search, window.location.hash, presets, 'electric-motor-cart');
+    const prevSuppress = suppressUrlSync;
+    suppressUrlSync = true;
+    try {
+      if (nextOpts.startEmpty) {
+        loadAssembly({
+          id: 'empty-workbench',
+          name: 'Empty Workbench',
+          description: 'Build from pure material primitives.',
+          environment: 'earth_lab',
+          parts: []
+        });
+      } else if (nextOpts.resolvedPreset && nextOpts.resolvedPreset.id !== assembly.id) {
+        loadAssembly(nextOpts.resolvedPreset);
+      }
+      if (nextOpts.autoStartSim && assembly.parts.length > 0 && mode !== 'simulate') {
+        setMode('simulate');
+      } else if (!nextOpts.autoStartSim && mode === 'simulate') {
+        setMode('build');
+      }
+    } finally {
+      suppressUrlSync = prevSuppress;
+    }
+    syncPresetLinksUi();
   }, { signal: sig });
 
   btnEmptyCanvas.addEventListener('click', () => {
@@ -3006,7 +3130,110 @@ export async function mountUlgWorkshopDemo() {
     return Math.max(45_000, Math.min(8.0e7, effCapJK * targetRateKS));
   }
 
+  const activeTouchPointers = new Map();
+  let pinchState = null;
+  let lastTouchPinchDist = 0;
+  let lastTouchMidX = 0;
+  let lastTouchMidY = 0;
+  let lastGestureScale = 1.0;
+
+  function applyWorkshopScreenPan(dxPx, dyPx) {
+    // Canonical ULG targetOrbitControls screen-space pan (matches Organic/Life/Locomotive/Nuclear/Dynamics/Studio!)
+    const cp = Math.cos(camera.pitch);
+    const sp = Math.sin(camera.pitch);
+    const sy = Math.sin(camera.yaw);
+    const cy = Math.cos(camera.yaw);
+    const rx = cy;
+    const rz = -sy;
+    const ux = -sp * sy;
+    const uy = cp;
+    const uz = -sp * cy;
+    const scale = camera.distance * 0.0016;
+    camera.target[0] += (-dxPx * rx + dyPx * ux) * scale;
+    camera.target[1] = Math.max(0.05, camera.target[1] + (dyPx * uy) * scale);
+    camera.target[2] += (-dxPx * rz + dyPx * uz) * scale;
+  }
+
+  function applyWorkshopZoomFactor(factor) {
+    camera.distance = clampWorkshopCameraDistance(camera.distance * factor);
+  }
+
+  btnCamZoomIn?.addEventListener('click', () => applyWorkshopZoomFactor(1 / 1.24), { signal: sig });
+  btnCamZoomOut?.addEventListener('click', () => applyWorkshopZoomFactor(1.24), { signal: sig });
+  btnCamFrame?.addEventListener('click', () => frameCameraToAssembly(), { signal: sig });
+
+  // Suppress mobile browser page pinch-zoom AND provide zero-double-count TouchEvent 2-finger pinch+pan fallback
+  // (matches targetOrbitControls.js so Android Chrome & iOS Safari NEVER hijack 2-finger pinch zoom-out!).
+  canvas.addEventListener('touchstart', (ev) => {
+    if (ev.touches && ev.touches.length >= 2) {
+      ev.preventDefault();
+      clearDrag();
+      const a = ev.touches[0];
+      const b = ev.touches[1];
+      lastTouchPinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      lastTouchMidX = 0.5 * (a.clientX + b.clientX);
+      lastTouchMidY = 0.5 * (a.clientY + b.clientY);
+    }
+  }, { passive: false, signal: sig });
+  canvas.addEventListener('touchmove', (ev) => {
+    if (ev.touches && ev.touches.length >= 2) {
+      ev.preventDefault();
+      if (activeTouchPointers.size < 2) {
+        const a = ev.touches[0];
+        const b = ev.touches[1];
+        const distNow = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const midX = 0.5 * (a.clientX + b.clientX);
+        const midY = 0.5 * (a.clientY + b.clientY);
+        if (lastTouchPinchDist > 4 && distNow > 4) {
+          const ratio = Math.max(0.72, Math.min(1.38, lastTouchPinchDist / distNow));
+          applyWorkshopZoomFactor(ratio);
+          applyWorkshopScreenPan(midX - lastTouchMidX, midY - lastTouchMidY);
+        }
+        lastTouchPinchDist = distNow;
+        lastTouchMidX = midX;
+        lastTouchMidY = midY;
+      }
+    } else if (activeTouchPointers.size > 0 || dragState) {
+      ev.preventDefault();
+    }
+  }, { passive: false, signal: sig });
+  const onTouchEndOrCancel = (ev) => {
+    if (!ev.touches || ev.touches.length < 2) {
+      lastTouchPinchDist = 0;
+    }
+  };
+  canvas.addEventListener('touchend', onTouchEndOrCancel, { passive: true, signal: sig });
+  canvas.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true, signal: sig });
+
+  // Safari macOS/iOS native pinch gesture support
+  canvas.addEventListener('gesturestart', (ev) => {
+    ev.preventDefault();
+    lastGestureScale = Number(ev.scale) || 1.0;
+  }, { passive: false, signal: sig });
+  canvas.addEventListener('gesturechange', (ev) => {
+    ev.preventDefault();
+    const nextScale = Number(ev.scale) || 1.0;
+    if (activeTouchPointers.size < 2 && nextScale > 0.05 && lastGestureScale > 0.05) {
+      applyWorkshopZoomFactor(Math.max(0.72, Math.min(1.38, lastGestureScale / nextScale)));
+    }
+    lastGestureScale = nextScale;
+  }, { passive: false, signal: sig });
+
   canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch') {
+      activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeTouchPointers.size >= 2) {
+        const pts = [...activeTouchPointers.values()];
+        clearDrag();
+        pinchState = {
+          lastSpan: Math.max(8, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+          lastMidX: 0.5 * (pts[0].x + pts[1].x),
+          lastMidY: 0.5 * (pts[0].y + pts[1].y)
+        };
+        try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        return;
+      }
+    }
     if (dragState && dragState.pointerId !== ev.pointerId) return;
     // Commit any active inspector edit BEFORE changing selection!
     flushActiveInspectorEdit();
@@ -3124,11 +3351,14 @@ export async function mountUlgWorkshopDemo() {
 
     dragState = {
       pointerId: ev.pointerId,
-      kind: ev.button === 2 || ev.shiftKey ? 'pan' : 'orbit',
+      pointerType: ev.pointerType || 'mouse',
+      kind: ev.button === 2 || ev.button === 1 || ev.shiftKey ? 'pan' : 'orbit',
       wasRmb: ev.button === 2,
       movedPx: 0,
       startX: ev.clientX,
       startY: ev.clientY,
+      lastX: ev.clientX,
+      lastY: ev.clientY,
       startYaw: camera.yaw,
       startPitch: camera.pitch,
       startTarget: [...camera.target]
@@ -3137,6 +3367,22 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   canvas.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'touch' && activeTouchPointers.has(ev.pointerId)) {
+      activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeTouchPointers.size >= 2) {
+        const pts = [...activeTouchPointers.values()];
+        const span = Math.max(8, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+        const midX = 0.5 * (pts[0].x + pts[1].x);
+        const midY = 0.5 * (pts[0].y + pts[1].y);
+        if (pinchState && pinchState.lastSpan > 4) {
+          const ratio = Math.max(0.72, Math.min(1.38, pinchState.lastSpan / span));
+          applyWorkshopZoomFactor(ratio);
+          applyWorkshopScreenPan(midX - pinchState.lastMidX, midY - pinchState.lastMidY);
+        }
+        pinchState = { lastSpan: span, lastMidX: midX, lastMidY: midY };
+        return;
+      }
+    }
     if (mode === 'build' && wingsCtrl.isModalActive()) {
       wingsCtrl.handleModalPointerMove(ev.clientX, ev.clientY);
       return;
@@ -3182,17 +3428,19 @@ export async function mountUlgWorkshopDemo() {
         markAssemblyMutated({ refreshInspector: false });
       }
     } else if (dragState.kind === 'orbit') {
-      const dx = ev.clientX - dragState.startX;
-      const dy = ev.clientY - dragState.startY;
-      camera.yaw = dragState.startYaw - dx * 0.007;
-      camera.pitch = Math.max(0.06, Math.min(1.48, dragState.startPitch + dy * 0.007));
+      const dx = ev.clientX - dragState.lastX;
+      const dy = ev.clientY - dragState.lastY;
+      dragState.lastX = ev.clientX;
+      dragState.lastY = ev.clientY;
+      const sens = dragState.pointerType === 'touch' ? 0.0068 * 1.25 : 0.0068;
+      camera.yaw -= dx * sens;
+      camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch + dy * sens));
     } else if (dragState.kind === 'pan') {
-      const dx = (ev.clientX - dragState.startX) * 0.004 * camera.distance;
-      const dy = (ev.clientY - dragState.startY) * 0.004 * camera.distance;
-      const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
-      camera.target[0] = dragState.startTarget[0] - dx * cy;
-      camera.target[2] = dragState.startTarget[2] + dx * sy;
-      camera.target[1] = Math.max(0.05, dragState.startTarget[1] + dy);
+      const dx = ev.clientX - dragState.lastX;
+      const dy = ev.clientY - dragState.lastY;
+      dragState.lastX = ev.clientX;
+      dragState.lastY = ev.clientY;
+      applyWorkshopScreenPan(dx, dy);
     } else if (dragState.kind === 'gizmo') {
       const { ndcX, ndcY, aspect } = canvasNdc(ev);
       const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
@@ -3250,6 +3498,30 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   const onPointerEnd = (ev) => {
+    if (ev.pointerType === 'touch') {
+      activeTouchPointers.delete(ev.pointerId);
+      if (activeTouchPointers.size < 2) {
+        pinchState = null;
+        if (activeTouchPointers.size === 1) {
+          const [remId, remPt] = activeTouchPointers.entries().next().value;
+          dragState = {
+            pointerId: remId,
+            pointerType: 'touch',
+            kind: 'orbit',
+            wasRmb: false,
+            movedPx: 10,
+            startX: remPt.x,
+            startY: remPt.y,
+            lastX: remPt.x,
+            lastY: remPt.y,
+            startYaw: camera.yaw,
+            startPitch: camera.pitch,
+            startTarget: [...camera.target]
+          };
+          return;
+        }
+      }
+    }
     if (!dragState || ev.pointerId === dragState.pointerId) {
       const openWingsMenu = Boolean(mode === 'build' && dragState?.wasRmb && (dragState.movedPx || 0) < 5);
       clearDrag();
@@ -3261,13 +3533,18 @@ export async function mountUlgWorkshopDemo() {
   canvas.addEventListener('pointerup', onPointerEnd, { signal: sig });
   canvas.addEventListener('pointercancel', onPointerEnd, { signal: sig });
   canvas.addEventListener('lostpointercapture', onPointerEnd, { signal: sig });
-  window.addEventListener('blur', clearDrag, { signal: sig });
+  window.addEventListener('blur', () => {
+    activeTouchPointers.clear();
+    pinchState = null;
+    lastTouchPinchDist = 0;
+    clearDrag();
+  }, { signal: sig });
   canvas.addEventListener('contextmenu', (ev) => ev.preventDefault(), { signal: sig });
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const dy = normalizeWheelDeltaY(ev);
-    const factor = Math.exp(Math.max(-0.4, Math.min(0.4, dy * 0.0014)));
-    camera.distance = Math.max(0.8, Math.min(12.0, camera.distance * factor));
+    const norm = Math.max(-2.5, Math.min(2.5, dy / 120));
+    applyWorkshopZoomFactor(Math.pow(1.11, norm));
   }, { passive: false, signal: sig });
 
   window.addEventListener('keydown', (ev) => {
@@ -3280,16 +3557,33 @@ export async function mountUlgWorkshopDemo() {
       closeJsonIoBox({ restoreFocus: true });
       return;
     }
-    if (ev.code !== 'Space' || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const activeEl = document.activeElement;
     const tag = String(activeEl?.tagName || '').toUpperCase();
     const roleAttr = String(activeEl?.getAttribute?.('role') || '').toLowerCase();
     const interactiveRoles = new Set(['button', 'tab', 'checkbox', 'switch', 'link', 'option', 'menuitem']);
-    if (activeEl?.isContentEditable
+    const isTypingTarget = Boolean(
+      activeEl?.isContentEditable
       || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY'
-      || interactiveRoles.has(roleAttr)) {
-      return;
+      || interactiveRoles.has(roleAttr)
+    );
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTypingTarget) {
+      if (ev.key === '-' || ev.key === '_') {
+        ev.preventDefault();
+        applyWorkshopZoomFactor(1.18);
+        return;
+      }
+      if (ev.key === '=' || ev.key === '+') {
+        ev.preventDefault();
+        applyWorkshopZoomFactor(1 / 1.18);
+        return;
+      }
+      if (ev.key === '0') {
+        ev.preventDefault();
+        frameCameraToAssembly();
+        return;
+      }
     }
+    if (ev.code !== 'Space' || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || isTypingTarget) return;
     ev.preventDefault();
     if (deviceLost) {
       setSimPlayingUi(false);
@@ -3316,11 +3610,16 @@ export async function mountUlgWorkshopDemo() {
   syncInspectorFromSelection();
   renderTemplateList();
   frameCameraToAssembly();
-  setTimeout(() => {
-    if (!disposed && !deviceLost) {
-      try { prewarmWorkshopPpfPipelines(device); } catch {}
-    }
-  }, 80);
+  syncPresetLinksUi(presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id);
+  if (urlOpts.autoStartSim && assembly.parts.length > 0) {
+    setMode('simulate');
+  } else {
+    setTimeout(() => {
+      if (!disposed && !deviceLost && !session) {
+        try { prewarmWorkshopPpfPipelines(device); } catch {}
+      }
+    }, 80);
+  }
 
   function renderCurrentFrame() {
     if (disposed || deviceLost) return;
@@ -3503,6 +3802,24 @@ export async function mountUlgWorkshopDemo() {
     getCompiledEshkolLaw: () => activeCompiledEshkolLaw,
     getEshkolLawPanel: () => eshkolLawPanel,
     getTelemetry: () => (session ? session.getTelemetry() : null),
+    getCamera: () => ({
+      target: [...camera.target],
+      distance: camera.distance,
+      yaw: camera.yaw,
+      pitch: camera.pitch
+    }),
+    setCameraDistance: (distance) => {
+      camera.distance = clampWorkshopCameraDistance(distance);
+      return camera.distance;
+    },
+    getPresetUrl: (presetId = null, { sim = mode === 'simulate' } = {}) => buildWorkshopPresetUrl(
+      window.location.href,
+      {
+        presetId: presetId || (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id),
+        empty: false,
+        sim
+      }
+    ),
     setMode,
     clearAssembly: clearAssemblyForVr,
     loadPreset: (id) => {

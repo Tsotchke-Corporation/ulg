@@ -113,8 +113,8 @@ export function buildCameraViewProj(camera, aspect) {
     -dot3(r, eye), -dot3(u, eye), dot3(f, eye), 1
   ]);
   const fovRad = 0.72;
-  const near = 0.04;
-  const far = 80.0;
+  const near = 0.05;
+  const far = 180.0;
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -775,8 +775,8 @@ struct FlOut {
 @vertex
 fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
   let pts = array<vec2<f32>, 6>(
-    vec2<f32>(-18.0, -18.0), vec2<f32>(18.0, -18.0), vec2<f32>(18.0, 18.0),
-    vec2<f32>(-18.0, -18.0), vec2<f32>(18.0, 18.0), vec2<f32>(-18.0, 18.0)
+    vec2<f32>(-60.0, -60.0), vec2<f32>(60.0, -60.0), vec2<f32>(60.0, 60.0),
+    vec2<f32>(-60.0, -60.0), vec2<f32>(60.0, 60.0), vec2<f32>(-60.0, 60.0)
   );
   // Translation-invariant floor centered beneath active camera target!
   let p = vec3<f32>(pts[vid].x + fr.cam_target.x, 0.0, pts[vid].y + fr.cam_target.z);
@@ -791,7 +791,7 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let is_light = fr.light_dir.w > 0.5;
   let p = in.wpos.xz;
   let dist = length(p - fr.cam_target.xz);
-  let fade = clamp(1.0 - dist / 16.0, 0.0, 1.0);
+  let fade = clamp(1.0 - dist / 52.0, 0.0, 1.0);
   // Crisp anti-aliased metric lab grid (0.20 m minor, 1.0 m major)
   let g_min = abs(fract(p * 5.0 - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p * 5.0));
   let line_min = 1.0 - clamp(min(g_min.x, g_min.y), 0.0, 1.0);

@@ -6844,6 +6844,80 @@ export async function mountUlgUniversesDemo() {
   const activePointers = new Map();
   let activePointerId = null;
   let lastPinchDist = 0;
+  let lastTouchPinchDist = 0;
+  let lastGestureScale = 1.0;
+
+  function applyCosmicPinchRatio(ratio) {
+    if (physics.surfaceActive) {
+      physics.adjustSurfaceChaseDistance(ratio);
+      renderNow(performance.now());
+    } else if (ufoFlight.mode === 'ufo') {
+      ufoFlight.adjustChaseZoom(ratio);
+      syncFlightConsoleUi();
+      renderNow(performance.now());
+    } else {
+      stopTour();
+      flyTargetLog10 = null;
+      const deltaLog = Math.max(-0.45, Math.min(0.45, Math.log10(ratio) * 2.6));
+      if (deltaLog < 0 && (pickedGpuMote || selectedTargetId)) {
+        targetFocusActive = true;
+        if (pickedGpuMote) moteFocusLocked = true;
+        pullTargetFocusOnZoomIn(deltaLog);
+      }
+      const nextSpan = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + deltaLog));
+      const focusedL4Spec = getFocusedSolarBodySpec();
+      const autoLandSpan = autoLandLog10SpanForBody(focusedL4Spec);
+      if (currentLevel === 4 && deltaLog < 0 && !focusedL4Spec?.isStar && nextSpan < autoLandSpan && !surfaceAutoEntryPending) {
+        surfaceAutoEntryPending = true;
+        void enterSurfaceViewUi({ bodyIndex: physics.planetaryBodyIndex }).finally(() => {
+          surfaceAutoEntryPending = false;
+        });
+      } else {
+        log10ViewSpanM = nextSpan;
+        zoomVelocityLog10PerSec = Math.abs(deltaLog) * 10.0;
+        void warmVisibleLevels(log10ViewSpanM);
+      }
+    }
+  }
+
+  // Prevent mobile browser page pinch-zoom + TouchEvent fallback for multi-touch pinch consistency across all ULG demos
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches.length >= 2) {
+      e.preventDefault();
+      const a = e.touches[0];
+      const b = e.touches[1];
+      lastTouchPinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      pointerMoved = true;
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    if (e.touches && e.touches.length >= 2) {
+      e.preventDefault();
+      if (activePointers.size < 2) {
+        const a = e.touches[0];
+        const b = e.touches[1];
+        const nextDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        if (lastTouchPinchDist > 8 && nextDist > 8) {
+          pointerMoved = true;
+          applyCosmicPinchRatio(Math.max(0.75, Math.min(1.35, lastTouchPinchDist / nextDist)));
+        }
+        lastTouchPinchDist = nextDist;
+      }
+    } else if (pointerDown) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchend', (e) => { if (!e.touches || e.touches.length < 2) lastTouchPinchDist = 0; }, { passive: true });
+  canvas.addEventListener('touchcancel', (e) => { if (!e.touches || e.touches.length < 2) lastTouchPinchDist = 0; }, { passive: true });
+  canvas.addEventListener('gesturestart', (e) => { e.preventDefault(); lastGestureScale = Number(e.scale) || 1.0; }, { passive: false });
+  canvas.addEventListener('gesturechange', (e) => {
+    e.preventDefault();
+    const nextScale = Number(e.scale) || 1.0;
+    if (activePointers.size < 2 && nextScale > 0.05 && lastGestureScale > 0.05) {
+      applyCosmicPinchRatio(Math.max(0.75, Math.min(1.35, lastGestureScale / nextScale)));
+    }
+    lastGestureScale = nextScale;
+  }, { passive: false });
 
   canvas.addEventListener('pointerdown', (e) => {
     topbarEl?.classList.remove('mobile-tools-open');
@@ -6876,36 +6950,7 @@ export async function mountUlgUniversesDemo() {
       if (lastPinchDist > 8 && nextDist > 8) {
         const ratio = Math.max(0.75, Math.min(1.35, lastPinchDist / nextDist));
         pointerMoved = true;
-        if (physics.surfaceActive) {
-          physics.adjustSurfaceChaseDistance(ratio);
-          renderNow(performance.now());
-        } else if (ufoFlight.mode === 'ufo') {
-          ufoFlight.adjustChaseZoom(ratio);
-          syncFlightConsoleUi();
-          renderNow(performance.now());
-        } else {
-          stopTour();
-          flyTargetLog10 = null;
-          const deltaLog = Math.max(-0.45, Math.min(0.45, Math.log10(ratio) * 2.6));
-          if (deltaLog < 0 && (pickedGpuMote || selectedTargetId)) {
-            targetFocusActive = true;
-            if (pickedGpuMote) moteFocusLocked = true;
-            pullTargetFocusOnZoomIn(deltaLog);
-          }
-          const nextSpan = Math.max(LOG10_SPAN_MIN, Math.min(LOG10_SPAN_MAX, log10ViewSpanM + deltaLog));
-          const focusedL4Spec = getFocusedSolarBodySpec();
-          const autoLandSpan = autoLandLog10SpanForBody(focusedL4Spec);
-          if (currentLevel === 4 && deltaLog < 0 && !focusedL4Spec?.isStar && nextSpan < autoLandSpan && !surfaceAutoEntryPending) {
-            surfaceAutoEntryPending = true;
-            void enterSurfaceViewUi({ bodyIndex: physics.planetaryBodyIndex }).finally(() => {
-              surfaceAutoEntryPending = false;
-            });
-          } else {
-            log10ViewSpanM = nextSpan;
-            zoomVelocityLog10PerSec = Math.abs(deltaLog) * 10.0;
-            void warmVisibleLevels(log10ViewSpanM);
-          }
-        }
+        applyCosmicPinchRatio(ratio);
       }
       lastPinchDist = nextDist;
       return;
@@ -6928,8 +6973,9 @@ export async function mountUlgUniversesDemo() {
         }
         syncFlightConsoleUi();
       } else {
-        camState.yaw -= dx * 0.006;
-        camState.pitch = Math.max(-1.42, Math.min(1.42, camState.pitch + dy * 0.006));
+        const orbitSens = e.pointerType === 'touch' ? 0.0068 * 1.25 : 0.0068;
+        camState.yaw -= dx * orbitSens;
+        camState.pitch = Math.max(-1.42, Math.min(1.42, camState.pitch + dy * orbitSens));
       }
       lastX = e.clientX;
       lastY = e.clientY;

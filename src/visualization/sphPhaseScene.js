@@ -3208,6 +3208,9 @@ export function createSphPhaseScene(container, {
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
+  controls.screenSpacePanning = true;
+  controls.enablePan = true;
+  controls.enableZoom = true;
   controls.target.copy(cameraTarget);
   let sceneCameraUserInteracted = false;
   let nativeSurfaceCameraDirty = true;

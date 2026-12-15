@@ -9390,6 +9390,11 @@ export async function mountSphPhaseDemoOverlay({
       const residentInterfaceRefreshContinuationPolicy =
         resolveSphResidentInterfaceRefreshContinuationPolicy({
           schroederSimulationEnabled: initialSchroederSimulationEnabled,
+          eshkolSse1Engine: Boolean(
+            activeEshkolSse1EngineEnabled
+            || execution?.backend === 'eshkol-sse1'
+            || execution?.engineBackend === 'eshkol-sse1'
+          ),
           residentComputeManagerMode: residentComputeManagerModeForSchedule,
           workerOwnedResidentLaneActive:
             residentWorkerLaneContinuationReady(execution),
@@ -9629,7 +9634,7 @@ export async function mountSphPhaseDemoOverlay({
         updateWarningBanner();
         return execution;
       }
-      if (execution?.backend === 'webgpu') {
+      if (execution?.backend === 'webgpu' || execution?.backend === 'eshkol-sse1') {
         const selectedSurfaceDrawDiagnosticMode = currentResidentSurfaceDrawDiagnosticMode();
         const selectedParticleRenderMode = residentSurfaceDrawParticleRenderMode(selectedSurfaceDrawDiagnosticMode);
         const selectedNativeSurfaceConsumerRefresh = residentSurfaceDrawModeUsesNativeSurfaceConsumer(
@@ -10777,7 +10782,7 @@ export async function mountSphPhaseDemoOverlay({
     );
     publishRenderModeSelection('render-mode-refresh-pending', { reason, token });
     const execution = scene.getMlsMpmResidentSteps?.() || overlay.__mlsMpmResidentSteps || null;
-    if (!execution?.schema || execution?.backend !== 'webgpu') {
+    if (!execution?.schema || (execution?.backend !== 'webgpu' && execution?.backend !== 'eshkol-sse1')) {
       publishRenderModeSelection('render-mode-resident-state-pending', {
         reason,
         token,

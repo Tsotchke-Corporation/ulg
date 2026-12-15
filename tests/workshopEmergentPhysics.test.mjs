@@ -44,6 +44,15 @@ import {
   stripAllCosmeticLabels
 } from '../src/runtime/unified/workshopAssemblyCompiler.js';
 import {
+  WORKSHOP_CAMERA_MAX_DIST,
+  WORKSHOP_CAMERA_MIN_DIST,
+  buildWorkshopPresetUrl,
+  buildWorkshopRelativePresetHref,
+  clampWorkshopCameraDistance,
+  parseWorkshopUrlOptions,
+  resolveWorkshopPresetByQuery
+} from '../src/runtime/unified/workshopUrlState.js';
+import {
   ULG_WORKSHOP_DISTILLED_CLOSURE_SCHEMA,
   evaluateDistilledWorkshopClosure
 } from '../src/runtime/unified/workshopEshkolDistiller.js';
@@ -822,4 +831,81 @@ test('Workshop Gate 1 isotope selector: first-principles mass/density, fission v
   assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(compiledStripped.materialBank.packed), 'Strip-All-Labels must preserve bit-identical isotope GPU material bank');
   assert.deepEqual(Array.from(compiled.bodiesPacked), Array.from(compiledStripped.bodiesPacked), 'Strip-All-Labels must preserve bit-identical isotope body mass/inertia');
   assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(roundTrip.materialBank.packed), 'JSON round-trip must preserve isotope GPU material bank');
+});
+
+test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
+  const presets = buildWorkshopPresets();
+  assert.equal(presets.length, 9);
+
+  // 1. Every single Workshop preset resolves via exact ID, uppercase ID, 1-based number, and hash
+  for (let i = 0; i < presets.length; i += 1) {
+    const p = presets[i];
+    const fromQuery = parseWorkshopUrlOptions(`?preset=${p.id}`, '', presets);
+    assert.equal(fromQuery.presetMatched, true, `Preset ${p.id} must resolve from ?preset=`);
+    assert.equal(fromQuery.resolvedPresetId, p.id);
+    assert.equal(fromQuery.autoStartSim, false);
+
+    const fromUpper = parseWorkshopUrlOptions(`?preset=${p.id.toUpperCase()}&sim=true`, '', presets);
+    assert.equal(fromUpper.resolvedPresetId, p.id);
+    assert.equal(fromUpper.autoStartSim, true, `?preset=${p.id}&sim=true must enable autoStartSim`);
+
+    const fromNum = parseWorkshopUrlOptions(`?preset=${i + 1}&sim=1`, '', presets);
+    assert.equal(fromNum.resolvedPresetId, p.id, `?preset=${i + 1} must resolve to ${p.id}`);
+    assert.equal(fromNum.autoStartSim, true);
+
+    const fromHash = parseWorkshopUrlOptions('', `#preset=${p.id}&sim=true`, presets);
+    assert.equal(fromHash.resolvedPresetId, p.id, `#preset=${p.id} must resolve from hash`);
+    assert.equal(fromHash.autoStartSim, true);
+  }
+
+  // Friendly aliases & empty/sim interactions
+  assert.equal(resolveWorkshopPresetByQuery(presets, 'criticality')?.id, 'u235-critical-drop');
+  assert.equal(resolveWorkshopPresetByQuery(presets, 'cart')?.id, 'electric-motor-cart');
+  assert.equal(resolveWorkshopPresetByQuery(presets, 'steam')?.id, 'steam-piston-engine');
+  assert.equal(parseWorkshopUrlOptions('?preset=u235-critical-drop&sim=false', '', presets).autoStartSim, false);
+  assert.equal(parseWorkshopUrlOptions('?empty=1&sim=true', '', presets).startEmpty, true);
+  assert.equal(parseWorkshopUrlOptions('?empty=1&sim=true', '', presets).autoStartSim, false, 'Empty canvas must not auto-start empty sim');
+
+  // 2. Bidirectional URL builder preserves unrelated query parameters (`embedded`, `theme`)
+  const built = buildWorkshopPresetUrl('https://example.test/ulg/workshop.html?embedded=exowebtui&theme=paper', {
+    presetId: 'u235-critical-drop',
+    sim: true
+  });
+  const parsedBuilt = new URL(built);
+  assert.equal(parsedBuilt.searchParams.get('embedded'), 'exowebtui');
+  assert.equal(parsedBuilt.searchParams.get('theme'), 'paper');
+  assert.equal(parsedBuilt.searchParams.get('preset'), 'u235-critical-drop');
+  assert.equal(parsedBuilt.searchParams.get('sim'), 'true');
+  assert.equal(parsedBuilt.searchParams.get('empty'), null);
+
+  const relHref = buildWorkshopRelativePresetHref({ presetId: 'u235-critical-drop', sim: true });
+  assert.equal(relHref, './workshop.html?preset=u235-critical-drop&sim=true');
+
+  // 3. Extended zoom-out camera distance bounds (>= 40 m max so criticality blast arena can be viewed wide!)
+  assert.ok(WORKSHOP_CAMERA_MAX_DIST >= 40.0, `Expected extended zoom-out >= 40m, got ${WORKSHOP_CAMERA_MAX_DIST}`);
+  assert.equal(clampWorkshopCameraDistance(0.1), WORKSHOP_CAMERA_MIN_DIST);
+  assert.equal(clampWorkshopCameraDistance(30.0), 30.0);
+  assert.equal(clampWorkshopCameraDistance(999.0), WORKSHOP_CAMERA_MAX_DIST);
+
+  // 4. u235-critical-drop blast arena: 22 pure-material parts, zero initial dynamic-dynamic overlaps, preserved domain span
+  const crit = presets.find((p) => p.id === 'u235-critical-drop');
+  assert.ok(crit && crit.parts.length >= 18, `Expected rich blast-range props in u235-critical-drop, got ${crit?.parts?.length}`);
+  const compiledCrit = compileWorkshopAssembly(crit);
+  assert.ok(
+    Math.abs((compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]) - 3.5) < 1e-5
+      && Math.abs((compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]) - 2.5) < 1e-5,
+    `Blast props must preserve exact 3.5x2.5m neutronics grid span (got ${(compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]).toFixed(2)}x${(compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]).toFixed(2)})`
+  );
+  // Check no two independent dynamic parts deeply overlap at t=0 (touching vertical stacks allowed!)
+  const dynParts = crit.parts.filter((p) => !p.isStatic);
+  for (let i = 0; i < dynParts.length; i += 1) {
+    for (let j = i + 1; j < dynParts.length; j += 1) {
+      const a = dynParts[i];
+      const b = dynParts[j];
+      const ox = Math.min(a.pos[0] + a.scale[0], b.pos[0] + b.scale[0]) - Math.max(a.pos[0] - a.scale[0], b.pos[0] - b.scale[0]);
+      const oy = Math.min(a.pos[1] + a.scale[1], b.pos[1] + b.scale[1]) - Math.max(a.pos[1] - a.scale[1], b.pos[1] - b.scale[1]);
+      const oz = Math.min(a.pos[2] + a.scale[2], b.pos[2] + b.scale[2]) - Math.max(a.pos[2] - a.scale[2], b.pos[2] - b.scale[2]);
+      assert.ok(!(ox > 0.002 && oy > 0.002 && oz > 0.002), `Initial overlap between ${a.id} and ${b.id}: [${ox.toFixed(4)}, ${oy.toFixed(4)}, ${oz.toFixed(4)}]`);
+    }
+  }
 });

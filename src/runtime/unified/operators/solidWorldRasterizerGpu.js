@@ -659,9 +659,11 @@ export function createSolidWorldRasterizerOperator(world, {
     throw new TypeError('createSolidWorldRasterizerOperator requires a SpatialWorld with enableSolidVoxels: true');
   }
   const { device, grid } = world;
+  const MAX_LEVEL_SLOTS = 16;
+  const PARAM_STRIDE = 256;
   const paramsBuf = device.createBuffer({
     label: `${world.label}-solid-raster-params`,
-    size: 64,
+    size: MAX_LEVEL_SLOTS * PARAM_STRIDE,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const ownedDummyBufs = [];
@@ -715,44 +717,66 @@ export function createSolidWorldRasterizerOperator(world, {
   const bgClear = device.createBindGroup({
     layout: bglClear,
     entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
+      { binding: 0, resource: { buffer: paramsBuf, offset: 0, size: 64 } },
       { binding: 1, resource: { buffer: world.wrenchBuf } }
     ]
   });
-  const bgRaster = device.createBindGroup({
-    layout: bglRaster,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: bodiesBuf } },
-      { binding: 2, resource: { buffer: subsBuf } },
-      { binding: 3, resource: { buffer: workshopMatBuf } },
-      { binding: 4, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 5, resource: { buffer: effMeshSubsBuf } },
-      { binding: 6, resource: { buffer: effMeshVertsBuf } },
-      { binding: 7, resource: { buffer: effMeshTrisBuf } }
-    ]
-  });
+
+  let cachedTreeEpoch = -1;
+  const bgRasterBySlot = new Map();
+  function getRasterBgForSlot(slotIdx) {
+    const tree = world.schroederFieldTree;
+    const ep = tree ? tree.epoch : 0;
+    if (cachedTreeEpoch !== ep) {
+      bgRasterBySlot.clear();
+      cachedTreeEpoch = ep;
+    }
+    let bg = bgRasterBySlot.get(slotIdx);
+    if (!bg) {
+      const solidRes = tree
+        ? tree.getLevelSolidVoxelBinding(slotIdx)
+        : { buffer: world.solidVoxelBuf };
+      bg = device.createBindGroup({
+        layout: bglRaster,
+        entries: [
+          { binding: 0, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 64 } },
+          { binding: 1, resource: { buffer: bodiesBuf } },
+          { binding: 2, resource: { buffer: subsBuf } },
+          { binding: 3, resource: { buffer: workshopMatBuf } },
+          { binding: 4, resource: solidRes },
+          { binding: 5, resource: { buffer: effMeshSubsBuf } },
+          { binding: 6, resource: { buffer: effMeshVertsBuf } },
+          { binding: 7, resource: { buffer: effMeshTrisBuf } }
+        ]
+      });
+      bgRasterBySlot.set(slotIdx, bg);
+    }
+    return bg;
+  }
 
   const pAb = new ArrayBuffer(64);
   const pU32 = new Uint32Array(pAb, 0, 8);
   const pF32 = new Float32Array(pAb, 32, 8);
-  pU32[0] = Math.max(0, bodyCount);
-  pU32[1] = Math.max(0, subCount);
-  pU32[2] = Math.max(1, matCount);
-  pU32[3] = 8;
-  pU32[4] = grid.nx;
-  pU32[5] = grid.ny;
-  pU32[6] = grid.nz;
-  pU32[7] = grid.cellCount;
-  pF32[0] = grid.domainMinM[0];
-  pF32[1] = grid.domainMinM[1];
-  pF32[2] = grid.domainMinM[2];
-  pF32[3] = world.ambientTempK;
-  pF32[4] = grid.dx;
-  pF32[5] = grid.dy;
-  pF32[6] = grid.dz;
-  pF32[7] = hasMeshBufs ? 1.0 : 0.0;
-  device.queue.writeBuffer(paramsBuf, 0, pAb);
+  const writeSlotParams = (slotIdx, dMin, dxVal, dyVal, dzVal) => {
+    pU32[0] = Math.max(0, bodyCount);
+    pU32[1] = Math.max(0, subCount);
+    pU32[2] = Math.max(1, matCount);
+    pU32[3] = 8;
+    pU32[4] = grid.nx;
+    pU32[5] = grid.ny;
+    pU32[6] = grid.nz;
+    pU32[7] = grid.cellCount;
+    pF32[0] = dMin[0];
+    pF32[1] = dMin[1];
+    pF32[2] = dMin[2];
+    pF32[3] = world.ambientTempK;
+    pF32[4] = dxVal;
+    pF32[5] = dyVal;
+    pF32[6] = dzVal;
+    pF32[7] = hasMeshBufs ? 1.0 : 0.0;
+    device.queue.writeBuffer(paramsBuf, slotIdx * PARAM_STRIDE, pAb);
+  };
+  writeSlotParams(0, grid.domainMinM, grid.dx, grid.dy, grid.dz);
 
   let disposed = false;
   return Object.freeze({
@@ -760,40 +784,37 @@ export function createSolidWorldRasterizerOperator(world, {
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     after: Object.freeze([...after]),
     isActive: (w) => Boolean(w.hasSolidVoxels && bodyCount > 0 && subCount > 0),
-    prepareStep() {
+    prepareStep(w) {
       if (disposed) return;
-      if (
-        pF32[0] !== grid.domainMinM[0]
-        || pF32[1] !== grid.domainMinM[1]
-        || pF32[2] !== grid.domainMinM[2]
-        || pF32[3] !== world.ambientTempK
-        || pF32[4] !== grid.dx
-        || pF32[5] !== grid.dy
-        || pF32[6] !== grid.dz
-      ) {
-        pF32[0] = grid.domainMinM[0];
-        pF32[1] = grid.domainMinM[1];
-        pF32[2] = grid.domainMinM[2];
-        pF32[3] = world.ambientTempK;
-        pF32[4] = grid.dx;
-        pF32[5] = grid.dy;
-        pF32[6] = grid.dz;
-        device.queue.writeBuffer(paramsBuf, 0, pAb);
+      const tree = w.schroederFieldTree;
+      if (tree && tree.activeLevelCount > 0) {
+        for (const lv of tree.levels) {
+          writeSlotParams(lv.slotIdx, lv.domainMinM, lv.dx, lv.dy, lv.dz);
+        }
+      } else {
+        writeSlotParams(0, grid.domainMinM, grid.dx, grid.dy, grid.dz);
       }
     },
-    encodeStep(encoder) {
+    encodeStep(encoder, w) {
       if (disposed || bodyCount <= 0 || subCount <= 0) return null;
+      const wgX = Math.ceil(grid.nx / 4);
+      const wgY = Math.ceil(grid.ny / 4);
+      const wgZ = Math.ceil(grid.nz / 4);
       const pass = encoder.beginComputePass({ label: `${world.label}-solid-raster` });
       pass.setPipeline(clearPipe);
       pass.setBindGroup(0, bgClear);
       pass.dispatchWorkgroups(Math.max(1, Math.ceil((bodyCount * 8) / 64)));
       pass.setPipeline(rasterPipe);
-      pass.setBindGroup(0, bgRaster);
-      pass.dispatchWorkgroups(
-        Math.ceil(grid.nx / 4),
-        Math.ceil(grid.ny / 4),
-        Math.ceil(grid.nz / 4)
-      );
+      const tree = w.schroederFieldTree;
+      if (tree && tree.activeLevelCount > 0) {
+        for (const lv of tree.levels) {
+          pass.setBindGroup(0, getRasterBgForSlot(lv.slotIdx));
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        }
+      } else {
+        pass.setBindGroup(0, getRasterBgForSlot(0));
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
       pass.end();
       return null;
     },

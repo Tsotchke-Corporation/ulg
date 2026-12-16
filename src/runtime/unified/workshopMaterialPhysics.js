@@ -114,7 +114,7 @@ export const WORKSHOP_MAT_ROW_WGSL = /* wgsl */ `
 struct WorkshopMatRow {
   mech: vec4<f32>,    // x = rho_solid (kg/m^3), y = youngs_eff_norm, z = pugh_ratio, w = yield_stress_norm
   thermo: vec4<f32>,  // x = T_melt (K), y = T_boil (K), z = cp (J/kg/K), w = k_th (W/m/K)
-  phase: vec4<f32>,   // x = dh_fus (J/kg), y = fracture_stress_norm, z = restitution, w = friction_mu
+  phase: vec4<f32>,   // x = dh_fus (J/kg), y = dh_vap (J/kg), z = restitution, w = friction_mu
   pbr0: vec4<f32>,    // xyz = albedo_linear, w = metallic
   pbr1: vec4<f32>,    // xyz = f0_rgb, w = roughness
   optics: vec4<f32>,  // x = ior, y = transmission, z = is_metal (0/1), w = is_electrolyte (0/1)
@@ -988,7 +988,7 @@ export function buildWorkshopMaterialGpuBank(materialKeys = []) {
     packed[o + 7] = m.thermalCondWMK;
     // [2] phase
     packed[o + 8] = m.latentHeatFusionJKg;
-    packed[o + 9] = m.fractureStressNorm;
+    packed[o + 9] = m.latentHeatVapJKg;
     packed[o + 10] = m.restitution;
     packed[o + 11] = m.frictionMu;
     // [3] pbr0

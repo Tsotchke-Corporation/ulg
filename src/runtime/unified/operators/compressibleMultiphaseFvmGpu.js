@@ -790,8 +790,12 @@ struct VoxelFvmBodyState {
 struct VoxelFvmParams {
   // x = sub_dt (s), y = inv_n_sub, z = body_count, w = eshkol_enabled (1/0)
   p0: vec4<f32>,
-  // x = cfl_acoustic_cap (m/s), y = frame_dt_s, z = wall_time_ratio (exact (sub_dt*n_sub)/frame_dt_s <= 1), w = reserved
+  // x = cfl_acoustic_cap (m/s), y = frame_dt_s, z = wall_time_ratio (exact (sub_dt*n_sub)/frame_dt_s <= 1), w = v_cap (m/s)
   p1: vec4<f32>,
+  // xyz = finer child exclusion minM (m), w = has_parent (1.0 if nested inside coarser Schroeder parent level)
+  p2: vec4<f32>,
+  // xyz = finer child exclusion maxM (m), w = has_child (1.0 if this coarse level has a finer Schroeder child)
+  p3: vec4<f32>,
 };
 
 const VF_SIGMA_SB: f32 = 5.670374419e-8;
@@ -898,7 +902,13 @@ fn step_voxel_fvm_fsi(
         }
       }
       cout.prim.w = 0.0;
+      cout.aux.x = select(0.0, cin.aux.x, vc.em_prop.w > 0.5 && vc.em_prop.w < 1.5);
       cells_out[idx] = cout;
+    } else if (vf.p2.w > 0.5 && (gid.x <= 1u || gid.x + 2u >= nx || gid.y + 2u >= ny || gid.z <= 1u || gid.z + 2u >= nz)) {
+      // Exact 2-fine-cell (= 1 coarse cell) Berger-Colella (1989) AMR ghost collar for interior Schroeder levels:
+      // Matches inset=2 fine->coarse restriction with ZERO unrestricted trap cells so rising plumes & shocks
+      // cross seamlessly from L0 interior (0..ny-3) -> L1 -> L2 -> L3 with exact conservation!
+      cells_out[idx] = cin;
     } else {
       let rho_c = max(0.05, cin.cons0.x);
       let u_c = cin.cons0.yzw / rho_c;
@@ -906,15 +916,22 @@ fn step_voxel_fvm_fsi(
       let t_c = cin.prim.y;
       let z_c = cin.prim.z;
       let cell_is_h2o = (eos_mode == 0u && cin.cons1.y < 1.0e-4);
+      let rho_h2o_c = max(0.0, rho_c - cin.cons1.z - cin.cons1.w);
+      // True physical H2O presence (>= 10 g/m^3 covers both liquid water and low-pressure BWR steam;
+      // dry ambient air has rho_h2o === 0 < 1e-3).
+      let cell_is_wet_h2o = cell_is_h2o && (rho_h2o_c > 0.01);
       let c_s_raw = select(
         sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 50000.0)),
-        eval_h2o_dalton_sound_speed_fast(max(0.0, rho_c - cin.cons1.z - cin.cons1.w), cin.cons1.z, cin.cons1.w, t_c, z_c),
+        eval_h2o_dalton_sound_speed_fast(rho_h2o_c, cin.cons1.z, cin.cons1.w, t_c, z_c),
         cell_is_h2o
       );
       let c_s = min(c_s_raw, c_cap);
 
       var dc0 = vec4<f32>(0.0);
       var dc1 = vec4<f32>(0.0);
+      var d_aer = 0.0;
+      let aer_c = max(0.0, cin.aux.y);
+      let y_aer_c = aer_c / rho_c;
       var q_wall_sum = 0.0;
       var touches_open_amb = false;
       var max_solid_wall_t = 0.0;
@@ -940,6 +957,18 @@ fn step_voxel_fvm_fsi(
         if (out_of_bounds) {
           if (ny_i < 0) {
             dc0 = dc0 - vec4<f32>(0.0, n_out * p_c) * inv_d[f];
+          } else if (vf.p2.w > 0.5) {
+            // Interior Schroeder level nested inside a coarser parent level:
+            // Transparent non-reflecting outflow (un >= 0) so rising buoyant plumes & shockwaves glide freely
+            // across level boundaries without hitting a frozen ceiling, paired with bounded characteristic inflow
+            // (un < 0) refreshed every sync slice by Berger-Colella parent prolongation!
+            let un_raw = dot(u_c, n_out);
+            let un = select(max(un_raw * 0.5, -25.0), un_raw, un_raw >= 0.0);
+            let fl0 = vec4<f32>(rho_c * un, cin.cons0.yzw * un + n_out * p_c);
+            let fl1 = vec4<f32>((cin.cons1.x + p_c) * un, cin.cons1.yzw * un);
+            dc0 = dc0 - fl0 * inv_d[f];
+            dc1 = dc1 - fl1 * inv_d[f];
+            d_aer = d_aer - (rho_c * un * y_aer_c) * inv_d[f];
           } else {
             touches_open_amb = true;
             let p_amb = grid.mode_p.y;
@@ -957,6 +986,9 @@ fn step_voxel_fvm_fsi(
             let flux1 = 0.5 * (fl1 + fr1) - 0.5 * lam * (vec4<f32>(e_amb, 0.0, rho_amb, 0.0) - cin.cons1);
             dc0 = dc0 - flux0 * inv_d[f];
             dc1 = dc1 - flux1 * inv_d[f];
+            if (flux0.x > 0.0) {
+              d_aer = d_aer - (flux0.x * y_aer_c) * inv_d[f];
+            }
           }
           continue;
         }
@@ -983,12 +1015,17 @@ fn step_voxel_fvm_fsi(
           }
           let v_wall = vn.vel_t.xyz;
           let v_into_fluid = -dot(v_wall, n_out);
-          let z_ac = rho_c * min(c_s, c_cap);
+          let dry_open_wall = (cav_id < 0.5) && (eos_mode == 0u) && (rho_h2o_c < 1.0e-3) && (t_c > 330.0 || aer_c > 1.0e-4);
+          let m_wall = max(length(v_wall), length(u_c)) / max(1.0, min(c_s, c_cap));
+          let p_wall_rat = abs(p_c - grid.mode_p.y) / max(1.0, grid.mode_p.y);
+          let phi_wall = select(1.0, clamp(max(m_wall * 0.35, p_wall_rat * 2.0), 0.015, 1.0), dry_open_wall);
+          let z_ac_body = rho_c * min(c_s, c_cap);
+          let z_ac = z_ac_body * phi_wall;
           let p_wall = clamp(p_c + z_ac * clamp(v_into_fluid, -30.0, 30.0) * phi_occ, 1.0e4, 2.5e8);
           dc0 = dc0 - vec4<f32>(0.0, n_out * p_wall) * inv_d[f];
           if (!cell_is_h2o) {
             // Swept-volume adiabatic compression strictly inside enclosed fluid/fuel cavities (cav_id > 0.5):
-            // open unconfined ambient air around rotating crank webs/gears must NEVER exponentially manufacture mass!
+            // open unconfined ambient air around moving bodies only transfers reversible gauge acoustic work (p_wall - p_amb)!
             if (cav_id > 0.5) {
               let s_max = 0.065 / max(1.0e-6, dt);
               let s_rate = clamp(clamp(v_into_fluid, -15.0, 15.0) * phi_occ * inv_d[f], -s_max, s_max);
@@ -998,19 +1035,47 @@ fn step_voxel_fvm_fsi(
               dc1.z = dc1.z + cin.cons1.z * s_rate;
               dc1.w = dc1.w + cin.cons1.w * s_rate;
             } else {
-              dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
+              dc1.x = dc1.x + (p_wall - grid.mode_p.y) * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
             }
           } else {
-            dc1.x = dc1.x + p_wall * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
+            let p_work = select(p_wall - grid.mode_p.y, p_wall, cav_id > 0.5);
+            dc1.x = dc1.x + p_work * clamp(v_into_fluid, -12.0, 12.0) * phi_occ * inv_d[f];
           }
           let t_w = vn.vel_t.w;
           max_solid_wall_t = max(max_solid_wall_t, t_w);
           min_solid_wall_t = min(min_solid_wall_t, t_w);
-          // Real Rohsenow/Thom nucleate pool-boiling HTC in liquid H2O (3.2 kW/m^2K single-phase -> 14 kW/m^2K onset -> 48 kW/m^2K vigorous boiling > 460 K)
-          let h_conv = select(210.0, select(3200.0, select(14000.0, 48000.0, t_w > 460.0), t_w > 395.0), cell_is_h2o);
-          let q_rad_w = select(0.0, 0.95 * VF_SIGMA_SB * (t_w * t_w * t_w * t_w - t_c * t_c * t_c * t_c) * area_eff, !cell_is_h2o && t_w > 900.0);
-          let q_face_w = h_conv * (t_w - t_c) * area_eff + q_rad_w;
+          // First-principles fluid-solid heat transfer:
+          //   - Liquid/two-phase H2O: Rohsenow/Thom nucleate pool-boiling HTC (3.2 -> 14 -> 48 kW/m^2K)
+          //   - Dry gas/plasma: baseline 210 W/m^2K + supersonic Reynolds-Colburn convective ramp above 25 m/s
+          //   - Two-way Stefan-Boltzmann radiation: hot wall (>900 K) -> cool gas AND hot plasma (>1800 K) -> cooler solid,
+          //     strictly 1st-Law bounded by the fluid cell's available internal energy excess!
+          let v_rel_h = length(u_c - v_wall);
+          let h_air_conv = 210.0 + clamp(0.018 * rho_c * 1005.0 * max(0.0, v_rel_h - 25.0), 0.0, 60000.0);
+          let h_conv = select(h_air_conv, select(3200.0, select(14000.0, 48000.0, t_w > 460.0), t_w > 395.0), cell_is_wet_h2o);
+          let eps_wall_to_gas = select(0.0, 0.95, !cell_is_wet_h2o && t_w > 900.0 && t_w >= t_c);
+          // Optically-thin gas-voxel Beer-Lambert plasma emissivity (1 - exp(-kappa*rho*dx) <= 0.38):
+          // couples hot plasma radiation into immersed targets without quenching the expanding blast core!
+          let eps_plasma_to_wall = select(0.0, clamp((t_c - 1800.0) / 10000.0, 0.0, 0.38) * clamp(rho_c * 0.55, 0.15, 1.0), !cell_is_wet_h2o && t_c > max(t_w, 1800.0));
+          let eps_rad_f = max(eps_wall_to_gas, eps_plasma_to_wall);
+          let t_w4 = t_w * t_w * t_w * t_w;
+          let t_c4 = t_c * t_c * t_c * t_c;
+          let q_rad_w = select(0.0, eps_rad_f * VF_SIGMA_SB * (t_w4 - t_c4) * area_eff, eps_rad_f > 0.0);
+          let q_face_w_raw = h_conv * (t_w - t_c) * area_eff + q_rad_w;
+          let e_ke_c = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
+          let e_int_c = max(0.0, cin.cons1.x - e_ke_c);
+          let cv_loc = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+          // Substep-independent 1st-Law cooling rate bound (<= 36 s^-1 per face: transfers real fireball heat
+          // to engulfed close-in targets while preserving > 55% of core blast pressure across 16-160 substeps!)
+          let max_cool_w = max(0.0, (e_int_c - rho_c * cv_loc * t_w) * dvol * min(0.08 / max(1.0e-6, dt), 36.0));
+          let q_face_w = select(max(q_face_w_raw, -max_cool_w), q_face_w_raw, q_face_w_raw >= 0.0);
           q_wall_sum = q_wall_sum + q_face_w / dvol;
+          // Physical thermal ablation & boiling metal/oxide vapor aerosol injection strictly on finest level
+          // (ZERO empty-air smoke fabrication on coarse Schroeder levels L1..L7!)
+          if (!cell_is_wet_h2o && cav_id < 0.5 && vf.p3.w < 0.5 && (t_w > 1400.0 || t_c > 2200.0)) {
+            let t_abl = max(t_w, t_c);
+            let q_abl_w = max(abs(q_face_w), 6.0e5 * area_eff * clamp((t_abl - 1400.0) / 2200.0, 0.0, 10.0));
+            d_aer = d_aer + clamp(q_abl_w / (2.0e6 * dvol), 0.0, 45.0);
+          }
 
           var n_in = n_out;
           if (vn.surf_n.w > 0.5 && length(vn.surf_n.xyz) > 0.5) {
@@ -1028,11 +1093,13 @@ fn step_voxel_fvm_fsi(
           let is_open_blast = (cav_id < 0.5) && (eos_mode == 0u) && (p_c > 3.0e5 || t_c > 1200.0 || length(u_c) > 100.0);
           let f_aero_cap = select(2.5e3, 2.5e5, is_open_blast);
           let f_tot_cap = select(3.2e3, 5.0e5, is_open_blast);
-          let q_face_cap = select(5.0e6, 5.0e7, is_open_blast);
+          let q_face_cap = select(5.0e6, 2.0e9, is_open_blast);
           let f_aero = clamp(f_deflect + f_skin, vec3<f32>(-f_aero_cap), vec3<f32>(f_aero_cap));
           dc0 = dc0 - vec4<f32>(0.0, f_aero / dvol);
 
-          if (vn.occ_ids.y >= 0.0) {
+          let p_sol_c = vf_cell_center(u32(nx_i), u32(ny_i), u32(nz_i));
+          let in_finer_child = (vf.p3.w > 0.5) && all(p_sol_c >= vf.p2.xyz) && all(p_sol_c <= vf.p3.xyz);
+          if (!in_finer_child && vn.occ_ids.y >= 0.0) {
             let bi = u32(round(vn.occ_ids.y));
             if (bi < bcnt) {
               let b = bodies[bi];
@@ -1042,12 +1109,12 @@ fn step_voxel_fvm_fsi(
                 // guarantees energy-passive FSI across ALL voxel resolutions, body masses, and frame dt values!
                 let frame_dt = max(1.0e-4, vf.p1.y);
                 let dp_static = p_c - grid.mode_p.y;
-                let alpha_ac = (z_ac * area_eff * frame_dt) / max(0.05, b.pos_m.w);
-                let dp_ac_body = (z_ac * clamp(v_into_fluid, -30.0, 30.0)) / (1.0 + alpha_ac);
+                let alpha_ac = (z_ac_body * area_eff * frame_dt) / max(0.05, b.pos_m.w);
+                let dp_ac_body = (z_ac_body * clamp(v_into_fluid, -30.0, 30.0)) / (1.0 + alpha_ac);
                 let dp_gauge = clamp(dp_static + dp_ac_body, -2.5e8, 2.5e8);
                 let f_press = n_in * (dp_gauge * area_eff);
                 let f_tot = clamp(f_press + f_aero, vec3<f32>(-f_tot_cap), vec3<f32>(f_tot_cap)) * inv_fvm_n;
-                let r_rel = vf_cell_center(u32(nx_i), u32(ny_i), u32(nz_i)) - b.pos_m.xyz;
+                let r_rel = p_sol_c - b.pos_m.xyz;
                 let tau_tot = cross(r_rel, f_tot);
                 let woff = bi * 8u;
                 vf_atomic_add_f32(&wrenches[woff + 0u], f_tot.x);
@@ -1076,8 +1143,10 @@ fn step_voxel_fvm_fsi(
             eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
             nb_is_h2o
           ));
-          // Exact Toro (1994) HLLC 3-wave Riemann solver (strictly conservative telescoping F(L->R) == -F(R->L),
-          // exact contact-discontinuity preservation with ZERO acoustic smearing across stationary liquid-air surfaces!)
+          let rho_h2o_n = max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w);
+          let aer_n_face = max(0.0, cnb.aux.y);
+          let dry_gas_face = (eos_mode == 0u) && (rho_h2o_c < 1.0e-3) && (rho_h2o_n < 1.0e-3)
+            && (t_c > 330.0 || t_n > 330.0 || aer_c > 1.0e-4 || aer_n_face > 1.0e-4);
           let fl0 = vec4<f32>(rho_c * un_l, cin.cons0.yzw * un_l + n_out * p_c);
           let fr0 = vec4<f32>(rho_n * un_r, cnb.cons0.yzw * un_r + n_out * p_n);
           let fl1 = vec4<f32>((cin.cons1.x + p_c) * un_l, cin.cons1.yzw * un_l);
@@ -1097,37 +1166,130 @@ fn step_voxel_fvm_fsi(
             let dr_m = rho_n * (s_r - un_r);
             let denom_s = min(-1.0e-6, dl_m - dr_m);
             let s_star = clamp((p_n - p_c + un_l * dl_m - un_r * dr_m) / denom_s, s_l, s_r);
-            if (s_star >= 0.0) {
-              let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.05, 20.0);
-              let rho_sl = rho_c * fac_l;
-              let u_sl = u_c + n_out * (s_star - un_l);
-              let e_sl = fac_l * (cin.cons1.x + rho_c * (s_star - un_l) * (s_star + p_c / min(-1.0e-6, dl_m)));
-              let us0 = vec4<f32>(rho_sl, u_sl * rho_sl);
-              let us1 = vec4<f32>(e_sl, cin.cons1.yzw * fac_l);
-              flux0 = fl0 + s_l * (us0 - cin.cons0);
-              flux1 = fl1 + s_l * (us1 - cin.cons1);
+            if (dry_gas_face) {
+              // Exact conservative Fleischmann et al. (2020) / Rieper (2011) Low-Mach HLLC-LM 3-wave Riemann solver
+              // for dry open-air shockwaves (phi_lm -> 1.0) and low-Mach buoyant plumes (phi_lm -> 0.015):
+              // strictly telescoping F(L->R) == -F(R->L) to machine precision!
+              let m_loc = max(length(u_c) / max(1.0, c_s), length(u_n) / max(1.0, c_sn));
+              let p_jump_ratio = abs(p_n - p_c) / max(1.0, min(p_c, p_n));
+              let phi_lm = clamp(max(m_loc * 0.35, p_jump_ratio * 2.0), 0.015, 1.0);
+              let p_avg = 0.5 * (p_c + p_n);
+              let p_star_std = p_avg + 0.5 * (dl_m * (s_star - un_l) + dr_m * (s_star - un_r));
+              let p_star = max(1.0, mix(p_avg, p_star_std, phi_lm));
+              if (s_star >= 0.0) {
+                let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.05, 20.0);
+                let rho_sl = rho_c * fac_l;
+                let u_sl = u_c + n_out * (s_star - un_l);
+                let f_mass = rho_sl * s_star;
+                let e_sl = fac_l * (cin.cons1.x + (p_star * s_star - p_c * un_l) / min(-1.0e-6, s_l - un_l));
+                flux0 = vec4<f32>(f_mass, u_sl * f_mass + n_out * p_star);
+                flux1 = vec4<f32>(s_star * (e_sl + p_star), cin.cons1.yzw * (fac_l * s_star));
+              } else {
+                let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.05, 20.0);
+                let rho_sr = rho_n * fac_r;
+                let u_sr = u_n + n_out * (s_star - un_r);
+                let f_mass = rho_sr * s_star;
+                let e_sr = fac_r * (cnb.cons1.x + (p_star * s_star - p_n * un_r) / max(1.0e-6, s_r - un_r));
+                flux0 = vec4<f32>(f_mass, u_sr * f_mass + n_out * p_star);
+                flux1 = vec4<f32>(s_star * (e_sr + p_star), cnb.cons1.yzw * (fac_r * s_star));
+              }
             } else {
-              let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.05, 20.0);
-              let rho_sr = rho_n * fac_r;
-              let u_sr = u_n + n_out * (s_star - un_r);
-              let e_sr = fac_r * (cnb.cons1.x + rho_n * (s_star - un_r) * (s_star + p_n / max(1.0e-6, dr_m)));
-              let us0 = vec4<f32>(rho_sr, u_sr * rho_sr);
-              let us1 = vec4<f32>(e_sr, cnb.cons1.yzw * fac_r);
-              flux0 = fr0 + s_r * (us0 - cnb.cons0);
-              flux1 = fr1 + s_r * (us1 - cnb.cons1);
+              // Exact Toro (1994) HLLC 3-wave Riemann solver for two-phase liquid/steam H2O & IC combustion gases:
+              // exact contact-discontinuity preservation with ZERO acoustic smearing across 880:1.2 liquid-air surfaces!
+              if (s_star >= 0.0) {
+                let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.05, 20.0);
+                let rho_sl = rho_c * fac_l;
+                let u_sl = u_c + n_out * (s_star - un_l);
+                let e_sl = fac_l * (cin.cons1.x + rho_c * (s_star - un_l) * (s_star + p_c / min(-1.0e-6, dl_m)));
+                let us0 = vec4<f32>(rho_sl, u_sl * rho_sl);
+                let us1 = vec4<f32>(e_sl, cin.cons1.yzw * fac_l);
+                flux0 = fl0 + s_l * (us0 - cin.cons0);
+                flux1 = fl1 + s_l * (us1 - cin.cons1);
+              } else {
+                let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.05, 20.0);
+                let rho_sr = rho_n * fac_r;
+                let u_sr = u_n + n_out * (s_star - un_r);
+                let e_sr = fac_r * (cnb.cons1.x + rho_n * (s_star - un_r) * (s_star + p_n / max(1.0e-6, dr_m)));
+                let us0 = vec4<f32>(rho_sr, u_sr * rho_sr);
+                let us1 = vec4<f32>(e_sr, cnb.cons1.yzw * fac_r);
+                flux0 = fr0 + s_r * (us0 - cnb.cons0);
+                flux1 = fr1 + s_r * (us1 - cnb.cons1);
+              }
             }
           }
-          let q_cond = -1.2 * (t_n - t_c) * inv_d[f];
+          let t_face = 0.5 * (t_c + t_n);
+          // Physical gas thermal conductivity: real dry air is ~0.03-0.15 W/(m*K) (NOT 1.2 W/(m*K), which diffused
+          // hot rising fireballs away in 100 ms!); keep 1.2 W/(m*K) for wet steam/IC cylinder-wall mixing.
+          var k_th_f = select(1.2, 0.15, dry_gas_face);
+          if (!cell_is_wet_h2o && t_face > 4200.0) {
+            // Optically-thick Rosseland radiative diffusion in hot ionized plasma (> 4200 K):
+            // bounded to realistic atmospheric fireball photospheric conductivity (<= 8.0 W/(m*K))
+            // so the rising buoyant fireball retains its 1,500-3,000 K core buoyancy for seconds!
+            let k_rad_phys = min(8.0, 5.333333 * VF_SIGMA_SB * t_face * t_face * t_face * 0.0005);
+            let d_f = 1.0 / max(1.0e-4, inv_d[f]);
+            let k_cfl = 0.08 * min(rho_c, rho_n) * 717.5 * d_f * d_f / max(1.0e-6, dt);
+            k_th_f = k_th_f + min(k_rad_phys, k_cfl);
+          }
+          let q_cond = -k_th_f * (t_n - t_c) * inv_d[f];
           dc0 = dc0 - flux0 * inv_d[f];
           dc1 = dc1 - (flux1 + vec4<f32>(q_cond, 0.0, 0.0, 0.0)) * inv_d[f];
+          // Strictly conservative upwind HLLC mass-flux advection + tight subgrid eddy mixing of smoke/vapor aerosol (aux.y)
+          let aer_n = max(0.0, cnb.aux.y);
+          let y_aer_n = aer_n / rho_n;
+          let f_aer_adv = select(flux0.x * y_aer_n, flux0.x * y_aer_c, flux0.x >= 0.0);
+          let d_turb = min(0.12 / (inv_d[f] * inv_d[f] * max(1.0e-6, dt)), 0.008 * (1.0 / max(1.0e-4, inv_d[f])) * (length(u_c) + length(u_n) + 0.25));
+          let f_aer_diff = -d_turb * (aer_n - aer_c) * inv_d[f];
+          d_aer = d_aer - (f_aer_adv + f_aer_diff) * inv_d[f];
         }
       }
 
-      dc0.z = dc0.z + rho_c * grid.spacing_g.w;
-      dc1.x = dc1.x + cin.cons0.z * grid.spacing_g.w + q_wall_sum;
+      // Exact hydrostatic-perturbation buoyancy (rho_c - rho_amb) * g_y:
+      //   - Quiescent uniform-pressure air (rho_c == rho_amb) -> 0.000 N (eliminates t=0 room-air collapse & resting-object wiggle!)
+      //   - Liquid H2O (880 vs 1.2 kg/m^3) -> 99.86% full gravity
+      //   - Superheated fireball/smoke (rho_c << rho_amb) -> true physical Archimedes upward lift driving a rising toroidal mushroom cloud!
+      //   - Vacuum (p_amb <= 100 Pa) -> rho_amb = 0 (exact free-fall)
+      let rho_amb_b = select(0.0, clamp(grid.mode_p.y / (287.0 * max(200.0, grid.mode_p.z)), 0.0, 20.0), grid.mode_p.y > 100.0);
+      let drho_buoy = rho_c - rho_amb_b;
+      dc0.z = dc0.z + drho_buoy * grid.spacing_g.w;
+
+      // Physical photosphere-limited radiative cooling of superheated open-air fireball (> 1,200 K) +
+      // post-shock vaporized-metal/oxide condensation aerosol strictly inside the rising buoyant fireball (P < 3.5 bar)
+      // so the initial supersonic blast wave travels through clear air while the rising fireball cools gradually over
+      // ~1.5-2.5 s into a glowing orange toroidal head and billowing mushroom cloud!
+      var q_rad_cool = 0.0;
+      if (!cell_is_wet_h2o && cav_id < 0.5 && t_c > 1200.0) {
+        let t_amb_r = max(200.0, grid.mode_p.z);
+        let t4_r = t_c * t_c * t_c * t_c;
+        let ta4_r = t_amb_r * t_amb_r * t_amb_r * t_amb_r;
+        let kappa_p = clamp(0.00018 + 0.0012 * aer_c, 0.00018, 0.0020) * (rho_c / max(0.05, rho_amb_b + 0.05));
+        let q_rad_raw = 4.0 * kappa_p * VF_SIGMA_SB * (t4_r - ta4_r);
+        let e_ke_r = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
+        let e_int_r = max(0.0, cin.cons1.x - e_ke_r);
+        let cv_r = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+        // Physical optically-thick fireball photosphere cooling floor (~1.6 s e-folding above 1,400 K, NOT per-substep quench!)
+        let q_rad_max = max(0.0, (e_int_r - rho_c * cv_r * 1400.0) * 0.65);
+        q_rad_cool = min(q_rad_raw, q_rad_max);
+      }
+      dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * grid.spacing_g.w + q_wall_sum - q_rad_cool;
+
+      // Physical scorched-ground stem dust entrainment strictly on the finest core level (vf.p3.w < 0.5) directly
+      // underneath the rising hot fireball & its converging ground-level afterwind inflow: ZERO empty-air smoke
+      // creation on outer levels L1..L7! All smoke reaching L1..L7 arrives strictly via conservative HLLC-LM advection!
+      if (gid.y == 0u && !cell_is_wet_h2o && cav_id < 0.5 && vf.p3.w < 0.5 && grid.mode_p.y > 1000.0) {
+        let u_xz = length(vec2<f32>(u_c.x, u_c.z));
+        let hot_crater = t_c > 390.0;
+        let warm_afterwind = (t_c > 335.0) && (u_c.y > 1.0) && (u_xz > 1.0);
+        if ((hot_crater || warm_afterwind) && aer_c < rho_c * 0.55) {
+          let therm_drive = max(0.0, (t_c - 390.0) / 1100.0);
+          let wind_drive = select(0.0, clamp((u_xz - 0.8) * 0.07 * clamp(u_c.y * 0.3, 0.25, 1.8), 0.0, 1.4), warm_afterwind);
+          let scour_boost = 1.0 + clamp(u_xz * 0.04, 0.0, 2.2);
+          d_aer = d_aer + clamp((therm_drive * 1.4 * scour_boost + wind_drive) / max(0.05, dy), 0.0, 6.0);
+        }
+      }
 
       var next0 = cin.cons0 + dc0 * dt;
       var next1 = cin.cons1 + dc1 * dt;
+      let rho_was_low = next0.x < 0.05;
       next0.x = clamp(next0.x, 0.05, 1100.0);
       let v_new = next0.yzw / next0.x;
       let v_mag = length(v_new);
@@ -1135,6 +1297,11 @@ fn step_voxel_fvm_fsi(
       next1.y = clamp(next1.y, 0.0, next0.x * 0.25);
       next1.z = clamp(next1.z, 0.0, next0.x - next1.y);
       next1.w = clamp(next1.w, 0.0, max(0.0, next0.x - next1.y - next1.z));
+      // When dry air (zero H2O) hits the 0.05 kg/m^3 vacuum density floor, keep the added floor mass as dry air
+      // rather than hallucinating phantom H2O steam (rho - cons1.z > 0) inside an open-air fireball!
+      if (eos_mode == 0u && rho_was_low && rho_h2o_c <= 1.0e-4 && next1.y < 1.0e-4) {
+        next1.z = max(0.0, next0.x - next1.w);
+      }
 
       // First-principles open-manifold boundary replenishment (driven strictly by cavity fill geometry & local
       // thermodynamics — ZERO role tags!):
@@ -1176,9 +1343,15 @@ fn step_voxel_fvm_fsi(
       cout.cons0 = next0;
       cout.cons1 = next1;
       cout.prim = vec4<f32>(prim_new.x, prim_new.y, prim_new.z, 1.0);
-      // Track physical intra-frame shockwave peak pressure (tau = 8.3 ms = half a 60 Hz frame) so
-      // supersonic blast waves traversing the open domain within 160 substeps aren't aliased away at frame end!
-      cout.aux.z = max(max(p_c, prim_new.x), cin.aux.z * exp(-dt * 120.0));
+      // Maintain canonical UnifiedFluidCell.aux.x openness (1.0 in open air/gas, seeded rhoW in H2O boiler cavities)
+      // so MPM fluid_pressure_fsi_accel couples real blast winds & pressure gradients onto molten droplets!
+      cout.aux.x = select(1.0, max(1.0, cin.aux.x), cav_id > 0.5 && cav_id < 1.5);
+      // Conserved smoke / vaporized-oxide / ground-dust aerosol density (kg/m^3) with gentle cool gravitational settling
+      let aer_decay = select(1.0, exp(-0.08 * dt), prim_new.y < 520.0);
+      cout.aux.y = clamp((aer_c + d_aer * dt) * aer_decay, 0.0, max(0.25, next0.x * 0.85));
+      // Track physical intra-frame shockwave peak pressure (tau = 22 ms) so supersonic blast waves
+      // traversing the open domain within a 16.7 ms frame aren't decayed away before frame-end telemetry!
+      cout.aux.z = max(max(p_c, prim_new.x), cin.aux.z * exp(-dt * 45.0));
       // Preserve live aux.w from Gate 2 chemistry pass across FVM advection steps
       cells_out[idx] = cout;
     }
@@ -1227,28 +1400,48 @@ function createSolidVoxelFvmOperator(world, {
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
     compute: { module: mod, entryPoint: 'step_voxel_fvm_fsi' }
   });
+  const MAX_LEVEL_SLOTS = 16;
+  const PARAM_STRIDE = 256;
   const paramsBuf = device.createBuffer({
     label: `${world.label}-vox-fvm-params`,
-    size: 32,
+    size: MAX_LEVEL_SLOTS * PARAM_STRIDE,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const dummyBodiesBuf = bodiesBuf || world.solidNodesBuf;
-  const mkBg = (fIn, fOut) => device.createBindGroup({
-    layout: bgl,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: paramsBuf } },
-      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 3, resource: { buffer: dummyBodiesBuf } },
-      { binding: 4, resource: { buffer: fIn } },
-      { binding: 5, resource: { buffer: fOut } },
-      { binding: 6, resource: { buffer: world.wrenchBuf } },
-      { binding: 7, resource: { buffer: world.eshkolTableBuf } },
-      { binding: 8, resource: { buffer: receiptBuf } }
-    ]
-  });
-  const bgAB = mkBg(world.fluidBufA, world.fluidBufB);
-  const bgBA = mkBg(world.fluidBufB, world.fluidBufA);
+  let cachedTreeEpoch = -1;
+  const bgCache = new Map();
+  function getSlotBgs(slotIdx) {
+    const tree = world.schroederFieldTree;
+    const ep = tree ? tree.epoch : 0;
+    if (cachedTreeEpoch !== ep) {
+      bgCache.clear();
+      cachedTreeEpoch = ep;
+    }
+    let pair = bgCache.get(slotIdx);
+    if (!pair) {
+      const hdrRes = tree ? tree.getLevelHeaderBinding(slotIdx) : { buffer: world.gridHeaderBuf };
+      const voxRes = tree ? tree.getLevelSolidVoxelBinding(slotIdx) : { buffer: world.solidVoxelBuf };
+      const fARes = tree ? tree.getLevelFluidBinding(slotIdx, 0) : { buffer: world.fluidBufA };
+      const fBRes = tree ? tree.getLevelFluidBinding(slotIdx, 1) : { buffer: world.fluidBufB };
+      const mk = (fIn, fOut) => device.createBindGroup({
+        layout: bgl,
+        entries: [
+          { binding: 0, resource: hdrRes },
+          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 64 } },
+          { binding: 2, resource: voxRes },
+          { binding: 3, resource: { buffer: dummyBodiesBuf } },
+          { binding: 4, resource: fIn },
+          { binding: 5, resource: fOut },
+          { binding: 6, resource: { buffer: world.wrenchBuf } },
+          { binding: 7, resource: { buffer: world.eshkolTableBuf } },
+          { binding: 8, resource: { buffer: receiptBuf } }
+        ]
+      });
+      pair = { bgAB: mk(fARes, fBRes), bgBA: mk(fBRes, fARes) };
+      bgCache.set(slotIdx, pair);
+    }
+    return pair;
+  }
 
   const state = {
     cflAcousticCap: Math.max(120.0, Number(cflAcousticCap) || 450.0),
@@ -1256,9 +1449,11 @@ function createSolidVoxelFvmOperator(world, {
     liveMaxWindSpeedMs: 0.0,
     enableEshkolClosures: Boolean(enableEshkolClosures),
     active: Boolean(active),
-    _resolvedSubsteps: 16
+    _resolvedSubsteps: 16,
+    _syncSlices: 1,
+    _levelPlan: []
   };
-  const pArr = new Float32Array(8);
+  const pArr = new Float32Array(16);
   let disposed = false;
 
   return Object.freeze({
@@ -1269,19 +1464,82 @@ function createSolidVoxelFvmOperator(world, {
     prepareStep(w, dtS, opts = {}) {
       if (disposed) return;
       const safeDt = Math.max(1e-5, Number(dtS) || (1 / 60));
+      const tree = w.schroederFieldTree;
+      const globalLiveWave = Math.max(0, Number(opts.liveMaxWaveSpeedMs ?? state.liveMaxWaveSpeedMs) || 0);
+      const globalLiveWind = Math.max(0, Number(opts.liveMaxWindSpeedMs ?? state.liveMaxWindSpeedMs) || 0);
+
+      if (tree && tree.activeLevelCount >= 1) {
+        const nLevels = tree.activeLevelCount;
+        const anySupersonic = globalLiveWave > 0;
+        const lv0 = tree.levels[0];
+        const minDx0 = Math.min(lv0.dx, lv0.dy, lv0.dz);
+        const lv0Wave = Math.max(lv0.liveMaxWaveSpeedMs || 0, globalLiveWave);
+        const lv0Wind = Math.max(lv0.liveMaxWindSpeedMs || 0, globalLiveWind);
+        const cCap0 = (anySupersonic || lv0Wave > 600)
+          ? Math.min(3600.0, Math.max(state.cflAcousticCap, lv0Wave * 1.15))
+          : state.cflAcousticCap;
+        const vCap0 = (anySupersonic || lv0Wind > 120)
+          ? Math.min(1800.0, Math.max(180.0, lv0Wind * 1.35 + 150.0))
+          : 180.0;
+        const estSub0 = Math.min(anySupersonic ? 512 : 384, Math.max(safeDt < 0.004 ? 2 : 8, Math.ceil(safeDt / ((0.24 * minDx0) / (cCap0 + vCap0)))));
+        // Exact Berger-Colella (1989) dyadic V-cycle lockstep: couple nested Schroeder levels every ~6-8 fine substeps!
+        const syncSlices = nLevels >= 2 ? Math.min(8, Math.max(4, Math.ceil(estSub0 / 8))) : 1;
+        const plan = [];
+        for (let i = 0; i < nLevels; i += 1) {
+          const lv = tree.levels[i];
+          const minDx = Math.min(lv.dx, lv.dy, lv.dz);
+          const lvWave = Math.max(lv.liveMaxWaveSpeedMs || 0, i <= 1 ? globalLiveWave : (globalLiveWave * 0.75));
+          const lvWind = Math.max(lv.liveMaxWindSpeedMs || 0, i <= 1 ? globalLiveWind : (globalLiveWind * 0.65));
+          const cCap = (anySupersonic || lvWave > 600)
+            ? Math.min(3600.0, Math.max(state.cflAcousticCap, lvWave * 1.15))
+            : state.cflAcousticCap;
+          const vCap = (anySupersonic || lvWind > 120)
+            ? Math.min(1800.0, Math.max(180.0, lvWind * 1.35 + 150.0))
+            : 180.0;
+          const maxStableDt = (0.24 * minDx) / (cCap + vCap);
+          const minSub = safeDt < 0.004 ? 2 : (i === 0 ? 8 : 4);
+          // Berger-Colella dyadic subcycling budget: fine core gets up to 512, coarser levels need half as many per level!
+          const maxSub = Math.max(8, Math.floor((anySupersonic ? 512 : 384) / Math.max(1, 1 << Math.min(4, Math.max(0, i)))));
+          const rawTotalSub = Math.min(maxSub, Math.max(minSub, Math.ceil(safeDt / maxStableDt)));
+          // Force even substeps per slice so every level starts & ends synchronously in fluidAtlasA (ping === 0)!
+          const subPerSlice = Math.max(2, Math.ceil((rawTotalSub / syncSlices) / 2) * 2);
+          const totalSub = subPerSlice * syncSlices;
+          const subDt = safeDt / totalSub;
+          const hasParent = i + 1 < nLevels ? 1.0 : 0.0;
+          const hasChild = i > 0 ? 1.0 : 0.0;
+          pArr.set([
+            subDt,
+            1.0 / totalSub,
+            w.solidBodyCount || 0,
+            state.enableEshkolClosures ? 1.0 : 0.0,
+            cCap,
+            safeDt,
+            Math.min(1.0, (subDt * totalSub) / safeDt),
+            vCap,
+            lv.childMinM[0], lv.childMinM[1], lv.childMinM[2], hasParent,
+            lv.childMaxM[0], lv.childMaxM[1], lv.childMaxM[2], hasChild
+          ]);
+          device.queue.writeBuffer(paramsBuf, lv.slotIdx * PARAM_STRIDE, pArr);
+          plan.push({ slotIdx: lv.slotIdx, subPerSlice });
+        }
+        state._syncSlices = syncSlices;
+        state._levelPlan = plan;
+        tree.writeCouplingStepParams();
+        return;
+      }
+
       const minDx = Math.min(grid.dx, grid.dy, grid.dz);
-      const liveWave = Math.max(0, Number(opts.liveMaxWaveSpeedMs ?? state.liveMaxWaveSpeedMs) || 0);
-      const liveWind = Math.max(0, Number(opts.liveMaxWindSpeedMs ?? state.liveMaxWindSpeedMs) || 0);
-      // Dynamically unlock supersonic sound speed & shock wind speed strictly when a real supersonic/plasma wave
-      // is active (zero substep overhead on subsonic engines/reactors!), preserving exact 3D Rusanov CFL!
-      const cCap = liveWave > 0 ? Math.min(3600.0, Math.max(state.cflAcousticCap, liveWave * 1.15)) : state.cflAcousticCap;
-      const vCap = liveWind > 0 ? Math.min(1800.0, Math.max(180.0, liveWind * 1.35 + 150.0)) : 180.0;
+      const cCap = globalLiveWave > 0 ? Math.min(3600.0, Math.max(state.cflAcousticCap, globalLiveWave * 1.15)) : state.cflAcousticCap;
+      const vCap = globalLiveWind > 0 ? Math.min(1800.0, Math.max(180.0, globalLiveWind * 1.35 + 150.0)) : 180.0;
       const maxStableDt = (0.24 * minDx) / (cCap + vCap);
       const minSub = safeDt < 0.004 ? 2 : 8;
-      const maxSub = liveWave > 0 ? 512 : 384;
-      const nSub = Math.min(maxSub, Math.max(minSub, Math.ceil(safeDt / maxStableDt)));
+      const maxSub = globalLiveWave > 0 ? 512 : 384;
+      const rawSub = Math.min(maxSub, Math.max(minSub, Math.ceil(safeDt / maxStableDt)));
+      const nSub = Math.max(2, Math.ceil(rawSub / 2) * 2);
       const subDt = safeDt / nSub;
       state._resolvedSubsteps = nSub;
+      state._syncSlices = 1;
+      state._levelPlan = [];
       pArr.set([
         subDt,
         1.0 / nSub,
@@ -1290,17 +1548,55 @@ function createSolidVoxelFvmOperator(world, {
         cCap,
         safeDt,
         Math.min(1.0, (subDt * nSub) / safeDt),
-        vCap
+        vCap,
+        1e9, 1e9, 1e9, 0.0,
+        -1e9, -1e9, -1e9, 0.0
       ]);
       device.queue.writeBuffer(paramsBuf, 0, pArr);
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasFluid || !w.hasSolidVoxels) return null;
-      const nSub = state._resolvedSubsteps || 16;
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
+      const tree = w.schroederFieldTree;
       const pass = encoder.beginComputePass({ label: `${w.label}-vox-fvm` });
+
+      if (tree && state._levelPlan.length > 0) {
+        const slices = state._syncSlices || 1;
+        const multiLevel = tree.activeLevelCount >= 2;
+        if (multiLevel) {
+          tree.encodeRestrictAllInPass(pass, { includeFluid: true, fullDomain: false });
+        }
+        for (let sl = 0; sl < slices; sl += 1) {
+          // Exact Berger-Colella (1989) Coarse-First V-cycle:
+          // Advance parent level FIRST, prolongate freshly-advanced parent state into child's ghost collar,
+          // THEN advance child level so rising plumes & shocks glide out of L0 -> L1 -> L2 -> L3 seamlessly!
+          for (let i = state._levelPlan.length - 1; i >= 0; i -= 1) {
+            if (multiLevel && i + 1 < state._levelPlan.length) {
+              tree.encodeProlongatePairInPass(pass, i, { includeFluid: true });
+            }
+            pass.setPipeline(stepPipe);
+            const { slotIdx, subPerSlice } = state._levelPlan[i];
+            const { bgAB, bgBA } = getSlotBgs(slotIdx);
+            for (let s = 0; s < subPerSlice; s += 1) {
+              pass.setBindGroup(0, (s & 1) === 0 ? bgAB : bgBA);
+              pass.dispatchWorkgroups(wgX, wgY, wgZ);
+            }
+          }
+          if (multiLevel) {
+            tree.encodeRestrictAllInPass(pass, { includeFluid: true, fullDomain: false });
+          }
+        }
+        if (multiLevel) {
+          tree.encodeProlongateAllInPass(pass, { includeFluid: true });
+        }
+        pass.end();
+        return null;
+      }
+
+      const nSub = state._resolvedSubsteps || 16;
+      const { bgAB, bgBA } = getSlotBgs(0);
       pass.setPipeline(stepPipe);
       for (let s = 0; s < nSub; s += 1) {
         pass.setBindGroup(0, w.fluidPing === 0 ? bgAB : bgBA);

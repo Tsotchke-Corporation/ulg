@@ -2558,22 +2558,25 @@ function createSolidVoxelEmOperator(world, {
   const dirPipe = mkPcgPipe('em_pcg_dir');
   const evalJPipe = mkPcgPipe('em_eval_current_j_ds');
 
-  const mkPcgBg = (pBuf) => device.createBindGroup({
-    layout: bglPcg,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: pBuf } },
-      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 3, resource: { buffer: world.emBufA } },
-      { binding: 4, resource: { buffer: pcgBuf } },
-      { binding: 5, resource: { buffer: dotsBuf } },
-      { binding: 6, resource: { buffer: aggBuf } },
-      { binding: 7, resource: { buffer: acLdlBuf } },
-      { binding: 8, resource: { buffer: world.emPotBuf } }
-    ]
-  });
-  const bgPcg = mkPcgBg(pRedBuf);
-  const bgPcg1 = mkPcgBg(pBlkBuf);
+  const mkPcgBg = (pBuf) => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: bglPcg,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: pBuf } },
+        { binding: 2, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 3, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
+        { binding: 4, resource: { buffer: pcgBuf } },
+        { binding: 5, resource: { buffer: dotsBuf } },
+        { binding: 6, resource: { buffer: aggBuf } },
+        { binding: 7, resource: { buffer: acLdlBuf } },
+        { binding: 8, resource: { buffer: world.emPotBuf } }
+      ]
+    });
+  };
+  let bgPcg = mkPcgBg(pRedBuf);
+  let bgPcg1 = mkPcgBg(pBlkBuf);
 
   const vpMod = device.createShaderModule({ label: `${world.label}-vox-em-vp-wgsl`, code: VOXEL_EM_VECPOT_LORENTZ_WGSL });
   const bglVp = device.createBindGroupLayout({
@@ -2601,30 +2604,45 @@ function createSolidVoxelEmOperator(world, {
     compute: { module: vpMod, entryPoint: 'em_lorentz_kelvin_and_fusion' }
   });
   const dummyBodies = bodiesBuf || world.solidNodesBuf;
-  const mkVpBg = (pBuf) => device.createBindGroup({
-    layout: bglVp,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: pBuf } },
-      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 3, resource: { buffer: dummyBodies } },
-      { binding: 4, resource: { buffer: aSplitBuf } },
-      { binding: 5, resource: { buffer: world.emBufA } },
-      { binding: 6, resource: { buffer: world.wrenchBuf } },
-      { binding: 7, resource: { buffer: world.eshkolTableBuf } },
-      { binding: 8, resource: { buffer: receiptBuf } }
-    ]
-  });
-  const bgVp0 = mkVpBg(pRedBuf);
-  const bgVp1 = mkVpBg(pBlkBuf);
+  const mkVpBg = (pBuf) => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: bglVp,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: pBuf } },
+        { binding: 2, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 3, resource: { buffer: dummyBodies } },
+        { binding: 4, resource: { buffer: aSplitBuf } },
+        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
+        { binding: 6, resource: { buffer: world.wrenchBuf } },
+        { binding: 7, resource: { buffer: world.eshkolTableBuf } },
+        { binding: 8, resource: { buffer: receiptBuf } }
+      ]
+    });
+  };
+  let bgVp0 = mkVpBg(pRedBuf);
+  let bgVp1 = mkVpBg(pBlkBuf);
 
   const hasPlasmaTracers = Boolean(world.tracerCount > 0);
+  let trBgl = null;
   let trPipe = null;
   let trBg = null;
   let wgTracers = 0;
+  const mkTrBg = () => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: trBgl,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
+        { binding: 2, resource: { buffer: world.tracerBuf } }
+      ]
+    });
+  };
   if (hasPlasmaTracers) {
     const trMod = device.createShaderModule({ label: `${world.label}-vox-em-tracers`, code: VOXEL_EM_TRACER_WGSL });
-    const trBgl = device.createBindGroupLayout({
+    trBgl = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
@@ -2636,16 +2654,20 @@ function createSolidVoxelEmOperator(world, {
       layout: device.createPipelineLayout({ bindGroupLayouts: [trBgl] }),
       compute: { module: trMod, entryPoint: 'em_advect_plasma_tracers' }
     });
-    trBg = device.createBindGroup({
-      layout: trBgl,
-      entries: [
-        { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-        { binding: 1, resource: { buffer: world.emBufA } },
-        { binding: 2, resource: { buffer: world.tracerBuf } }
-      ]
-    });
+    trBg = mkTrBg();
     wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
   }
+  let boundTreeEpoch = world.treeEpoch || 0;
+  const ensureEmTreeBgs = () => {
+    const ep = world.treeEpoch || 0;
+    if (ep === boundTreeEpoch) return;
+    bgPcg = mkPcgBg(pRedBuf);
+    bgPcg1 = mkPcgBg(pBlkBuf);
+    bgVp0 = mkVpBg(pRedBuf);
+    bgVp1 = mkVpBg(pBlkBuf);
+    if (hasPlasmaTracers && trBgl) trBg = mkTrBg();
+    boundTreeEpoch = ep;
+  };
 
   const state = {
     pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
@@ -2684,6 +2706,7 @@ function createSolidVoxelEmOperator(world, {
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasEm || !w.hasSolidVoxels) return null;
+      ensureEmTreeBgs();
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
@@ -2769,6 +2792,9 @@ function createSolidVoxelEmOperator(world, {
         pass.setPipeline(trPipe);
         pass.setBindGroup(0, trBg);
         pass.dispatchWorkgroups(wgTracers);
+      }
+      if (w.schroederFieldTree && w.schroederFieldTree.activeLevelCount >= 2) {
+        w.schroederFieldTree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: false, includeEm: true, fullDomain: false });
       }
       pass.end();
       return null;

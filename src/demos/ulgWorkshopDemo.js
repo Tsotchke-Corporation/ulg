@@ -506,11 +506,18 @@ export async function mountUlgWorkshopDemo() {
     target: [0, 0.55, 0]
   };
 
+  function getDynamicCameraMaxDist() {
+    const outer = session?.schroederFieldTree?.coarsestLevel;
+    if (!outer) return 48.0;
+    const span = Math.max(outer.domainMaxM[0] - outer.domainMinM[0], outer.domainMaxM[2] - outer.domainMinM[2]);
+    return Math.max(48.0, Math.min(480.0, span * 1.6));
+  }
+
   function sanitizeWorkshopCamera() {
     if (!Number.isFinite(camera.yaw)) camera.yaw = 0.62;
     if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
     camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch));
-    camera.distance = clampWorkshopCameraDistance(Number.isFinite(camera.distance) ? camera.distance : 2.65);
+    camera.distance = clampWorkshopCameraDistance(Number.isFinite(camera.distance) ? camera.distance : 2.65, getDynamicCameraMaxDist());
     if (!Array.isArray(camera.target) || camera.target.length < 3) {
       camera.target = [0, 0.55, 0];
     } else {
@@ -1145,18 +1152,26 @@ export async function mountUlgWorkshopDemo() {
     if (!tel) return;
     telKe.textContent = fmtSi(tel.totalKeJ, 'J');
     telVel.textContent = `${fmtNum(tel.maxOmegaRadS, 1)} r/s · ${fmtNum(tel.maxSpeedMS, 2)} m/s`;
-    telTemp.textContent = `${Math.round(tel.maxSolidTempK)} K`;
+    const vapCnt = Number(tel.vaporizedBodyCount) || 0;
+    const meltCnt = Number(tel.meltedBodyCount) || 0;
+    const phaseTag = vapCnt > 0 || meltCnt > 0
+      ? ` · ${vapCnt > 0 ? `${vapCnt} vap` : ''}${vapCnt > 0 && meltCnt > 0 ? ' · ' : ''}${meltCnt > 0 ? `${meltCnt} melt` : ''}`
+      : '';
+    telTemp.textContent = `${Math.round(tel.maxSolidTempK)} K${phaseTag}`;
     telContacts.textContent = String(tel.contactCount || 0);
     telEm.textContent = `${fmtSi(tel.emPeakJ, 'A/m²')} · ${fmtNum(tel.emPeakBT, 2)} T`;
     telTau.textContent = `${fmtNum(tel.emLorentzTorqueNm, 2)} N·m`;
     const fvmPBar = (tel.fvmPeakPressurePa || 101325) / 1e5;
-    if ((tel.fvmCombustionPowerW || 0) > 100) {
-      telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
-    } else if ((tel.fvmPeakWindMS || 0) > 25 || (tel.gridExpansionCount || 0) > 0) {
-      const spanM = Array.isArray(tel.gridDomainMaxM) && Array.isArray(tel.gridDomainMinM)
+    const ssTree = tel.schroederTree;
+    const spanM = ssTree?.outerSpanM
+      || (Array.isArray(tel.gridDomainMaxM) && Array.isArray(tel.gridDomainMinM)
         ? (tel.gridDomainMaxM[0] - tel.gridDomainMinM[0])
-        : 0;
-      telFvm.textContent = `${fmtNum(fvmPBar, fvmPBar >= 10 ? 1 : 2)} bar · ${Math.round(tel.fvmPeakWindMS || 0)}m/s${spanM > 0 ? ` · ${spanM.toFixed(1)}m` : ''}`;
+        : 0);
+    const ssTag = ssTree && ssTree.activeLevelCount > 1
+      ? ` · SS ${ssTree.activeLevelCount}L ${spanM.toFixed(0)}m (${(ssTree.finestDxM * 100).toFixed(0)}cm)`
+      : (spanM > 0 && (tel.gridExpansionCount || 0) > 0 ? ` · ${spanM.toFixed(1)}m` : '');
+    if ((tel.fvmPeakWindMS || 0) > 25 || (tel.gridExpansionCount || 0) > 0 || (ssTree?.activeLevelCount || 1) > 1) {
+      telFvm.textContent = `${fmtNum(fvmPBar, fvmPBar >= 10 ? 1 : 2)} bar · ${Math.round(tel.fvmPeakWindMS || 0)}m/s${ssTag}`;
     } else {
       telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
     }
@@ -3250,7 +3265,7 @@ export async function mountUlgWorkshopDemo() {
   function applyWorkshopZoomFactor(factor) {
     if (!Number.isFinite(factor) || factor <= 0) return;
     sanitizeWorkshopCamera();
-    camera.distance = clampWorkshopCameraDistance(camera.distance * factor);
+    camera.distance = clampWorkshopCameraDistance(camera.distance * factor, getDynamicCameraMaxDist());
   }
 
   btnCamZoomIn?.addEventListener('click', () => applyWorkshopZoomFactor(1 / 1.24), { signal: sig });
@@ -3944,7 +3959,7 @@ export async function mountUlgWorkshopDemo() {
       pitch: camera.pitch
     }),
     setCameraDistance: (distance) => {
-      camera.distance = clampWorkshopCameraDistance(distance);
+      camera.distance = clampWorkshopCameraDistance(distance, getDynamicCameraMaxDist());
       return camera.distance;
     },
     getPresetUrl: (presetId = null, { sim = mode === 'simulate', dtSec = simDtSec } = {}) => buildWorkshopPresetUrl(

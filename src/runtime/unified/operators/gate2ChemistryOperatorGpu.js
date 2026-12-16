@@ -516,6 +516,11 @@ fn chem_fluid_and_voxel_iface(@builtin(global_invocation_id) gid: vec3<u32>) {
     fc.cons1.z = clamp(fc.cons1.z + d_ox, 0.0, max(0.0, fc.cons0.x - fc.cons1.y));
     fc.cons1.w = clamp(fc.cons1.w + d_prod + d_rho_gas, 0.0, max(0.0, fc.cons0.x - fc.cons1.y - fc.cons1.z));
     fc.aux.w = q_vol_rate;
+    // Stoichiometric combustion soot / solid-oxide smoke aerosol injection into conserved FVM aux.y (kg/m^3)
+    if (d_e_vol > 1.0e3) {
+      let smoke_add = clamp(max(abs(d_fuel), abs(d_ox)) * 0.45 + (d_e_vol / 1.8e7) * 0.35, 0.0, 0.35);
+      fc.aux.y = clamp(max(0.0, fc.aux.y) + smoke_add, 0.0, max(0.25, fc.cons0.x * 0.85));
+    }
 
     let rho_new = max(0.05, fc.cons0.x);
     let vel = fc.cons0.yzw / rho_new;
@@ -571,6 +576,14 @@ fn atomic_max_pos_f32(ptr: ptr<storage, atomic<u32>, read_write>, val: f32) {
   atomicMax(ptr, bitcast<u32>(val));
 }
 
+fn particle_in_fluid_grid(pos: vec3<f32>) -> bool {
+  let fx = i32(floor((pos.x - grid.origin_dt.x) / max(1.0e-4, grid.spacing_g.x)));
+  let fy = i32(floor((pos.y - grid.origin_dt.y) / max(1.0e-4, grid.spacing_g.y)));
+  let fz = i32(floor((pos.z - grid.origin_dt.z) / max(1.0e-4, grid.spacing_g.z)));
+  return fx >= 0 && fy >= 0 && fz >= 0
+    && fx < i32(grid.dims.x) && fy < i32(grid.dims.y) && fz < i32(grid.dims.z);
+}
+
 fn particle_cell_coords(pos: vec3<f32>) -> vec3<i32> {
   let fx = i32(floor((pos.x - grid.origin_dt.x) / max(1.0e-4, grid.spacing_g.x)));
   let fy = i32(floor((pos.y - grid.origin_dt.y) / max(1.0e-4, grid.spacing_g.y)));
@@ -598,6 +611,7 @@ fn chem_splat_mpm(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (pi >= cp.counts.y || pi >= arrayLength(&particles)) { return; }
   let p = particles[pi];
   if (p.pos_m.w <= 1.0e-5) { return; }
+  if (!particle_in_fluid_grid(p.pos_m.xyz)) { return; }
   let mt = mpm_meta[pi];
   let m_tag = mt.mat_id + 1u;
   let cc = particle_cell_coords(p.pos_m.xyz);
@@ -653,6 +667,7 @@ fn chem_react_mpm(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (pi >= cp.counts.y || pi >= arrayLength(&particles)) { return; }
   var p = particles[pi];
   if (p.pos_m.w <= 1.0e-5) { return; }
+  if (!particle_in_fluid_grid(p.pos_m.xyz)) { return; }
   var mt = mpm_meta[pi];
   let r_count = min(cp.counts.x, arrayLength(&rules));
   if (r_count == 0u) { return; }
@@ -674,8 +689,12 @@ fn chem_react_mpm(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mat_b = u32(round(rl.ids.z));
 
     // Kind 1: MPM Solid <-> Fluid cell reaction (e.g., Na + H2O -> NaOH + H2, C + O2 -> CO2)
-    if (kind == 1u && mt.mat_id == mat_a && cp.timing.z > 0.5) {
+    // Strictly skip out-of-domain and 1-cell Schroeder ghost collar cells (iy == ny-1, ix/iz == 0/n-1)
+    // so flying hot droplets NEVER inject fake heat into a nested level's boundary collar!
+    let on_top_or_side_collar = cc.x == 0 || cc.x + 1 == i32(grid.dims.x) || cc.y + 1 == i32(grid.dims.y) || cc.z == 0 || cc.z + 1 == i32(grid.dims.z);
+    if (kind == 1u && mt.mat_id == mat_a && cp.timing.z > 0.5 && !on_top_or_side_collar) {
       let fc = fluid_cells[ci];
+      if (fc.prim.w < 0.5) { continue; }
       let rho_f = max(0.05, fc.cons0.x);
       let rho_nc = max(0.0, fc.cons1.z);
       let rho_h2o = select(0.0, max(0.0, rho_f - rho_nc - max(0.0, fc.cons1.w)), eos_mode == 0u);
@@ -686,7 +705,11 @@ fn chem_react_mpm(@builtin(global_invocation_id) gid: vec3<u32>) {
       let rate = rl.kin.y * exp(-rl.kin.x / t_if);
       let frac = min(rl.thermo.y, 1.0 - exp(-rate * dt));
       if (frac < 1.0e-6) { continue; }
-      let dm = min(p.pos_m.w * frac, (fl_avail * dvol * 0.20) / max(0.05, rl.kin.z));
+      // Conserve local fluid oxidizer mass: solid-oxide-passivating metal droplets (mat_b == 1, gasYield == 0)
+      // oxidize at realistic boundary-layer-limited surface rates, while gas-evolving combustion (C + O2 -> CO2)
+      // and alkali-water reactions (Na + H2O) proceed at full stoichiometric kinetics!
+      let o2_frac_cap = select(0.20, select(0.008, 0.12, rl.kin.w > 0.05), mat_b == 1u);
+      let dm = min(p.pos_m.w * frac, (fl_avail * dvol * o2_frac_cap) / max(0.05, rl.kin.z));
       if (dm <= 1.0e-7) { continue; }
       let q_j = dm * rl.thermo.x;
       let gas_kg = dm * rl.kin.w;
@@ -771,10 +794,24 @@ fn chem_commit_mpm_to_fluid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let d_e_fl = bitcast<f32>(atomicLoad(&cell_scratch[b + 7u]));
   if (d_rho_gas <= 1.0e-7 && d_e_fl <= 1.0e-5) { return; }
   var fc = fluid_cells[ci];
+  if (fc.prim.w < 0.5) { return; }
+  // Bound total per-cell chemical heat addition by the cell's physical single-voxel oxidizer inventory
+  // (prevents N overlapping metal droplets from consuming N*100% of one voxel's O2 in a single step!)
+  let e_cell_o2_cap = max(2.5e5, fc.cons0.x * 0.232 * 0.25 * 2.0e7);
+  let d_e_fl_bounded = min(d_e_fl, select(e_cell_o2_cap, 2.5e7, d_rho_gas > 1.0e-5));
   fc.cons0.x = clamp(fc.cons0.x + d_rho_gas, 0.05, 1100.0);
-  fc.cons1.x = max(1.0e3, fc.cons1.x + d_e_fl);
+  // Physical adiabatic flame enthalpy bound (3,600 K max for open-air metal/fuel oxidation)
+  let rho_c_pre = max(0.05, fc.cons0.x);
+  let ke_pre = 0.5 * dot(fc.cons0.yzw, fc.cons0.yzw) / rho_c_pre;
+  let e_ox_cap = ke_pre + rho_c_pre * 717.5 * 3600.0;
+  let e_add_eff = select(0.0, max(0.0, min(d_e_fl_bounded, e_ox_cap - fc.cons1.x)), fc.cons1.x < e_ox_cap);
+  fc.cons1.x = max(1.0e3, fc.cons1.x + e_add_eff);
   fc.cons1.w = clamp(fc.cons1.w + d_rho_gas, 0.0, max(0.0, fc.cons0.x));
-  fc.aux.w = fc.aux.w + d_e_fl / max(1.0e-5, cp.timing.x);
+  // Condensed metal-oxide / combustion soot aerosol (kg/m^3)
+  if (e_add_eff > 1.0e3) {
+    fc.aux.y = clamp(fc.aux.y + clamp(e_add_eff * 1.4e-7, 0.0, 0.08), 0.0, max(0.25, fc.cons0.x * 0.70));
+  }
+  fc.aux.w = fc.aux.w + e_add_eff / max(1.0e-5, cp.timing.x);
   let eos_mode = u32(round(grid.mode_p.x));
   let rho_new = max(0.05, fc.cons0.x);
   let vel = fc.cons0.yzw / rho_new;
@@ -869,21 +906,24 @@ export function createGate2ChemistryOperator(world, {
     compute: { module: fluidMod, entryPoint: 'chem_fluid_and_voxel_iface' }
   });
 
-  const makeFluidBg = (fluidBuf) => device.createBindGroup({
-    layout: bglFluid,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: paramsBuf } },
-      { binding: 2, resource: { buffer: rulesBuf } },
-      { binding: 3, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 4, resource: { buffer: fluidBuf } },
-      { binding: 5, resource: { buffer: world.wrenchBuf } },
-      { binding: 6, resource: { buffer: statsBuf } },
-      { binding: 7, resource: { buffer: world.emBufA } }
-    ]
-  });
-  const bgFluidA = makeFluidBg(world.fluidBufA);
-  const bgFluidB = makeFluidBg(world.fluidBufB);
+  const makeFluidBg = (ping) => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: bglFluid,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: paramsBuf } },
+        { binding: 2, resource: { buffer: rulesBuf } },
+        { binding: 3, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 4, resource: tree ? tree.getLevelFluidBinding(0, ping) : { buffer: ping === 0 ? world.fluidBufA : world.fluidBufB } },
+        { binding: 5, resource: { buffer: world.wrenchBuf } },
+        { binding: 6, resource: { buffer: statsBuf } },
+        { binding: 7, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } }
+      ]
+    });
+  };
+  let bgFluidA = makeFluidBg(0);
+  let bgFluidB = makeFluidBg(1);
 
   // MPM solid-solid & solid-fluid reaction pipelines (strictly 7 storage buffers <= 8 WebGPU min!)
   const mpmMod = device.createShaderModule({ label: `${world.label}-gate2-mpm-chem`, code: GATE2_MPM_CHEM_WGSL });
@@ -922,22 +962,35 @@ export function createGate2ChemistryOperator(world, {
     compute: { module: mpmMod, entryPoint: 'chem_commit_mpm_to_fluid' }
   });
 
-  const makeMpmBg = (fluidBuf) => device.createBindGroup({
-    layout: bglMpm,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: paramsBuf } },
-      { binding: 2, resource: { buffer: rulesBuf } },
-      { binding: 3, resource: { buffer: world.materialBuf } },
-      { binding: 4, resource: { buffer: world.mpmParticlesBuf } },
-      { binding: 5, resource: { buffer: world.mpmMetaBuf } },
-      { binding: 6, resource: { buffer: cellScratchBuf } },
-      { binding: 7, resource: { buffer: fluidBuf } },
-      { binding: 8, resource: { buffer: statsBuf } }
-    ]
-  });
-  const bgMpmA = makeMpmBg(world.fluidBufA);
-  const bgMpmB = makeMpmBg(world.fluidBufB);
+  const makeMpmBg = (ping) => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: bglMpm,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: paramsBuf } },
+        { binding: 2, resource: { buffer: rulesBuf } },
+        { binding: 3, resource: { buffer: world.materialBuf } },
+        { binding: 4, resource: { buffer: world.mpmParticlesBuf } },
+        { binding: 5, resource: { buffer: world.mpmMetaBuf } },
+        { binding: 6, resource: { buffer: cellScratchBuf } },
+        { binding: 7, resource: tree ? tree.getLevelFluidBinding(0, ping) : { buffer: ping === 0 ? world.fluidBufA : world.fluidBufB } },
+        { binding: 8, resource: { buffer: statsBuf } }
+      ]
+    });
+  };
+  let bgMpmA = makeMpmBg(0);
+  let bgMpmB = makeMpmBg(1);
+  let boundTreeEpoch = world.treeEpoch || 0;
+  const ensureChemTreeBgs = () => {
+    const ep = world.treeEpoch || 0;
+    if (ep === boundTreeEpoch) return;
+    bgFluidA = makeFluidBg(0);
+    bgFluidB = makeFluidBg(1);
+    bgMpmA = makeMpmBg(0);
+    bgMpmB = makeMpmBg(1);
+    boundTreeEpoch = ep;
+  };
 
   const pAb = new ArrayBuffer(32);
   const pU32 = new Uint32Array(pAb, 0, 4);
@@ -973,6 +1026,7 @@ export function createGate2ChemistryOperator(world, {
 
   function encodeStep(encoder, w, _dtS, { readTelemetry = false } = {}) {
     if (disposed || compiled.ruleCount === 0) return null;
+    ensureChemTreeBgs();
     const fluidBg = w.fluidPing === 0 ? bgFluidA : bgFluidB;
     const mpmBg = w.fluidPing === 0 ? bgMpmA : bgMpmB;
     const pass = encoder.beginComputePass({ label: `${w.label}-gate2-chem` });

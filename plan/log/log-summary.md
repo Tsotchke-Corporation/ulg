@@ -10,6 +10,15 @@ preserving.
 
 ## 2026-12-15
 
+- Fixed low-`dt` resting-prop upward launch in Workshop PPF contact solver on
+  `fix/workshop-low-dt-ppf-barrier-scaling`: replaced `dt`-independent
+  `ppf_barrier_step` with `ppf_barrier_step_dt` (`(dt / PPF_DT_REF)^2` physical
+  barrier scaling + smooth `(1 - dt_ratio)` rational Kelvin–Voigt separation
+  damping) and adaptive `getSubstepsForDt` CFL substeps, cutting `dt=0.1 ms`
+  frame-1 jump from `+50.23 m/s` to `0.0000 m/s` (`0.0000 mm`) while preserving
+  bit-exact real-time parity across all 8/8 machines, 68/68 narrowphase proofs,
+  `cartMelt`, and 10 s long-horizon Vulkan suites. Detailed log:
+  [`detail/fix--workshop-low-dt-ppf-barrier-scaling.md`](detail/fix--workshop-low-dt-ppf-barrier-scaling.md).
 - Adopted `vibe-plan` branch-level logging under `plan/log/log-summary.md` and
   `plan/log/detail/<branch>.md` (`/` → `--`) so every branch maintains its own
   prompt, attempt, failure, and pivot record without cross-branch merge

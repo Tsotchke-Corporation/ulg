@@ -557,8 +557,11 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat_id = min(max_m, u32(max(0.0, round(b.info.z))));
   let mat = materials[mat_id];
   let t_melt = max(250.0, mat.thermo.x);
-  // Trigger mass-conserving rigid -> flowing MPM molten liquid transition strictly once body reaches Gate 1-2 T_melt!
-  if (b.thermo.x < t_melt) { return; }
+  let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
+  // Trigger mass-conserving rigid -> MPM liquid or vapor transition strictly AFTER full Gate 1-2 dh_fus is absorbed!
+  let ready_melt = (b.thermo.w >= 0.999) || (b.thermo.x > t_melt + 1.0);
+  if (!ready_melt) { return; }
+  let is_vaporized = (b.thermo.w >= 1.999) || (b.thermo.x > t_boil_m + 1.0);
 
   let sub_off = u32(max(0.0, round(b.info.x)));
   let sub_cnt = max(1u, u32(max(0.0, round(b.info.y))));
@@ -566,7 +569,7 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (sub_off >= max_subs) { return; }
 
   let cap_lim = min(mp.counts.x, mpm_header.capacity);
-  let want = 27u;
+  let want = select(27u, 12u, is_vaporized);
   var base_slot = cap_lim;
   var n_claimed = 0u;
   loop {
@@ -606,21 +609,19 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wq_sub = mpm_q_mul(b.quat, sub.lquat);
     let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
     let p_world = wp_sub + mpm_q_rot(wq_sub, lp);
-    // Exact momentum-conserving radial vaporization expansion velocity when a body is superheated
-    // past Gate 1-2 T_boil (e.g. prompt-critical fission excursion or plasma torch flash boiling!):
-    // sum(f3) === 0 across the symmetric 3x3x3 stencil so total linear momentum is conserved identically!
-    let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
+    // Exact momentum-conserving radial vaporization expansion velocity when a body has paid
+    // full Gate 1-2 dh_fus + dh_vap past T_boil (e.g. prompt-critical fission excursion or fireball flash!):
     var v_exp = vec3<f32>(0.0);
-    if (b.thermo.x > t_boil_m) {
+    if (is_vaporized || b.thermo.x > t_boil_m) {
       let r_out_v = p_world - b.pos_m.xyz;
       let r_out_len = length(r_out_v);
       if (r_out_len > 1.0e-4) {
         let cp_m = max(120.0, mat.thermo.z);
-        let spd_exp = min(16.0, sqrt(max(0.0, 2.0 * cp_m * (b.thermo.x - t_boil_m) * 0.12)));
+        let spd_exp = min(24.0, max(4.5, sqrt(max(0.0, 2.0 * cp_m * max(50.0, b.thermo.x - t_boil_m) * 0.14))));
         v_exp = (r_out_v / r_out_len) * spd_exp;
       }
     }
-    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-25.0), vec3<f32>(25.0));
+    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-28.0), vec3<f32>(28.0));
     let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
 
     var pt: UnifiedMpmParticle;
@@ -629,7 +630,7 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     pt.f0_j = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     pt.f1_ep = vec4<f32>(0.0, 1.0, 0.0, 0.0);
     pt.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r);
-    pt.c0_mf = vec4<f32>(0.0, 0.0, 0.0, 1.0); // Molten liquid continuum phase!
+    pt.c0_mf = vec4<f32>(0.0, 0.0, 0.0, select(clamp(b.thermo.w, 1.0, 1.99), 2.0, is_vaporized)); // Continuous 1st-Law phase handoff (1.0..1.99 boiling liquid, 2.0 vapor!)
     pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(t_melt + 5.0, b.thermo.x));
     particles[slot] = pt;
@@ -637,7 +638,7 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     var mt: UnifiedMpmMeta;
     mt.mat_id = s_mat_id;
     mt.body_id = 4u + bi;
-    mt.flags = 0u;
+    mt.flags = select(0u, 32u, is_vaporized); // bit 5 (32u) = dispersing vaporized gas puff (never splats as floor puddle!)
     mt.source_elem_idx = 0xffffffffu;
     mpm_meta[slot] = mt;
 
@@ -647,8 +648,10 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
     mpm_geom[slot] = gm;
   }
 
-  // Zero rigid body intactness & mass so PPF contact + voxel raster + rigid renderer immediately hand off to flowing MPM!
+  // Zero rigid body intactness & mass so PPF contact + voxel raster + rigid renderer immediately hand off!
+  // Preserve phaseState in b.thermo.w (1.0 = melted liquid, 2.0 = vaporized gas/plasma) for honest telemetry.
   b.thermo.y = 0.0;
+  b.thermo.w = select(1.0, 2.0, is_vaporized);
   b.pos_m.w = 0.0;
   b.lin_mom_drag = vec4<f32>(0.0);
   b.ang_mom_drag = vec4<f32>(0.0);
@@ -1200,6 +1203,8 @@ fn mpm_p2g(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (mass <= 0.0) { return; }
 
   let mt = mpm_meta[pi];
+  // Vaporized gas/plasma puffs (c0_mf.w > 1.5 or flags & 32u) disperse freely without solid/liquid MPM grid stress!
+  if (p.c0_mf.w > 1.5 || (mt.flags & 32u) != 0u) { return; }
   let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
   let mat = materials[mat_id];
 
@@ -1277,9 +1282,17 @@ fn mpm_p2g(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nx = mp.grid_dims.x;
   let ny = mp.grid_dims.y;
   let nz = mp.grid_dims.z;
-  let gx = clamp((p.pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);
-  let gy = clamp((p.pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);
-  let gz = clamp((p.pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);
+  let gx_raw = (p.pos_m.x - mp.origin_dt.x) / dx;
+  let gy_raw = (p.pos_m.y - mp.origin_dt.y) / dy;
+  let gz_raw = (p.pos_m.z - mp.origin_dt.z) / dz;
+  // Free-flying molten/fractured ballistic droplets outside the crisp core MPM grid integrate seamlessly
+  // in mpm_g2p without piling up onto the grid boundary!
+  if ((melt_f >= 0.45 || dmg >= 0.65) && (gx_raw < 1.15 || gx_raw > f32(nx) - 2.15 || gy_raw > f32(ny) - 2.15 || gz_raw < 1.15 || gz_raw > f32(nz) - 2.15)) {
+    return;
+  }
+  let gx = clamp(gx_raw, 1.1, f32(nx) - 2.1);
+  let gy = clamp(gy_raw, 1.1, f32(ny) - 2.1);
+  let gz = clamp(gz_raw, 1.1, f32(nz) - 2.1);
   let bx = i32(floor(gx - 0.5));
   let by = i32(floor(gy - 0.5));
   let bz = i32(floor(gz - 0.5));
@@ -1417,15 +1430,46 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mt = mpm_meta[pi];
   let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
   let mat = materials[mat_id];
-
   let rho0 = max(100.0, mat.mech.x);
+  // Dispersing vaporized gas/plasma puffs (c0_mf.w > 1.5 or flags & 32u): buoyant advection with blast wind & density-invariant evaporation!
+  if (p.c0_mf.w > 1.5 || (mt.flags & 32u) != 0u) {
+    let dt_v = mp.origin_dt.w;
+    var v_vap = p.vel_v0.xyz;
+    v_vap.y += 12.0 * dt_v;
+    if (mp.counts.z > 0u) {
+      let vfx = i32(floor((p.pos_m.x - fgrid.origin_dt.x) / max(1.0e-4, fgrid.spacing_g.x)));
+      let vfy = i32(floor((p.pos_m.y - fgrid.origin_dt.y) / max(1.0e-4, fgrid.spacing_g.y)));
+      let vfz = i32(floor((p.pos_m.z - fgrid.origin_dt.z) / max(1.0e-4, fgrid.spacing_g.z)));
+      if (vfx >= 0 && vfy >= 0 && vfz >= 0 && vfx < i32(fgrid.dims.x) && vfy < i32(fgrid.dims.y) && vfz < i32(fgrid.dims.z)) {
+        let fc_v = fluid_cells[(u32(vfz) * fgrid.dims.y + u32(vfy)) * fgrid.dims.x + u32(vfx)];
+        if (fc_v.prim.w > 0.5) {
+          let u_fl_v = fc_v.cons0.yzw / max(0.05, fc_v.cons0.x);
+          v_vap = mix(v_vap, clamp(u_fl_v, vec3<f32>(-45.0), vec3<f32>(45.0)), clamp(dt_v * 6.0, 0.0, 0.45));
+        }
+      }
+    }
+    let pos_v = p.pos_m.xyz + v_vap * dt_v;
+    let t_vap = max(300.0, p.c2_t.w * exp(-2.5 * dt_v));
+    let m_init_est = rho0 * max(1.0e-7, p.vel_v0.w);
+    let m_cut = max(0.015, 0.03 * m_init_est);
+    let m_next = mass * exp(-6.0 * dt_v);
+    let m_final = select(m_next, 0.0, m_next < m_cut || t_vap < 450.0);
+    p.pos_m = vec4<f32>(pos_v, m_final);
+    p.vel_v0 = vec4<f32>(v_vap, p.vel_v0.w);
+    p.c2_t = vec4<f32>(0.0, 0.0, 0.0, t_vap);
+    particles[pi] = p;
+    return;
+  }
+
   let k_mat = max(1.0e8, mat.mech.y);
   let g_mat = max(0.0, mat.mech.z);
   let sig_y0 = max(1.0e5, mat.mech.w);
   let t_melt = max(250.0, mat.thermo.x);
+  let t_boil = max(t_melt + 100.0, mat.thermo.y);
   let cp_mat = max(120.0, mat.thermo.z);
   let k_th = max(0.1, mat.thermo.w);
   let dh_fus = max(2.0e4, mat.phase.x);
+  let dh_vap = max(2.0e5, mat.phase.y);
 
   let dt = mp.origin_dt.w;
   let dx = mp.spacing_g.x;
@@ -1436,9 +1480,14 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nx = mp.grid_dims.x;
   let ny = mp.grid_dims.y;
   let nz = mp.grid_dims.z;
-  let gx = clamp((p.pos_m.x - mp.origin_dt.x) / dx, 1.1, f32(nx) - 2.1);
-  let gy = clamp((p.pos_m.y - mp.origin_dt.y) / dy, 1.1, f32(ny) - 2.1);
-  let gz = clamp((p.pos_m.z - mp.origin_dt.z) / dz, 1.1, f32(nz) - 2.1);
+  let gx_raw = (p.pos_m.x - mp.origin_dt.x) / dx;
+  let gy_raw = (p.pos_m.y - mp.origin_dt.y) / dy;
+  let gz_raw = (p.pos_m.z - mp.origin_dt.z) / dz;
+  let is_free_ballistic_out = (p.c0_mf.w >= 0.45 || p.c1_dm.w >= 0.65)
+    && (gx_raw < 1.15 || gx_raw > f32(nx) - 2.15 || gy_raw > f32(ny) - 2.15 || gz_raw < 1.15 || gz_raw > f32(nz) - 2.15);
+  let gx = clamp(gx_raw, 1.1, f32(nx) - 2.1);
+  let gy = clamp(gy_raw, 1.1, f32(ny) - 2.1);
+  let gz = clamp(gz_raw, 1.1, f32(nz) - 2.1);
   let bx = i32(floor(gx - 0.5));
   let by = i32(floor(gy - 0.5));
   let bz = i32(floor(gz - 0.5));
@@ -1457,45 +1506,58 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   var t_grid_sum = 0.0;
   var t_w_sum = 0.0;
 
-  for (var a = 0; a < 3; a = a + 1) {
-    let ix = u32(clamp(bx + a, 0, i32(nx) - 1));
-    let wa = wx[a];
-    for (var b_i = 0; b_i < 3; b_i = b_i + 1) {
-      let iy = u32(clamp(by + b_i, 0, i32(ny) - 1));
-      let wab = wa * wy[b_i];
-      for (var c = 0; c < 3; c = c + 1) {
-        let iz = u32(clamp(bz + c, 0, i32(nz) - 1));
-        let w = wab * wz[c];
-        if (w <= 1.0e-7) { continue; }
-        let n_idx = ((iz * ny + iy) * nx + ix) * 8u;
-        let vn = vec3<f32>(
-          bitcast<f32>(grid[n_idx + 1u]),
-          bitcast<f32>(grid[n_idx + 2u]),
-          bitcast<f32>(grid[n_idx + 3u])
-        );
-        v_new += w * vn;
-        let dpos = vec3<f32>((f32(a) - fx) * dx, (f32(b_i) - fy) * dy, (f32(c) - fz) * dz);
-        let dd = dpos * inv_d_scale * w;
-        c0 += vn * dd.x;
-        c1 += vn * dd.y;
-        c2 += vn * dd.z;
-        if (grid[n_idx + 5u] > 0u) {
-          t_grid_sum += w * bitcast<f32>(grid[n_idx + 4u]);
-          t_w_sum += w;
+  if (is_free_ballistic_out) {
+    // Seamless unbounded GPU ballistic flight outside the crisp MPM core grid (ZERO invisible box wall!):
+    // exact gravity, aerodynamic drag, and unilateral Coulomb floor splash/friction at y = floorYM!
+    v_new = p.vel_v0.xyz;
+    v_new.y += mp.spacing_g.w * dt;
+    v_new *= exp(-max(0.0, mp.scale_fric.w) * dt);
+    let spd_b = length(v_new);
+    if (spd_b > 65.0) { v_new *= (65.0 / spd_b); }
+  } else {
+    for (var a = 0; a < 3; a = a + 1) {
+      let ix = u32(clamp(bx + a, 0, i32(nx) - 1));
+      let wa = wx[a];
+      for (var b_i = 0; b_i < 3; b_i = b_i + 1) {
+        let iy = u32(clamp(by + b_i, 0, i32(ny) - 1));
+        let wab = wa * wy[b_i];
+        for (var c = 0; c < 3; c = c + 1) {
+          let iz = u32(clamp(bz + c, 0, i32(nz) - 1));
+          let w = wab * wz[c];
+          if (w <= 1.0e-7) { continue; }
+          let n_idx = ((iz * ny + iy) * nx + ix) * 8u;
+          let vn = vec3<f32>(
+            bitcast<f32>(grid[n_idx + 1u]),
+            bitcast<f32>(grid[n_idx + 2u]),
+            bitcast<f32>(grid[n_idx + 3u])
+          );
+          v_new += w * vn;
+          let dpos = vec3<f32>((f32(a) - fx) * dx, (f32(b_i) - fy) * dy, (f32(c) - fz) * dz);
+          let dd = dpos * inv_d_scale * w;
+          c0 += vn * dd.x;
+          c1 += vn * dd.y;
+          c2 += vn * dd.z;
+          if (grid[n_idx + 5u] > 0u) {
+            t_grid_sum += w * bitcast<f32>(grid[n_idx + 4u]);
+            t_w_sum += w;
+          }
         }
       }
     }
   }
 
   var t_p = max(1.9, p.c2_t.w);
-  var melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
+  var phase_f = clamp(p.c0_mf.w, 0.0, 2.0);
+  var melt_f = clamp(phase_f, 0.0, 1.0);
   var dmg = clamp(p.c1_dm.w, 0.0, 1.0);
   var eq_pl = max(0.0, p.f1_ep.w);
 
-  // ---- 1. Exact Energy-Conserving Stefan Enthalpy-of-Fusion Thermal Evolution ----
+  // ---- 1. Exact Energy-Conserving 3-Phase Stefan Enthalpy (Solid -> Liquid -> Vapor) ----
   let h_sol = cp_mat * t_melt;
   let h_liq = h_sol + dh_fus;
-  var h_cur = cp_mat * t_p + melt_f * dh_fus;
+  let h_boil_lo = cp_mat * t_boil + dh_fus;
+  let h_vap_hi = h_boil_lo + dh_vap;
+  var h_cur = cp_mat * t_p + melt_f * dh_fus + max(0.0, phase_f - 1.0) * dh_vap;
   var dh_total = 0.0;
 
   // 1a. Exact First-Law conservative multi-material grid Fourier contact heat conduction
@@ -1535,6 +1597,33 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
       let raw_dh = (h_cool_vol * dt_drive / rho0) * dt;
       let lim_dh = h_sink - (h_cur + dh_total);
       dh_total += select(max(raw_dh, min(0.0, lim_dh)), min(raw_dh, max(0.0, lim_dh)), raw_dh >= 0.0);
+    }
+  }
+
+  // 1b2. Open-air high-temperature fireball/plasma Stefan-Boltzmann radiative + supersonic convective heating
+  //      onto immersed solid/molten MPM droplets (0 for water/molten-salt facilities or cool air <= 1400 K!)
+  if (mp.counts.z > 0u && (mt.flags & 8u) == 0u) {
+    let fbx = i32(floor((p.pos_m.x - fgrid.origin_dt.x) / max(1.0e-4, fgrid.spacing_g.x)));
+    let fby = i32(floor((p.pos_m.y - fgrid.origin_dt.y) / max(1.0e-4, fgrid.spacing_g.y)));
+    let fbz = i32(floor((p.pos_m.z - fgrid.origin_dt.z) / max(1.0e-4, fgrid.spacing_g.z)));
+    if (fbx >= 0 && fby >= 0 && fbz >= 0 && fbx < i32(fgrid.dims.x) && fby < i32(fgrid.dims.y) && fbz < i32(fgrid.dims.z)) {
+      let fc_fb = fluid_cells[(u32(fbz) * fgrid.dims.y + u32(fby)) * fgrid.dims.x + u32(fbx)];
+      let eos_mode_fb = u32(round(fgrid.mode_p.x));
+      let rho_h2o_fb = max(0.0, fc_fb.cons0.x - fc_fb.cons1.z - fc_fb.cons1.w);
+      let is_hot_plasma = (fc_fb.prim.w > 0.5) && (eos_mode_fb != 2u) && (rho_h2o_fb < 1.0) && (fc_fb.prim.y > max(t_p + 150.0, 1400.0));
+      if (is_hot_plasma) {
+        let t_fl = clamp(fc_fb.prim.y, 1400.0, 50000.0);
+        let rho_fl = max(0.05, fc_fb.cons0.x);
+        let u_fl = fc_fb.cons0.yzw / rho_fl;
+        let v_rel_fb = length(u_fl - v_new);
+        let h_conv_fb = 210.0 + clamp(0.018 * rho_fl * 1005.0 * max(0.0, v_rel_fb - 25.0), 0.0, 60000.0);
+        let eps_fb = clamp((t_fl - 1400.0) / 4000.0, 0.05, 0.92);
+        let q_surf_fb = h_conv_fb * (t_fl - t_p) + eps_fb * 5.670374419e-8 * (t_fl * t_fl * t_fl * t_fl - t_p * t_p * t_p * t_p);
+        let r_drop = max(0.025, p.f2_r.w);
+        let dh_fb_raw = (q_surf_fb * (3.0 / (rho0 * r_drop))) * dt;
+        let dh_fb_cap = max(0.0, (cp_mat * t_fl + dh_fus + dh_vap) - (h_cur + dh_total));
+        dh_total += clamp(dh_fb_raw, 0.0, min(dh_fb_cap, 2.5e7 * dt));
+      }
     }
   }
 
@@ -1611,18 +1700,49 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     F_new = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
     J_new = 1.0;
   } else {
-    // Advect position strictly inside MPM domain & above physical floor with matching 1.1..n-2.1 bounds & outward velocity zeroing
+    // Advect position: intact solid blocks stay inside MPM domain, while free-flying molten/fractured
+    // ballistic droplets fly unboundedly across the physical floor without hitting any invisible box wall!
     var pos_next = p.pos_m.xyz + v_new * dt;
     let margin = mp.spacing_g.xyz * 1.1;
     let dom_min = mp.origin_dt.xyz + margin;
     let dom_max = mp.origin_dt.xyz + vec3<f32>(f32(nx - 1u), f32(ny - 1u), f32(nz - 1u)) * mp.spacing_g.xyz - margin;
-    let y_lo = min(max(dom_min.y, mp.scale_fric.y), dom_max.y);
-    if (pos_next.x <= dom_min.x) { pos_next.x = dom_min.x; v_new.x = max(0.0, v_new.x); }
-    else if (pos_next.x >= dom_max.x) { pos_next.x = dom_max.x; v_new.x = min(0.0, v_new.x); }
-    if (pos_next.y <= y_lo) { pos_next.y = y_lo; v_new.y = max(0.0, v_new.y); }
-    else if (pos_next.y >= dom_max.y) { pos_next.y = dom_max.y; v_new.y = min(0.0, v_new.y); }
-    if (pos_next.z <= dom_min.z) { pos_next.z = dom_min.z; v_new.z = max(0.0, v_new.z); }
-    else if (pos_next.z >= dom_max.z) { pos_next.z = dom_max.z; v_new.z = min(0.0, v_new.z); }
+    let allow_unbounded_flight = (melt_f >= 0.45 || dmg >= 0.65) && (mp.obs0.z <= 0.0);
+    let y_lo = select(min(max(dom_min.y, mp.scale_fric.y), dom_max.y), mp.scale_fric.y + max(0.012, p.f2_r.w * 0.45), allow_unbounded_flight);
+    if (!allow_unbounded_flight) {
+      if (pos_next.x <= dom_min.x) { pos_next.x = dom_min.x; v_new.x = max(0.0, v_new.x); }
+      else if (pos_next.x >= dom_max.x) { pos_next.x = dom_max.x; v_new.x = min(0.0, v_new.x); }
+      if (pos_next.y <= y_lo) { pos_next.y = y_lo; v_new.y = max(0.0, v_new.y); }
+      else if (pos_next.y >= dom_max.y) { pos_next.y = dom_max.y; v_new.y = min(0.0, v_new.y); }
+      if (pos_next.z <= dom_min.z) { pos_next.z = dom_min.z; v_new.z = max(0.0, v_new.z); }
+      else if (pos_next.z >= dom_max.z) { pos_next.z = dom_max.z; v_new.z = min(0.0, v_new.z); }
+    } else {
+      // Unilateral physical floor contact + Coulomb ground friction across unbounded arena
+      if (pos_next.y <= y_lo) {
+        pos_next.y = y_lo;
+        if (v_new.y < 0.0) {
+          let dv_n = -v_new.y;
+          v_new.y = 0.0;
+          let mu_f = max(0.0, mp.scale_fric.z);
+          let vt_len = length(vec2<f32>(v_new.x, v_new.z));
+          if (vt_len > 1.0e-5) {
+            let s_t = max(0.0, 1.0 - mu_f * (dv_n + 9.81 * dt) / vt_len);
+            v_new.x *= s_t;
+            v_new.z *= s_t;
+          }
+        } else {
+          let mu_f = max(0.0, mp.scale_fric.z);
+          let vt_len = length(vec2<f32>(v_new.x, v_new.z));
+          if (vt_len > 1.0e-5) {
+            let s_t = max(0.0, 1.0 - mu_f * 9.81 * dt / vt_len);
+            v_new.x *= s_t;
+            v_new.z *= s_t;
+          }
+        }
+      }
+      pos_next.x = clamp(pos_next.x, -240.0, 240.0);
+      pos_next.y = min(pos_next.y, 180.0);
+      pos_next.z = clamp(pos_next.z, -240.0, 240.0);
+    }
     if (mp.obs0.z > 0.0 && pos_next.y < mp.obs0.w && p.pos_m.y < mp.obs0.w) {
       let prev_r = length(vec2<f32>(p.pos_m.x - mp.obs0.x, p.pos_m.z - mp.obs0.y));
       if (prev_r <= mp.obs0.z + 0.35) {
@@ -1724,19 +1844,25 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Exact reversible Stefan enthalpy inversion (supports BOTH melting and re-solidification!)
-  h_cur = clamp(h_cur + dh_total, cp_mat * 1.9, h_liq + cp_mat * 6500.0);
+  // Exact reversible 3-phase Stefan enthalpy inversion (supports solid <-> liquid <-> vaporization!)
+  h_cur = clamp(h_cur + dh_total, cp_mat * 1.9, h_vap_hi + cp_mat * 12000.0);
   if (h_cur <= h_sol) {
     t_p = max(1.9, h_cur / cp_mat);
-    melt_f = 0.0;
-  } else if (h_cur >= h_liq) {
-    t_p = min(8000.0, t_melt + (h_cur - h_liq) / cp_mat);
-    melt_f = 1.0;
-  } else {
+    phase_f = 0.0;
+  } else if (h_cur < h_liq) {
     t_p = t_melt;
-    melt_f = clamp((h_cur - h_sol) / dh_fus, 0.0, 1.0);
+    phase_f = clamp((h_cur - h_sol) / dh_fus, 0.0, 1.0);
+  } else if (h_cur <= h_boil_lo) {
+    t_p = min(t_boil, t_melt + (h_cur - h_liq) / cp_mat);
+    phase_f = 1.0;
+  } else if (h_cur < h_vap_hi) {
+    t_p = t_boil;
+    phase_f = 1.0 + clamp((h_cur - h_boil_lo) / dh_vap, 0.0, 1.0);
+  } else {
+    t_p = min(20000.0, t_boil + (h_cur - h_vap_hi) / cp_mat);
+    phase_f = 2.0;
   }
-  if (melt_f >= 0.95) {
+  if (phase_f >= 0.95) {
     dmg = 0.0;
     eq_pl = 0.0;
   }
@@ -1745,7 +1871,7 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   p.f0_j = vec4<f32>(F_new[0], J_new);
   p.f1_ep = vec4<f32>(F_new[1], eq_pl);
   p.f2_r = vec4<f32>(F_new[2], p.f2_r.w);
-  p.c0_mf = vec4<f32>(c0, melt_f);
+  p.c0_mf = vec4<f32>(c0, phase_f);
   p.c1_dm = vec4<f32>(c1, dmg);
   p.c2_t = vec4<f32>(c2, t_p);
   particles[pi] = p;
@@ -2092,6 +2218,8 @@ fn mpm_splat_melt_field(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (pi >= mp.counts.x) { return; }
   let p = particles[pi];
   if (p.pos_m.w <= 0.0) { return; }
+  // Skip vaporized gas/plasma puffs (only liquid metal 0.25..1.5 splats into the molten puddle isosurface!)
+  if (p.c0_mf.w > 1.5 || (mpm_meta[pi].flags & 32u) != 0u) { return; }
   let melt_f = clamp(p.c0_mf.w, 0.0, 1.0);
   if (melt_f < 0.25) { return; }
 
@@ -2105,11 +2233,22 @@ fn mpm_splat_melt_field(@builtin(global_invocation_id) gid: vec3<u32>) {
     f32(mp.grid_dims.y - 1u) * mp.spacing_g.y,
     f32(mp.grid_dims.z - 1u) * mp.spacing_g.z
   );
+  // Skip droplets outside the crisp core melt-isosurface grid (they render seamlessly via analytical smooth
+  // velocity-aligned liquid droplets without bloating or clipping the core 64^3 voxel isosurface!)
+  let dom_max_m = mp.origin_dt.xyz + dom_size;
+  if (any(p.pos_m.xyz < mp.origin_dt.xyz) || any(p.pos_m.xyz > dom_max_m)) { return; }
+  // Smoothly restrict 64^3 voxel puddle isosurface to slow coalescing pools (< 3.5 m/s) while fast ballistic
+  // droplets render cleanly via exact continuous analytical ray-casted liquid ellipsoids (zero stair-steps!)
+  let spd_p = length(p.vel_v0.xyz);
+  let puddle_w = 1.0 - smoothstep(0.8, 3.5, spd_p);
+  if (puddle_w <= 1.0e-4) { return; }
   let m_step = dom_size / vec3<f32>(f32(mnx), f32(mny), f32(mnz));
   let m_max = max(m_step.x, max(m_step.y, m_step.z));
-  let h = max(2.15 * m_max, 2.75 * max(0.05, p.f2_r.w));
+  let h_phys = max(0.048, 1.55 * max(0.022, p.f2_r.w));
+  let h = max(1.15 * m_max, h_phys);
   let inv_h = 1.0 / h;
-  let melt_vis = smoothstep(0.25, 0.58, melt_f);
+  let vol_scale = clamp((h_phys / h) * (h_phys / h), 0.58, 1.0);
+  let melt_vis = smoothstep(0.25, 0.58, melt_f) * vol_scale * puddle_w;
 
   let rel = (p.pos_m.xyz - mp.origin_dt.xyz) / m_step - vec3<f32>(0.5);
   let rx = min(12, i32(ceil(h / max(1.0e-4, m_step.x))));
@@ -2347,6 +2486,51 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     metrics_out[22] = sh_b2_frac[0];
     metrics_out[23] = sh_b3_molt[0];
   }
+  workgroupBarrier();
+
+  // Pass 3: Active solid/liquid MPM spatial AABB reduction (reuses workgroup storage — ZERO extra shared memory!)
+  var bmin_x = 1.0e9; var bmin_y = 1.0e9; var bmin_z = 1.0e9;
+  var bmax_x = -1.0e9; var bmax_y = -1.0e9; var bmax_z = -1.0e9;
+  var sl_cnt = 0.0;
+  for (var i = tid; i < cap; i = i + 64u) {
+    let p = particles[i];
+    if (p.pos_m.w <= 0.0) { continue; }
+    let mt = mpm_meta[i];
+    if (p.c0_mf.w > 1.5 || (mt.flags & 32u) != 0u) { continue; }
+    bmin_x = min(bmin_x, p.pos_m.x);
+    bmin_y = min(bmin_y, p.pos_m.y);
+    bmin_z = min(bmin_z, p.pos_m.z);
+    bmax_x = max(bmax_x, p.pos_m.x);
+    bmax_y = max(bmax_y, p.pos_m.y);
+    bmax_z = max(bmax_z, p.pos_m.z);
+    sl_cnt += 1.0;
+  }
+  sh_act[tid] = bmin_x; sh_molt_cnt[tid] = bmin_y; sh_frac_cnt[tid] = bmin_z;
+  sh_mass[tid] = bmax_x; sh_molt_mass[tid] = bmax_y; sh_max_t[tid] = bmax_z;
+  sh_max_dmg[tid] = sl_cnt;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) {
+      sh_act[tid] = min(sh_act[tid], sh_act[tid + s]);
+      sh_molt_cnt[tid] = min(sh_molt_cnt[tid], sh_molt_cnt[tid + s]);
+      sh_frac_cnt[tid] = min(sh_frac_cnt[tid], sh_frac_cnt[tid + s]);
+      sh_mass[tid] = max(sh_mass[tid], sh_mass[tid + s]);
+      sh_molt_mass[tid] = max(sh_molt_mass[tid], sh_molt_mass[tid + s]);
+      sh_max_t[tid] = max(sh_max_t[tid], sh_max_t[tid + s]);
+      sh_max_dmg[tid] += sh_max_dmg[tid + s];
+    }
+    workgroupBarrier();
+  }
+  if (tid == 0u) {
+    metrics_out[24] = sh_act[0];
+    metrics_out[25] = sh_molt_cnt[0];
+    metrics_out[26] = sh_frac_cnt[0];
+    metrics_out[27] = sh_mass[0];
+    metrics_out[28] = sh_molt_mass[0];
+    metrics_out[29] = sh_max_t[0];
+    metrics_out[30] = sh_max_dmg[0];
+    metrics_out[31] = 0.0;
+  }
 }
 `;
 
@@ -2423,12 +2607,12 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   });
   const metricsBuf = device.createBuffer({
     label: `${world.label}-mpm-metrics`,
-    size: 96,
+    size: 128,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC
   });
   const metricsReadBuf = device.createBuffer({
     label: `${world.label}-mpm-metrics-read`,
-    size: 96,
+    size: 128,
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -2608,10 +2792,31 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       ]
     });
   }
+  let coupleRigidBgl = null;
   let coupleRigidPipe = null;
   let coupleRigidBg = null;
+  let coupleRigidBgEpoch = -1;
+  const getCoupleRigidBg = () => {
+    if (!coupleRigidBgl) return null;
+    const ep = world.treeEpoch || 0;
+    if (coupleRigidBg && coupleRigidBgEpoch === ep) return coupleRigidBg;
+    const tree = world.schroederFieldTree;
+    coupleRigidBg = device.createBindGroup({
+      layout: coupleRigidBgl,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 2, resource: { buffer: world.mpmGridBuf } },
+        { binding: 3, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 4, resource: { buffer: options.rigidBodiesBuf } },
+        { binding: 5, resource: { buffer: world.wrenchBuf } }
+      ]
+    });
+    coupleRigidBgEpoch = ep;
+    return coupleRigidBg;
+  };
   if (hasRigidVoxelCoupling && coupleRigidMod) {
-    const coupleRigidBgl = device.createBindGroupLayout({
+    coupleRigidBgl = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -2626,17 +2831,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       layout: device.createPipelineLayout({ bindGroupLayouts: [coupleRigidBgl] }),
       compute: { module: coupleRigidMod, entryPoint: 'mpm_couple_rigid_voxels' }
     });
-    coupleRigidBg = device.createBindGroup({
-      layout: coupleRigidBgl,
-      entries: [
-        { binding: 0, resource: { buffer: paramsBuf } },
-        { binding: 1, resource: { buffer: world.gridHeaderBuf } },
-        { binding: 2, resource: { buffer: world.mpmGridBuf } },
-        { binding: 3, resource: { buffer: world.solidVoxelBuf } },
-        { binding: 4, resource: { buffer: options.rigidBodiesBuf } },
-        { binding: 5, resource: { buffer: world.wrenchBuf } }
-      ]
-    });
+    getCoupleRigidBg();
   }
   const gridBg = device.createBindGroup({
     layout: gridBgl,
@@ -2654,12 +2849,16 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 3, resource: { buffer: metricsBuf } }
     ]
   });
-  // Cache P2G bind groups per fluid ping-pong buffer (max 2 entries, zero per-step churn!)
+  // Cache P2G bind groups per fluid ping-pong buffer (invalidated cleanly when Schroeder Field Tree grows!)
   const p2gBgCache = new Map();
+  let p2gBgEpoch = -1;
   function getP2gBg() {
+    const ep = world.treeEpoch || 0;
+    if (p2gBgEpoch !== ep) { p2gBgCache.clear(); p2gBgEpoch = ep; }
     const key = world.fluidPing;
     let bg = p2gBgCache.get(key);
     if (!bg) {
+      const tree = world.schroederFieldTree;
       bg = device.createBindGroup({
         layout: p2gBgl,
         entries: [
@@ -2668,8 +2867,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
           { binding: 2, resource: { buffer: world.mpmParticlesBuf } },
           { binding: 3, resource: { buffer: world.mpmMetaBuf } },
           { binding: 4, resource: { buffer: world.mpmGridBuf } },
-          { binding: 5, resource: { buffer: world.gridHeaderBuf } },
-          { binding: 6, resource: { buffer: world.fluidReadBuf } }
+          { binding: 5, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+          { binding: 6, resource: tree ? tree.getLevelFluidBinding(0, world.fluidPing) : { buffer: world.fluidReadBuf } }
         ]
       });
       p2gBgCache.set(key, bg);
@@ -2696,23 +2895,27 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       { binding: 3, resource: { buffer: world.mpmMeltFieldBuf } }
     ]
   });
-  // Cache G2P bind groups per fluid/neutron ping-pong pair (max 4 entries, zero per-step churn!)
+  // Cache G2P bind groups per fluid/neutron ping-pong pair (invalidated cleanly when Schroeder Field Tree grows!)
   const g2pBgCache = new Map();
+  let g2pBgEpoch = -1;
   function getG2pBg() {
+    const ep = world.treeEpoch || 0;
+    if (g2pBgEpoch !== ep) { g2pBgCache.clear(); g2pBgEpoch = ep; }
     const key = `${world.fluidPing}_${world.neutronPing}`;
     let bg = g2pBgCache.get(key);
     if (!bg) {
+      const tree = world.schroederFieldTree;
       bg = device.createBindGroup({
         layout: g2pBgl,
         entries: [
           { binding: 0, resource: { buffer: paramsBuf } },
-          { binding: 1, resource: { buffer: world.gridHeaderBuf } },
+          { binding: 1, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
           { binding: 2, resource: { buffer: world.materialBuf } },
           { binding: 3, resource: { buffer: world.mpmGridBuf } },
           { binding: 4, resource: { buffer: world.mpmParticlesBuf } },
           { binding: 5, resource: { buffer: world.mpmMetaBuf } },
-          { binding: 6, resource: { buffer: world.fluidReadBuf } },
-          { binding: 7, resource: { buffer: world.neutronReadBuf } },
+          { binding: 6, resource: tree ? tree.getLevelFluidBinding(0, world.fluidPing) : { buffer: world.fluidReadBuf } },
+          { binding: 7, resource: tree ? tree.getLevelNeutronBinding(0, world.neutronPing === 0 ? 'A' : 'B') : { buffer: world.neutronReadBuf } },
           { binding: 8, resource: { buffer: world.plasmaExhaustBuf } }
         ]
       });
@@ -2820,7 +3023,10 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     body0VarXY: 0,
     body1FracturedCount: 0,
     body2FracturedCount: 0,
-    body3MoltenMassKg: 0
+    body3MoltenMassKg: 0,
+    solidLiquidCount: 0,
+    boundsMinM: null,
+    boundsMaxM: null
   };
   let readInFlight = false;
   let disposed = false;
@@ -2878,7 +3084,10 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       body0VarXY: ixy,
       body1FracturedCount: Math.round(f[21]),
       body2FracturedCount: Math.round(f[22]),
-      body3MoltenMassKg: f[23]
+      body3MoltenMassKg: f[23],
+      solidLiquidCount: Math.round(f[30] || 0),
+      boundsMinM: (f[30] || 0) > 0.5 && Number.isFinite(f[24]) ? [f[24], f[25], f[26]] : null,
+      boundsMaxM: (f[30] || 0) > 0.5 && Number.isFinite(f[27]) ? [f[27], f[28], f[29]] : null
     };
   }
 
@@ -2928,6 +3137,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       const wgMelt = Math.max(1, Math.ceil((w.mpmMeltGrid?.voxelCount || 32768) / 64));
       const p2gBg = getP2gBg();
       const g2pBg = getG2pBg();
+      const activeCoupleRigidBg = coupleRigidPipe ? getCoupleRigidBg() : null;
 
       // Fuse ALL shell-spawn + rigid-melt-spawn + MPM/XPBD substeps + molten isosurface splat + telemetry reduction into ONE ComputePassEncoder!
       const pass = encoder.beginComputePass({ label: `${w.label}-mpm-step` });
@@ -2954,9 +3164,9 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         pass.setBindGroup(0, gridBg);
         pass.dispatchWorkgroups(wgGrid);
 
-        if (coupleRigidPipe && coupleRigidBg && state.rigidBodyCount > 0) {
+        if (coupleRigidPipe && activeCoupleRigidBg && state.rigidBodyCount > 0) {
           pass.setPipeline(coupleRigidPipe);
-          pass.setBindGroup(0, coupleRigidBg);
+          pass.setBindGroup(0, activeCoupleRigidBg);
           pass.dispatchWorkgroups(wgGrid);
         }
 
@@ -3000,7 +3210,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
 
       if (canRead) {
         readInFlight = true;
-        encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 96);
+        encoder.copyBufferToBuffer(metricsBuf, 0, metricsReadBuf, 0, 128);
         return async () => {
           try {
             if (disposed) return lastTelemetry;

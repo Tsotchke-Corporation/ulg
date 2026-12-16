@@ -870,6 +870,10 @@ ${UNIFIED_SOLID_VOXEL_WGSL}
 struct VoxelNucParams {
   // x = dt_s, y = sor_omega, z = color_bit (0/1), w = body_count
   p0: vec4<f32>,
+  // xyz = finer child exclusion minM (m), w = has_parent (1.0/0.0)
+  p1: vec4<f32>,
+  // xyz = finer child exclusion maxM (m), w = has_child (1.0/0.0)
+  p2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -1047,16 +1051,53 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (((gid.x + gid.y + gid.z) & 1u) != color) { return; }
   let idx = vn_idx(gid.x, gid.y, gid.z);
   let dt = max(1.0e-4, vp.p0.x);
+  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let has_parent = vp.p1.w > 0.5;
+  let has_child = vp.p2.w > 0.5;
 
-  if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+  if (gid.y == 0u) {
+    n_curr[idx].phi_p = vec4<f32>(0.0);
+    return;
+  }
+  let on_side_top = (gid.x == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z == 0u || gid.z + 1u == nz);
+  if (on_side_top) {
+    if (has_parent) {
+      // Interior Schroeder level: outer shell holds live prolongated parent flux!
+      return;
+    }
+    if (has_child) {
+      // Outermost coarse Schroeder level: smooth 3D Marshak vacuum extrapolation (zero hard wall cliff!)
+      let ix_in = clamp(gid.x, 1u, nx - 2u);
+      let iy_in = min(gid.y, ny - 2u);
+      let iz_in = clamp(gid.z, 1u, nz - 2u);
+      let in_phi = n_curr[vn_idx(ix_in, iy_in, iz_in)].phi_p;
+      let atten1 = 1.0 / (1.0 + max(dx, dz) / 0.90);
+      let atten2 = 1.0 / (1.0 + max(dx, dz) / 0.70);
+      n_curr[idx].phi_p = vec4<f32>(in_phi.x * atten1, in_phi.y * atten2, 0.0, 0.0);
+      return;
+    }
     n_curr[idx].phi_p = vec4<f32>(0.0);
     return;
   }
 
-  let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
+  // On coarse outer Schroeder levels, preserve the restricted high-resolution child core interior as live source!
+  let p_w = grid.origin_dt.xyz + (vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) + 0.5) * grid.spacing_g.xyz;
+  if (has_child) {
+    let c_lo = vp.p1.xyz + vec3<f32>(dx * 0.5, 0.0, dz * 0.5);
+    let c_hi = vp.p2.xyz - vec3<f32>(dx * 0.5, dy * 0.5, dz * 0.5);
+    if (all(p_w >= c_lo) && all(p_w <= c_hi)) {
+      return;
+    }
+  }
+
+  var xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
+  if (has_child && xs.fv <= 0.005) {
+    // Sea-level open-air macroscopic fast-neutron scattering/removal attenuation across outer Schroeder levels
+    xs.sa1 = xs.sa1 + 0.004;
+    xs.sa2 = xs.sa2 + 0.008;
+  }
   let np_c = n_prev[idx];
   let nc = n_curr[idx];
-  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
   let ix2 = 1.0 / (dx * dx); let iy2 = 1.0 / (dy * dy); let iz2 = 1.0 / (dz * dz);
 
   let ixm = vn_idx(gid.x - 1u, gid.y, gid.z); let ixp = vn_idx(gid.x + 1u, gid.y, gid.z);
@@ -1222,6 +1263,12 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
   if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
     return;
   }
+  if (vp.p2.w > 0.5) {
+    let p_w = grid.origin_dt.xyz + (vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) + 0.5) * grid.spacing_g.xyz;
+    if (all(p_w >= vp.p1.xyz) && all(p_w <= vp.p2.xyz)) {
+      return;
+    }
+  }
   let idx = vn_idx(gid.x, gid.y, gid.z);
   let dt = max(1.0e-4, vp.p0.x);
   let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
@@ -1240,9 +1287,10 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
     if (rho_g > beta_eff) {
       let rho_p = rho_g - beta_eff;
       // Fast-spectrum metallic assemblies (fast_frac -> 1) have sub-microsecond prompt lifetimes (vs thermal ~ms),
-      // ensuring dt-consistent prompt excursion yield whether viewed at 16.7 ms real-time or 0.2–2 ms slow-motion!
+      // ensuring dt-consistent prompt excursion yield whether viewed at 16.7 ms real-time or 0.2–2 ms slow-motion,
+      // while leaving water-moderated thermal reactors (fast_frac < 0.5) strictly at their thermal ceiling (1.05)!
       let rate_p = mix(2400.0, 400000.0, fast_frac);
-      let max_exp = mix(1.05, 16.0, fast_frac);
+      let max_exp = mix(1.05, 17.5, fast_frac);
       amp = exp(clamp(rho_p * rate_p * dt, 0.0, max_exp));
     } else {
       let alpha_d = (lam_d * rho_g) / max(0.0005, beta_eff - rho_g);
@@ -1266,6 +1314,12 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = vn_idx(gid.x, gid.y, gid.z);
   if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
     return;
+  }
+  if (vp.p2.w > 0.5) {
+    let p_w = grid.origin_dt.xyz + (vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) + 0.5) * grid.spacing_g.xyz;
+    if (all(p_w >= vp.p1.xyz) && all(p_w <= vp.p2.xyz)) {
+      return;
+    }
   }
   let dt = max(1.0e-4, vp.p0.x);
   let vc = vox[idx];
@@ -1327,10 +1381,19 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
                + n_curr[vn_idx(gid.x, gid.y, gid.z + 1u)].phi_p.z;
   let q_n_dep = xs.ss12 * 1.6e-13 * nc.phi_p.x + xs.sa2 * 8.0e-13 * nc.phi_p.y;
   let q_gamma_adj = 0.15 * (q_fiss + nb_q_sum * (1.0 / 6.0));
+  // First-principles NIST XCOM Compton prompt-gamma energy absorption (mu_en/rho ~ 0.0026 m^2/kg * rho_solid * fv)
+  // driven by live 3D fast-group flux phi1 (~2.9 MeV prompt gamma per fast fission neutron = 4.6e-13 J)
+  var q_gamma_compton = 0.0;
+  if (xs.fv > 0.005 && vc.occ_ids.y >= 0.0 && nc.phi_p.x > 1.0e14) {
+    let max_m_h = max(1u, arrayLength(&materials)) - 1u;
+    let mid_h = min(max_m_h, u32(max(0.0, round(vc.occ_ids.w))));
+    let rho_sol_h = max(100.0, materials[mid_h].mech.x);
+    q_gamma_compton = 0.0026 * rho_sol_h * xs.fv * (4.6e-13 * nc.phi_p.x);
+  }
   // Above prompt supercritical vaporization threshold (> 100 MW/m^3 in adjacent fissile voxels),
   // expanding superheated metallic vapor couples fireball thermal energy directly into surrounding air!
   let q_vapor_fireball = select(0.0, 0.35 * (nb_q_sum * (1.0 / 6.0)), nb_q_sum > 1.0e8);
-  let q_rad_vol = q_n_dep + q_gamma_adj;
+  let q_rad_vol = q_n_dep + q_gamma_adj + q_gamma_compton;
 
   if (q_rad_vol + q_vapor_fireball > 10.0) {
     if (vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
@@ -1411,30 +1474,50 @@ function createSolidVoxelNeutronicsOperator(world, {
     layout: pl,
     compute: { module: mod, entryPoint: 'voxel_neutronics_commit_heat' }
   });
-  const pRedBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p0`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p1`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const mkBg = (pBuf, fBuf) => device.createBindGroup({
-    layout: bgl,
-    entries: [
-      { binding: 0, resource: { buffer: world.gridHeaderBuf } },
-      { binding: 1, resource: { buffer: pBuf } },
-      { binding: 2, resource: { buffer: world.solidVoxelBuf } },
-      { binding: 3, resource: { buffer: world.materialBuf } },
-      { binding: 4, resource: { buffer: fBuf } },
-      { binding: 5, resource: { buffer: world.neutronBufB } },
-      { binding: 6, resource: { buffer: world.neutronBufA } },
-      { binding: 7, resource: { buffer: world.wrenchBuf } }
-    ]
-  });
-  const bgs = {
-    '0_0': mkBg(pRedBuf, world.fluidBufA),
-    '0_1': mkBg(pBlkBuf, world.fluidBufA),
-    '1_0': mkBg(pRedBuf, world.fluidBufB),
-    '1_1': mkBg(pBlkBuf, world.fluidBufB)
-  };
+  const MAX_LEVEL_SLOTS = 16;
+  const PARAM_STRIDE = 256;
+  const pRedBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p0`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p1`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  let cachedTreeEpoch = -1;
+  const bgCache = new Map();
+  function getSlotBg(slotIdx, fPing, colorBit) {
+    const tree = world.schroederFieldTree;
+    const ep = tree ? tree.epoch : 0;
+    if (cachedTreeEpoch !== ep) {
+      bgCache.clear();
+      cachedTreeEpoch = ep;
+    }
+    const key = `${slotIdx}_${fPing}_${colorBit}`;
+    let bg = bgCache.get(key);
+    if (!bg) {
+      const hdrRes = tree ? tree.getLevelHeaderBinding(slotIdx) : { buffer: world.gridHeaderBuf };
+      const voxRes = tree ? tree.getLevelSolidVoxelBinding(slotIdx) : { buffer: world.solidVoxelBuf };
+      const fRes = tree
+        ? tree.getLevelFluidBinding(slotIdx, fPing)
+        : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
+      const nPrevRes = tree ? tree.getLevelNeutronBinding(slotIdx, 'B') : { buffer: world.neutronBufB };
+      const nCurrRes = tree ? tree.getLevelNeutronBinding(slotIdx, 'A') : { buffer: world.neutronBufA };
+      const pBuf = colorBit === 0 ? pRedBuf : pBlkBuf;
+      bg = device.createBindGroup({
+        layout: bgl,
+        entries: [
+          { binding: 0, resource: hdrRes },
+          { binding: 1, resource: { buffer: pBuf, offset: slotIdx * PARAM_STRIDE, size: 48 } },
+          { binding: 2, resource: voxRes },
+          { binding: 3, resource: { buffer: world.materialBuf } },
+          { binding: 4, resource: fRes },
+          { binding: 5, resource: nPrevRes },
+          { binding: 6, resource: nCurrRes },
+          { binding: 7, resource: { buffer: world.wrenchBuf } }
+        ]
+      });
+      bgCache.set(key, bg);
+    }
+    return bg;
+  }
   const state = { sorSweeps: Math.max(4, Math.trunc(sorSweeps)), sorOmega, active: Boolean(active) };
-  const pRed = new Float32Array(4);
-  const pBlk = new Float32Array(4);
+  const pRed = new Float32Array(12);
+  const pBlk = new Float32Array(12);
   let disposed = false;
 
   return Object.freeze({
@@ -1444,19 +1527,95 @@ function createSolidVoxelNeutronicsOperator(world, {
     isActive: (w) => Boolean(state.active && w.hasNeutrons && w.hasSolidVoxels),
     prepareStep(w, dtS) {
       if (disposed) return;
-      pRed.set([Math.max(1e-4, Number(dtS) || 1e-3), state.sorOmega, 0.0, w.solidBodyCount || 0]);
-      pBlk.set([Math.max(1e-4, Number(dtS) || 1e-3), state.sorOmega, 1.0, w.solidBodyCount || 0]);
+      const safeDt = Math.max(1e-4, Number(dtS) || 1e-3);
+      const tree = w.schroederFieldTree;
+      if (tree && tree.activeLevelCount >= 1) {
+        const nLv = tree.activeLevelCount;
+        for (let i = 0; i < nLv; i += 1) {
+          const lv = tree.levels[i];
+          const hasParent = i + 1 < nLv ? 1.0 : 0.0;
+          const hasChild = lv.globalLevel > 0 && i > 0 ? 1.0 : 0.0;
+          const chMin = hasChild > 0.5 ? lv.childMinM : [1e9, 1e9, 1e9];
+          const chMax = hasChild > 0.5 ? lv.childMaxM : [-1e9, -1e9, -1e9];
+          pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild]);
+          pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild]);
+          device.queue.writeBuffer(pRedBuf, lv.slotIdx * PARAM_STRIDE, pRed);
+          device.queue.writeBuffer(pBlkBuf, lv.slotIdx * PARAM_STRIDE, pBlk);
+        }
+        tree.writeCouplingStepParams();
+        return;
+      }
+      pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0]);
+      pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0]);
       device.queue.writeBuffer(pRedBuf, 0, pRed);
       device.queue.writeBuffer(pBlkBuf, 0, pBlk);
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasNeutrons || !w.hasSolidVoxels) return null;
-      encoder.copyBufferToBuffer(w.neutronBufA, 0, w.neutronBufB, 0, grid.cellCount * 64);
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
-      const bgR = bgs[`${w.fluidPing}_0`];
-      const bgB = bgs[`${w.fluidPing}_1`];
+      const tree = w.schroederFieldTree;
+      if (tree && tree.activeLevelCount >= 2) {
+        for (const lv of tree.levels) {
+          const off = lv.slotIdx * tree.levelNeutronStrideBytes;
+          encoder.copyBufferToBuffer(tree.neutronAtlasA, off, tree.neutronAtlasB, off, tree.levelNeutronBytes);
+        }
+        const pass = encoder.beginComputePass({ label: `${w.label}-vox-nuc` });
+        // 1. Prolongate parent boundary collar into L0 so neutrons stream smoothly across level interfaces
+        tree.encodeProlongateAllInPass(pass, { includeFluid: false, includeNeutron: true });
+
+        // 2. Exact 3D criticality solve on base core level (slot 0, L0)
+        const fPing = w.fluidPing;
+        const bgR0 = getSlotBg(0, fPing, 0);
+        const bgB0 = getSlotBg(0, fPing, 1);
+        pass.setPipeline(sorPipe);
+        for (let s = 0; s < state.sorSweeps; s += 1) {
+          pass.setBindGroup(0, bgR0);
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+          pass.setBindGroup(0, bgB0);
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        }
+        pass.setPipeline(keffPipe);
+        pass.setBindGroup(0, bgR0);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(kineticsPipe);
+        pass.setBindGroup(0, bgR0);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        pass.setPipeline(commitPipe);
+        pass.setBindGroup(0, bgR0);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+
+        // 3. Propagate fine core flux outward into coarser Schroeder levels (L1 -> L2 -> ... -> L_max)
+        tree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: true, fullDomain: false });
+        const outerSweeps = Math.max(4, Math.floor(state.sorSweeps / 2));
+        for (const lv of tree.levels) {
+          if (lv.globalLevel <= 0) continue;
+          const bgRk = getSlotBg(lv.slotIdx, fPing, 0);
+          const bgBk = getSlotBg(lv.slotIdx, fPing, 1);
+          pass.setPipeline(sorPipe);
+          for (let s = 0; s < outerSweeps; s += 1) {
+            pass.setBindGroup(0, bgRk);
+            pass.dispatchWorkgroups(wgX, wgY, wgZ);
+            pass.setBindGroup(0, bgBk);
+            pass.dispatchWorkgroups(wgX, wgY, wgZ);
+          }
+          pass.setPipeline(commitPipe);
+          pass.setBindGroup(0, bgRk);
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+          tree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: true, fullDomain: false });
+        }
+        // Keep any refined L_-1 patch synced smoothly with L0 for volumetric rendering
+        if (tree.levels[0].globalLevel < 0) {
+          tree.encodeProlongateAllInPass(pass, { includeFluid: false, includeNeutron: true });
+        }
+        pass.end();
+        return null;
+      }
+
+      encoder.copyBufferToBuffer(w.neutronBufA, 0, w.neutronBufB, 0, grid.cellCount * 64);
+      const bgR = getSlotBg(0, w.fluidPing, 0);
+      const bgB = getSlotBg(0, w.fluidPing, 1);
       const pass = encoder.beginComputePass({ label: `${w.label}-vox-nuc` });
       pass.setPipeline(sorPipe);
       for (let s = 0; s < state.sorSweeps; s += 1) {

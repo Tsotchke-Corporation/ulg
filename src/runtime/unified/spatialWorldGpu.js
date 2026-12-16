@@ -49,6 +49,9 @@ import {
 import {
   createSchroederSpatialDirectoryBuilderGpu
 } from '../sph/schroederSpatialDirectoryGpu.js';
+import {
+  createSchroederFieldTreeGpu
+} from './schroederFieldTreeGpu.js';
 
 export const ULG_SPATIAL_WORLD_SCHEMA = 'ulg.unified.spatial-world.v1';
 
@@ -349,6 +352,8 @@ export function createSpatialWorldGpu(device, {
   customMaterialPacked = null, // Optional Float32Array of arbitrary Gate 1-2 UnifiedMatRow (32 floats/row)
   customMaterialBank = null,   // Optional metadata bank companion for customMaterialPacked
   enableSolidVoxels = false,   // Optional ActiveGrid3D-aligned UnifiedSolidVoxel field (96 B/cell)
+  enableSchroederFieldTree = false, // Optional dynamic multi-level Schroeder Tree (SS) Eulerian hierarchy
+  maxSchroederTreeLevels = 16,
   solidBodyCount = 0,          // Optional rigid-body wrench accumulator count (32 B/body)
   tracerCount = 0
 } = {}) {
@@ -411,14 +416,45 @@ export function createSpatialWorldGpu(device, {
   device.queue.writeBuffer(scaleChartBuf, 0, scaleChartWords);
   const ownedSpatialDirectories = [];
 
-  // 2. Canonical ActiveGridHeader uniform (64 bytes)
-  const gridHeaderBuf = device.createBuffer({
+  const hasFluid = Boolean(enableFluid || fluidCellsInit);
+  const hasEm = Boolean(enableEm || emCellsInit);
+  const hasNeutrons = Boolean(enableNeutrons || neutronCellsInit);
+  const hasSolidVoxels = Boolean(enableSolidVoxels);
+
+  // 1c. Optional Canonical Dynamic Multi-Level Schroeder Tree (`SS`) Field Hierarchy
+  const fieldTree = enableSchroederFieldTree
+    ? createSchroederFieldTreeGpu(device, {
+      label: `${label}-ss-tree`,
+      gridDims: [nx, ny, nz],
+      domainMinM: minM,
+      domainMaxM: maxM,
+      eosMode,
+      ambientPressurePa,
+      ambientTempK,
+      gravityY,
+      hasFluid,
+      hasNeutrons,
+      hasEm,
+      hasSolidVoxels,
+      fluidCellsInit,
+      emCellsInit,
+      neutronCellsInit,
+      maxResidentLevels: maxSchroederTreeLevels
+    })
+    : null;
+
+  // 2. Canonical ActiveGridHeader uniform (64 bytes; delegates to Schroeder Field Tree when active)
+  const gridHeaderBuf = fieldTree ? null : device.createBuffer({
     label: `${label}-grid-header`,
     size: 64,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const gridHeaderAb = new ArrayBuffer(64);
   const writeGridHeader = (dtS, simTimeS, overrides = {}) => {
+    if (fieldTree) {
+      fieldTree.writeAllLevelHeaders(dtS, simTimeS, overrides);
+      return;
+    }
     const u32 = new Uint32Array(gridHeaderAb, 0, 4);
     const f32 = new Float32Array(gridHeaderAb, 16, 12);
     u32[0] = nx;
@@ -441,14 +477,13 @@ export function createSpatialWorldGpu(device, {
   };
   writeGridHeader(1e-3, 0);
 
-  // 3. Fluid/Multiphase FVM Ping-Pong Buffers (ActiveGrid3D)
-  const hasFluid = Boolean(enableFluid || fluidCellsInit);
+  // 3. Fluid/Multiphase FVM Ping-Pong Buffers (ActiveGrid3D or Schroeder Field Tree)
   const fluidBytes = hasFluid ? (cellCount * UNIFIED_FLUID_CELL_BYTES) : UNIFIED_FLUID_CELL_BYTES;
-  const fluidBufA = allocStorage('fluid-a', fluidBytes);
-  const fluidBufB = allocStorage('fluid-b', fluidBytes);
+  const fluidBufA = fieldTree ? null : allocStorage('fluid-a', fluidBytes);
+  const fluidBufB = fieldTree ? null : allocStorage('fluid-b', fluidBytes);
   // Boundary-condition / solid-coupling auxiliary buffer per cell (4 floats = 16 B/cell: wall_q_w, wall_px, wall_py, wall_pz)
   const fsiCellCouplingBuf = allocStorage('fsi-cell-coupling', hasFluid ? cellCount * 16 : 64);
-  if (fluidCellsInit) {
+  if (!fieldTree && fluidCellsInit) {
     device.queue.writeBuffer(fluidBufA, 0, fluidCellsInit);
     device.queue.writeBuffer(fluidBufB, 0, fluidCellsInit);
   }
@@ -512,22 +547,20 @@ export function createSpatialWorldGpu(device, {
     device.queue.writeBuffer(solidAdjElemsBuf, 0, adjU32);
   }
 
-  // 5. EM / MHD Grid Buffers (ActiveGrid3D)
-  const hasEm = Boolean(enableEm || emCellsInit);
+  // 5. EM / MHD Grid Buffers (ActiveGrid3D or Schroeder Field Tree)
   const emBytes = hasEm ? (cellCount * UNIFIED_EM_CELL_BYTES) : UNIFIED_EM_CELL_BYTES;
-  const emBufA = allocStorage('em-a', emBytes);
+  const emBufA = fieldTree ? null : allocStorage('em-a', emBytes);
   const emBufB = allocStorage('em-b', emBytes);
-  if (emCellsInit) {
+  if (!fieldTree && emCellsInit) {
     device.queue.writeBuffer(emBufA, 0, emCellsInit);
     device.queue.writeBuffer(emBufB, 0, emCellsInit);
   }
 
-  // 6. Multigroup Neutron + Keepin Precursors + Bateman Grid Buffers (ActiveGrid3D)
-  const hasNeutrons = Boolean(enableNeutrons || neutronCellsInit);
+  // 6. Multigroup Neutron + Keepin Precursors + Bateman Grid Buffers (ActiveGrid3D or Schroeder Field Tree)
   const neutronBytes = hasNeutrons ? (cellCount * UNIFIED_NEUTRON_CELL_BYTES) : UNIFIED_NEUTRON_CELL_BYTES;
-  const neutronBufA = allocStorage('neutrons-a', neutronBytes);
-  const neutronBufB = allocStorage('neutrons-b', neutronBytes);
-  if (neutronCellsInit) {
+  const neutronBufA = fieldTree ? null : allocStorage('neutrons-a', neutronBytes);
+  const neutronBufB = fieldTree ? null : allocStorage('neutrons-b', neutronBytes);
+  if (!fieldTree && neutronCellsInit) {
     device.queue.writeBuffer(neutronBufA, 0, neutronCellsInit);
     device.queue.writeBuffer(neutronBufB, 0, neutronCellsInit);
   }
@@ -561,26 +594,51 @@ export function createSpatialWorldGpu(device, {
   if (hasMpm && mpmGridNodeCount * UNIFIED_MPM_GRID_NODE_BYTES > maxBind) {
     throw new RangeError(`SpatialWorld MPM grid (${mpmNx}x${mpmNy}x${mpmNz}) exceeds maxStorageBufferBindingSize (${maxBind})`);
   }
-  const mpmMin = [
+  const initMpmMin = [
     Number.isFinite(mpmDomainMinM?.[0]) ? mpmDomainMinM[0] : minM[0],
     Number.isFinite(mpmDomainMinM?.[1]) ? mpmDomainMinM[1] : minM[1],
     Number.isFinite(mpmDomainMinM?.[2]) ? mpmDomainMinM[2] : minM[2]
   ];
-  const mpmMax = [
+  const initMpmMax = [
     Number.isFinite(mpmDomainMaxM?.[0]) ? mpmDomainMaxM[0] : maxM[0],
     Number.isFinite(mpmDomainMaxM?.[1]) ? mpmDomainMaxM[1] : maxM[1],
     Number.isFinite(mpmDomainMaxM?.[2]) ? mpmDomainMaxM[2] : maxM[2]
   ];
-  const mpmDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / Math.max(1, mpmNx - 1));
-  const mpmDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / Math.max(1, mpmNy - 1));
-  const mpmDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / Math.max(1, mpmNz - 1));
+  const mpmMin = [...initMpmMin];
+  const mpmMax = [...initMpmMax];
+  let mpmDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / Math.max(1, mpmNx - 1));
+  let mpmDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / Math.max(1, mpmNy - 1));
+  let mpmDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / Math.max(1, mpmNz - 1));
   const mpmMeltNx = Math.max(8, Math.min(48, Math.trunc(Number(mpmMeltGridDims?.[0]) || 48)));
   const mpmMeltNy = Math.max(8, Math.min(48, Math.trunc(Number(mpmMeltGridDims?.[1]) || 48)));
   const mpmMeltNz = Math.max(8, Math.min(48, Math.trunc(Number(mpmMeltGridDims?.[2]) || 48)));
   const mpmMeltVoxelCount = mpmMeltNx * mpmMeltNy * mpmMeltNz;
-  const mpmMeltDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / mpmMeltNx);
-  const mpmMeltDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / mpmMeltNy);
-  const mpmMeltDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / mpmMeltNz);
+  let mpmMeltDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / mpmMeltNx);
+  let mpmMeltDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / mpmMeltNy);
+  let mpmMeltDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / mpmMeltNz);
+
+  // Dynamically adapt MPM & molten-isosurface world bounds with zero GPU buffer reallocations
+  // (MPM Eulerian grid & melt field are cleared every step; all continuum state lives on Lagrangian particles!)
+  function adaptMpmDomain(nextMin, nextMax) {
+    if (!Array.isArray(nextMin) || !Array.isArray(nextMax) || nextMin.length < 3 || nextMax.length < 3) return false;
+    const x0 = Number(nextMin[0]), y0 = Number(nextMin[1]), z0 = Number(nextMin[2]);
+    const x1 = Number(nextMax[0]), y1 = Number(nextMax[1]), z1 = Number(nextMax[2]);
+    if (![x0, y0, z0, x1, y1, z1].every(Number.isFinite)) return false;
+    if (x1 - x0 < 0.25 || y1 - y0 < 0.25 || z1 - z0 < 0.25) return false;
+    mpmMin[0] = x0; mpmMin[1] = y0; mpmMin[2] = z0;
+    mpmMax[0] = x1; mpmMax[1] = y1; mpmMax[2] = z1;
+    mpmDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / Math.max(1, mpmNx - 1));
+    mpmDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / Math.max(1, mpmNy - 1));
+    mpmDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / Math.max(1, mpmNz - 1));
+    mpmMeltDx = Math.max(1e-3, (mpmMax[0] - mpmMin[0]) / mpmMeltNx);
+    mpmMeltDy = Math.max(1e-3, (mpmMax[1] - mpmMin[1]) / mpmMeltNy);
+    mpmMeltDz = Math.max(1e-3, (mpmMax[2] - mpmMin[2]) / mpmMeltNz);
+    return true;
+  }
+
+  function resetMpmDomain() {
+    return adaptMpmDomain(initMpmMin, initMpmMax);
+  }
   const rawBondCount = (mpmBondCount !== null && mpmBondCount !== undefined && Number.isFinite(Number(mpmBondCount)))
     ? Math.max(0, Math.trunc(Number(mpmBondCount)))
     : (mpmBondsInit ? Math.floor(mpmBondsInit.byteLength / UNIFIED_MPM_BOND_BYTES) : 0);
@@ -674,9 +732,8 @@ export function createSpatialWorldGpu(device, {
   }
 
   // 8c. Optional Shared ActiveGrid3D Solid-Component Voxel Field + Body Wrench Accumulators + EM Potential Buffer
-  const hasSolidVoxels = Boolean(enableSolidVoxels);
   const safeSolidBodyCount = Math.max(0, Math.trunc(Number(solidBodyCount) || 0));
-  const solidVoxelBuf = allocStorage(
+  const solidVoxelBuf = fieldTree ? null : allocStorage(
     'solid-voxels',
     hasSolidVoxels ? (cellCount * UNIFIED_SOLID_VOXEL_BYTES) : UNIFIED_SOLID_VOXEL_BYTES
   );
@@ -718,7 +775,14 @@ export function createSpatialWorldGpu(device, {
     mpmParticlesBuf, mpmMetaBuf, mpmGeomBuf, mpmBondsBuf, mpmXpbdAccumBuf, mpmMeltFieldBuf,
     mpmGridBuf, mpmHeaderBuf, mpmSpawnStateBuf,
     solidVoxelBuf, wrenchBuf, emPotBuf, plasmaExhaustBuf
-  ];
+  ].filter(Boolean);
+
+  const curFluidA = () => (fieldTree ? fieldTree.fluidAtlasA : fluidBufA);
+  const curFluidB = () => (fieldTree ? fieldTree.fluidAtlasB : fluidBufB);
+  const curNucA = () => (fieldTree ? fieldTree.neutronAtlasA : neutronBufA);
+  const curNucB = () => (fieldTree ? fieldTree.neutronAtlasB : neutronBufB);
+  const curEmA = () => (fieldTree ? fieldTree.emAtlasA : emBufA);
+  const curSolidVox = () => (fieldTree ? fieldTree.solidVoxelAtlas : solidVoxelBuf);
 
   function createSpatialDirectory(opts = {}) {
     const dir = createSchroederSpatialDirectoryBuilderGpu(device, {
@@ -740,28 +804,31 @@ export function createSpatialWorldGpu(device, {
   });
   const remapParamsAb = new ArrayBuffer(80);
   let remapPipes = null;
+  let remapBgEpoch = -1;
   let remapBgFluidAB = null;
   let remapBgFluidBA = null;
   let remapBgNucAB = null;
   let remapBgEmAB = null;
 
   function ensureRemapPipelines() {
-    if (remapPipes) return remapPipes;
-    remapPipes = getDomainRemapPipelines(device);
-    const mk = (src, dst) => device.createBindGroup({
+    const curEpoch = fieldTree ? fieldTree.epoch : 0;
+    if (remapPipes && remapBgEpoch === curEpoch) return remapPipes;
+    remapPipes = remapPipes || getDomainRemapPipelines(device);
+    const mk = (src, dst, size) => device.createBindGroup({
       layout: remapPipes.bgl,
       entries: [
         { binding: 0, resource: { buffer: remapParamsBuf } },
-        { binding: 1, resource: { buffer: src } },
-        { binding: 2, resource: { buffer: dst } }
+        { binding: 1, resource: { buffer: src, offset: 0, size } },
+        { binding: 2, resource: { buffer: dst, offset: 0, size } }
       ]
     });
     if (hasFluid) {
-      remapBgFluidAB = mk(fluidBufA, fluidBufB);
-      remapBgFluidBA = mk(fluidBufB, fluidBufA);
+      remapBgFluidAB = mk(curFluidA(), curFluidB(), fluidBytes);
+      remapBgFluidBA = mk(curFluidB(), curFluidA(), fluidBytes);
     }
-    if (hasNeutrons) remapBgNucAB = mk(neutronBufA, neutronBufB);
-    if (hasEm) remapBgEmAB = mk(emBufA, emBufB);
+    if (hasNeutrons) remapBgNucAB = mk(curNucA(), curNucB(), neutronBytes);
+    if (hasEm) remapBgEmAB = mk(curEmA(), emBufB, emBytes);
+    remapBgEpoch = curEpoch;
     return remapPipes;
   }
 
@@ -818,16 +885,17 @@ export function createSpatialWorldGpu(device, {
       pass.end();
       if (hasFluid) {
         fluidPing = 1 - fluidPing;
-        const srcF = fluidPing === 0 ? fluidBufA : fluidBufB;
-        const dstF = fluidPing === 0 ? fluidBufB : fluidBufA;
+        const srcF = fluidPing === 0 ? curFluidA() : curFluidB();
+        const dstF = fluidPing === 0 ? curFluidB() : curFluidA();
         enc.copyBufferToBuffer(srcF, 0, dstF, 0, fluidBytes);
+        if (fieldTree) fluidPing = 0;
       }
       if (hasNeutrons) {
-        enc.copyBufferToBuffer(neutronBufB, 0, neutronBufA, 0, neutronBytes);
+        enc.copyBufferToBuffer(curNucB(), 0, curNucA(), 0, neutronBytes);
         neutronPing = 0;
       }
       if (hasEm) {
-        enc.copyBufferToBuffer(emBufB, 0, emBufA, 0, emBytes);
+        enc.copyBufferToBuffer(emBufB, 0, curEmA(), 0, emBytes);
         emPing = 0;
       }
       if (ownEnc) device.queue.submit([enc.finish()]);
@@ -852,7 +920,11 @@ export function createSpatialWorldGpu(device, {
       charts: [scaleChart]
     });
     device.queue.writeBuffer(scaleChartBuf, 0, packSchroederScaleAtlasChartTable(nextPlan));
-    writeGridHeader(1e-3, simTimeS);
+    if (fieldTree) {
+      fieldTree.updateBaseDomain(minM, maxM);
+    } else {
+      writeGridHeader(1e-3, simTimeS);
+    }
     return true;
   }
 
@@ -865,10 +937,15 @@ export function createSpatialWorldGpu(device, {
     abiSchema: ULG_UNIFIED_ABI_SCHEMA,
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     get scaleChart() { return scaleChart; },
-    get scaleChartBuf() { return scaleChartBuf; },
+    get scaleChartBuf() { return fieldTree ? fieldTree.scaleChartBuf : scaleChartBuf; },
+    get schroederFieldTree() { return fieldTree; },
+    get hasSchroederFieldTree() { return Boolean(fieldTree); },
+    get treeEpoch() { return fieldTree ? fieldTree.epoch : 0; },
     createSpatialDirectory,
     recenterGridOrigin,
     adaptGridDomain,
+    adaptMpmDomain,
+    resetMpmDomain,
     derivedViews: Object.freeze({
       eulerianLeafGrid: 'active-grid-leaf-tile',
       mpmMechanicsField: 'mpm-bspline-field',
@@ -907,27 +984,31 @@ export function createSpatialWorldGpu(device, {
     mpmBondCount: safeMpmBondCount,
     mpmGrid: Object.freeze({
       nx: mpmNx, ny: mpmNy, nz: mpmNz, nodeCount: mpmGridNodeCount,
-      domainMinM: Object.freeze([...mpmMin]),
-      domainMaxM: Object.freeze([...mpmMax]),
-      dx: mpmDx, dy: mpmDy, dz: mpmDz
+      get domainMinM() { return mpmMin; },
+      get domainMaxM() { return mpmMax; },
+      get dx() { return mpmDx; },
+      get dy() { return mpmDy; },
+      get dz() { return mpmDz; }
     }),
     mpmMeltGrid: Object.freeze({
       nx: mpmMeltNx, ny: mpmMeltNy, nz: mpmMeltNz, voxelCount: mpmMeltVoxelCount,
-      domainMinM: Object.freeze([...mpmMin]),
-      domainMaxM: Object.freeze([...mpmMax]),
-      dx: mpmMeltDx, dy: mpmMeltDy, dz: mpmMeltDz
+      get domainMinM() { return mpmMin; },
+      get domainMaxM() { return mpmMax; },
+      get dx() { return mpmMeltDx; },
+      get dy() { return mpmMeltDy; },
+      get dz() { return mpmMeltDz; }
     }),
     tracerCount: safeTracerCount,
     fftWorkspace,
 
-    // Canonical GPU buffer views (always live — ping-pong tracked cleanly)
+    // Canonical GPU buffer views (always live — ping-pong & Schroeder Field Tree tracked cleanly)
     get materialBuf() { return materialBuf; },
     get eshkolTableBuf() { return eshkolTableBuf; },
-    get gridHeaderBuf() { return gridHeaderBuf; },
-    get fluidReadBuf() { return fluidPing === 0 ? fluidBufA : fluidBufB; },
-    get fluidWriteBuf() { return fluidPing === 0 ? fluidBufB : fluidBufA; },
-    get fluidBufA() { return fluidBufA; },
-    get fluidBufB() { return fluidBufB; },
+    get gridHeaderBuf() { return fieldTree ? fieldTree.gridHeaderBuf : gridHeaderBuf; },
+    get fluidReadBuf() { return fluidPing === 0 ? curFluidA() : curFluidB(); },
+    get fluidWriteBuf() { return fluidPing === 0 ? curFluidB() : curFluidA(); },
+    get fluidBufA() { return curFluidA(); },
+    get fluidBufB() { return curFluidB(); },
     get fluidPing() { return fluidPing; },
     swapFluidBuffers() { fluidPing = 1 - fluidPing; },
     get fsiCellCouplingBuf() { return fsiCellCouplingBuf; },
@@ -936,17 +1017,17 @@ export function createSpatialWorldGpu(device, {
     get solidElemsBuf() { return solidElemsBuf; },
     get solidAdjElemsBuf() { return solidAdjElemsBuf; },
 
-    get emReadBuf() { return emPing === 0 ? emBufA : emBufB; },
-    get emWriteBuf() { return emPing === 0 ? emBufB : emBufA; },
-    get emBufA() { return emBufA; },
+    get emReadBuf() { return emPing === 0 ? curEmA() : emBufB; },
+    get emWriteBuf() { return emPing === 0 ? emBufB : curEmA(); },
+    get emBufA() { return curEmA(); },
     get emBufB() { return emBufB; },
     get emPing() { return emPing; },
     swapEmBuffers() { emPing = 1 - emPing; },
 
-    get neutronReadBuf() { return neutronPing === 0 ? neutronBufA : neutronBufB; },
-    get neutronWriteBuf() { return neutronPing === 0 ? neutronBufB : neutronBufA; },
-    get neutronBufA() { return neutronBufA; },
-    get neutronBufB() { return neutronBufB; },
+    get neutronReadBuf() { return neutronPing === 0 ? curNucA() : curNucB(); },
+    get neutronWriteBuf() { return neutronPing === 0 ? curNucB() : curNucA(); },
+    get neutronBufA() { return curNucA(); },
+    get neutronBufB() { return curNucB(); },
     get neutronPing() { return neutronPing; },
     swapNeutronBuffers() { neutronPing = 1 - neutronPing; },
 
@@ -961,7 +1042,7 @@ export function createSpatialWorldGpu(device, {
     get mpmGridBuf() { return mpmGridBuf; },
     get mpmHeaderBuf() { return mpmHeaderBuf; },
     get mpmSpawnStateBuf() { return mpmSpawnStateBuf; },
-    get solidVoxelBuf() { return solidVoxelBuf; },
+    get solidVoxelBuf() { return curSolidVox(); },
     get wrenchBuf() { return wrenchBuf; },
     get emPotBuf() { return emPotBuf; },
     get plasmaExhaustBuf() { return plasmaExhaustBuf; },
@@ -989,6 +1070,7 @@ export function createSpatialWorldGpu(device, {
       }
       ownedSpatialDirectories.length = 0;
       try { fftWorkspace?.dispose?.(); } catch {}
+      try { fieldTree?.dispose?.(); } catch {}
       for (const b of ownedBuffers) {
         try { b.destroy(); } catch {}
       }

@@ -219,8 +219,9 @@ export function buildWorkshopRelativePresetHref({ presetId = null, empty = false
   return qs ? `./workshop.html?${qs}` : './workshop.html';
 }
 
-export function clampWorkshopCameraDistance(distance) {
+export function clampWorkshopCameraDistance(distance, maxDist = WORKSHOP_CAMERA_MAX_DIST) {
   const d = Number(distance);
   if (!Number.isFinite(d)) return 2.65;
-  return Math.max(WORKSHOP_CAMERA_MIN_DIST, Math.min(WORKSHOP_CAMERA_MAX_DIST, d));
+  const hi = Number.isFinite(Number(maxDist)) ? Math.max(WORKSHOP_CAMERA_MAX_DIST, Number(maxDist)) : WORKSHOP_CAMERA_MAX_DIST;
+  return Math.max(WORKSHOP_CAMERA_MIN_DIST, Math.min(hi, d));
 }

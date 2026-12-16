@@ -782,7 +782,7 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
   if (t_exit <= t_enter) { discard; }
 
   let iso = max(0.05, mgrid.bmin.w);
-  let steps = 48u;
+  let steps = 96u;
   let dt_ray = (t_exit - t_enter) / f32(steps);
 
   var hit = false;
@@ -877,16 +877,182 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
           + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
           + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
 
-  // Spectral Kirchhoff's Law of Thermal Radiation: directional emissivity eps_rgb(theta) = 1 - R_Fresnel_rgb(theta),
-  // combined with chromaticity-preserving exposure knee so 6,400 K molten W & 3,200 K corium retain
-  // rich 3D liquid-metal Fresnel rim shading and glowing interior gradient instead of clipping flat white!
+  // Spectral Kirchhoff's Law with Hagen-Rubens molten-metal resistivity rise above T_melt:
+  // Liquid metals lose solid-lattice Drude conductivity (~3-4x higher resistivity), raising red/IR emissivity
+  // so 2,600 K molten Cu/Al/Ti glow vivid incandescent orange-gold/white instead of inverted lime-green!
   let ndv = clamp(dot(n, v), 0.0, 1.0);
-  let f_graz = f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
-  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.02), vec3<f32>(1.0));
+  let f0_liq_em = mix(f0, vec3<f32>(0.42), 0.58);
+  let f_graz = f0_liq_em + (vec3<f32>(1.0) - f0_liq_em) * pow(max(0.0, 1.0 - ndv), 5.0);
+  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.15), vec3<f32>(1.0));
   let em_raw = ulg_planck_emission_lin(t_k);
   let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
   let em_tone = em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
   col += em_tone;
+  let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
+  out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
+  out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);
+  return out;
+}
+`;
+
+// ---- Shader 2d: Continuous Analytical Ray-Casted Velocity-Aligned Molten Liquid Droplets ----
+// Renders active molten MPM droplets (`melt_f >= 0.35`, non-vapor) at exact continuous 32-bit float
+// world coordinates via analytical ray-ellipsoid intersection, exact analytical normal, exact
+// `@builtin(frag_depth)`, and identical Gate 1-2 Cook-Torrance GGX PBR + Hagen-Rubens Kirchhoff
+// Planck incandescence — ZERO voxel quantization, ZERO strobing, ZERO 3m egg bloat across unbounded flight!
+export const UNIFIED_MPM_MELT_DROPLET_WGSL = /* wgsl */ `
+${ULG_MATERIAL_PBR_WGSL}
+${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_MPM_ABI_WGSL}
+
+struct RenderUniforms {
+  vp: mat4x4<f32>,
+  inv_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  cutaway: vec4<f32>,
+  env0: vec4<f32>,
+  env1: vec4<f32>,
+  env2: vec4<f32>,
+  extra: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> ru: RenderUniforms;
+@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(2) var<storage, read> particles: array<UnifiedMpmParticle>;
+@group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(4) var<storage, read> mpm_geom: array<UnifiedMpmCellGeom>;
+
+struct DropVsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) @interpolate(flat) center_t: vec4<f32>,
+  @location(2) @interpolate(flat) inv_ax0: vec4<f32>,
+  @location(3) @interpolate(flat) inv_ax1: vec4<f32>,
+  @location(4) @interpolate(flat) inv_ax2: vec4<f32>,
+};
+
+struct DropFragOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+};
+
+@vertex
+fn vs_mpm_melt_droplet(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) inst: u32
+) -> DropVsOut {
+  var out: DropVsOut;
+  let _unused_n = local_n.x;
+  let _unused_g = mpm_geom[min(inst, max(1u, arrayLength(&mpm_geom)) - 1u)].half_ext.x;
+  if (inst >= arrayLength(&particles)) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+  let p = particles[inst];
+  let mt = mpm_meta[inst];
+  let melt_f = p.c0_mf.w;
+  if (p.pos_m.w <= 0.0 || melt_f < 0.35 || melt_f > 1.5 || (mt.flags & 32u) != 0u) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+
+  let r_base = clamp(max(0.018, p.f2_r.w * 0.92), 0.018, 0.075);
+  let vel = p.vel_v0.xyz;
+  let spd = length(vel);
+  var e0 = vec3<f32>(1.0, 0.0, 0.0);
+  var e1 = vec3<f32>(0.0, 1.0, 0.0);
+  var e2 = vec3<f32>(0.0, 0.0, 1.0);
+  var rx = r_base;
+  var ry = r_base;
+  var rz = r_base;
+
+  if (spd > 0.80) {
+    e0 = vel / spd;
+    let up_r = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(e0.y) > 0.92);
+    e2 = normalize(cross(e0, up_r));
+    e1 = cross(e2, e0);
+    // Volume-preserving aerodynamic liquid elongation along real MPM velocity vector
+    let stretch = clamp(1.0 + (spd - 0.80) * 0.035, 1.0, 2.0);
+    let r_t = r_base / sqrt(stretch);
+    rx = r_base * stretch;
+    ry = r_t;
+    rz = r_t;
+  } else if (p.pos_m.y < r_base * 2.2) {
+    // Sessile molten liquid droplet flattening on floor under surface tension & gravity
+    ry = r_base * 0.62;
+    let r_h = r_base / sqrt(0.62);
+    rx = r_h;
+    rz = r_h;
+  }
+
+  let pad = 1.06;
+  let wp = p.pos_m.xyz + e0 * (local_pos.x * rx * pad) + e1 * (local_pos.y * ry * pad) + e2 * (local_pos.z * rz * pad);
+  let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
+  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
+  out.world_pos = wp;
+  out.center_t = vec4<f32>(p.pos_m.xyz, max(300.0, p.c2_t.w));
+  out.inv_ax0 = vec4<f32>(e0 / max(1.0e-4, rx), f32(mat_id));
+  out.inv_ax1 = vec4<f32>(e1 / max(1.0e-4, ry), _unused_n * 0.0 + _unused_g * 0.0);
+  out.inv_ax2 = vec4<f32>(e2 / max(1.0e-4, rz), 0.0);
+  return out;
+}
+
+@fragment
+fn fs_mpm_melt_droplet(in: DropVsOut) -> DropFragOut {
+  var out: DropFragOut;
+  let ro = ru.cam_pos.xyz;
+  let rd = normalize(in.world_pos - ro);
+  let rel = ro - in.center_t.xyz;
+  let o_s = vec3<f32>(dot(rel, in.inv_ax0.xyz), dot(rel, in.inv_ax1.xyz), dot(rel, in.inv_ax2.xyz));
+  let d_s = vec3<f32>(dot(rd, in.inv_ax0.xyz), dot(rd, in.inv_ax1.xyz), dot(rd, in.inv_ax2.xyz));
+  let a = dot(d_s, d_s);
+  let b = dot(o_s, d_s);
+  let c = dot(o_s, o_s) - 1.0;
+  let disc = b * b - a * c;
+  if (disc < 0.0) { discard; }
+  let sq = sqrt(disc);
+  var t_hit = (-b - sq) / max(1.0e-8, a);
+  if (t_hit < 0.02) {
+    t_hit = (-b + sq) / max(1.0e-8, a);
+    if (t_hit < 0.02) { discard; }
+  }
+  let p_hit = ro + rd * t_hit;
+  let n_s = o_s + d_s * t_hit;
+  var n = normalize(in.inv_ax0.xyz * n_s.x + in.inv_ax1.xyz * n_s.y + in.inv_ax2.xyz * n_s.z);
+  if (dot(n, -rd) < 0.0) { n = -n; }
+
+  let mat_id = min(u32(round(max(0.0, in.inv_ax0.w))), max(1u, arrayLength(&materials)) - 1u);
+  let mat = materials[mat_id];
+  let v = -rd;
+  let li = ru.cutaway.w;
+  var albedo = mat.pbr0.xyz;
+  var f0 = mat.pbr1.xyz;
+  var metallic = mat.pbr0.w;
+  var roughness = 0.09;
+  if (ru.cutaway.z > 0.5) {
+    albedo = vec3<f32>(0.96, 0.18, 0.08);
+    f0 = vec3<f32>(0.04);
+    metallic = 0.25;
+    roughness = 0.25;
+  }
+
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
+          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
+          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
+          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
+
+  let ndv = clamp(dot(n, v), 0.0, 1.0);
+  let f0_liq_em = mix(f0, vec3<f32>(0.42), 0.58);
+  let f_graz = f0_liq_em + (vec3<f32>(1.0) - f0_liq_em) * pow(max(0.0, 1.0 - ndv), 5.0);
+  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.15), vec3<f32>(1.0));
+  let em_raw = ulg_planck_emission_lin(in.center_t.w);
+  let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  col += em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
+
   let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
   out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
   out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);

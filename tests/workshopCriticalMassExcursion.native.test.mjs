@@ -73,6 +73,9 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         let witnessEndPos = null;
         let witnessMaxTempK = 0;
         let witnessMaxDispM = 0;
+        let witnessEndIntact = 1.0;
+        let maxMeltedBodies = 0;
+        let maxVaporizedBodies = 0;
 
         for (let f = 1; f <= frames; f += 1) {
           const doRead = (f % sampleEvery === 0) || (f === frames);
@@ -83,6 +86,8 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
             const tmax = Number(tel.maxSolidTempK) || 0;
             const pmax = Number(tel.fvmPeakPressurePa) || 0;
             const mpmCnt = Number(tel.mpm?.activeCount) || 0;
+            maxMeltedBodies = Math.max(maxMeltedBodies, Number(tel.meltedBodyCount) || 0);
+            maxVaporizedBodies = Math.max(maxVaporizedBodies, Number(tel.vaporizedBodyCount) || 0);
             peakKeff = Math.max(peakKeff, keff);
             peakPowerW = Math.max(peakPowerW, pow);
             peakTempK = Math.max(peakTempK, tmax);
@@ -105,6 +110,7 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
               if (!witnessInitPos) witnessInitPos = [...wb.pos];
               witnessEndPos = [...wb.pos];
               witnessMaxTempK = Math.max(witnessMaxTempK, Number(wb.tempK) || 0);
+              witnessEndIntact = Number(wb.intactFrac ?? 1.0);
               const disp = Math.hypot(
                 wb.pos[0] - witnessInitPos[0],
                 wb.pos[1] - witnessInitPos[1],
@@ -140,10 +146,13 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
           peakFvmTempK,
           peakWindMS,
           maxExpansions,
+          maxMeltedBodies,
+          maxVaporizedBodies,
           initSpanX,
           endSpanX,
           witnessMaxTempK,
           witnessMaxDispM,
+          witnessEndIntact,
           witnessInitPos,
           witnessEndPos,
           timeline
@@ -245,8 +254,10 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     );
     assert.ok(proof.dropU235.peakMpmActive > 0, `Core melt/vaporization spawns live MPM debris (${proof.dropU235.peakMpmActive})`);
     assert.ok(
-      proof.dropU235.witnessMaxDispM > proof.dropU238.witnessMaxDispM + 0.10 && proof.dropU235.witnessMaxTempK > proof.dropU238.witnessMaxTempK + 5.0,
-      `Excursion physically blasts & heats nearby Al witness block (U-235 disp=${proof.dropU235.witnessMaxDispM.toFixed(4)}m T=${proof.dropU235.witnessMaxTempK.toFixed(1)}K vs U-238 disp=${proof.dropU238.witnessMaxDispM.toFixed(4)}m T=${proof.dropU238.witnessMaxTempK.toFixed(1)}K)`
+      (proof.dropU235.witnessMaxDispM > proof.dropU238.witnessMaxDispM + 0.10
+        || (proof.dropU235.witnessEndIntact < 0.05 && proof.dropU238.witnessEndIntact >= 0.95))
+        && proof.dropU235.witnessMaxTempK > proof.dropU238.witnessMaxTempK + 5.0,
+      `Excursion physically blasts, melts, or vaporizes nearby Al witness block (U-235 disp=${proof.dropU235.witnessMaxDispM.toFixed(4)}m intact=${proof.dropU235.witnessEndIntact} T=${proof.dropU235.witnessMaxTempK.toFixed(1)}K vs U-238 disp=${proof.dropU238.witnessMaxDispM.toFixed(4)}m intact=${proof.dropU238.witnessEndIntact} T=${proof.dropU238.witnessMaxTempK.toFixed(1)}K)`
     );
 
     // 4. U-238 control stays completely inert with zero dynamic domain expansion
@@ -262,15 +273,29 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       `Be reflector raises Pu-239 k_eff (${proof.reflectedPu.peakKeff.toFixed(4)} vs bare ${proof.barePu.peakKeff.toFixed(4)})`
     );
 
+    assert.equal(proof.sphereAlone.maxMeltedBodies, 0, 'Subcritical sphere alone must not melt any body');
+    assert.equal(proof.sphereAlone.maxVaporizedBodies, 0, 'Subcritical sphere alone must not vaporize any body');
+    assert.equal(proof.cylAlone.maxMeltedBodies, 0, 'Subcritical cylinder alone must not melt any body');
+    assert.equal(proof.cylAlone.maxVaporizedBodies, 0, 'Subcritical cylinder alone must not vaporize any body');
+    assert.equal(proof.dropU238.maxMeltedBodies, 0, 'Inert U-238 control must not melt any body');
+    assert.equal(proof.dropU238.maxVaporizedBodies, 0, 'Inert U-238 control must not vaporize any body');
+
     // 6. Built-in Workshop preset `u235-critical-drop` reproduces the complete critical mass drop & blast excursion
     assert.ok(proof.presetDrop.earlyKeff < 1.0, `Preset u235-critical-drop starts subcritical (earlyKeff=${proof.presetDrop.earlyKeff})`);
     assert.ok(proof.presetDrop.earlyPowerW < 100.0, `Preset u235-critical-drop zero early flash (${proof.presetDrop.earlyPowerW} W)`);
     assert.ok(proof.presetDrop.peakKeff > 1.0, `Preset u235-critical-drop crosses supercriticality (peakKeff=${proof.presetDrop.peakKeff})`);
     assert.ok(proof.presetDrop.peakPowerW > 1.0e6, `Preset u235-critical-drop erupts > 1 MW (${proof.presetDrop.peakPowerW} W)`);
-    assert.ok(proof.presetDrop.peakTempK > 1405.0, `Preset u235-critical-drop melts uranium (${proof.presetDrop.peakTempK} K)`);
+    assert.ok(proof.presetDrop.peakTempK > 4404.0, `Preset u235-critical-drop vaporizes uranium core past T_boil (${proof.presetDrop.peakTempK} K)`);
     assert.ok(proof.presetDrop.peakPressurePa > 1.3e5, `Preset u235-critical-drop drives FVM blast wave (${(proof.presetDrop.peakPressurePa / 1e5).toFixed(3)} bar)`);
-    assert.ok(proof.presetDrop.peakMpmActive > 0, `Preset u235-critical-drop spawns molten MPM debris (${proof.presetDrop.peakMpmActive})`);
-    assert.ok(proof.presetDrop.witnessMaxDispM > 0.15 && proof.presetDrop.witnessMaxTempK > 305.0, `Preset u235-critical-drop blasts & heats Al witness (disp=${proof.presetDrop.witnessMaxDispM.toFixed(3)}m, T=${proof.presetDrop.witnessMaxTempK.toFixed(1)}K)`);
+    assert.ok(proof.presetDrop.peakMpmActive > 0, `Preset u235-critical-drop spawns molten/vapor MPM debris (${proof.presetDrop.peakMpmActive})`);
+    assert.ok(
+      proof.presetDrop.maxVaporizedBodies >= 3 && proof.presetDrop.maxMeltedBodies >= 2,
+      `First-principles thermal flash + fireball must vaporize core/closest parts and melt close-in blocks (vap=${proof.presetDrop.maxVaporizedBodies}, melt=${proof.presetDrop.maxMeltedBodies})`
+    );
+    assert.ok(
+      (proof.presetDrop.witnessMaxDispM > 0.15 || proof.presetDrop.witnessEndIntact < 0.05) && proof.presetDrop.witnessMaxTempK > 933.0,
+      `Preset u235-critical-drop thermally melts/vaporizes or blasts close-in Al witness (disp=${proof.presetDrop.witnessMaxDispM.toFixed(3)}m, intact=${proof.presetDrop.witnessEndIntact}, T=${proof.presetDrop.witnessMaxTempK.toFixed(1)}K)`
+    );
 
     // 7. Live workshop.html?preset=u235-critical-drop runs the REAL interactive UI session (gridDims [24,22,24])
     //    AND blasts/knocks over multiple surrounding blast-range props!
@@ -298,11 +323,25 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       let peakWindMS = 0;
       let peakMpm = 0;
       let maxExpansions = 0;
+      let peakLevels = 1;
+      let minFinestDxM = Infinity;
+      let maxCoarsestDxM = 0;
+      let endFinestDxM = Infinity;
+      let endCoarsestDxM = 0;
       const initSpanX = compiled.domainMaxM[0] - compiled.domainMinM[0];
       let endSpanX = initSpanX;
       const maxDispByBody = new Map();
       const maxTiltByBody = new Map();
-      for (let f = 1; f <= 80; f += 1) {
+      const maxTempByBody = new Map();
+      const endStateByBody = new Map();
+      let maxVaporizedBodies = 0;
+      let maxMeltedBodies = 0;
+      let maxMpmPlumeRadiusM = 0;
+      let maxPlumeYM = 0;
+      let maxAerosolKgM3 = 0;
+      let maxPreDispMm = 0;
+      let maxPreTiltDeg = 0;
+      for (let f = 1; f <= 110; f += 1) {
         const tel = await window.__ulgWorkshop.stepOnce(1);
         const k = Number(tel?.nucPeakKInf) || 0;
         const p = Number(tel?.nucFissionPowerW) || 0;
@@ -312,6 +351,30 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         const fw = Number(tel?.fvmPeakWindMS) || 0;
         const mc = Number(tel?.mpm?.activeCount) || 0;
         const ec = Number(tel?.gridExpansionCount) || 0;
+        maxPlumeYM = Math.max(maxPlumeYM, Number(tel?.fvmPlumeMaxYM) || 0);
+        maxAerosolKgM3 = Math.max(maxAerosolKgM3, Number(tel?.fvmPeakAerosolKgM3) || 0);
+        maxVaporizedBodies = Math.max(maxVaporizedBodies, Number(tel?.vaporizedBodyCount) || 0);
+        maxMeltedBodies = Math.max(maxMeltedBodies, Number(tel?.meltedBodyCount) || 0);
+        if (Array.isArray(tel?.mpm?.boundsMinM) && Array.isArray(tel?.mpm?.boundsMaxM)) {
+          const rMax = Math.max(
+            Math.abs(tel.mpm.boundsMinM[0]), Math.abs(tel.mpm.boundsMaxM[0]),
+            Math.abs(tel.mpm.boundsMinM[2]), Math.abs(tel.mpm.boundsMaxM[2]),
+            Math.abs(tel.mpm.boundsMaxM[1])
+          );
+          if (Number.isFinite(rMax)) maxMpmPlumeRadiusM = Math.max(maxMpmPlumeRadiusM, rMax);
+        }
+        const ss = tel?.schroederTree;
+        if (ss) {
+          peakLevels = Math.max(peakLevels, Number(ss.activeLevelCount) || 1);
+          if (Number.isFinite(ss.finestDxM)) {
+            minFinestDxM = Math.min(minFinestDxM, ss.finestDxM);
+            endFinestDxM = ss.finestDxM;
+          }
+          if (Number.isFinite(ss.coarsestDxM)) {
+            maxCoarsestDxM = Math.max(maxCoarsestDxM, ss.coarsestDxM);
+            endCoarsestDxM = ss.coarsestDxM;
+          }
+        }
         if (f <= 6) earlyKeff = Math.max(earlyKeff, k);
         peakKeff = Math.max(peakKeff, k);
         peakPowW = Math.max(peakPowW, p);
@@ -324,6 +387,7 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         if (Array.isArray(tel?.gridDomainMaxM) && Array.isArray(tel?.gridDomainMinM)) {
           endSpanX = tel.gridDomainMaxM[0] - tel.gridDomainMinM[0];
         }
+        const preCritical = peakPowW < 1e4 && f <= 20;
         for (const b of tel?.bodies || []) {
           const p0 = initPos.get(b.bodyIdx);
           if (!p0) continue;
@@ -334,25 +398,57 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
           const upDot = Math.max(-1, Math.min(1, 1 - 2 * (q[0] * q[0] + q[2] * q[2])));
           const tiltDeg = (Math.acos(upDot) * 180) / Math.PI;
           if (tiltDeg > (maxTiltByBody.get(b.bodyIdx) || 0)) maxTiltByBody.set(b.bodyIdx, tiltDeg);
+          if (preCritical && propIndices.includes(b.bodyIdx)) {
+            if (d * 1000 > maxPreDispMm) maxPreDispMm = d * 1000;
+            if (tiltDeg > maxPreTiltDeg) maxPreTiltDeg = tiltDeg;
+          }
+          if ((Number(b.tempK) || 0) > (maxTempByBody.get(b.bodyIdx) || 0)) maxTempByBody.set(b.bodyIdx, Number(b.tempK) || 0);
+          endStateByBody.set(b.bodyIdx, {
+            intactFrac: b.intactFrac,
+            melted: Boolean(b.melted),
+            vaporized: Boolean(b.vaporized),
+            phaseState: Number(b.phaseState) || 0
+          });
         }
       }
       let knockedCount = 0;
       let outerPropCount = 0;
       let outerKnockedCount = 0;
+      let outerIntactCount = 0;
+      let closeDestroyedCount = 0;
       let maxPropDispM = 0;
       let maxPropTiltDeg = 0;
+      const bodyThermalSummary = [];
+      for (const bDesc of compiled.bodies) {
+        const bi = bDesc.bodyIdx;
+        const p0 = initPos.get(bi) || [0, 0, 0];
+        const r0 = Math.hypot(p0[0], p0[2]);
+        const est = endStateByBody.get(bi) || { intactFrac: 1, melted: false, vaporized: false, phaseState: 0 };
+        const partId = compiled.subPrims.find((s) => s.bodyIdx === bi)?.partId || bDesc.key;
+        bodyThermalSummary.push({
+          id: partId,
+          r0: +r0.toFixed(2),
+          maxT: Math.round(maxTempByBody.get(bi) || 0),
+          intact: +est.intactFrac.toFixed(2),
+          melted: est.melted,
+          vaporized: est.vaporized
+        });
+        if (r0 <= 0.55 && !est.intactFrac) closeDestroyedCount += 1;
+      }
       for (const bi of propIndices) {
         const p0 = initPos.get(bi) || [0, 0, 0];
         const r0 = Math.hypot(p0[0], p0[2]);
         const d = maxDispByBody.get(bi) || 0;
         const tilt = maxTiltByBody.get(bi) || 0;
+        const est = endStateByBody.get(bi) || { intactFrac: 1, melted: false, vaporized: false };
         if (d > maxPropDispM) maxPropDispM = d;
         if (tilt > maxPropTiltDeg) maxPropTiltDeg = tilt;
-        const knocked = d >= 0.15 || tilt >= 30.0;
+        const knocked = d >= 0.15 || tilt >= 30.0 || est.intactFrac < 0.05;
         if (knocked) knockedCount += 1;
         if (r0 >= 1.45) {
           outerPropCount += 1;
           if (knocked) outerKnockedCount += 1;
+          if (est.intactFrac >= 0.95) outerIntactCount += 1;
         }
       }
       // Verify extended wheel zoom-out past old 12 m limit!
@@ -372,6 +468,16 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         knockedCount,
         outerPropCount,
         outerKnockedCount,
+        outerIntactCount,
+        closeDestroyedCount,
+        maxVaporizedBodies,
+        maxMeltedBodies,
+        maxMpmPlumeRadiusM,
+        maxPlumeYM,
+        maxAerosolKgM3,
+        maxPreDispMm,
+        maxPreTiltDeg,
+        bodyThermalSummary,
         maxPropDispM,
         maxPropTiltDeg,
         selVal: document.getElementById('sel-preset')?.value || '',
@@ -389,7 +495,12 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         peakMpm,
         initSpanX,
         endSpanX,
-        maxExpansions
+        maxExpansions,
+        peakLevels,
+        minFinestDxM,
+        maxCoarsestDxM,
+        endFinestDxM,
+        endCoarsestDxM
       };
     });
     console.log('WORKSHOP_CRITICAL_MASS_LIVE_UI=' + JSON.stringify(liveUiRun));
@@ -406,19 +517,39 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.ok(liveUiRun.peakWindMS > 120.0, `Supersonic/high-speed blast wind must exceed 120 m/s (got ${liveUiRun.peakWindMS.toFixed(1)} m/s)`);
     assert.ok(liveUiRun.peakMpm > 0, `Live UI u235-critical-drop spawns molten MPM debris (${liveUiRun.peakMpm})`);
     assert.ok(
-      liveUiRun.maxExpansions >= 1 && liveUiRun.endSpanX > liveUiRun.initSpanX * 1.4,
-      `Dynamic voxel zone must expand outward conservatively (expansions=${liveUiRun.maxExpansions}, spanX ${liveUiRun.initSpanX.toFixed(2)} -> ${liveUiRun.endSpanX.toFixed(2)}m)`
+      liveUiRun.maxExpansions >= 3 && liveUiRun.peakLevels >= 4 && liveUiRun.endSpanX > 20.0,
+      `Dynamic Schroeder Tree must expand unboundedly past old 14m cap (expansions=${liveUiRun.maxExpansions}, peakLevels=${liveUiRun.peakLevels}, spanX ${liveUiRun.initSpanX.toFixed(2)} -> ${liveUiRun.endSpanX.toFixed(2)}m)`
+    );
+    assert.ok(
+      liveUiRun.endFinestDxM <= 0.16 && liveUiRun.maxCoarsestDxM >= liveUiRun.endFinestDxM * 4.0,
+      `Dynamic Schroeder Tree must preserve crisp fine core resolution while spawning coarser outer levels (finestDx=${liveUiRun.endFinestDxM.toFixed(4)}m, coarsestDx=${liveUiRun.maxCoarsestDxM.toFixed(3)}m)`
     );
     assert.ok(
       liveUiRun.knockedCount >= 20 && liveUiRun.maxPropDispM > 1.0,
       `Blast wave must knock over / displace >= 20/24 props (knocked=${liveUiRun.knockedCount}/${liveUiRun.propCount}, maxDisp=${liveUiRun.maxPropDispM.toFixed(3)}m, maxTilt=${liveUiRun.maxPropTiltDeg.toFixed(1)}deg)`
     );
     assert.ok(
-      liveUiRun.outerPropCount === 6 && liveUiRun.outerKnockedCount >= 4,
-      `Dynamically expanded shockwave must knock over outer-ring targets outside initial t=0 voxel box (${liveUiRun.outerKnockedCount}/${liveUiRun.outerPropCount})`
+      liveUiRun.outerPropCount === 6 && liveUiRun.outerKnockedCount >= 4 && liveUiRun.outerIntactCount >= 4,
+      `Dynamically expanded shockwave must knock over intact outer-ring targets (knocked=${liveUiRun.outerKnockedCount}/${liveUiRun.outerPropCount}, intact=${liveUiRun.outerIntactCount}/${liveUiRun.outerPropCount})`
     );
     assert.ok(
-      liveUiRun.camDistAfterZoomOut > 24.0 && liveUiRun.camDistAfterZoomOut <= 48.0,
+      liveUiRun.maxVaporizedBodies >= 3 && liveUiRun.closeDestroyedCount >= 6,
+      `First-principles thermal flash + fireball must vaporize/melt close-in objects (vap=${liveUiRun.maxVaporizedBodies}, melt=${liveUiRun.maxMeltedBodies}, closeDestroyed=${liveUiRun.closeDestroyedCount})`
+    );
+    assert.ok(
+      liveUiRun.maxMpmPlumeRadiusM > 2.4,
+      `Molten MPM droplets must expand freely past old t=0 invisible 1.75m box wall (maxMpmPlumeRadiusM=${liveUiRun.maxMpmPlumeRadiusM.toFixed(2)}m)`
+    );
+    assert.ok(
+      liveUiRun.maxPreDispMm < 1.2 && liveUiRun.maxPreTiltDeg < 0.4,
+      `Resting props must stay rock-solid before detonation with zero wiggling/dancing (maxPreDispMm=${liveUiRun.maxPreDispMm.toFixed(3)}mm, maxPreTiltDeg=${liveUiRun.maxPreTiltDeg.toFixed(3)}deg)`
+    );
+    assert.ok(
+      liveUiRun.maxPlumeYM > 3.0 && liveUiRun.maxAerosolKgM3 > 0.05,
+      `First-principles buoyant smoke/thermal plume must rise cleanly out of L0 (2.5m) into L1+ (maxPlumeYM=${liveUiRun.maxPlumeYM.toFixed(2)}m, maxAer=${liveUiRun.maxAerosolKgM3.toFixed(3)}kg/m^3)`
+    );
+    assert.ok(
+      liveUiRun.camDistAfterZoomOut > 24.0 && liveUiRun.camDistAfterZoomOut <= 480.0,
       `Extended wheel zoom-out must exceed 24m (got ${liveUiRun.camDistAfterZoomOut.toFixed(2)}m)`
     );
     assert.ok(liveUiRun.linkDirectHref.includes('preset=u235-critical-drop'), `Direct link must target preset (${liveUiRun.linkDirectHref})`);

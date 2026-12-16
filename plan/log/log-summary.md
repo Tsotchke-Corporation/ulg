@@ -8,6 +8,36 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-16
+
+- Landed local feature branch `feat/workshop-dynamic-schroeder-tree` (strict
+  publication hold active — local commit only, not merged/pushed/deployed):
+  - Replaced the `14 m` single-grid Workshop Eulerian ceiling with a canonical
+    unbounded 2:1 nested GPU Schroeder Field Tree (`schroederFieldTreeGpu.js`,
+    `createSchroederFieldTreeGpu`, `encodeProlongatePairInPass`) using exact
+    `eval_unified_h2o_dalton_eos`, Berger–Colella 2-cell restriction/prolongation,
+    dynamic `L1..L_k` outward expansion (`3.5 → 56 m`, `5` active levels), local
+    `L_-1` hotspot refinement, and multi-level volumetric raymarching
+    (`schroeder_sample_level`).
+  - Added 1st-Law two-way Stefan–Boltzmann radiation (`exchange_radiative_heat`,
+    `eps_plasma_to_wall`), Compton prompt-gamma heating, supersonic convective
+    plasma heat transfer, and bijective 3-phase `dh_fus`/`dh_vap` vaporization
+    for close-in fireball targets (`4` vaporized, `13` melted, `15` close
+    destroyed, `5/6` intact far targets knocked flat).
+  - Unbounded ballistic molten droplets (`is_free_ballistic_out`, `particle_in_fluid_grid`)
+    with continuous velocity-aligned analytical droplet rendering
+    (`UNIFIED_MPM_MELT_DROPLET_WGSL`), rising hydrostatic-buoyancy Low-Mach
+    HLLC-LM mushroom plume & aerosol (`drho_buoy`, `phi_lm`, `maxPlumeYM = 7.95 m`),
+    and hover-free Galilean-invariant `cush_gate` resting PPF (`0.183 mm /
+    0.0035°` pre-detonation, `0.000 mm` low-`dt`, `gearShift = 0.032 < 0.08`).
+  - Verified via recorded Vulkan video (`pu239_after14.mp4`), all `5/5`
+    sequential headless Vulkan suites (`workshopCriticalMassExcursion`,
+    `workshopEmergentPhysics`, `workshopContinuumAndChemistry` incl. `10 s`
+    long-horizon, `unifiedSixFacilities`, `unifiedEshkolClosures`), full host
+    `npm test` (`6,329 pass / 0 fail`), and `npm run build` (`3.88 s`, `53M
+    dist/`, `0` AI/WASM bloat, `XID_OOM=0`). Detailed branch log:
+    [`detail/feat--workshop-dynamic-schroeder-tree.md`](detail/feat--workshop-dynamic-schroeder-tree.md).
+
 ## 2026-12-15
 
 - Fixed low-`dt` resting-prop upward launch in Workshop PPF contact solver on

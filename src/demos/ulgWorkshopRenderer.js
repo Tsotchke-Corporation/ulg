@@ -25,8 +25,13 @@ import {
   GPU_BUFFER_USAGE
 } from '../runtime/unified/unifiedAbi.js';
 import {
+  SCHROEDER_TREE_META_BYTES,
+  SCHROEDER_TREE_META_WGSL
+} from '../runtime/unified/schroederFieldTreeGpu.js';
+import {
   UNIFIED_MPM_SOLID_RENDER_WGSL,
-  UNIFIED_MELT_ISO_RENDER_WGSL
+  UNIFIED_MELT_ISO_RENDER_WGSL,
+  UNIFIED_MPM_MELT_DROPLET_WGSL
 } from '../runtime/unified/unifiedWorldRenderer.js';
 import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
 import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
@@ -118,7 +123,7 @@ export function buildCameraViewProj(camera, aspect) {
   ]);
   const fovRad = 0.72;
   const near = 0.05;
-  const far = 180.0;
+  const far = 2000.0;
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -779,8 +784,8 @@ struct FlOut {
 @vertex
 fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
   let pts = array<vec2<f32>, 6>(
-    vec2<f32>(-60.0, -60.0), vec2<f32>(60.0, -60.0), vec2<f32>(60.0, 60.0),
-    vec2<f32>(-60.0, -60.0), vec2<f32>(60.0, 60.0), vec2<f32>(-60.0, 60.0)
+    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, -240.0), vec2<f32>(240.0, 240.0),
+    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, 240.0), vec2<f32>(-240.0, 240.0)
   );
   // Translation-invariant floor centered beneath active camera target!
   let p = vec3<f32>(pts[vid].x + fr.cam_target.x, 0.0, pts[vid].y + fr.cam_target.z);
@@ -794,8 +799,10 @@ fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
 fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let is_light = fr.light_dir.w > 0.5;
   let p = in.wpos.xz;
+  let cam_dist = length(fr.eye_time.xyz - fr.cam_target.xyz);
+  let fade_r = max(52.0, cam_dist * 3.8);
   let dist = length(p - fr.cam_target.xz);
-  let fade = clamp(1.0 - dist / 52.0, 0.0, 1.0);
+  let fade = clamp(1.0 - dist / fade_r, 0.0, 1.0);
   // Crisp anti-aliased metric lab grid (0.20 m minor, 1.0 m major)
   let g_min = abs(fract(p * 5.0 - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p * 5.0));
   let line_min = 1.0 - clamp(min(g_min.x, g_min.y), 0.0, 1.0);
@@ -815,23 +822,33 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
 }
 `;
 
-// Depth-Occluded 3D Volumetric Multiphysics Overlay Raymarcher (reads live opaque depth + ActiveGrid3D!)
+// Depth-Occluded Multi-Level Schroeder Tree Volumetric Multiphysics Raymarcher
+// Reads live opaque depth + full dynamic Schroeder Field Tree (`SchroederTreeMeta`),
+// sampling the finest active level containing `p` with smooth trilinear interpolation,
+// cross-level feathering, adaptive hierarchical step sizes, and physical Beer-Lambert extinction!
 const WORKSHOP_VOLUMETRIC_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_NEUTRON_ABI_WGSL}
+${SCHROEDER_TREE_META_WGSL}
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
 @group(0) @binding(1) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
 @group(0) @binding(2) var<storage, read> em_cells: array<UnifiedEmCell>;
 @group(0) @binding(3) var<storage, read> n_cells: array<UnifiedNeutronCell>;
 @group(0) @binding(4) var depth_tex: texture_depth_2d;
+@group(0) @binding(5) var<uniform> ss_tree: SchroederTreeMeta;
 
 struct VolOut {
   @builtin(position) clip: vec4<f32>,
   @location(0) ndc: vec2<f32>,
+};
+
+struct VolSample {
+  emit: vec3<f32>,
+  sigma_t: f32, // Physical extinction coefficient (1/m) for Beer-Lambert law
 };
 
 @vertex
@@ -848,17 +865,256 @@ fn unproj(ndc: vec2<f32>, z: f32) -> vec3<f32> {
   return h.xyz / max(1.0e-6, abs(h.w)) * select(-1.0, 1.0, h.w >= 0.0);
 }
 
+fn blackbody_plasma_lin(t_k: f32) -> vec3<f32> {
+  // Continuous incandescent emission from 900 K deep amber -> 3000 K gold-white -> 15000+ K electric blue-white plasma
+  let a = clamp((t_k - 850.0) / 2200.0, 0.0, 1.0);
+  let b = clamp((t_k - 3200.0) / 10000.0, 0.0, 1.0);
+  let low = mix(vec3<f32>(1.65, 0.28, 0.03), vec3<f32>(2.40, 1.45, 0.52), a);
+  return mix(low, vec3<f32>(1.95, 2.35, 3.20), b);
+}
+
+fn schroeder_find_finest_level(p: vec3<f32>, active_levels: u32) -> u32 {
+  for (var lv = 0u; lv < active_levels; lv = lv + 1u) {
+    let ld = ss_tree.levels[lv];
+    if (all(p >= ld.domain_min.xyz) && all(p <= ld.domain_max.xyz)) {
+      return lv;
+    }
+  }
+  return active_levels - 1u;
+}
+
+fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
+  let ld = ss_tree.levels[lv_idx];
+  let nx = ss_tree.dims.x;
+  let ny = ss_tree.dims.y;
+  let nz = ss_tree.dims.z;
+  let stride = ss_tree.dims.w;
+  let slot = u32(max(0.0, round(ld.inv_span.w)));
+  let base_off = slot * stride;
+  let eos_mode = ss_tree.counts.w;
+  let p_amb = max(1.0e3, ss_tree.ambient.x);
+
+  let coord = (p - ld.domain_min.xyz) / max(vec3<f32>(1.0e-4), ld.spacing.xyz) - vec3<f32>(0.5);
+  let max_i = vec3<i32>(i32(nx) - 1i, i32(ny) - 1i, i32(nz) - 1i);
+  let i0 = clamp(vec3<i32>(floor(coord)), vec3<i32>(0i), max_i);
+  let i1 = min(i0 + vec3<i32>(1i), max_i);
+  let f = clamp(coord - vec3<f32>(i0), vec3<f32>(0.0), vec3<f32>(1.0));
+
+  var w_fl = 0.0;
+  var p_fl = 0.0;
+  var t_fl = 0.0;
+  var z_fl = 0.0;
+  var q_comb = 0.0;
+  var rho_aer = 0.0;
+  var rho_h2o = 0.0;
+  var phi1 = 0.0;
+  var phi2 = 0.0;
+  var j_mag = 0.0;
+  var b_mag = 0.0;
+  var p_ne = 0.0;
+  var p_ti = 0.0;
+
+  for (var dz = 0u; dz < 2u; dz = dz + 1u) {
+    let wz = select(1.0 - f.z, f.z, dz == 1u);
+    let cz = select(u32(i0.z), u32(i1.z), dz == 1u);
+    for (var dy = 0u; dy < 2u; dy = dy + 1u) {
+      let wy = select(1.0 - f.y, f.y, dy == 1u);
+      let cy = select(u32(i0.y), u32(i1.y), dy == 1u);
+      for (var dx = 0u; dx < 2u; dx = dx + 1u) {
+        let wx = select(1.0 - f.x, f.x, dx == 1u);
+        let cx = select(u32(i0.x), u32(i1.x), dx == 1u);
+        let wt = wx * wy * wz;
+        let idx = base_off + (cz * ny + cy) * nx + cx;
+
+        let fc = fluid_cells[idx];
+        if (fc.prim.w > 0.5) {
+          w_fl = w_fl + wt;
+          p_fl = p_fl + fc.prim.x * wt;
+          t_fl = t_fl + fc.prim.y * wt;
+          z_fl = z_fl + fc.prim.z * wt;
+          q_comb = q_comb + max(0.0, fc.aux.w) * wt;
+          rho_aer = rho_aer + max(0.0, fc.aux.y) * wt;
+          rho_h2o = rho_h2o + max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w) * wt;
+        }
+        if (mode == 0u || mode == 3u) {
+          let nc = n_cells[idx];
+          phi1 = phi1 + nc.phi_p.x * wt;
+          phi2 = phi2 + nc.phi_p.y * wt;
+        }
+        if (mode == 0u || mode == 1u) {
+          let ec = em_cells[idx];
+          j_mag = j_mag + length(ec.j_eta.xyz) * wt;
+          b_mag = b_mag + length(ec.b_psi.xyz) * wt;
+          p_ne = p_ne + ec.te_ti.z * wt;
+          p_ti = p_ti + ec.te_ti.y * wt;
+        }
+      }
+    }
+  }
+
+  if (w_fl > 1.0e-4) {
+    let inv_wf = 1.0 / w_fl;
+    p_fl = p_fl * inv_wf;
+    t_fl = t_fl * inv_wf;
+    z_fl = z_fl * inv_wf;
+    q_comb = q_comb * inv_wf;
+    rho_aer = rho_aer * inv_wf;
+    rho_h2o = rho_h2o * inv_wf;
+  }
+
+  var emit = vec3<f32>(0.0);
+  var sigma_t = 0.0;
+
+  // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance, m^-1 Beer-Lambert extinction)
+  if (mode == 0u || mode == 1u) {
+    if (j_mag > 15.0) {
+      let jf = clamp(log(1.0 + j_mag * 0.002) * 0.35, 0.0, 1.0);
+      let s_j = jf * 0.34;
+      emit += vec3<f32>(0.06, 0.72, 1.35) * jf * s_j;
+      sigma_t += s_j;
+    }
+    if (mode == 1u && b_mag > 0.04) {
+      let bf = clamp(b_mag * 0.45, 0.0, 1.0);
+      let s_b = bf * 0.22;
+      emit += vec3<f32>(0.42, 0.14, 1.15) * bf * s_b;
+      sigma_t += s_b;
+    }
+    if (p_ne > 1.0e18 && p_ti > 500.0) {
+      let pf = clamp(p_ti / 12000.0, 0.05, 1.5);
+      let s_p = pf * 0.85;
+      emit += vec3<f32>(1.65, 0.24, 1.15) * pf * s_p;
+      sigma_t += s_p;
+    }
+  }
+
+  // 2. Fluid Fireball Plasma, Billowing Smoke/Aerosol Mushroom Plume, Shockwave Front, Combustion & Steam
+  let t_amb = max(200.0, ss_tree.ambient.y);
+  if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
+    if (t_fl > 680.0) {
+      // Incandescent blackbody fireball / hot rising plasma torus
+      let tf = clamp((t_fl - 650.0) / 2000.0, 0.0, 2.4);
+      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl;
+      emit += blackbody_plasma_lin(t_fl) * (0.95 + 0.70 * tf) * s_fb;
+      sigma_t += s_fb;
+    } else if (q_comb > 5.0e3 || (t_fl > 620.0 && eos_mode == 1u)) {
+      let ff = clamp((t_fl - 560.0) / 1400.0, 0.0, 1.2);
+      let s_f = ff * 0.72 * w_fl;
+      emit += vec3<f32>(1.90, 0.48, 0.05) * ff * s_f;
+      sigma_t += s_f;
+    }
+
+    // Conserved smoke / vaporized-oxide / ground-scour dust plume (fc.aux.y) with physical sub-micron Mie
+    // scattering (real cumulus / oxide fume onset at 0.6 g/m^3 = 0.0006 kg/m^3), real 3-tap cross-level
+    // Beer-Lambert sun self-shadowing (bright sunlit cream-white mushroom cap tops, sculpted 3D grey folds,
+    // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
+    if (rho_aer > 0.0006) {
+      let aer_n = smoothstep(0.0006, 0.006, rho_aer);
+      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl;
+      let is_light_bg = fr.light_dir.w > 0.5;
+      let sun_dir = normalize(fr.light_dir.xyz);
+      let step_b = max(0.22, ld.domain_max.w);
+      var tau_sun = 0.0;
+      let taps = array<f32, 3>(1.4, 3.4, 6.8);
+      let tap_ds = array<f32, 3>(1.6 * step_b, 2.5 * step_b, 3.8 * step_b);
+      let active_lv_sh = clamp(ss_tree.counts.x, 1u, 16u);
+      let outer_sh = ss_tree.levels[active_lv_sh - 1u];
+      for (var st = 0u; st < 3u; st = st + 1u) {
+        let p_sun = p + sun_dir * (taps[st] * step_b);
+        if (all(p_sun >= outer_sh.domain_min.xyz) && all(p_sun <= outer_sh.domain_max.xyz)) {
+          let slv = schroeder_find_finest_level(p_sun, active_lv_sh);
+          let sld = ss_tree.levels[slv];
+          let sslot = u32(max(0.0, round(sld.inv_span.w)));
+          let su = (p_sun - sld.domain_min.xyz) * sld.inv_span.xyz;
+          let sc = su * vec3<f32>(f32(nx), f32(ny), f32(nz)) - vec3<f32>(0.5);
+          let si = clamp(vec3<i32>(round(sc)), vec3<i32>(0i), vec3<i32>(i32(nx) - 1i, i32(ny) - 1i, i32(nz) - 1i));
+          let sidx = sslot * stride + (u32(si.z) * ny + u32(si.y)) * nx + u32(si.x);
+          let sfc = fluid_cells[sidx];
+          if (sfc.prim.w > 0.5) {
+            let ra_s = max(0.0, sfc.aux.y);
+            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * tap_ds[st];
+          }
+        }
+      }
+      let sun_trans = exp(-tau_sun);
+      let stem_col = select(vec3<f32>(0.07, 0.07, 0.08), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
+      let cap_col = select(vec3<f32>(0.95, 0.90, 0.83), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
+      let lit_smoke = mix(stem_col, cap_col, clamp(0.06 + 0.94 * sun_trans, 0.0, 1.0));
+      let ember_f = smoothstep(580.0, 1400.0, t_fl);
+      let bb_ember = blackbody_plasma_lin(max(850.0, t_fl)) * (1.35 + 0.85 * ember_f);
+      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92);
+      emit += smoke_rad * s_sm;
+      sigma_t += s_sm;
+    }
+
+    // Boiler H2O steam OR adiabatic Wilson condensation cloud in supersonic rarefaction behind shockwave!
+    let is_wilson = (eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0);
+    if (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0) {
+      let sf = clamp(z_fl * 0.75, 0.0, 0.85);
+      let s_s = sf * 0.42 * w_fl;
+      emit += vec3<f32>(0.74, 0.85, 0.96) * sf * s_s;
+      sigma_t += s_s;
+    } else if (is_wilson) {
+      let wf = clamp((p_amb * 0.82 - p_fl) / (0.28 * p_amb), 0.0, 1.0);
+      let s_w = wf * 0.42 * w_fl;
+      emit += vec3<f32>(0.90, 0.95, 1.00) * s_w;
+      sigma_t += s_w;
+    }
+
+    // Translucent compressible blast shockwave shell (P > 1.45 * P_amb in open air!)
+    if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.45) {
+      let p_over = clamp(log(p_fl / p_amb) * 0.48, 0.0, 1.6);
+      let warm = clamp((t_fl - 380.0) / 680.0, 0.0, 1.0);
+      let sh_col = mix(vec3<f32>(0.76, 0.90, 1.18), vec3<f32>(2.25, 1.15, 0.34), warm);
+      let s_sh = p_over * 0.18 * w_fl;
+      emit += sh_col * (0.75 + 0.75 * p_over) * s_sh;
+      sigma_t += s_sh;
+    }
+  }
+
+  // 3. Water Cherenkov vs Open-Air Prompt N2+ Ionizing Fluorescence (ZERO flat-log cyan cube!)
+  if (mode == 0u || mode == 3u) {
+    let in_water = (eos_mode == 0u) && (w_fl > 0.05) && (rho_h2o >= 5.0);
+    if (in_water) {
+      // Dense liquid water Cherenkov radiation (strictly localized inside moderator pool!)
+      let nf_th = select(0.0, clamp(log(phi2 / 1.0e14) * 0.22, 0.0, 1.0), phi2 > 1.0e14);
+      let nf_fa = select(0.0, clamp(log(phi1 / 5.0e15) * 0.20, 0.0, 1.1), phi1 > 5.0e15);
+      let nf_w = max(nf_th, nf_fa);
+      if (nf_w > 0.005) {
+        let s_cw = nf_w * 0.68;
+        emit += vec3<f32>(0.08, 0.46, 1.95) * nf_w * s_cw;
+        sigma_t += s_cw;
+      }
+    } else {
+      // Open-air N2+ 391nm blue-violet fluorescence: power-law HDR falloff tracks true 1/r^2 dose rate
+      // (blinding blue core at prompt peak, fading seamlessly to transparent sky with ZERO box edge!)
+      let phi_air = phi1 + 0.5 * phi2;
+      if (phi_air > 2.0e17) {
+        let norm_p = clamp((phi_air - 2.0e17) / 4.0e20, 0.0, 1.0);
+        let nf_a = pow(norm_p, 0.55) * 1.9;
+        let s_ca = nf_a * 0.24;
+        emit += vec3<f32>(0.12, 0.52, 2.35) * nf_a * s_ca;
+        sigma_t += s_ca;
+      }
+    }
+  }
+
+  return VolSample(emit, sigma_t);
+}
+
 @fragment
 fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let mode = u32(round(fr.domain_min.w));
   if (mode >= 4u) { discard; }
+  let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
+  let outer_ld = ss_tree.levels[active_levels - 1u];
+
   let ro = fr.eye_time.xyz;
   let p_near = unproj(in.ndc, 0.0);
   let p_far = unproj(in.ndc, 1.0);
   let rd = normalize(p_far - p_near);
 
-  let bmin = fr.domain_min.xyz;
-  let bmax = fr.domain_max.xyz;
+  let bmin = outer_ld.domain_min.xyz;
+  let bmax = outer_ld.domain_max.xyz;
   let inv_rd = vec3<f32>(1.0) / select(rd, vec3<f32>(1.0e-6), abs(rd) < vec3<f32>(1.0e-6));
   let t0 = (bmin - ro) * inv_rd;
   let t1 = (bmax - ro) * inv_rd;
@@ -876,84 +1132,59 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   }
   if (tmax <= tmin) { discard; }
 
-  let nx = fr.grid_dims.x; let ny = fr.grid_dims.y; let nz = fr.grid_dims.z;
-  let span = max(vec3<f32>(1.0e-4), bmax - bmin);
-  let steps = 32u;
-  let dt = (tmax - tmin) / f32(steps);
+  let ray_len = tmax - tmin;
+  var t = tmin;
   var accum = vec3<f32>(0.0);
-  var alpha_acc = 0.0;
+  var trans = 1.0;
 
-  for (var s = 0u; s < steps; s = s + 1u) {
-    let p = ro + rd * (tmin + (f32(s) + 0.5) * dt);
-    let uvw = clamp((p - bmin) / span, vec3<f32>(0.0), vec3<f32>(0.999));
-    let ix = u32(uvw.x * f32(nx));
-    let iy = u32(uvw.y * f32(ny));
-    let iz = u32(uvw.z * f32(nz));
-    let idx = (iz * ny + iy) * nx + ix;
+  // Exact O(log R) Schroeder Tree hierarchical raymarch: each nested dyadic level steps at 0.75 * dx_level
+  // (0.11 m crisp steps inside the core stem & fireball, scaling smoothly 2x per outer level across 512+ m
+  // WITHOUT inflating step size inside the core when outer levels expand to hundreds of meters!)
+  for (var s = 0u; s < 128u; s = s + 1u) {
+    if (t >= tmax || trans < 0.03) { break; }
+    let p_cur = ro + rd * t;
+    let lv = schroeder_find_finest_level(p_cur, active_levels);
+    let ld = ss_tree.levels[lv];
+    let rem_steps = f32(128u - s);
+    let ds_cover = (tmax - t) / rem_steps;
+    let ds_level = max(0.05, ld.domain_max.w * 0.75);
+    let ds = min(select(ds_level, max(ds_level, ds_cover), lv >= 3u), tmax - t);
+    let p = ro + rd * (t + 0.5 * ds);
 
-    var emit = vec3<f32>(0.0);
-    var dens = 0.0;
+    var smp = schroeder_sample_level(p, lv, mode);
+    let d_x = min(p.x - ld.domain_min.x, ld.domain_max.x - p.x) / max(1.0e-4, ld.spacing.x);
+    let d_z = min(p.z - ld.domain_min.z, ld.domain_max.z - p.z) / max(1.0e-4, ld.spacing.z);
+    let d_y = (ld.domain_max.y - p.y) / max(1.0e-4, ld.spacing.y);
+    let d_edge = min(min(d_x, d_z), d_y);
 
-    // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance)
-    if (mode == 0u || mode == 1u) {
-      let ec = em_cells[idx];
-      let j_mag = length(ec.j_eta.xyz);
-      let b_mag = length(ec.b_psi.xyz);
-      if (j_mag > 15.0) {
-        let jf = clamp(log(1.0 + j_mag * 0.002) * 0.35, 0.0, 1.0);
-        emit += vec3<f32>(0.06, 0.72, 1.35) * jf;
-        dens += jf * 0.14;
-      }
-      if (mode == 1u && b_mag > 0.04) {
-        let bf = clamp(b_mag * 0.45, 0.0, 1.0);
-        emit += vec3<f32>(0.42, 0.14, 1.15) * bf;
-        dens += bf * 0.09;
-      }
-      if (ec.te_ti.z > 1.0e18 && ec.te_ti.y > 500.0) {
-        let pf = clamp(ec.te_ti.y / 12000.0, 0.05, 1.5);
-        emit += vec3<f32>(1.65, 0.24, 1.15) * pf;
-        dens += pf * 0.32;
-      }
+    if (lv + 1u < active_levels && d_edge < 2.0) {
+      // Seamless 2-cell cross-fade into parent Schroeder level (ZERO visible level seams!)
+      let parent_smp = schroeder_sample_level(p, lv + 1u, mode);
+      let w_fine = smoothstep(0.0, 2.0, d_edge);
+      smp.emit = mix(parent_smp.emit, smp.emit, w_fine);
+      smp.sigma_t = mix(parent_smp.sigma_t, smp.sigma_t, w_fine);
+    } else if (lv + 1u == active_levels && d_edge < 1.5) {
+      // Gentle outer-shell fade so even residual tails never clip into a sharp box wall
+      let w_out = smoothstep(0.0, 1.5, d_edge);
+      smp.emit = smp.emit * w_out;
+      smp.sigma_t = smp.sigma_t * w_out;
     }
 
-    // 2. Fluid Steam & Exothermic Combustion Flame Plumes
-    if (mode == 0u || mode == 2u) {
-      let fc = fluid_cells[idx];
-      if (fc.prim.w > 0.5) {
-        if (fc.aux.w > 5.0e3 || fc.prim.y > 850.0) {
-          let ff = clamp((fc.prim.y - 680.0) / 1400.0, 0.0, 1.2);
-          emit += vec3<f32>(1.85, 0.46, 0.04) * ff;
-          dens += ff * 0.28;
-        } else if (fc.prim.z > 0.08 && fc.prim.y > 365.0) {
-          let sf = clamp(fc.prim.z * 0.75, 0.0, 0.85);
-          emit += vec3<f32>(0.72, 0.84, 0.96) * sf;
-          dens += sf * 0.16;
-        }
-      }
+    if (smp.sigma_t > 1.0e-4) {
+      let step_a = 1.0 - exp(-smp.sigma_t * ds);
+      let avg_emit = smp.emit / smp.sigma_t;
+      accum += trans * avg_emit * step_a;
+      trans *= (1.0 - step_a);
     }
-
-    // 3. Cherenkov & Prompt-Critical Ionizing Air Blue Glow (strictly driven by live 2-group neutron flux!)
-    if (mode == 0u || mode == 3u) {
-      let nc = n_cells[idx];
-      let nf_th = select(0.0, clamp(log(nc.phi_p.y / 1.0e14) * 0.22, 0.0, 1.0), nc.phi_p.y > 1.0e14);
-      let nf_fast = select(0.0, clamp(log(nc.phi_p.x / 5.0e15) * 0.24, 0.0, 1.4), nc.phi_p.x > 5.0e15);
-      let nf = max(nf_th, nf_fast);
-      if (nf > 0.005) {
-        emit += vec3<f32>(0.08, 0.42, 1.85) * nf;
-        dens += nf * 0.26;
-      }
-    }
-
-    let step_a = clamp(dens * dt * 2.2, 0.0, 0.55);
-    accum += (1.0 - alpha_acc) * emit * step_a;
-    alpha_acc += (1.0 - alpha_acc) * step_a;
-    if (alpha_acc > 0.92) { break; }
+    t = t + ds;
   }
+
+  let alpha_acc = 1.0 - trans;
   if (alpha_acc < 0.008) { discard; }
   // Tonemap linear volume radiance with canonical ACES + sRGB and output clean premultiplied alpha!
   let avg_lin = accum / max(1.0e-4, alpha_acc);
   let mapped = ulg_linear_to_srgb(ulg_aces_filmic(avg_lin));
-  let a_out = clamp(alpha_acc, 0.0, 0.82);
+  let a_out = clamp(alpha_acc, 0.0, 0.94);
   return vec4<f32>(mapped * a_out, a_out);
 }
 `;
@@ -1350,6 +1581,24 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
   });
+  const mpmMeltDropMod = device.createShaderModule({ label: 'workshop-mpm-melt-droplet-wgsl', code: UNIFIED_MPM_MELT_DROPLET_WGSL });
+  const mpmMeltDropPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: mpmMeltDropMod,
+      entryPoint: 'vs_mpm_melt_droplet',
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' }
+        ]
+      }]
+    },
+    fragment: { module: mpmMeltDropMod, entryPoint: 'fs_mpm_melt_droplet', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'front' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+  });
   const tracerMod = device.createShaderModule({ label: 'workshop-tracer-wgsl', code: WORKSHOP_TRACER_WGSL });
   const tracerPipe = device.createRenderPipeline({
     layout: 'auto',
@@ -1406,6 +1655,11 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
 
+  const fallbackTreeMetaBuf = device.createBuffer({
+    label: 'ulg-ws-fallback-tree-meta',
+    size: SCHROEDER_TREE_META_BYTES,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
   const bgBg = device.createBindGroup({ layout: bgPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgFloor = device.createBindGroup({ layout: floorPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgGizmo = device.createBindGroup({ layout: gizmoPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
@@ -1625,6 +1879,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedVolBg = null;
   let cachedMpmKey = null;
   let cachedMpmSolidBg = null;
+  let cachedMpmDropBg = null;
   let cachedMeltIsoBg = null;
 
   function ensureDepth(w, h) {
@@ -1888,7 +2143,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const mgU = new Uint32Array(mgAb, 0, 4);
       const mgF = new Float32Array(mgAb, 16, 12);
       mgU[0] = mg.nx; mgU[1] = mg.ny; mgU[2] = mg.nz; mgU[3] = mg.voxelCount;
-      mgF[0] = mg.domainMinM[0]; mgF[1] = mg.domainMinM[1]; mgF[2] = mg.domainMinM[2]; mgF[3] = 0.38;
+      mgF[0] = mg.domainMinM[0]; mgF[1] = mg.domainMinM[1]; mgF[2] = mg.domainMinM[2]; mgF[3] = 0.52;
       mgF[4] = mg.domainMaxM[0]; mgF[5] = mg.domainMaxM[1]; mgF[6] = mg.domainMaxM[2]; mgF[7] = 0.0;
       mgF[8] = mg.dx; mgF[9] = mg.dy; mgF[10] = mg.dz; mgF[11] = 0.0;
       device.queue.writeBuffer(meltGridUniformBuf, 0, mgAb);
@@ -1897,6 +2152,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         cachedMpmKey = wld;
         cachedMpmSolidBg = device.createBindGroup({
           layout: mpmSolidPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
+            { binding: 1, resource: { buffer: wld.materialBuf } },
+            { binding: 2, resource: { buffer: wld.mpmParticlesBuf } },
+            { binding: 3, resource: { buffer: wld.mpmMetaBuf } },
+            { binding: 4, resource: { buffer: wld.mpmGeomBuf } }
+          ]
+        });
+        cachedMpmDropBg = device.createBindGroup({
+          layout: mpmMeltDropPipe.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: mpmRenderUniformBuf } },
             { binding: 1, resource: { buffer: wld.materialBuf } },
@@ -1922,17 +2187,42 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass1.setIndexBuffer(baseMeshes[0].ib, 'uint16');
       pass1.drawIndexed(baseMeshes[0].drawCount, wld.mpmCapacity, 0, 0, 0);
 
+      pass1.setPipeline(mpmMeltDropPipe);
+      pass1.setBindGroup(0, cachedMpmDropBg);
+      pass1.setVertexBuffer(0, baseMeshes[0].vb);
+      pass1.setIndexBuffer(baseMeshes[0].ib, 'uint16');
+      pass1.drawIndexed(baseMeshes[0].drawCount, wld.mpmCapacity, 0, 0, 0);
+
       pass1.setPipeline(meltIsoPipe);
       pass1.setBindGroup(0, cachedMeltIsoBg);
       pass1.draw(3);
     }
     pass1.end();
 
-    // Render Pass 2: Depth-Occluded 3D Volumetric Multiphysics Overlay (Simulate Mode)
+    // Render Pass 2: Depth-Occluded 3D Multi-Level Schroeder Tree Volumetric Multiphysics Overlay (Simulate Mode)
     if (session && overlayMode < 4) {
+      const treeMetaBuf = session.schroederTreeMetaBuf || fallbackTreeMetaBuf;
+      if (!session.schroederTreeMetaBuf) {
+        const fb = new ArrayBuffer(SCHROEDER_TREE_META_BYTES);
+        const fbU = new Uint32Array(fb);
+        const fbF = new Float32Array(fb);
+        fbU[0] = g.nx >>> 0; fbU[1] = g.ny >>> 0; fbU[2] = g.nz >>> 0; fbU[3] = g.cellCount >>> 0;
+        fbU[4] = 1; fbU[5] = 0; fbU[6] = 0; fbU[7] = (session?.world?.eosMode || 0) >>> 0;
+        fbF[8] = 101325.0; fbF[9] = 300.0; fbF[10] = 1.177; fbF[11] = 717.5;
+        const spX = Math.max(1e-4, g.domainMaxM[0] - g.domainMinM[0]);
+        const spY = Math.max(1e-4, g.domainMaxM[1] - g.domainMinM[1]);
+        const spZ = Math.max(1e-4, g.domainMaxM[2] - g.domainMinM[2]);
+        fbF[12] = g.domainMinM[0]; fbF[13] = g.domainMinM[1]; fbF[14] = g.domainMinM[2]; fbF[15] = 0;
+        fbF[16] = g.domainMaxM[0]; fbF[17] = g.domainMaxM[1]; fbF[18] = g.domainMaxM[2]; fbF[19] = Math.min(spX / g.nx, spY / g.ny, spZ / g.nz);
+        fbF[20] = 1 / spX; fbF[21] = 1 / spY; fbF[22] = 1 / spZ; fbF[23] = 0;
+        fbF[24] = spX / g.nx; fbF[25] = spY / g.ny; fbF[26] = spZ / g.nz; fbF[27] = 0;
+        fbF[28] = 1e9; fbF[29] = 1e9; fbF[30] = 1e9; fbF[31] = 0;
+        fbF[32] = -1e9; fbF[33] = -1e9; fbF[34] = -1e9; fbF[35] = 0;
+        device.queue.writeBuffer(fallbackTreeMetaBuf, 0, fb);
+      }
       if (!cachedVolBg || cachedVolKey?.f !== session.fluidBuf || cachedVolKey?.e !== session.emBuf
-        || cachedVolKey?.n !== session.neutronBuf || cachedVolKey?.d !== dTex) {
-        cachedVolKey = { f: session.fluidBuf, e: session.emBuf, n: session.neutronBuf, d: dTex };
+        || cachedVolKey?.n !== session.neutronBuf || cachedVolKey?.d !== dTex || cachedVolKey?.t !== treeMetaBuf) {
+        cachedVolKey = { f: session.fluidBuf, e: session.emBuf, n: session.neutronBuf, d: dTex, t: treeMetaBuf };
         cachedVolBg = device.createBindGroup({
           layout: volPipe.getBindGroupLayout(0),
           entries: [
@@ -1940,7 +2230,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
             { binding: 1, resource: { buffer: session.fluidBuf } },
             { binding: 2, resource: { buffer: session.emBuf } },
             { binding: 3, resource: { buffer: session.neutronBuf } },
-            { binding: 4, resource: dView }
+            { binding: 4, resource: dView },
+            { binding: 5, resource: { buffer: treeMetaBuf } }
           ]
         });
       }
@@ -2079,6 +2370,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedVolKey = null;
     cachedMpmKey = null;
     cachedMpmSolidBg = null;
+    cachedMpmDropBg = null;
     cachedMeltIsoBg = null;
     try { depthTex?.destroy(); } catch {}
     try { xrEyeColorTex?.destroy(); } catch {}
@@ -2098,7 +2390,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }

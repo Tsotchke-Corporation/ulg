@@ -1052,3 +1052,102 @@ invariants:
       name: "isEshkolSse1MultiLaw"
     decision:
       path: "src/services/ulgMechanicsWorkerScheduleValidationAndQuarantine.js"
+
+  # ---- 14. Workshop Dynamic Multi-Level Schroeder Tree (SS) Field Hierarchy ----
+  - id: workshop-dynamic-schroeder-field-tree
+    kind: authority
+    severity: critical
+    incident: "Workshop single-grid voxel expansion capped at 14m stretched and coarsened the core grid while clipping expanding shockwaves and radiation into a hard-edged uniform cyan cube. Must run on ULG's canonical dynamic multi-level Schroeder Tree (schroederFieldTree backed by createDynamicSchroederScaleAtlasRuntime) with unbounded dyadic outer levels and dynamic multi-resolution."
+    config:
+      name: "schroederFieldTree"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "Math\\.min\\(14\\.0,|curSpanX\\s*<\\s*13\\.5"
+
+  - id: workshop-volumetric-multilevel-schroeder-raymarch
+    kind: authority
+    severity: high
+    incident: "Workshop volumetric overlay raymarched a single nearest-neighbor grid with box-scaled opacity (dens * dt * 2.2) and a flat log neutron floor (log(nc.phi_p.x / 5.0e15)), producing an opaque cyan monolith across expanded domains. Must raymarch the multi-level Schroeder Tree with trilinear interpolation, physical Beer-Lambert extinction, and realistic air-ionization vs water-Cherenkov radiance."
+    config:
+      name: "schroeder_sample_level"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+    forbidden_override:
+      pattern: "dens \\* dt \\* 2\\.2|log\\(nc\\.phi_p\\.x / 5\\.0e15\\)"
+
+  - id: workshop-first-principles-radiative-vaporization
+    kind: authority
+    severity: critical
+    incident: "Close-in objects engulfed in the 15,000-38,000 K nuclear fireball stayed near 336 K because FVM treated dry air as H2O, gated Stefan-Boltzmann radiation strictly one-way (t_w > 900 K), and rigid bodies discarded radiative loss without Gate 1-2 vaporization enthalpy (dh_vap). Must execute 1st-Law two-way Stefan-Boltzmann radiation (exchange_radiative_heat + eps_plasma_to_wall) and bijective 3-phase enthalpy inversion (enthalpy_to_body_state) honoring Gate 1-2 dh_fus and dh_vap."
+    config:
+      name: "exchange_radiative_heat"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "!cell_is_h2o && t_w > 900\\.0"
+
+  - id: workshop-fvm-two-way-plasma-radiation
+    kind: authority
+    severity: high
+    incident: "step_voxel_fvm_fsi disabled Stefan-Boltzmann wall radiation in dry air (cell_is_h2o matched dry air) and ignored hot plasma -> cooler solid radiative and supersonic convective heating."
+    config:
+      name: "eps_plasma_to_wall"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+    forbidden_override:
+      pattern: "!cell_is_h2o && t_w > 900\\.0"
+
+  - id: workshop-mpm-unbounded-ballistic-analytical-droplets
+    kind: authority
+    severity: high
+    incident: "Molten metal and plasma blobs previously slammed into an invisible vertical wall at t=0 1.75m MPM grid bounds and popped discontinuously when mid-flight mpmMeltGrid resizing stretched voxels into 0.45m eggs. Must allow unbounded GPU ballistic droplet flight past the stationary crisp MPM core (is_free_ballistic_out in mpm_g2p) and render continuous velocity-aligned analytical molten droplets (UNIFIED_MPM_MELT_DROPLET_WGSL) with velocity-gated puddle isosurface splatting."
+    config:
+      name: "UNIFIED_MPM_MELT_DROPLET_WGSL"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-mpm-unbounded-ballistic-g2p
+    kind: authority
+    severity: high
+    incident: "mpm_g2p previously clamped molten particle positions hard to domain_min + 1.1*dx .. domain_max - 1.1*dx, trapping flying molten droplets against an invisible 3.5m vertical box wall. Must integrate particles outside the core grid under gravity and unilateral floor Coulomb friction (is_free_ballistic_out)."
+    config:
+      name: "is_free_ballistic_out"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMlsMpmContinuumGpu.js"
+
+  - id: workshop-schroeder-canonical-eos-and-disjoint-collar
+    kind: authority
+    severity: critical
+    incident: "SchroederFieldTree previously used an approximate EOS in sc_recompute_prim (+0.41 bar mismatch vs eval_unified_h2o_dalton_eos manufacturing 100 GJ across levels) and a 1-cell ghost collar paired with inset=2 restriction (trapping rising mushroom clouds in an unrestricted gap cell). Must dogfood canonical eval_unified_h2o_dalton_eos with matched 2-cell Berger-Colella restriction/prolongation and encodeProlongatePairInPass."
+    config:
+      name: "encodeProlongatePairInPass"
+    decision:
+      path: "src/runtime/unified/schroederFieldTreeGpu.js"
+
+  - id: workshop-fvm-low-mach-hllc-lm-and-hydrostatic-buoyancy
+    kind: authority
+    severity: critical
+    incident: "Unbalanced full-density gravity caused stationary room air to collapse and wiggle resting props, while standard first-order HLLC acoustic viscosity (~50 m^2/s) stalled superheated nuclear fireball buoyancy at y~2.4m. Must apply exact hydrostatic-perturbation buoyancy (drho_buoy), conservative quadratic Low-Mach HLLC-LM (phi_lm), and Berger-Colella coarse-first V-cycle coupling."
+    config:
+      name: "phi_lm"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+
+  - id: workshop-gate2-chemistry-bounds-and-o2-cap
+    kind: authority
+    severity: high
+    incident: "gate2ChemistryOperatorGpu clamped out-of-domain molten metal particles onto L0's top ghost collar iy=ny-1, blasting -144 m/s downward into the rising fireball and triggering 32,000 K runaways. Must enforce strict particle_in_fluid_grid bounds checks with collar exclusion and single-voxel O2 enthalpy bounds."
+    config:
+      name: "particle_in_fluid_grid"
+    decision:
+      path: "src/runtime/unified/operators/gate2ChemistryOperatorGpu.js"
+
+  - id: workshop-ppf-hover-free-resting-zero-wiggle
+    kind: authority
+    severity: high
+    incident: "Active-hover PPF cubic-barrier cushions combined with unbalanced FVM gravity caused resting props to wiggle and dance (14.7 mm / 2.6 deg) before detonation and bob under dt changes, while over-fine Gram scaling (> 1/ULP at 8 m) degraded +8 m translation invariance. Must keep ULP-safe GRAM_DP_SCALE and strictly hover-free cush_gate gating in ppf_barrier_step_dt (zero active hover on stationary gravity-supported props, smooth C^2 Ando cushion on sliding bearings and zero-g grazes)."
+    config:
+      name: "cush_gate"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"

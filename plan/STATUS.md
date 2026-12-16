@@ -5,7 +5,7 @@ authoritative routing document — Unified 40-OOM Foundation-First Scale-Ladder
 Roadmap + Architecture 1.0) and [`AGENTS.md`](../AGENTS.md) (canonical
 self-contained repository rules + `plan/` routing map).
 
-- **2026-12-15 Workshop Low-`dt` PPF Barrier Scaling Fix (`fix/workshop-low-dt-ppf-barrier-scaling` — local feature branch, strict publication hold active):**
+- **2026-12-15 Workshop Low-`dt` PPF Barrier Scaling Fix (Authorized `ulg2` Merge & GitHub Pages Deploy from `fix/workshop-low-dt-ppf-barrier-scaling` `926e026c`):**
   - Replaced `dt`-independent `ppf_barrier_step` with `ppf_barrier_step_dt` (`(dt / PPF_DT_REF)^2` physical barrier scaling + smooth `(1 - dt_ratio)` rational Kelvin–Voigt separation damping) and adaptive `getSubstepsForDt` CFL substeps in `src/runtime/unified/workshopMultiphysicsGpu.js`, plus incident invariant `workshop-ppf-barrier-dt-passive-scaling` in `.icc/architecture-model.yaml` and low-`dt` zero-jump regression proofs in `tests/workshopCriticalMassExcursion.native.test.mjs`.
   - Eliminated the `1/dt` upward launch of floor-grounded and stacked props when lowering `dt` (`dt=0.1 ms` frame-1 `maxUpVy`: `+50.23 m/s → 0.0000 m/s`, `maxUpDyMm`: `0.0000 mm`; `dt=1.0 ms`: `+5.01 m/s → 0.0305 m/s`; mid-sim `16.7 → 0.2 ms`: `0.0147 m/s`) while keeping all `5/5` native Vulkan Workshop tests green (`24/24` criticality props, `gearShift` diff `0.032 < 0.08`, `8/8` machines, `68/68` narrowphase, `cartMelt` `+0.122 m`, `10 s` long-horizon `nanEvents: 0`).
 

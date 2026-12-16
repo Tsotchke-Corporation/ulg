@@ -96,3 +96,9 @@ adopt `vibe-plan` branch-level dev logs, and deploy to `origin/ulg2`.
   `plan/log/detail/_template.md`, per-branch logs), verified all 5/5 native
   Vulkan suites + full `npm test` (`6,329 pass / 0 fail`), clean-HEAD ICC gates,
   and GitHub Pages build on `origin/ulg2`.
+- Merged `fix/workshop-low-dt-ppf-barrier-scaling` (`926e026c`, merge `0669d724`)
+  and rebuilt GitHub Pages (`docs/`, `353` files, `0` AI/WASM bloat): eliminated
+  the low-`dt` `1/dt` upward launch of resting props (`+50.23 m/s → 0.0000 m/s`
+  at `0.1 ms`) via `ppf_barrier_step_dt` (`(dt / PPF_DT_REF)^2` + smooth
+  `(1 - dt_ratio)` rational Kelvin–Voigt separation damping) and adaptive
+  `getSubstepsForDt` CFL substeps — see [`fix--workshop-low-dt-ppf-barrier-scaling.md`](fix--workshop-low-dt-ppf-barrier-scaling.md).

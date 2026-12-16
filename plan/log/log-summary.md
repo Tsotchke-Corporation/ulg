@@ -10,8 +10,8 @@ preserving.
 
 ## 2026-12-16
 
-- Landed local feature branch `feat/workshop-dynamic-schroeder-tree` (strict
-  publication hold active — local commit only, not merged/pushed/deployed):
+- Landed `feat/workshop-dynamic-schroeder-tree` (`02b4b118`, authorized merge
+  to `ulg2` `f6f9da01` & GitHub Pages deploy):
   - Replaced the `14 m` single-grid Workshop Eulerian ceiling with a canonical
     unbounded 2:1 nested GPU Schroeder Field Tree (`schroederFieldTreeGpu.js`,
     `createSchroederFieldTreeGpu`, `encodeProlongatePairInPass`) using exact

@@ -1,5 +1,5 @@
-import{t as e}from"./webgpuCompat-Dy0OYpFG.js";import{t}from"./ulgMaterialPbrWgsl-Gm4CTjh5.js";import{B as n,F as r,H as i,I as a,L as o,N as s,P as c,R as l,z as u}from"./unifiedMlsMpmContinuumGpu-K5NvHZPo.js";var d=`ulg.unified.world-renderer.v1`;function f(e){let t=Math.hypot(e[0],e[1],e[2])||1;return[e[0]/t,e[1]/t,e[2]/t]}function p(e,t){return[e[1]*t[2]-e[2]*t[1],e[2]*t[0]-e[0]*t[2],e[0]*t[1]-e[1]*t[0]]}function m(e,t){return e[0]*t[0]+e[1]*t[1]+e[2]*t[2]}function h(e,t,n,r=.72,i=.08,a=450){let o=f([t[0]-e[0],t[1]-e[1],t[2]-e[2]]),s=f(p(o,[0,1,0])),c=p(s,o),l=new Float32Array([s[0],c[0],-o[0],0,s[1],c[1],-o[1],0,s[2],c[2],-o[2],0,-m(s,e),-m(c,e),m(o,e),1]),u=1/Math.tan(r*.5),d=1/(i-a),h=new Float32Array([u/Math.max(.1,n),0,0,0,0,u,0,0,0,0,a*d,-1,0,0,i*a*d,0]),_=new Float32Array(16);for(let e=0;e<4;e+=1)for(let t=0;t<4;t+=1)_[e*4+t]=h[0+t]*l[e*4+0]+h[4+t]*l[e*4+1]+h[8+t]*l[e*4+2]+h[12+t]*l[e*4+3];return{vp:_,invVp:g(_)}}function g(e){let t=new Float32Array(16),n=e[0],r=e[1],i=e[2],a=e[3],o=e[4],s=e[5],c=e[6],l=e[7],u=e[8],d=e[9],f=e[10],p=e[11],m=e[12],h=e[13],g=e[14],_=e[15],v=n*s-r*o,y=n*c-i*o,b=n*l-a*o,x=r*c-i*s,S=r*l-a*s,C=i*l-a*c,w=u*h-d*m,T=u*g-f*m,E=u*_-p*m,D=d*g-f*h,O=d*_-p*h,k=f*_-p*g,A=v*k-y*O+b*D+x*E-S*T+C*w;return Math.abs(A)<1e-12?t:(A=1/A,t[0]=(s*k-c*O+l*D)*A,t[1]=(i*O-r*k-a*D)*A,t[2]=(h*C-g*S+_*x)*A,t[3]=(f*S-d*C-p*x)*A,t[4]=(c*E-o*k-l*T)*A,t[5]=(n*k-i*E+a*T)*A,t[6]=(g*b-m*C-_*y)*A,t[7]=(u*C-f*b+p*y)*A,t[8]=(o*O-s*E+l*w)*A,t[9]=(r*E-n*O-a*w)*A,t[10]=(m*S-h*b+_*v)*A,t[11]=(d*b-u*S-p*v)*A,t[12]=(s*T-o*D-c*w)*A,t[13]=(n*D-r*T+i*w)*A,t[14]=(h*y-m*x-g*v)*A,t[15]=(u*x-d*y+f*v)*A,t)}var _=`
-${n}
+import{t as e}from"./webgpuCompat-Dy0OYpFG.js";import{t}from"./ulgMaterialPbrWgsl-Gm4CTjh5.js";import{B as n,F as r,H as i,I as a,L as o,R as s,V as c,W as l,z as u}from"./unifiedMlsMpmContinuumGpu-DKPFKPBc.js";var d=`ulg.unified.world-renderer.v1`;function f(e){let t=Math.hypot(e[0],e[1],e[2])||1;return[e[0]/t,e[1]/t,e[2]/t]}function p(e,t){return[e[1]*t[2]-e[2]*t[1],e[2]*t[0]-e[0]*t[2],e[0]*t[1]-e[1]*t[0]]}function m(e,t){return e[0]*t[0]+e[1]*t[1]+e[2]*t[2]}function h(e,t,n,r=.72,i=.08,a=450){let o=f([t[0]-e[0],t[1]-e[1],t[2]-e[2]]),s=f(p(o,[0,1,0])),c=p(s,o),l=new Float32Array([s[0],c[0],-o[0],0,s[1],c[1],-o[1],0,s[2],c[2],-o[2],0,-m(s,e),-m(c,e),m(o,e),1]),u=1/Math.tan(r*.5),d=1/(i-a),h=new Float32Array([u/Math.max(.1,n),0,0,0,0,u,0,0,0,0,a*d,-1,0,0,i*a*d,0]),_=new Float32Array(16);for(let e=0;e<4;e+=1)for(let t=0;t<4;t+=1)_[e*4+t]=h[0+t]*l[e*4+0]+h[4+t]*l[e*4+1]+h[8+t]*l[e*4+2]+h[12+t]*l[e*4+3];return{vp:_,invVp:g(_)}}function g(e){let t=new Float32Array(16),n=e[0],r=e[1],i=e[2],a=e[3],o=e[4],s=e[5],c=e[6],l=e[7],u=e[8],d=e[9],f=e[10],p=e[11],m=e[12],h=e[13],g=e[14],_=e[15],v=n*s-r*o,y=n*c-i*o,b=n*l-a*o,x=r*c-i*s,S=r*l-a*s,C=i*l-a*c,w=u*h-d*m,T=u*g-f*m,E=u*_-p*m,D=d*g-f*h,O=d*_-p*h,k=f*_-p*g,A=v*k-y*O+b*D+x*E-S*T+C*w;return Math.abs(A)<1e-12?t:(A=1/A,t[0]=(s*k-c*O+l*D)*A,t[1]=(i*O-r*k-a*D)*A,t[2]=(h*C-g*S+_*x)*A,t[3]=(f*S-d*C-p*x)*A,t[4]=(c*E-o*k-l*T)*A,t[5]=(n*k-i*E+a*T)*A,t[6]=(g*b-m*C-_*y)*A,t[7]=(u*C-f*b+p*y)*A,t[8]=(o*O-s*E+l*w)*A,t[9]=(r*E-n*O-a*w)*A,t[10]=(m*S-h*b+_*v)*A,t[11]=(d*b-u*S-p*v)*A,t[12]=(s*T-o*D-c*w)*A,t[13]=(n*D-r*T+i*w)*A,t[14]=(h*y-m*x-g*v)*A,t[15]=(u*x-d*y+f*v)*A,t)}var _=`
+${i}
 
 struct NormParams {
   counts: vec4<u32>, // x = node_count, y = elem_count, z = 0, w = 0
@@ -50,8 +50,8 @@ fn accum_shell_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `,v=`
 ${t}
-${o}
-${n}
+${u}
+${i}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -195,7 +195,7 @@ fn fs_shell(in: ShellVsOut, @builtin(front_facing) is_front: bool) -> @location(
 }
 `,y=`
 ${t}
-${o}
+${u}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -317,8 +317,8 @@ fn fs_rigid(in: RigidVsOut, @builtin(front_facing) is_front: bool) -> @location(
 }
 `,b=`
 ${t}
-${o}
-${l}
+${u}
+${n}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -531,7 +531,7 @@ fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @locatio
 }
 `,x=`
 ${t}
-${o}
+${u}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -644,7 +644,7 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
   if (t_exit <= t_enter) { discard; }
 
   let iso = max(0.05, mgrid.bmin.w);
-  let steps = 48u;
+  let steps = 96u;
   let dt_ray = (t_exit - t_enter) / f32(steps);
 
   var hit = false;
@@ -739,12 +739,13 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
           + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
           + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
 
-  // Spectral Kirchhoff's Law of Thermal Radiation: directional emissivity eps_rgb(theta) = 1 - R_Fresnel_rgb(theta),
-  // combined with chromaticity-preserving exposure knee so 6,400 K molten W & 3,200 K corium retain
-  // rich 3D liquid-metal Fresnel rim shading and glowing interior gradient instead of clipping flat white!
+  // Spectral Kirchhoff's Law with Hagen-Rubens molten-metal resistivity rise above T_melt:
+  // Liquid metals lose solid-lattice Drude conductivity (~3-4x higher resistivity), raising red/IR emissivity
+  // so 2,600 K molten Cu/Al/Ti glow vivid incandescent orange-gold/white instead of inverted lime-green!
   let ndv = clamp(dot(n, v), 0.0, 1.0);
-  let f_graz = f0 + (vec3<f32>(1.0) - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
-  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.02), vec3<f32>(1.0));
+  let f0_liq_em = mix(f0, vec3<f32>(0.42), 0.58);
+  let f_graz = f0_liq_em + (vec3<f32>(1.0) - f0_liq_em) * pow(max(0.0, 1.0 - ndv), 5.0);
+  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.15), vec3<f32>(1.0));
   let em_raw = ulg_planck_emission_lin(t_k);
   let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
   let em_tone = em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
@@ -756,9 +757,167 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
 }
 `,S=`
 ${t}
-${a}
-${r}
 ${u}
+${n}
+
+struct RenderUniforms {
+  vp: mat4x4<f32>,
+  inv_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  cutaway: vec4<f32>,
+  env0: vec4<f32>,
+  env1: vec4<f32>,
+  env2: vec4<f32>,
+  extra: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> ru: RenderUniforms;
+@group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(2) var<storage, read> particles: array<UnifiedMpmParticle>;
+@group(0) @binding(3) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(4) var<storage, read> mpm_geom: array<UnifiedMpmCellGeom>;
+
+struct DropVsOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) world_pos: vec3<f32>,
+  @location(1) @interpolate(flat) center_t: vec4<f32>,
+  @location(2) @interpolate(flat) inv_ax0: vec4<f32>,
+  @location(3) @interpolate(flat) inv_ax1: vec4<f32>,
+  @location(4) @interpolate(flat) inv_ax2: vec4<f32>,
+};
+
+struct DropFragOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+};
+
+@vertex
+fn vs_mpm_melt_droplet(
+  @location(0) local_pos: vec3<f32>,
+  @location(1) local_n: vec3<f32>,
+  @builtin(instance_index) inst: u32
+) -> DropVsOut {
+  var out: DropVsOut;
+  let _unused_n = local_n.x;
+  let _unused_g = mpm_geom[min(inst, max(1u, arrayLength(&mpm_geom)) - 1u)].half_ext.x;
+  if (inst >= arrayLength(&particles)) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+  let p = particles[inst];
+  let mt = mpm_meta[inst];
+  let melt_f = p.c0_mf.w;
+  if (p.pos_m.w <= 0.0 || melt_f < 0.35 || melt_f > 1.5 || (mt.flags & 32u) != 0u) {
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+
+  let r_base = clamp(max(0.018, p.f2_r.w * 0.92), 0.018, 0.075);
+  let vel = p.vel_v0.xyz;
+  let spd = length(vel);
+  var e0 = vec3<f32>(1.0, 0.0, 0.0);
+  var e1 = vec3<f32>(0.0, 1.0, 0.0);
+  var e2 = vec3<f32>(0.0, 0.0, 1.0);
+  var rx = r_base;
+  var ry = r_base;
+  var rz = r_base;
+
+  if (spd > 0.80) {
+    e0 = vel / spd;
+    let up_r = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(e0.y) > 0.92);
+    e2 = normalize(cross(e0, up_r));
+    e1 = cross(e2, e0);
+    // Volume-preserving aerodynamic liquid elongation along real MPM velocity vector
+    let stretch = clamp(1.0 + (spd - 0.80) * 0.035, 1.0, 2.0);
+    let r_t = r_base / sqrt(stretch);
+    rx = r_base * stretch;
+    ry = r_t;
+    rz = r_t;
+  } else if (p.pos_m.y < r_base * 2.2) {
+    // Sessile molten liquid droplet flattening on floor under surface tension & gravity
+    ry = r_base * 0.62;
+    let r_h = r_base / sqrt(0.62);
+    rx = r_h;
+    rz = r_h;
+  }
+
+  let pad = 1.06;
+  let wp = p.pos_m.xyz + e0 * (local_pos.x * rx * pad) + e1 * (local_pos.y * ry * pad) + e2 * (local_pos.z * rz * pad);
+  let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
+  out.clip_pos = ru.vp * vec4<f32>(wp, 1.0);
+  out.world_pos = wp;
+  out.center_t = vec4<f32>(p.pos_m.xyz, max(300.0, p.c2_t.w));
+  out.inv_ax0 = vec4<f32>(e0 / max(1.0e-4, rx), f32(mat_id));
+  out.inv_ax1 = vec4<f32>(e1 / max(1.0e-4, ry), _unused_n * 0.0 + _unused_g * 0.0);
+  out.inv_ax2 = vec4<f32>(e2 / max(1.0e-4, rz), 0.0);
+  return out;
+}
+
+@fragment
+fn fs_mpm_melt_droplet(in: DropVsOut) -> DropFragOut {
+  var out: DropFragOut;
+  let ro = ru.cam_pos.xyz;
+  let rd = normalize(in.world_pos - ro);
+  let rel = ro - in.center_t.xyz;
+  let o_s = vec3<f32>(dot(rel, in.inv_ax0.xyz), dot(rel, in.inv_ax1.xyz), dot(rel, in.inv_ax2.xyz));
+  let d_s = vec3<f32>(dot(rd, in.inv_ax0.xyz), dot(rd, in.inv_ax1.xyz), dot(rd, in.inv_ax2.xyz));
+  let a = dot(d_s, d_s);
+  let b = dot(o_s, d_s);
+  let c = dot(o_s, o_s) - 1.0;
+  let disc = b * b - a * c;
+  if (disc < 0.0) { discard; }
+  let sq = sqrt(disc);
+  var t_hit = (-b - sq) / max(1.0e-8, a);
+  if (t_hit < 0.02) {
+    t_hit = (-b + sq) / max(1.0e-8, a);
+    if (t_hit < 0.02) { discard; }
+  }
+  let p_hit = ro + rd * t_hit;
+  let n_s = o_s + d_s * t_hit;
+  var n = normalize(in.inv_ax0.xyz * n_s.x + in.inv_ax1.xyz * n_s.y + in.inv_ax2.xyz * n_s.z);
+  if (dot(n, -rd) < 0.0) { n = -n; }
+
+  let mat_id = min(u32(round(max(0.0, in.inv_ax0.w))), max(1u, arrayLength(&materials)) - 1u);
+  let mat = materials[mat_id];
+  let v = -rd;
+  let li = ru.cutaway.w;
+  var albedo = mat.pbr0.xyz;
+  var f0 = mat.pbr1.xyz;
+  var metallic = mat.pbr0.w;
+  var roughness = 0.09;
+  if (ru.cutaway.z > 0.5) {
+    albedo = vec3<f32>(0.96, 0.18, 0.08);
+    f0 = vec3<f32>(0.04);
+    metallic = 0.25;
+    roughness = 0.25;
+  }
+
+  let l1 = normalize(vec3<f32>(0.55, 0.82, 0.48));
+  let l2 = normalize(vec3<f32>(-0.68, 0.42, -0.55));
+  let l3 = normalize(vec3<f32>(0.18, 0.32, -0.92));
+  var col = ulg_pbr_direct(n, v, l1, albedo, f0, metallic, roughness, vec3<f32>(2.55, 2.48, 2.36) * li)
+          + ulg_pbr_direct(n, v, l2, albedo, f0, metallic, roughness, vec3<f32>(0.92, 1.04, 1.24) * li)
+          + ulg_pbr_direct(n, v, l3, albedo, f0, metallic, roughness, vec3<f32>(0.65, 0.72, 0.86) * li)
+          + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
+
+  let ndv = clamp(dot(n, v), 0.0, 1.0);
+  let f0_liq_em = mix(f0, vec3<f32>(0.42), 0.58);
+  let f_graz = f0_liq_em + (vec3<f32>(1.0) - f0_liq_em) * pow(max(0.0, 1.0 - ndv), 5.0);
+  let kirchhoff_eps = clamp(vec3<f32>(1.0) - f_graz, vec3<f32>(0.15), vec3<f32>(1.0));
+  let em_raw = ulg_planck_emission_lin(in.center_t.w);
+  let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  col += em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
+
+  let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
+  out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
+  out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);
+  return out;
+}
+`,C=`
+${t}
+${s}
+${o}
+${c}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -987,9 +1146,9 @@ fn fs_vol(in: VolVsOut) -> @location(0) vec4<f32> {
   let out_rgb = accum_rgb / max(1e-3, accum_a);
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(out_rgb)), clamp(accum_a, 0.0, 0.62));
 }
-`,C=`
-${c}
-${i}
+`,w=`
+${a}
+${l}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -1168,4 +1327,4 @@ fn fs_point(in: PtVsOut) -> @location(0) vec4<f32> {
   let soft = exp(-r2 * 2.4);
   return vec4<f32>(in.color.rgb * (0.7 + 0.6 * soft), in.color.a * soft);
 }
-`;function w(){let e=[{n:[0,0,1],v:[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]},{n:[0,0,-1],v:[[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1]]},{n:[1,0,0],v:[[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1]]},{n:[-1,0,0],v:[[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]]},{n:[0,1,0],v:[[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1]]},{n:[0,-1,0],v:[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]]}],t=[];for(let n of e)for(let e of[0,1,2,0,2,3])t.push(...n.v[e],...n.n);return new Float32Array(t)}function T(e=32){let t=[];for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,i=(n+1)/e*Math.PI*2,a=Math.cos(r),o=Math.sin(r),s=Math.cos(i),c=Math.sin(i);t.push(a,o,-1,a,o,0,s,c,-1,s,c,0,s,c,1,s,c,0),t.push(a,o,-1,a,o,0,s,c,1,s,c,0,a,o,1,a,o,0),t.push(0,0,1,0,0,1,a,o,1,0,0,1,s,c,1,0,0,1),t.push(0,0,-1,0,0,-1,s,c,-1,0,0,-1,a,o,-1,0,0,-1)}return new Float32Array(t)}function E(e=32,t=14,n=.86,r=.14){let i=[],a=(e,t)=>{let i=Math.cos(e),a=Math.sin(e),o=Math.cos(t),s=Math.sin(t),c=n+r*o;return[c*i,c*a,r*s,o*i,o*a,s]};for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,o=(n+1)/e*Math.PI*2;for(let e=0;e<t;e+=1){let n=e/t*Math.PI*2,s=(e+1)/t*Math.PI*2,c=a(r,n),l=a(o,n),u=a(o,s),d=a(r,s);i.push(...c,...l,...u,...c,...u,...d)}}return new Float32Array(i)}function D(e=28,t=1,n=.62){let r=[],i=(t-n)*.5,a=Math.hypot(1,i),o=1/a,s=i/a;for(let i=0;i<e;i+=1){let a=i/e*Math.PI*2,c=(i+1)/e*Math.PI*2,l=Math.cos(a),u=Math.sin(a),d=Math.cos(c),f=Math.sin(c);r.push(t*l,t*u,-1,l*o,u*o,s,t*d,t*f,-1,d*o,f*o,s,n*d,n*f,1,d*o,f*o,s,t*l,t*u,-1,l*o,u*o,s,n*d,n*f,1,d*o,f*o,s,n*l,n*u,1,l*o,u*o,s),r.push(0,0,1,0,0,1,n*l,n*u,1,0,0,1,n*d,n*f,1,0,0,1),r.push(0,0,-1,0,0,-1,t*d,t*f,-1,0,0,-1,t*l,t*u,-1,0,0,-1)}return new Float32Array(r)}function O(e=24,t=14){let n=[],r=(e,t)=>{let n=Math.cos(t),r=Math.sin(t),i=n*Math.cos(e),a=r,o=n*Math.sin(e);return[i,a,o,i,a,o]};for(let i=0;i<t;i+=1){let a=-Math.PI*.5+i/t*Math.PI,o=-Math.PI*.5+(i+1)/t*Math.PI;for(let t=0;t<e;t+=1){let i=t/e*Math.PI*2,s=(t+1)/e*Math.PI*2,c=r(i,a),l=r(s,a),u=r(s,o),d=r(i,o);n.push(...c,...u,...l,...c,...d,...u)}}return new Float32Array(n)}function k(e=14){let t=[],n=(e,n,r,i,a,o,s=0)=>{let c=Math.cos(s),l=Math.sin(s),u=(t,i,a)=>[e+t*c-i*l,n+t*l+i*c,r+a],d=(e,t,n)=>[e*c-t*l,e*l+t*c,n],f=[{n:[0,0,1],v:[[-i,-a,o],[i,-a,o],[i,a,o],[-i,a,o]]},{n:[0,0,-1],v:[[i,-a,-o],[-i,-a,-o],[-i,a,-o],[i,a,-o]]},{n:[1,0,0],v:[[i,-a,o],[i,-a,-o],[i,a,-o],[i,a,o]]},{n:[-1,0,0],v:[[-i,-a,-o],[-i,-a,o],[-i,a,o],[-i,a,-o]]},{n:[0,1,0],v:[[-i,a,o],[i,a,o],[i,a,-o],[-i,a,-o]]},{n:[0,-1,0],v:[[-i,-a,-o],[i,-a,-o],[i,-a,o],[-i,-a,o]]}];for(let e of f){let n=d(...e.n);for(let r of[0,1,2,0,2,3])t.push(...u(...e.v[r]),...n)}},r=(e,n,r,i,a=0,o=Math.PI*2)=>{for(let s=0;s<i;s+=1){let c=a+s/i*(o-a),l=a+(s+1)/i*(o-a),u=Math.cos(c),d=Math.sin(c),f=Math.cos(l),p=Math.sin(l);t.push(e*u,e*d,r,0,0,1,n*u,n*d,r,0,0,1,n*f,n*p,r,0,0,1,e*u,e*d,r,0,0,1,n*f,n*p,r,0,0,1,e*f,e*p,r,0,0,1,e*u,e*d,-r,0,0,-1,n*f,n*p,-r,0,0,-1,n*u,n*d,-r,0,0,-1,e*u,e*d,-r,0,0,-1,e*f,e*p,-r,0,0,-1,n*f,n*p,-r,0,0,-1),t.push(n*u,n*d,-r,u,d,0,n*f,n*p,-r,f,p,0,n*f,n*p,r,f,p,0,n*u,n*d,-r,u,d,0,n*f,n*p,r,f,p,0,n*u,n*d,r,u,d,0,e*u,e*d,-r,-u,-d,0,e*f,e*p,r,-f,-p,0,e*f,e*p,-r,-f,-p,0,e*u,e*d,-r,-u,-d,0,e*u,e*d,r,-u,-d,0,e*f,e*p,r,-f,-p,0)}};r(.79,.9,.85,28),r(.02,.24,1,20),r(.56,.82,.72,10,Math.PI*.65,Math.PI*1.35),n(.36,0,.15,.16,.13,.95,0);for(let t=0;t<e;t+=1){let r=t/e*Math.PI*2,i=.51;n(i*Math.cos(r),i*Math.sin(r),0,.31,.038,.55,r)}return new Float32Array(t)}function A(t,n,{maxRigidInstances:r=512}={}){let i=n.getContext(`webgpu`),{format:a}=e(i,t,{preferCopySrc:!0}),o=t.createShaderModule({label:`unified-shell-normals`,code:_}),c=t.createShaderModule({label:`unified-shell-render`,code:v}),l=t.createShaderModule({label:`unified-rigid-render`,code:y}),u=t.createShaderModule({label:`unified-mpm-solid-render`,code:b}),f=t.createShaderModule({label:`unified-melt-iso-render`,code:x}),p=t.createShaderModule({label:`unified-vol-render`,code:S}),m=t.createShaderModule({label:`unified-beam-render`,code:C}),g=t.createBuffer({label:`unified-shell-norm-params`,size:16,usage:s.UNIFORM|s.COPY_DST}),A=t.createBuffer({label:`unified-melt-grid-uniform`,size:64,usage:s.UNIFORM|s.COPY_DST}),j=Array.from({length:6},(e,n)=>t.createBuffer({label:`unified-render-uniforms-p${n}`,size:256,usage:s.UNIFORM|s.COPY_DST})),M=j[0],N=(e,n)=>{let r=t.createBuffer({label:e,size:n.byteLength,usage:s.VERTEX|s.COPY_DST});return t.queue.writeBuffer(r,0,n),{buf:r,count:n.length/6}},P=[N(`unified-rigid-box`,w()),N(`unified-rigid-cyl`,T(32)),N(`unified-rigid-torus`,E(32,14)),N(`unified-rigid-cone`,D(28)),N(`unified-rigid-sphere`,O(24,14)),N(`unified-rigid-wheel`,k(14))],F=t.createBuffer({label:`unified-rigid-instances`,size:Math.max(64,r*64),usage:s.STORAGE|s.COPY_DST}),I=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),L=t.createPipelineLayout({bindGroupLayouts:[I]}),ee=t.createComputePipeline({label:`unified-shell-norm-clear`,layout:L,compute:{module:o,entryPoint:`clear_shell_normals`}}),te=t.createComputePipeline({label:`unified-shell-norm-accum`,layout:L,compute:{module:o,entryPoint:`accum_shell_normals`}}),R=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),z=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),B=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),V=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}}]}),H=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:`depth`}}]}),U=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),W={format:`depth24plus`,depthWriteEnabled:!0,depthCompare:`less`},G={color:{srcFactor:`src-alpha`,dstFactor:`one-minus-src-alpha`,operation:`add`},alpha:{srcFactor:`zero`,dstFactor:`one`,operation:`add`}},ne=t.createRenderPipeline({label:`unified-shell-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[R]}),vertex:{module:c,entryPoint:`vs_shell`},fragment:{module:c,entryPoint:`fs_shell`,targets:[{format:a}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),re=t.createRenderPipeline({label:`unified-rigid-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[z]}),vertex:{module:l,entryPoint:`vs_rigid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:l,entryPoint:`fs_rigid`,targets:[{format:a}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),ie=t.createRenderPipeline({label:`unified-mpm-solid-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[B]}),vertex:{module:u,entryPoint:`vs_mpm_solid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:u,entryPoint:`fs_mpm_solid`,targets:[{format:a}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),ae=t.createRenderPipeline({label:`unified-melt-iso-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[V]}),vertex:{module:f,entryPoint:`vs_melt_iso`},fragment:{module:f,entryPoint:`fs_melt_iso`,targets:[{format:a}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),oe=t.createRenderPipeline({label:`unified-vol-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[H]}),vertex:{module:p,entryPoint:`vs_vol`},fragment:{module:p,entryPoint:`fs_vol`,targets:[{format:a,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`}}),se=t.createRenderPipeline({label:`unified-beam-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[U]}),vertex:{module:m,entryPoint:`vs_beam`},fragment:{module:m,entryPoint:`fs_point`,targets:[{format:a,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),ce=t.createRenderPipeline({label:`unified-tracer-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[U]}),vertex:{module:m,entryPoint:`vs_tracers`},fragment:{module:m,entryPoint:`fs_point`,targets:[{format:a,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),K=null,q=null,le=0,ue=0,J=0;function de(e,n){if(K&&le===e&&ue===n)return{tex:K,view:q,gen:J};try{K?.destroy()}catch{}return le=e,ue=n,J+=1,K=t.createTexture({size:[e,n],format:`depth24plus`,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}),q=K.createView(),{tex:K,view:q,gen:J}}let Y=new Float32Array(64),fe=new Uint32Array(4),pe=new ArrayBuffer(64),X=new Uint32Array(pe),Z=new Float32Array(pe),me=new WeakMap,Q=new Set,$=[];function he(e,n,r){let i=me.get(e);if(i){let t=$.findIndex(t=>t.world===e);if(t>=0&&t<$.length-1){let[e]=$.splice(t,1);$.push(e)}}else{for(;$.length>=4;){let t=$.shift();if(t&&t.world!==e){me.delete(t.world),Q.delete(t.buf);try{t.buf.destroy()}catch{}}}let n=t.createBuffer({label:`${e.label}-smooth-node-norms`,size:Math.max(64,Math.max(1,e.solidNodeCount)*16),usage:s.STORAGE});Q.add(n),$.push({world:e,buf:n}),i={normBuf:n,normBg:t.createBindGroup({layout:I,entries:[{binding:0,resource:{buffer:g}},{binding:1,resource:{buffer:e.solidNodesBuf}},{binding:2,resource:{buffer:e.solidElemsBuf}},{binding:3,resource:{buffer:n}}]}),shell:t.createBindGroup({layout:R,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.solidNodesBuf}},{binding:3,resource:{buffer:e.solidElemsBuf}},{binding:4,resource:{buffer:n}}]}),rigidPasses:j.map(n=>t.createBindGroup({layout:z,entries:[{binding:0,resource:{buffer:n}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:F}}]})),mpmSolid:t.createBindGroup({layout:B,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmGeomBuf}}]}),meltIso:t.createBindGroup({layout:V,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:A}},{binding:2,resource:{buffer:e.materialBuf}},{binding:3,resource:{buffer:e.mpmMeltFieldBuf}}]}),beam:t.createBindGroup({layout:U,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.beamBuf}},{binding:2,resource:{buffer:e.tracerBuf}}]}),volCache:new Map,volDepthGen:-1},me.set(e,i)}i.volDepthGen!==r&&(i.volCache.clear(),i.volDepthGen=r);let a=`${e.fluidPing}_${e.emPing}_${e.neutronPing}`,o=i.volCache.get(a);return o||(o=t.createBindGroup({layout:H,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.fluidReadBuf}},{binding:3,resource:{buffer:e.emReadBuf}},{binding:4,resource:{buffer:e.neutronReadBuf}},{binding:5,resource:n}]}),i.volCache.set(a,o)),{...i,vol:o}}function ge({world:e,camera:a={yaw:.65,pitch:.35,distance:12,target:[0,0,0]},cutawayMode:o=0,cutawayParam:s=4.3,cutawayCenter:c=[0,0],showStressXray:l=!1,volMode:u=0,volDensityGain:d=1,beamVisualRingRadiusM:f=6,rigidInstances:p=null,rigidCount:m=0,lightMode:_=!1,mainLights:v=!0,timeS:y=0}={}){if(!e||n.width<2||n.height<2)return;let b=n.width,x=n.height,{view:S,gen:C}=de(b,x),w=a.target||[0,0,0],T=Math.max(1,Number(a.distance)||12),E=Number(a.pitch)||.3,D=Number(a.yaw)||.6,O=[w[0]+T*Math.cos(E)*Math.sin(D),w[1]+T*Math.sin(E),w[2]+T*Math.cos(E)*Math.cos(D)],{vp:k,invVp:M}=h(O,w,b/x),N=v?_?1.15:1:.14,I=_?[.68,.72,.76]:[.1,.11,.13],L=_?[.88,.85,.78]:[.22,.21,.2],R=_?[.46,.43,.38]:[.07,.065,.06];Y.set(k,0),Y.set(M,16),Y.set([O[0],O[1],O[2],y],32),Y.set([o,s,+!!l,N],36),Y.set([I[0],I[1],I[2],+!!_],40),Y.set([L[0],L[1],L[2],u],44),Y.set([R[0],R[1],R[2],f],48),Y.set([c[0]||0,c[1]||0,d,0],52),Y.set([b/Math.max(1,x),0,0,0],56);for(let e=0;e<6;e+=1)Y[55]=e,t.queue.writeBuffer(j[e],0,Y);let z=Math.min(r,Math.max(0,Math.trunc(m)));if(p&&z>0&&t.queue.writeBuffer(F,0,p.subarray(0,z*16)),e.hasMpm&&e.mpmCapacity>0&&e.mpmMeltGrid){let n=e.mpmMeltGrid;X[0]=n.nx>>>0,X[1]=n.ny>>>0,X[2]=n.nz>>>0,X[3]=n.voxelCount>>>0,Z[4]=n.domainMinM[0],Z[5]=n.domainMinM[1],Z[6]=n.domainMinM[2],Z[7]=.38,Z[8]=n.domainMaxM[0],Z[9]=n.domainMaxM[1],Z[10]=n.domainMaxM[2],Z[11]=0,Z[12]=n.dx,Z[13]=n.dy,Z[14]=n.dz,Z[15]=0,t.queue.writeBuffer(A,0,pe)}let B=he(e,S,C),V=_?{r:.92,g:.9,b:.85,a:1}:v?{r:.04,g:.06,b:.1,a:1}:{r:.01,g:.015,b:.025,a:1},H=i.getCurrentTexture().createView(),U=t.createCommandEncoder({label:`unified-world-render`});if(e.hasSolid&&e.solidElemCount>0&&e.solidNodeCount>0){fe[0]=e.solidNodeCount>>>0,fe[1]=e.solidElemCount>>>0,t.queue.writeBuffer(g,0,fe);let n=U.beginComputePass({label:`unified-shell-smooth-norms`});n.setBindGroup(0,B.normBg),n.setPipeline(ee),n.dispatchWorkgroups(Math.max(1,Math.ceil(e.solidNodeCount/64))),n.setPipeline(te),n.dispatchWorkgroups(Math.max(1,Math.ceil(e.solidElemCount/64))),n.end()}let W=U.beginRenderPass({colorAttachments:[{view:H,clearValue:V,loadOp:`clear`,storeOp:`store`}],depthStencilAttachment:{view:S,depthClearValue:1,depthLoadOp:`clear`,depthStoreOp:`store`}});if(e.hasSolid&&e.solidElemCount>0&&(W.setPipeline(ne),W.setBindGroup(0,B.shell),W.draw(e.solidElemCount*3)),e.hasMpm&&e.mpmCapacity>0&&(W.setPipeline(ie),W.setBindGroup(0,B.mpmSolid),W.setVertexBuffer(0,P[0].buf),W.draw(P[0].count,e.mpmCapacity),e.mpmMeltGrid&&(W.setPipeline(ae),W.setBindGroup(0,B.meltIso),W.draw(3))),z>0){W.setPipeline(re);for(let e=0;e<6;e+=1)W.setBindGroup(0,B.rigidPasses[e]),W.setVertexBuffer(0,P[e].buf),W.draw(P[e].count,z)}if(e.hasBeam&&e.beamParticleCount>0&&(W.setPipeline(se),W.setBindGroup(0,B.beam),W.draw(e.beamParticleCount*6)),e.tracerCount>0&&(W.setPipeline(ce),W.setBindGroup(0,B.beam),W.draw(e.tracerCount*6)),W.end(),u>0){let e=U.beginRenderPass({colorAttachments:[{view:H,loadOp:`load`,storeOp:`store`}]});e.setPipeline(oe),e.setBindGroup(0,B.vol),e.draw(3),e.end()}t.queue.submit([U.finish()])}return Object.freeze({schema:d,renderWorld:ge,dispose(){try{K?.destroy()}catch{}for(let e of Q)try{e.destroy()}catch{}Q.clear(),$.length=0;for(let e of[g,A,F,...j,...P.map(e=>e.buf)])try{e.destroy()}catch{}}})}export{b as n,A as r,x as t};
+`;function T(){let e=[{n:[0,0,1],v:[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]},{n:[0,0,-1],v:[[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1]]},{n:[1,0,0],v:[[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1]]},{n:[-1,0,0],v:[[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]]},{n:[0,1,0],v:[[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1]]},{n:[0,-1,0],v:[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]]}],t=[];for(let n of e)for(let e of[0,1,2,0,2,3])t.push(...n.v[e],...n.n);return new Float32Array(t)}function E(e=32){let t=[];for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,i=(n+1)/e*Math.PI*2,a=Math.cos(r),o=Math.sin(r),s=Math.cos(i),c=Math.sin(i);t.push(a,o,-1,a,o,0,s,c,-1,s,c,0,s,c,1,s,c,0),t.push(a,o,-1,a,o,0,s,c,1,s,c,0,a,o,1,a,o,0),t.push(0,0,1,0,0,1,a,o,1,0,0,1,s,c,1,0,0,1),t.push(0,0,-1,0,0,-1,s,c,-1,0,0,-1,a,o,-1,0,0,-1)}return new Float32Array(t)}function D(e=32,t=14,n=.86,r=.14){let i=[],a=(e,t)=>{let i=Math.cos(e),a=Math.sin(e),o=Math.cos(t),s=Math.sin(t),c=n+r*o;return[c*i,c*a,r*s,o*i,o*a,s]};for(let n=0;n<e;n+=1){let r=n/e*Math.PI*2,o=(n+1)/e*Math.PI*2;for(let e=0;e<t;e+=1){let n=e/t*Math.PI*2,s=(e+1)/t*Math.PI*2,c=a(r,n),l=a(o,n),u=a(o,s),d=a(r,s);i.push(...c,...l,...u,...c,...u,...d)}}return new Float32Array(i)}function O(e=28,t=1,n=.62){let r=[],i=(t-n)*.5,a=Math.hypot(1,i),o=1/a,s=i/a;for(let i=0;i<e;i+=1){let a=i/e*Math.PI*2,c=(i+1)/e*Math.PI*2,l=Math.cos(a),u=Math.sin(a),d=Math.cos(c),f=Math.sin(c);r.push(t*l,t*u,-1,l*o,u*o,s,t*d,t*f,-1,d*o,f*o,s,n*d,n*f,1,d*o,f*o,s,t*l,t*u,-1,l*o,u*o,s,n*d,n*f,1,d*o,f*o,s,n*l,n*u,1,l*o,u*o,s),r.push(0,0,1,0,0,1,n*l,n*u,1,0,0,1,n*d,n*f,1,0,0,1),r.push(0,0,-1,0,0,-1,t*d,t*f,-1,0,0,-1,t*l,t*u,-1,0,0,-1)}return new Float32Array(r)}function k(e=24,t=14){let n=[],r=(e,t)=>{let n=Math.cos(t),r=Math.sin(t),i=n*Math.cos(e),a=r,o=n*Math.sin(e);return[i,a,o,i,a,o]};for(let i=0;i<t;i+=1){let a=-Math.PI*.5+i/t*Math.PI,o=-Math.PI*.5+(i+1)/t*Math.PI;for(let t=0;t<e;t+=1){let i=t/e*Math.PI*2,s=(t+1)/e*Math.PI*2,c=r(i,a),l=r(s,a),u=r(s,o),d=r(i,o);n.push(...c,...u,...l,...c,...d,...u)}}return new Float32Array(n)}function A(e=14){let t=[],n=(e,n,r,i,a,o,s=0)=>{let c=Math.cos(s),l=Math.sin(s),u=(t,i,a)=>[e+t*c-i*l,n+t*l+i*c,r+a],d=(e,t,n)=>[e*c-t*l,e*l+t*c,n],f=[{n:[0,0,1],v:[[-i,-a,o],[i,-a,o],[i,a,o],[-i,a,o]]},{n:[0,0,-1],v:[[i,-a,-o],[-i,-a,-o],[-i,a,-o],[i,a,-o]]},{n:[1,0,0],v:[[i,-a,o],[i,-a,-o],[i,a,-o],[i,a,o]]},{n:[-1,0,0],v:[[-i,-a,-o],[-i,-a,o],[-i,a,o],[-i,a,-o]]},{n:[0,1,0],v:[[-i,a,o],[i,a,o],[i,a,-o],[-i,a,-o]]},{n:[0,-1,0],v:[[-i,-a,-o],[i,-a,-o],[i,-a,o],[-i,-a,o]]}];for(let e of f){let n=d(...e.n);for(let r of[0,1,2,0,2,3])t.push(...u(...e.v[r]),...n)}},r=(e,n,r,i,a=0,o=Math.PI*2)=>{for(let s=0;s<i;s+=1){let c=a+s/i*(o-a),l=a+(s+1)/i*(o-a),u=Math.cos(c),d=Math.sin(c),f=Math.cos(l),p=Math.sin(l);t.push(e*u,e*d,r,0,0,1,n*u,n*d,r,0,0,1,n*f,n*p,r,0,0,1,e*u,e*d,r,0,0,1,n*f,n*p,r,0,0,1,e*f,e*p,r,0,0,1,e*u,e*d,-r,0,0,-1,n*f,n*p,-r,0,0,-1,n*u,n*d,-r,0,0,-1,e*u,e*d,-r,0,0,-1,e*f,e*p,-r,0,0,-1,n*f,n*p,-r,0,0,-1),t.push(n*u,n*d,-r,u,d,0,n*f,n*p,-r,f,p,0,n*f,n*p,r,f,p,0,n*u,n*d,-r,u,d,0,n*f,n*p,r,f,p,0,n*u,n*d,r,u,d,0,e*u,e*d,-r,-u,-d,0,e*f,e*p,r,-f,-p,0,e*f,e*p,-r,-f,-p,0,e*u,e*d,-r,-u,-d,0,e*u,e*d,r,-u,-d,0,e*f,e*p,r,-f,-p,0)}};r(.79,.9,.85,28),r(.02,.24,1,20),r(.56,.82,.72,10,Math.PI*.65,Math.PI*1.35),n(.36,0,.15,.16,.13,.95,0);for(let t=0;t<e;t+=1){let r=t/e*Math.PI*2,i=.51;n(i*Math.cos(r),i*Math.sin(r),0,.31,.038,.55,r)}return new Float32Array(t)}function j(t,n,{maxRigidInstances:i=512}={}){let a=n.getContext(`webgpu`),{format:o}=e(a,t,{preferCopySrc:!0}),s=t.createShaderModule({label:`unified-shell-normals`,code:_}),c=t.createShaderModule({label:`unified-shell-render`,code:v}),l=t.createShaderModule({label:`unified-rigid-render`,code:y}),u=t.createShaderModule({label:`unified-mpm-solid-render`,code:b}),f=t.createShaderModule({label:`unified-melt-iso-render`,code:x}),p=t.createShaderModule({label:`unified-vol-render`,code:C}),m=t.createShaderModule({label:`unified-beam-render`,code:w}),g=t.createBuffer({label:`unified-shell-norm-params`,size:16,usage:r.UNIFORM|r.COPY_DST}),S=t.createBuffer({label:`unified-melt-grid-uniform`,size:64,usage:r.UNIFORM|r.COPY_DST}),j=Array.from({length:6},(e,n)=>t.createBuffer({label:`unified-render-uniforms-p${n}`,size:256,usage:r.UNIFORM|r.COPY_DST})),M=j[0],N=(e,n)=>{let i=t.createBuffer({label:e,size:n.byteLength,usage:r.VERTEX|r.COPY_DST});return t.queue.writeBuffer(i,0,n),{buf:i,count:n.length/6}},P=[N(`unified-rigid-box`,T()),N(`unified-rigid-cyl`,E(32)),N(`unified-rigid-torus`,D(32,14)),N(`unified-rigid-cone`,O(28)),N(`unified-rigid-sphere`,k(24,14)),N(`unified-rigid-wheel`,A(14))],F=t.createBuffer({label:`unified-rigid-instances`,size:Math.max(64,i*64),usage:r.STORAGE|r.COPY_DST}),I=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:`storage`}}]}),L=t.createPipelineLayout({bindGroupLayouts:[I]}),ee=t.createComputePipeline({label:`unified-shell-norm-clear`,layout:L,compute:{module:s,entryPoint:`clear_shell_normals`}}),te=t.createComputePipeline({label:`unified-shell-norm-accum`,layout:L,compute:{module:s,entryPoint:`accum_shell_normals`}}),R=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),z=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),B=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),V=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}}]}),H=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`uniform`}},{binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:3,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:4,visibility:GPUShaderStage.FRAGMENT,buffer:{type:`read-only-storage`}},{binding:5,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:`depth`}}]}),U=t.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX,buffer:{type:`uniform`}},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}},{binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:`read-only-storage`}}]}),W={format:`depth24plus`,depthWriteEnabled:!0,depthCompare:`less`},G={color:{srcFactor:`src-alpha`,dstFactor:`one-minus-src-alpha`,operation:`add`},alpha:{srcFactor:`zero`,dstFactor:`one`,operation:`add`}},ne=t.createRenderPipeline({label:`unified-shell-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[R]}),vertex:{module:c,entryPoint:`vs_shell`},fragment:{module:c,entryPoint:`fs_shell`,targets:[{format:o}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),re=t.createRenderPipeline({label:`unified-rigid-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[z]}),vertex:{module:l,entryPoint:`vs_rigid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:l,entryPoint:`fs_rigid`,targets:[{format:o}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),ie=t.createRenderPipeline({label:`unified-mpm-solid-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[B]}),vertex:{module:u,entryPoint:`vs_mpm_solid`,buffers:[{arrayStride:24,attributes:[{shaderLocation:0,offset:0,format:`float32x3`},{shaderLocation:1,offset:12,format:`float32x3`}]}]},fragment:{module:u,entryPoint:`fs_mpm_solid`,targets:[{format:o}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),ae=t.createRenderPipeline({label:`unified-melt-iso-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[V]}),vertex:{module:f,entryPoint:`vs_melt_iso`},fragment:{module:f,entryPoint:`fs_melt_iso`,targets:[{format:o}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:W}),oe=t.createRenderPipeline({label:`unified-vol-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[H]}),vertex:{module:p,entryPoint:`vs_vol`},fragment:{module:p,entryPoint:`fs_vol`,targets:[{format:o,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`}}),se=t.createRenderPipeline({label:`unified-beam-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[U]}),vertex:{module:m,entryPoint:`vs_beam`},fragment:{module:m,entryPoint:`fs_point`,targets:[{format:o,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),ce=t.createRenderPipeline({label:`unified-tracer-pipe`,layout:t.createPipelineLayout({bindGroupLayouts:[U]}),vertex:{module:m,entryPoint:`vs_tracers`},fragment:{module:m,entryPoint:`fs_point`,targets:[{format:o,blend:G}]},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth24plus`,depthWriteEnabled:!1,depthCompare:`less`}}),K=null,q=null,le=0,ue=0,J=0;function de(e,n){if(K&&le===e&&ue===n)return{tex:K,view:q,gen:J};try{K?.destroy()}catch{}return le=e,ue=n,J+=1,K=t.createTexture({size:[e,n],format:`depth24plus`,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}),q=K.createView(),{tex:K,view:q,gen:J}}let Y=new Float32Array(64),fe=new Uint32Array(4),pe=new ArrayBuffer(64),X=new Uint32Array(pe),Z=new Float32Array(pe),me=new WeakMap,Q=new Set,$=[];function he(e,n,i){let a=me.get(e);if(a){let t=$.findIndex(t=>t.world===e);if(t>=0&&t<$.length-1){let[e]=$.splice(t,1);$.push(e)}}else{for(;$.length>=4;){let t=$.shift();if(t&&t.world!==e){me.delete(t.world),Q.delete(t.buf);try{t.buf.destroy()}catch{}}}let n=t.createBuffer({label:`${e.label}-smooth-node-norms`,size:Math.max(64,Math.max(1,e.solidNodeCount)*16),usage:r.STORAGE});Q.add(n),$.push({world:e,buf:n}),a={normBuf:n,normBg:t.createBindGroup({layout:I,entries:[{binding:0,resource:{buffer:g}},{binding:1,resource:{buffer:e.solidNodesBuf}},{binding:2,resource:{buffer:e.solidElemsBuf}},{binding:3,resource:{buffer:n}}]}),shell:t.createBindGroup({layout:R,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.solidNodesBuf}},{binding:3,resource:{buffer:e.solidElemsBuf}},{binding:4,resource:{buffer:n}}]}),rigidPasses:j.map(n=>t.createBindGroup({layout:z,entries:[{binding:0,resource:{buffer:n}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:F}}]})),mpmSolid:t.createBindGroup({layout:B,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.materialBuf}},{binding:2,resource:{buffer:e.mpmParticlesBuf}},{binding:3,resource:{buffer:e.mpmMetaBuf}},{binding:4,resource:{buffer:e.mpmGeomBuf}}]}),meltIso:t.createBindGroup({layout:V,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:S}},{binding:2,resource:{buffer:e.materialBuf}},{binding:3,resource:{buffer:e.mpmMeltFieldBuf}}]}),beam:t.createBindGroup({layout:U,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.beamBuf}},{binding:2,resource:{buffer:e.tracerBuf}}]}),volCache:new Map,volDepthGen:-1},me.set(e,a)}a.volDepthGen!==i&&(a.volCache.clear(),a.volDepthGen=i);let o=`${e.fluidPing}_${e.emPing}_${e.neutronPing}`,s=a.volCache.get(o);return s||(s=t.createBindGroup({layout:H,entries:[{binding:0,resource:{buffer:M}},{binding:1,resource:{buffer:e.gridHeaderBuf}},{binding:2,resource:{buffer:e.fluidReadBuf}},{binding:3,resource:{buffer:e.emReadBuf}},{binding:4,resource:{buffer:e.neutronReadBuf}},{binding:5,resource:n}]}),a.volCache.set(o,s)),{...a,vol:s}}function ge({world:e,camera:r={yaw:.65,pitch:.35,distance:12,target:[0,0,0]},cutawayMode:o=0,cutawayParam:s=4.3,cutawayCenter:c=[0,0],showStressXray:l=!1,volMode:u=0,volDensityGain:d=1,beamVisualRingRadiusM:f=6,rigidInstances:p=null,rigidCount:m=0,lightMode:_=!1,mainLights:v=!0,timeS:y=0}={}){if(!e||n.width<2||n.height<2)return;let b=n.width,x=n.height,{view:C,gen:w}=de(b,x),T=r.target||[0,0,0],E=Math.max(1,Number(r.distance)||12),D=Number(r.pitch)||.3,O=Number(r.yaw)||.6,k=[T[0]+E*Math.cos(D)*Math.sin(O),T[1]+E*Math.sin(D),T[2]+E*Math.cos(D)*Math.cos(O)],{vp:A,invVp:M}=h(k,T,b/x),N=v?_?1.15:1:.14,I=_?[.68,.72,.76]:[.1,.11,.13],L=_?[.88,.85,.78]:[.22,.21,.2],R=_?[.46,.43,.38]:[.07,.065,.06];Y.set(A,0),Y.set(M,16),Y.set([k[0],k[1],k[2],y],32),Y.set([o,s,+!!l,N],36),Y.set([I[0],I[1],I[2],+!!_],40),Y.set([L[0],L[1],L[2],u],44),Y.set([R[0],R[1],R[2],f],48),Y.set([c[0]||0,c[1]||0,d,0],52),Y.set([b/Math.max(1,x),0,0,0],56);for(let e=0;e<6;e+=1)Y[55]=e,t.queue.writeBuffer(j[e],0,Y);let z=Math.min(i,Math.max(0,Math.trunc(m)));if(p&&z>0&&t.queue.writeBuffer(F,0,p.subarray(0,z*16)),e.hasMpm&&e.mpmCapacity>0&&e.mpmMeltGrid){let n=e.mpmMeltGrid;X[0]=n.nx>>>0,X[1]=n.ny>>>0,X[2]=n.nz>>>0,X[3]=n.voxelCount>>>0,Z[4]=n.domainMinM[0],Z[5]=n.domainMinM[1],Z[6]=n.domainMinM[2],Z[7]=.38,Z[8]=n.domainMaxM[0],Z[9]=n.domainMaxM[1],Z[10]=n.domainMaxM[2],Z[11]=0,Z[12]=n.dx,Z[13]=n.dy,Z[14]=n.dz,Z[15]=0,t.queue.writeBuffer(S,0,pe)}let B=he(e,C,w),V=_?{r:.92,g:.9,b:.85,a:1}:v?{r:.04,g:.06,b:.1,a:1}:{r:.01,g:.015,b:.025,a:1},H=a.getCurrentTexture().createView(),U=t.createCommandEncoder({label:`unified-world-render`});if(e.hasSolid&&e.solidElemCount>0&&e.solidNodeCount>0){fe[0]=e.solidNodeCount>>>0,fe[1]=e.solidElemCount>>>0,t.queue.writeBuffer(g,0,fe);let n=U.beginComputePass({label:`unified-shell-smooth-norms`});n.setBindGroup(0,B.normBg),n.setPipeline(ee),n.dispatchWorkgroups(Math.max(1,Math.ceil(e.solidNodeCount/64))),n.setPipeline(te),n.dispatchWorkgroups(Math.max(1,Math.ceil(e.solidElemCount/64))),n.end()}let W=U.beginRenderPass({colorAttachments:[{view:H,clearValue:V,loadOp:`clear`,storeOp:`store`}],depthStencilAttachment:{view:C,depthClearValue:1,depthLoadOp:`clear`,depthStoreOp:`store`}});if(e.hasSolid&&e.solidElemCount>0&&(W.setPipeline(ne),W.setBindGroup(0,B.shell),W.draw(e.solidElemCount*3)),e.hasMpm&&e.mpmCapacity>0&&(W.setPipeline(ie),W.setBindGroup(0,B.mpmSolid),W.setVertexBuffer(0,P[0].buf),W.draw(P[0].count,e.mpmCapacity),e.mpmMeltGrid&&(W.setPipeline(ae),W.setBindGroup(0,B.meltIso),W.draw(3))),z>0){W.setPipeline(re);for(let e=0;e<6;e+=1)W.setBindGroup(0,B.rigidPasses[e]),W.setVertexBuffer(0,P[e].buf),W.draw(P[e].count,z)}if(e.hasBeam&&e.beamParticleCount>0&&(W.setPipeline(se),W.setBindGroup(0,B.beam),W.draw(e.beamParticleCount*6)),e.tracerCount>0&&(W.setPipeline(ce),W.setBindGroup(0,B.beam),W.draw(e.tracerCount*6)),W.end(),u>0){let e=U.beginRenderPass({colorAttachments:[{view:H,loadOp:`load`,storeOp:`store`}]});e.setPipeline(oe),e.setBindGroup(0,B.vol),e.draw(3),e.end()}t.queue.submit([U.finish()])}return Object.freeze({schema:d,renderWorld:ge,dispose(){try{K?.destroy()}catch{}for(let e of Q)try{e.destroy()}catch{}Q.clear(),$.length=0;for(let e of[g,S,F,...j,...P.map(e=>e.buf)])try{e.destroy()}catch{}}})}export{j as i,S as n,b as r,x as t};

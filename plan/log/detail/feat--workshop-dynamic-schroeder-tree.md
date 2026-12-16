@@ -1,6 +1,6 @@
 # Detailed development log: `feat/workshop-dynamic-schroeder-tree`
 
-- **Branch:** `feat/workshop-dynamic-schroeder-tree` (branched off `ulg2` `67264246`; local feature branch commit, strict publication hold active)
+- **Branch:** `feat/workshop-dynamic-schroeder-tree` (branched off `ulg2` `67264246`, commit `02b4b118`, authorized merge to `ulg2` `f6f9da01` & GitHub Pages deploy)
 - **Started:** 2026-12-15
 
 ## 2026-12-15–16 — Dynamic Multi-Level Schroeder Tree (`SS`), First-Principles Radiative/Gamma Vaporization, Unbounded Ballistic Molten Droplets, Zero-Wiggle Resting PPF & Rising Buoyant Mushroom Plume

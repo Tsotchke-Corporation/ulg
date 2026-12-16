@@ -424,17 +424,52 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.ok(liveUiRun.linkDirectHref.includes('preset=u235-critical-drop'), `Direct link must target preset (${liveUiRun.linkDirectHref})`);
     assert.ok(liveUiRun.linkSimHref.includes('preset=u235-critical-drop') && liveUiRun.linkSimHref.includes('sim=true'), `Auto-sim link must include sim=true (${liveUiRun.linkSimHref})`);
 
-    // 7b. Adjustable dt UI + ?dt=1ms URL param + slow-motion stepping precision
+    // 7b. Adjustable dt UI + ?dt=1ms URL param + slow-motion stepping precision + ZERO low-dt resting-prop jump!
     await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&dt=1ms`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
     const dtCheck = await page.evaluate(async () => {
       const initDtMs = window.__ulgWorkshop.getSimDt() * 1e3;
       const initBadge = document.getElementById('val-sim-dt')?.textContent || '';
-      const tel10 = await window.__ulgWorkshop.stepOnce(10);
+      window.__ulgWorkshop.setMode('simulate');
+      const compiled = window.__ulgWorkshop.getCompiled();
+      const tel0 = window.__ulgWorkshop.getTelemetry();
+      const initY = new Map();
+      const propIds = new Set();
+      let sphIdx = -1;
+      for (const b of compiled.bodies) {
+        const partId = compiled.subPrims.find((s) => s.bodyIdx === b.bodyIdx)?.partId || '';
+        if (partId === 'drop-sphere') sphIdx = b.bodyIdx;
+        else if (!b.isStatic) propIds.add(b.bodyIdx);
+      }
+      for (const b of tel0?.bodies || []) initY.set(b.bodyIdx, b.pos[1]);
+      const measureProps = (tel) => {
+        let maxUpVy = 0;
+        let maxUpDyMm = 0;
+        for (const b of tel?.bodies || []) {
+          if (!propIds.has(b.bodyIdx)) continue;
+          if (b.vel[1] > maxUpVy) maxUpVy = b.vel[1];
+          const dyMm = (b.pos[1] - (initY.get(b.bodyIdx) ?? b.pos[1])) * 1000;
+          if (dyMm > maxUpDyMm) maxUpDyMm = dyMm;
+        }
+        const sphVy = sphIdx >= 0 && tel?.bodies?.[sphIdx] ? tel.bodies[sphIdx].vel[1] : 0;
+        return { maxUpVy: +maxUpVy.toFixed(5), maxUpDyMm: +maxUpDyMm.toFixed(4), sphVy: +sphVy.toFixed(4) };
+      };
+      const tel1 = await window.__ulgWorkshop.stepOnce(1);
+      const propsAt1msF1 = measureProps(tel1);
+      const tel10 = await window.__ulgWorkshop.stepOnce(9);
+      const propsAt1msF10 = measureProps(tel10);
       document.querySelector('#dt-presets button[data-dt-ms="0.2"]')?.click();
       const afterDtMs = window.__ulgWorkshop.getSimDt() * 1e3;
       const afterBadge = document.getElementById('val-sim-dt')?.textContent || '';
       const tel15 = await window.__ulgWorkshop.stepOnce(5);
+      const propsAt02msMid = measureProps(tel15);
+      // Cold-start reset at 0.1 ms (minimum UI dt): resting floor & stacked props must NEVER jump skyward!
+      window.__ulgWorkshop.setSimDt(0.0001);
+      document.getElementById('btn-sim-reset')?.click();
+      const telCold01 = await window.__ulgWorkshop.stepOnce(10);
+      const propsCold01ms = measureProps(telCold01);
+      // Restore 0.2ms so URL check still verifies 0.20ms preset sync
+      document.querySelector('#dt-presets button[data-dt-ms="0.2"]')?.click();
       return {
         initDtMs,
         initBadge,
@@ -442,7 +477,11 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         afterDtMs,
         afterBadge,
         t15: tel15?.simTimeS || 0,
-        searchNow: window.location.search
+        searchNow: window.location.search,
+        propsAt1msF1,
+        propsAt1msF10,
+        propsAt02msMid,
+        propsCold01ms
       };
     });
     console.log('WORKSHOP_DT_CONTROL_CHECK=' + JSON.stringify(dtCheck));
@@ -452,6 +491,18 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.ok(Math.abs(dtCheck.afterDtMs - 0.2) < 0.01, `Clicking 0.2ms preset must set simDt to 0.2 ms (got ${dtCheck.afterDtMs})`);
     assert.ok(Math.abs(dtCheck.t15 - 0.011) < 1e-4, `5 more steps at 0.2ms must advance simTimeS to 0.011s (got ${dtCheck.t15})`);
     assert.ok(dtCheck.searchNow.includes('dt=0.20ms'), `Changing dt must sync URL ?dt= (${dtCheck.searchNow})`);
+    assert.ok(
+      dtCheck.propsAt1msF1.maxUpVy < 0.05 && dtCheck.propsAt1msF1.maxUpDyMm < 0.5 && dtCheck.propsAt1msF10.maxUpDyMm < 0.5,
+      `Resting props must not jump at dt=1.0ms (f1=${JSON.stringify(dtCheck.propsAt1msF1)}, f10=${JSON.stringify(dtCheck.propsAt1msF10)})`
+    );
+    assert.ok(
+      dtCheck.propsAt02msMid.maxUpVy < 0.25 && dtCheck.propsAt02msMid.maxUpDyMm < 0.5,
+      `Lowering dt mid-sim to 0.2ms must not launch resting props (${JSON.stringify(dtCheck.propsAt02msMid)})`
+    );
+    assert.ok(
+      dtCheck.propsCold01ms.maxUpVy < 0.05 && dtCheck.propsCold01ms.maxUpDyMm < 0.5 && dtCheck.propsCold01ms.sphVy < -0.005,
+      `Cold-start dt=0.1ms must keep all 24 resting props grounded while sphere falls cleanly (${JSON.stringify(dtCheck.propsCold01ms)})`
+    );
 
     // 8. Direct preset link + ?sim=true immediately starts simulation on load (zero clicks!) & switching presets updates URL
     await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&sim=true`, { waitUntil: 'load', timeout: 60_000 });

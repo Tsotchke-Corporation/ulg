@@ -428,6 +428,8 @@ const GRAM_WORDS_U: u32 = 36u;
 const GRAM_DP_SCALE: f32 = 1.0e5;
 const GRAM_DW_SCALE: f32 = 6.0e4;
 const GRAM_M_SCALE: f32  = 3.2768e4;
+// Canonical reference substep (1/60 s / 8 substeps = 2.0833 ms) at which barrier stiffness alpha is calibrated.
+const PPF_DT_REF: f32 = 0.0020833333;
 // Exact power-of-2 scale (2^12 = 4096 -> exact IEEE-754 inverse 2^-12, zero division rounding)
 // scaled so <= 64 simultaneous contacts at REST_IMP_PER_CONTACT_CAP cannot overflow i32:
 // 64 * 8.0e3 * 4096 = 2.097e9 < INT32_MAX (2.147e9)
@@ -461,23 +463,41 @@ fn gram_load(dst: ptr<storage, atomic<i32>, read_write>, inv_scale: f32) -> f32 
   return f32(atomicLoad(dst)) * inv_scale;
 }
 
-fn ppf_barrier_step(g: f32, ghat: f32, e_pair: f32) -> f32 {
+// Time-step-consistent, Kelvin-Voigt-damped Ando (2024) C^2 cubic-barrier contact step:
+//   - Geometric penetration (g <= 0) always projects out (-g) so non-penetration holds at every dt.
+//   - Positive-gap cubic-barrier cushion (0 <= g < ghat) represents a physical repulsive acceleration
+//     a_bar(g), so displacement scales strictly as (dt / PPF_DT_REF)^2, preserving exact dt-invariance
+//     and eliminating the 1/dt resting-body launch when dt is lowered, while smooth separation damping
+//     suppresses micro-dt barrier bounce without dropping active contacts from the Contact Gram matrix.
+fn ppf_barrier_step_dt(g: f32, ghat: f32, e_pair: f32, dt: f32, sep_n: f32) -> f32 {
   if (!(g < ghat)) { return 0.0; }
   let g_safe = max(1.0e-4, ghat);
+  let dt_ratio = clamp(dt / PPF_DT_REF, 0.0, 1.0);
+  let dt2_scale = dt_ratio * dt_ratio;
   let alpha = clamp(e_pair, 0.35, 2.5) * 0.0028;
   let gn_min = 0.064;
   let c_sat = 20.0;
   let phi_zero = alpha * 2.0 / (gn_min * gn_min);
-  let zero_cush = g_safe * (phi_zero / (1.0 + c_sat * phi_zero));
+  let zero_cush = g_safe * (phi_zero / (1.0 + c_sat * phi_zero)) * dt2_scale;
+  // Scale unilateral separation damping smoothly by (1 - dt_ratio): preserves bit-exact canonical
+  // real-time contact stiffness at dt >= PPF_DT_REF (all 8 machines + tight translation invariance!)
+  // while smoothly damping slow-motion barrier creep at small dt < PPF_DT_REF.
+  let kv_w = 4.0 * (1.0 - dt_ratio);
+  let sep_damp = kv_w * max(0.0, sep_n);
   if (g > 0.0) {
     let gn = g / g_safe;
     let gn_c = max(gn, gn_min);
     // Consumes canonical shared Ando (2024) C^2 cubic-barrier weight from ppfCoreWgsl.js
     let grad_pos = 2.0 * g_safe * ppf_cubic_barrier_weight(g, g_safe);
     let phi = alpha * (grad_pos / g_safe) / (gn_c * gn_c);
-    return g_safe * (phi / (1.0 + c_sat * phi));
+    let cush = g_safe * (phi / (1.0 + c_sat * phi)) * dt2_scale;
+    if (sep_damp > 0.0) {
+      return (cush * cush) / max(1.0e-18, cush + sep_damp);
+    }
+    return cush;
   }
-  return (-g) + zero_cush;
+  let zero_damped = select(zero_cush, (zero_cush * zero_cush) / max(1.0e-18, zero_cush + sep_damp), sep_damp > 0.0);
+  return (-g) + zero_damped;
 }
 
 fn solve_spd3(m00: f32, m11: f32, m22: f32, m01: f32, m02: f32, m12: f32, b: vec3<f32>) -> vec3<f32> {
@@ -537,11 +557,7 @@ fn ppf_count_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (!dyn_a && !dyn_b) { return; }
 
-  let n = safe_norm3(row.n_ref.xyz, vec3<f32>(0.0, 1.0, 0.0));
-  let g = dot(pa_minus_pb, n);
-  let delta_n = ppf_barrier_step(g, u.env_p.w, row.cinfo.z);
-  if (delta_n <= 1.0e-7) { return; }
-
+  let dt = max(1.0e-5, u.domain_min.w);
   let va_pre = prev_bodies[u32(ba_i) * 4u + 2u].xyz;
   let wa_pre = prev_bodies[u32(ba_i) * 4u + 3u].xyz;
   var vb_pre = vec3<f32>(0.0);
@@ -550,7 +566,12 @@ fn ppf_count_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
     vb_pre = prev_bodies[u32(bb_i) * 4u + 2u].xyz;
     wb_pre = prev_bodies[u32(bb_i) * 4u + 3u].xyz;
   }
+  let n = safe_norm3(row.n_ref.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let v_rel_n = dot((va_pre + cross(wa_pre, ra_w)) - (vb_pre + cross(wb_pre, rb_w)), n);
+  let g = dot(pa_minus_pb, n);
+  let delta_n = ppf_barrier_step_dt(g, u.env_p.w, row.cinfo.z, dt, v_rel_n * dt);
+  if (delta_n <= 1.0e-7) { return; }
+
   let rest_val = clamp(row.ra_rest.w, 0.0, 0.92);
   let v_excess = max(0.0, (-v_rel_n) - 0.35);
   let g_rest = clamp(1.0 - max(0.0, g) / max(1.0e-4, 0.5 * u.env_p.w), 0.0, 1.0);
@@ -627,9 +648,17 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   if (inv_ma + inv_mb <= 0.0) { return; }
 
+  let dt = max(1.0e-5, u.domain_min.w);
   let n = safe_norm3(row.n_ref.xyz, vec3<f32>(0.0, 1.0, 0.0));
+  let da_move = dx_a + (ra_w - q_rot(prev_a_q, row.ra_rest.xyz));
+  var db_move = vec3<f32>(0.0);
+  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
+    db_move = dx_b + (rb_w - q_rot(prev_b_q, row.rb_kind.xyz));
+  }
+  let slip = da_move - db_move;
+  let sep_n = dot(slip, n);
   let g = dot(pa_minus_pb, n);
-  let delta_n = ppf_barrier_step(g, u.env_p.w, row.cinfo.z);
+  let delta_n = ppf_barrier_step_dt(g, u.env_p.w, row.cinfo.z, dt, sep_n);
   if (delta_n <= 1.0e-7) { return; }
 
   let rxa_n = cross(ra_w, n);
@@ -642,12 +671,6 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let imp_n = n * j_n;
   let w_n = 1.0;
 
-  let da_move = dx_a + (ra_w - q_rot(prev_a_q, row.ra_rest.xyz));
-  var db_move = vec3<f32>(0.0);
-  if (bb_i >= 0 && u32(bb_i) < u.counts.x) {
-    db_move = dx_b + (rb_w - q_rot(prev_b_q, row.rb_kind.xyz));
-  }
-  let slip = da_move - db_move;
   let slip_t = slip - n * dot(slip, n);
   let slip_len = length(slip_t);
   var imp_t = vec3<f32>(0.0);
@@ -661,7 +684,7 @@ fn ppf_accumulate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rxb_t = cross(rb_w, t_hat);
     let kt_a = inv_ma + dot(rxa_t, apply_inv_I_world(ba.quat, inv_Ia, rxa_t));
     let kt_b = inv_mb + dot(rxb_t, apply_inv_I_world(qb, inv_Ib, rxb_t));
-    let slip_reg = max(1.0e-5, 0.025 * u.domain_min.w);
+    let slip_reg = max(1.0e-5, 0.025 * dt);
     let reg = slip_len / max(slip_reg, slip_len);
     let j_t_max = mu_active * j_n * reg;
     let j_t = min(j_t_max, slip_len / max(1.0e-6, kt_a + kt_b));
@@ -1676,9 +1699,17 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const wgMeshEdges = collisionMeshes.edgeCount > 0 ? Math.ceil(collisionMeshes.edgeCount / 64) : 0;
   const requestedSub = Math.max(1, Math.min(12, Math.trunc(Number(substepsPerFrame) || 8)));
   // First-principles rigid-body contact CFL: coupled high-pressure fluid FSI (10-30 bar) accelerates
-  // low-mass moving parts at ~5e3 m/s^2; requiring dt_sub <= 2.1 ms (nSub >= 8) keeps single-substep
-  // displacement 0.5*a*dt^2 below bearing/pin wall thickness without tunneling (1-substep static probes untouched).
-  const nSubFixed = (compiled.activePhysics.fluid && requestedSub > 1) ? Math.max(8, requestedSub) : requestedSub;
+  // low-mass moving parts at ~5e3 m/s^2; requiring dt_sub <= targetDtSubMax (<= 2.08 ms at baseSub >= 8)
+  // keeps single-substep displacement 0.5*a*dt^2 below bearing/pin wall thickness without tunneling,
+  // while scaling down cleanly to 1 substep in slow-motion (dt <= 2 ms) instead of wasting 8 redundant micro-steps!
+  const baseSub = (compiled.activePhysics.fluid && requestedSub > 1) ? Math.max(8, requestedSub) : requestedSub;
+  const targetDtSubMax = (1 / 60) / Math.max(1, baseSub);
+  const getSubstepsForDt = (dtS) => (
+    requestedSub <= 1
+      ? 1
+      : Math.max(1, Math.min(Math.max(baseSub, 16), Math.ceil((dtS - 1e-7) / targetDtSubMax)))
+  );
+  let activeSubsteps = baseSub;
   const nItersFixed = Math.max(4, Math.min(24, Math.trunc(Number(ppfIterations) || 16)));
 
   // 2. Compose ONE Canonical Executing UnifiedLawGraph over `world`!
@@ -1776,9 +1807,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     after: rigidPpfAfter,
     isActive: () => compiled.bodyCount > 0,
     prepareStep(_w, dtS) {
-      const dtSub = Math.max(1e-5, dtS / nSubFixed);
-      fillUniformAb(uAb0, { dtSub, nSub: nSubFixed, simTime: simTimeS, iterFlag: 0, interact: interaction });
-      fillUniformAb(uAb1, { dtSub, nSub: nSubFixed, simTime: simTimeS, iterFlag: 1, interact: interaction });
+      activeSubsteps = getSubstepsForDt(dtS);
+      const dtSub = Math.max(1e-5, dtS / activeSubsteps);
+      fillUniformAb(uAb0, { dtSub, nSub: activeSubsteps, simTime: simTimeS, iterFlag: 0, interact: interaction });
+      fillUniformAb(uAb1, { dtSub, nSub: activeSubsteps, simTime: simTimeS, iterFlag: 1, interact: interaction });
       device.queue.writeBuffer(uniformColor0Buf, 0, uAb0);
       device.queue.writeBuffer(uniformColor1Buf, 0, uAb1);
       meshSubDirectory.writeParams();
@@ -1786,7 +1818,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     encodeStep(encoder) {
       if (compiled.bodyCount <= 0) return null;
       const pass = encoder.beginComputePass({ label: `${label}-mesh-ppf` });
-      for (let s = 0; s < nSubFixed; s += 1) {
+      for (let s = 0; s < activeSubsteps; s += 1) {
         pass.setPipeline(pipelines.predictSe3);
         pass.setBindGroup(0, bgPpfPred);
         pass.dispatchWorkgroups(wgBodies);
@@ -1849,8 +1881,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     isActive: () => true,
     prepareStep(_w, dtS) {
       if (compiled.bodyCount === 0) {
-        const dtSub = Math.max(1e-5, dtS / nSubFixed);
-        fillUniformAb(uAb0, { dtSub, nSub: nSubFixed, simTime: simTimeS, iterFlag: 0, interact: interaction });
+        const nSubNow = getSubstepsForDt(dtS);
+        const dtSub = Math.max(1e-5, dtS / nSubNow);
+        fillUniformAb(uAb0, { dtSub, nSub: nSubNow, simTime: simTimeS, iterFlag: 0, interact: interaction });
         device.queue.writeBuffer(uniformColor0Buf, 0, uAb0);
       }
     },

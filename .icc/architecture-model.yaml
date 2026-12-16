@@ -822,6 +822,15 @@ invariants:
     decision:
       path: "src/runtime/unified/workshopMultiphysicsGpu.js"
 
+  - id: workshop-ppf-barrier-dt-passive-scaling
+    kind: authority
+    severity: critical
+    incident: "Dec 15 Workshop low-dt jumping-props incident: dt-independent cubic-barrier cushion in ppf_barrier_step pushed resting floor-grounded bodies at g=0 upward by ~0.625 mm in one substep, which ppf_recover_velocities divided by dt_sub to launch resting props skyward as 1/dt (5.0 m/s at 1ms, 25.1 m/s at 0.2ms, 50.2 m/s at 0.1ms). Resolved via (dt/PPF_DT_REF)^2 barrier scaling + unilateral Kelvin-Voigt separation damping in ppf_barrier_step_dt."
+    config:
+      name: "ppf_barrier_step_dt"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
   - id: workshop-mpm-two-way-rigid-debris-coupling
     kind: authority
     severity: critical

@@ -55,13 +55,14 @@ const SS_DIR_INVALID_CELL: u32 = 0xffffffffu;
 
 struct Gate2Params {
   grid_dims: vec4<u32>,    // [nx, ny, nz, max_active]
-  counts: vec4<u32>,       // [cap, material_count, rule_count, flags] (b0=rxn, b1=wall, b2=box, b3=press, b4=mech, b5=rad)
+  counts: vec4<u32>,       // [cap, material_count, rule_count, flags] (b0=rxn, b1=wall, b2=box, b3=press, b4=mech, b5=rad, b6=ambAir)
   step_cfg: vec4<f32>,     // [dt, dx, ambient_p_pa, reaction_rate_scale]
   bounds_lo: vec4<f32>,    // [xmin, ymin, zmin, max_pressure_pa]
   wall_t0: vec4<f32>,      // [T_xMin, T_xMax, T_yMin, T_yMax] (0 = adiabatic face)
   wall_t1: vec4<f32>,      // [T_zMin, T_zMax, wall_layer_m, wall_rate_scale]
   box_min: vec4<f32>,      // [box_ox, box_oy, box_oz, gravity_mag]
   box_max: vec4<f32>,      // [box_ox + bx, box_oy + by, box_oz + bz, gravity_sentinel]
+  amb_env: vec4<f32>,      // [ambient_temp_k, ambient_rh, ambient_air_flag, 0.0]
 };
 
 struct UnifiedMatRow {
@@ -278,6 +279,7 @@ var<workgroup> sh_m2: array<vec4<f32>, 32>;
 var<workgroup> sh_m3: array<vec4<f32>, 32>;
 var<workgroup> sh_th: array<vec4<f32>, 32>; // [T_weighted, C_tot, T_max, P_gas_sum]
 var<workgroup> sh_cvol: array<f32, 32>;     // condensed parcel excluded volume in cell
+var<workgroup> sh_pboil: array<vec4<f32>, 32>; // [nrt_boil, p_boil_cap, gas_vol_sum, 0]
 
 @compute @workgroup_size(32)
 fn sse1_gate2_cell_reduce(
@@ -326,7 +328,10 @@ fn sse1_gate2_cell_reduce(
   var e_sum = 0.0;
   var c_sum = 0.0;
   var t_max = 0.0;
-  var p_gas_sum = 0.0;
+  var nrt_real_sum = 0.0;
+  var nrt_boil_sum = 0.0;
+  var p_boil_cap = 0.0;
+  var gas_vol_sum = 0.0;
   var cond_vol = 0.0;
 
   for (var base = 0u; base < cnt; base = base + 32u) {
@@ -371,8 +376,10 @@ fn sse1_gate2_cell_reduce(
           t_max = max(t_max, t_p);
 
           // Real-gas EOS partial pressure P_gas = Z_poly(T, P) * (m_gas / V_free) * R_spec * T
+          // Respects BOTH Amagat multi-level parcel volumes (L0/L1/L2 room air) AND
+          // Clausius-Clapeyron vapor-liquid saturation P_sat(T) for boiling condensed species.
           let pb = g2_phase_bounds(mat, p_amb);
-          let is_gas_mat = (mat.nuc2.y >= 2.5) || (t_p >= pb.y);
+          let is_gas_mat = (mat.nuc2.y >= 2.5);
           let g_frac = select(max(vap_f, gas_prod_f), 1.0, is_gas_mat);
           let rho_cond = max(100.0, select(mat.em.x, mat.em.y, melt_f >= 0.5));
           if (g_frac < 0.99) {
@@ -380,7 +387,12 @@ fn sse1_gate2_cell_reduce(
           }
           if (g_frac > 0.01) {
             let r_spec = max(20.0, mat.nuc.y);
-            let p_part_ideal = (mass * g_frac / cell_vol) * r_spec * t_p;
+            let vel_v0_r1 = p_soa[cap + pi];
+            let j_r1 = clamp(p_soa[3u * cap + pi].w, 0.4, 3.0);
+            let p_vol_cur = max(1.0e-9, vel_v0_r1.w) * j_r1;
+            let eff_vol = max(cell_vol, p_vol_cur);
+            let nrt_part = mass * g_frac * r_spec * t_p;
+            let p_part_ideal = nrt_part / eff_vol;
             var z_real = 1.0;
             let p_eval = max(p_amb, p_part_ideal);
             let p_ref = min(p_eval, 1000.0);
@@ -394,7 +406,38 @@ fn sse1_gate2_cell_reduce(
                 }
               }
             }
-            p_gas_sum += p_part_ideal * z_real;
+            let is_boil_cond = (mat.nuc2.y < 2.5) && (gas_prod_f <= 0.01);
+            if (is_boil_cond) {
+              let dh_v_cc = max(0.0, mat.phase.y);
+              let t_b1_cc = max(4.0, mat.thermo.y);
+              let subl_1a = t_b1_cc < max(4.0, mat.thermo.x);
+              let dh_cc_v = select(dh_v_cc, dh_v_cc + max(0.0, mat.phase.x), subl_1a);
+              var p_sat_cc = gp.bounds_lo.w;
+              if (dh_cc_v > 1.0e4) {
+                let cc_exp = clamp(-(dh_cc_v / r_spec) * (1.0 / max(t_p, 10.0) - 1.0 / t_b1_cc), -30.0, 12.0);
+                p_sat_cc = 101325.0 * exp(cc_exp);
+              }
+              let p_sat_z = p_sat_cc * z_real;
+              // Sub-boiling unsaturated ambient humidity parcel (e.g. 293 K H2O in room air)
+              // shares the cell's Amagat volume with dry air (Dalton's Law); actively boiling
+              // condensed steam (vap_f > 0.01, T >= T_boil) carries bounded volumetric expansion
+              // overpressure above P_amb while compressed (V < V_eq), rising via P_sat(T) when
+              // superheated and decaying to 0 gauge once expanded to atmospheric steam density.
+              let is_sub_boil_hum = (gp.amb_env.z > 0.5) && (vap_f > 0.5) && (t_p < pb.y - 1.0);
+              if (is_sub_boil_hum) {
+                nrt_real_sum += min(nrt_part, p_sat_cc * p_vol_cur) * z_real;
+                gas_vol_sum += p_vol_cur * g_frac;
+              } else {
+                let p_amb_ref = max(1000.0, p_amb);
+                let exp_excess = p_amb_ref * min(0.85, 0.14 * log(max(1.0, p_part_ideal / p_amb_ref)));
+                let p_boil_lim = max(p_sat_z, p_amb_ref + exp_excess);
+                nrt_boil_sum += min(nrt_part, p_boil_lim * eff_vol) * z_real;
+                p_boil_cap = max(p_boil_cap, p_boil_lim);
+              }
+            } else {
+              nrt_real_sum += nrt_part * z_real;
+              gas_vol_sum += p_vol_cur * g_frac;
+            }
           }
         }
       }
@@ -405,8 +448,9 @@ fn sse1_gate2_cell_reduce(
   sh_m1[tid] = m1;
   sh_m2[tid] = m2;
   sh_m3[tid] = m3;
-  sh_th[tid] = vec4<f32>(e_sum, c_sum, t_max, p_gas_sum);
+  sh_th[tid] = vec4<f32>(e_sum, c_sum, t_max, nrt_real_sum);
   sh_cvol[tid] = cond_vol;
+  sh_pboil[tid] = vec4<f32>(nrt_boil_sum, p_boil_cap, gas_vol_sum, 0.0);
   workgroupBarrier();
 
   for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -419,6 +463,9 @@ fn sse1_gate2_cell_reduce(
       let tb = sh_th[tid + s];
       sh_th[tid] = vec4<f32>(ta.x + tb.x, ta.y + tb.y, max(ta.z, tb.z), ta.w + tb.w);
       sh_cvol[tid] = sh_cvol[tid] + sh_cvol[tid + s];
+      let pa = sh_pboil[tid];
+      let pb_r = sh_pboil[tid + s];
+      sh_pboil[tid] = vec4<f32>(pa.x + pb_r.x, max(pa.y, pb_r.y), pa.z + pb_r.z, 0.0);
     }
     workgroupBarrier();
   }
@@ -431,12 +478,16 @@ fn sse1_gate2_cell_reduce(
       let sm2 = sh_m2[0u];
       let sm3 = sh_m3[0u];
       let th0 = sh_th[0u];
+      let pb0 = sh_pboil[0u];
       let m_tot = (sm0.x + sm0.y + sm0.z + sm0.w) + (sm1.x + sm1.y + sm1.z + sm1.w)
                 + (sm2.x + sm2.y + sm2.z + sm2.w) + (sm3.x + sm3.y + sm3.z + sm3.w);
       let t_cell = select(293.15, clamp(th0.x / max(th0.y, 1.0e-6), 4.0, 10000.0), th0.y > 1.0e-6);
       let free_frac = clamp((cell_vol - sh_cvol[0u]) / cell_vol, 0.12, 1.0);
+      let v_gas_eff = max(cell_vol * free_frac, pb0.z);
       let p_cap = max(1.0e5, gp.bounds_lo.w);
-      let p_gas = clamp(th0.w / free_frac, 0.0, p_cap);
+      let p_real_cell = th0.w / v_gas_eff;
+      let p_boil_cell = min(pb0.x / v_gas_eff, pb0.y);
+      let p_gas = clamp(p_real_cell + p_boil_cell, 0.0, p_cap);
       cell_species[out_b + 0u] = sm0;
       cell_species[out_b + 1u] = sm1;
       cell_species[out_b + 2u] = sm2;
@@ -820,22 +871,27 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   let aux = ss_dir_aux_safe(dir_len, ss_dir[32u], ss_dir[17u]);
   if (aux == SS_DIR_INVALID_CELL || ss_dir[aux] != SS_TILE_AUX_MAGIC_U32) { return; }
 
-  let lut_off = ss_dir[aux + 1u];
-  let tdims = vec3<i32>(i32(ss_dir[aux + 2u]), i32(ss_dir[aux + 3u]), i32(ss_dir[aux + 4u]));
-  let tmin = vec3<i32>(bitcast<i32>(ss_dir[aux + 5u]), bitcast<i32>(ss_dir[aux + 6u]), bitcast<i32>(ss_dir[aux + 7u]));
-
   let dx = max(1.0e-4, gp.step_cfg.y);
-  let inv_dx = 1.0 / dx;
-  let nx = gp.grid_dims.x;
-  let ny = gp.grid_dims.y;
-  let nz = gp.grid_dims.z;
-  let gx = clamp((pos_m.x - gp.bounds_lo.x) * inv_dx, 1.1, f32(nx) - 2.1);
-  let gy = clamp((pos_m.y - gp.bounds_lo.y) * inv_dx, 1.1, f32(ny) - 2.1);
-  let gz = clamp((pos_m.z - gp.bounds_lo.z) * inv_dx, 1.1, f32(nz) - 2.1);
-  let bx = clamp(i32(floor(gx - 0.5)), 0, i32(nx) - 3);
-  let by = clamp(i32(floor(gy - 0.5)), 0, i32(ny) - 3);
-  let bz = clamp(i32(floor(gz - 0.5)), 0, i32(nz) - 3);
-  let aid = ss_dir_lookup_o1(&ss_dir, vec3<i32>(bx, by, bz), dir_len, tmin, tdims, lut_off);
+  let e2c_base = ss_dir[32u];
+  let e2c_cap = ss_dir[17u];
+  var aid = SS_DIR_INVALID_CELL;
+  if (pi < e2c_cap && e2c_base <= dir_len && pi < dir_len - e2c_base) {
+    aid = ss_dir[e2c_base + pi];
+  }
+  if (aid == SS_DIR_INVALID_CELL) {
+    let lut_off = ss_dir[aux + 1u];
+    let tdims = vec3<i32>(i32(ss_dir[aux + 2u]), i32(ss_dir[aux + 3u]), i32(ss_dir[aux + 4u]));
+    let tmin = vec3<i32>(bitcast<i32>(ss_dir[aux + 5u]), bitcast<i32>(ss_dir[aux + 6u]), bitcast<i32>(ss_dir[aux + 7u]));
+    let chart_o = vec3<f32>(
+      bitcast<f32>(ss_dir[aux + 10u]),
+      bitcast<f32>(ss_dir[aux + 11u]),
+      bitcast<f32>(ss_dir[aux + 12u])
+    );
+    let inv_dx_s = max(1.0e-4, bitcast<f32>(ss_dir[aux + 14u]));
+    let c_raw = vec3<i32>(floor((pos_m.xyz - chart_o) * inv_dx_s));
+    let c_clamped = clamp(c_raw, tmin, tmin + tdims - vec3<i32>(1));
+    aid = ss_dir_lookup_o1(&ss_dir, c_clamped, dir_len, tmin, tdims, lut_off);
+  }
   if (aid == SS_DIR_INVALID_CELL || aid * 8u + 7u >= arrayLength(&cell_rxn) || aid * 9u + 8u >= arrayLength(&cell_grad_prod)) {
     return;
   }
@@ -1006,7 +1062,16 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wall_rad_layer = max(wall_layer * 2.5, dx * 4.0);
     let wall_scale = max(0.0, gp.wall_t1.w);
     let g_mag = select(9.81, max(0.0, gp.box_min.w), gp.box_max.w > 0.5);
-    let pb_w = g2_phase_bounds(mat, p_amb_live);
+    let pb_w_1a = g2_phase_bounds(mat, p_amb_live);
+    var p_amb_wall = p_amb_live;
+    if (mat.nuc2.y < 2.5 && vap_f > 0.5 && t_p < pb_w_1a.y - 1.0 && gp.amb_env.z > 0.5 && gp.amb_env.y > 0.0 && pb_w_1a.z > 1.0e4) {
+      let r_s_wd = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+      let t_b1_wd = max(4.0, mat.thermo.y);
+      let t_amb_wd = clamp(gp.amb_env.x, 10.0, 6500.0);
+      let p_sat_wd = 101325.0 * exp(clamp(-(pb_w_1a.z / r_s_wd) * (1.0 / t_amb_wd - 1.0 / t_b1_wd), -30.0, 12.0));
+      p_amb_wall = clamp(gp.amb_env.y * p_sat_wd, 10.0, max(100.0, p_amb_live));
+    }
+    let pb_w = g2_phase_bounds(mat, p_amb_wall);
     let tm_w = pb_w.x;
     let tb_w = pb_w.y;
     let dh_v_w = pb_w.z;
@@ -1034,7 +1099,7 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
       gp.wall_t1.x, gp.wall_t1.y
     );
     var dq_wall_spec = 0.0;
-    let h_cur_w = g2_h_from_state(mat, t_p, melt_f, vap_f, p_amb_live);
+    let h_cur_w = g2_h_from_state(mat, t_p, melt_f, vap_f, p_amb_wall);
     for (var wf = 0u; wf < 6u; wf = wf + 1u) {
       let tw = w_temps[wf];
       let d_face = max(0.0, gaps[wf]);
@@ -1109,12 +1174,12 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         q_watts = q_watts + q_rad_w;
       }
       let dq_face = (q_watts * dt_w) / max(mass, 1.0e-9);
-      let h_eq_w = g2_h_from_state(mat, tw, select(0.0, 1.0, tw >= tm_w), select(0.0, 1.0, tw >= tb_w), p_amb_live);
+      let h_eq_w = g2_h_from_state(mat, tw, select(0.0, 1.0, tw >= tm_w), select(0.0, 1.0, tw >= tb_w), p_amb_wall);
       let max_step = 0.5 * abs(h_eq_w - h_cur_w);
       dq_wall_spec = dq_wall_spec + clamp(dq_face, -max_step, max_step);
     }
     if (abs(dq_wall_spec) > 1.0e-3) {
-      let st_w = g2_state_from_h(mat, h_cur_w + dq_wall_spec, p_amb_live);
+      let st_w = g2_state_from_h(mat, h_cur_w + dq_wall_spec, p_amb_wall);
       t_p = st_w.x;
       melt_f = st_w.y;
       vap_f = st_w.z;
@@ -1132,8 +1197,9 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // 3. Emergent continuum real-gas pressure-gradient acceleration a = -(1/rho_parcel) * grad(P_gas)
-  //    Strictly gated by law_press & law_mech! ZERO empirical buoyancy!
+  // 3. Emergent continuum real-gas pressure-gradient acceleration a = -(1/rho_inertia) * grad(P_gas)
+  //    Strictly gated by law_press & law_mech! Obeys Newton's 2nd Law a = F/m = -(V_eff / m) * grad(P)
+  //    so coarse condensed parcels (e.g. 8 kg boiling water in 0.008 m^3) never accelerate 1,667x too fast!
   let is_gas_like = (mat.nuc2.y >= 2.5) || (vap_f > 0.1) || (gas_prod_f > 0.01);
   if (is_gas_like && law_press && law_mech && gp.step_cfg.x > 0.0) {
     let gp_v = cell_grad_prod[aid * 9u + 0u];
@@ -1143,7 +1209,9 @@ fn sse1_gate2_particle_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rho_cond = max(rho_gas, select(mat.mech.x, mat.em.x, mat.em.x > 0.0));
     let gas_w = select(clamp(max(vap_f, gas_prod_f), 0.0, 1.0), 1.0, mat.nuc2.y >= 2.5);
     let rho_parcel = max(0.25, mix(rho_cond, rho_gas, gas_w));
-    var dv = -(grad_p / rho_parcel) * dt;
+    let eff_cell_v = max(dx * dx * dx, max(vel_v0.w, 1.0e-12));
+    let rho_inertia = max(rho_parcel, mass / eff_cell_v);
+    var dv = -(grad_p / rho_inertia) * dt;
     let dv_cap = 0.25 * dx / max(1.0e-5, dt);
     let dv_len = length(dv);
     if (dv_len > dv_cap) {
@@ -1516,7 +1584,7 @@ export function createSse1Gate2ReactionOperator(device, {
     return buf;
   };
 
-  const paramsBuf = alloc(128, GPU_USAGE.UNIFORM | GPU_USAGE.COPY_DST, 'ulg2-sse1-gate2-params');
+  const paramsBuf = alloc(144, GPU_USAGE.UNIFORM | GPU_USAGE.COPY_DST, 'ulg2-sse1-gate2-params');
   const rulesBuf = alloc(
     Math.max(SSE1_GATE2_RULE_BYTES, Math.min(MAX_SSE1_GATE2_RULES, Math.max(1, gate12Bundle.reactionCount)) * SSE1_GATE2_RULE_BYTES),
     GPU_USAGE.STORAGE | GPU_USAGE.COPY_DST,
@@ -1551,12 +1619,15 @@ export function createSse1Gate2ReactionOperator(device, {
   const bgAudit1 = mkBg(pipes.audit1, [paramsBuf, pSoaBuf, mpmMetaBuf, materialBuf, polytopeBuf, rxnStateBuf, auditPartialsBuf], 'bg-sse1-audit-1');
   const bgAudit2 = mkBg(pipes.audit2, [paramsBuf, auditPartialsBuf, auditOutBuf], 'bg-sse1-audit-2');
 
-  const paramsRaw = new ArrayBuffer(128);
+  const paramsRaw = new ArrayBuffer(144);
   const pu32 = new Uint32Array(paramsRaw);
   const pf32 = new Float32Array(paramsRaw);
   let lastParamsSig = '';
   let currentWall = wallBoundary || null;
   let currentAmbientPressurePa = Math.max(0.0, Number.isFinite(Number(ambientPressurePa)) ? Number(ambientPressurePa) : 101325.0);
+  let currentAmbientTempK = 293.15;
+  let currentAmbientHumidity = 0.0;
+  let currentAmbientAirEnabled = false;
   let currentThermalEnabled = true;
   let currentReactionsEnabled = true;
   let currentPressureEnabled = true;
@@ -1572,6 +1643,15 @@ export function createSse1Gate2ReactionOperator(device, {
     if (lawOverrides && typeof lawOverrides === 'object') {
       if (lawOverrides.ambientPressurePa !== undefined && lawOverrides.ambientPressurePa !== null && Number.isFinite(Number(lawOverrides.ambientPressurePa)) && Number(lawOverrides.ambientPressurePa) >= 0) {
         currentAmbientPressurePa = Math.max(0.0, Number(lawOverrides.ambientPressurePa));
+      }
+      if (lawOverrides.ambientTempK !== undefined && Number.isFinite(Number(lawOverrides.ambientTempK)) && Number(lawOverrides.ambientTempK) >= 1.9) {
+        currentAmbientTempK = Number(lawOverrides.ambientTempK);
+      }
+      if (lawOverrides.ambientHumidity !== undefined && Number.isFinite(Number(lawOverrides.ambientHumidity))) {
+        currentAmbientHumidity = Math.max(0.0, Math.min(1.0, Number(lawOverrides.ambientHumidity)));
+      }
+      if (lawOverrides.ambientAirEnabled !== undefined) {
+        currentAmbientAirEnabled = Boolean(lawOverrides.ambientAirEnabled);
       }
       if (lawOverrides.thermalEnabled !== undefined) {
         currentThermalEnabled = lawOverrides.thermalEnabled !== false;
@@ -1624,8 +1704,9 @@ export function createSse1Gate2ReactionOperator(device, {
       | (hasBoxBounds ? 4 : 0)
       | (currentPressureEnabled ? 8 : 0)
       | (currentMechEnabled ? 16 : 0)
-      | ((currentRadiationEnabled && currentThermalEnabled) ? 32 : 0);
-    const sig = `${dtSafe}|${flagsU32}|${currentAmbientPressurePa}|${currentGravityMag}|${tXm},${tXp},${tYm},${tYp},${tZm},${tZp}|${wallLayer}|${wallRateScale}|${bMin.join(',')}|${bMax.join(',')}`;
+      | ((currentRadiationEnabled && currentThermalEnabled) ? 32 : 0)
+      | (currentAmbientAirEnabled ? 64 : 0);
+    const sig = `${dtSafe}|${flagsU32}|${currentAmbientPressurePa}|${currentAmbientTempK}|${currentAmbientHumidity}|${currentGravityMag}|${tXm},${tXp},${tYm},${tYp},${tZm},${tZp}|${wallLayer}|${wallRateScale}|${bMin.join(',')}|${bMax.join(',')}`;
     if (sig === lastParamsSig) return;
     lastParamsSig = sig;
     pu32[0] = nx;
@@ -1660,6 +1741,10 @@ export function createSse1Gate2ReactionOperator(device, {
     pf32[29] = Number(bMax[1]) || 0;
     pf32[30] = Number(bMax[2]) || 0;
     pf32[31] = 1.0;
+    pf32[32] = currentAmbientTempK;
+    pf32[33] = currentAmbientHumidity;
+    pf32[34] = currentAmbientAirEnabled ? 1.0 : 0.0;
+    pf32[35] = 0.0;
     device.queue.writeBuffer(paramsBuf, 0, paramsRaw);
   }
 

@@ -1118,10 +1118,12 @@ export function createSchroederSpatialDirectoryBuilderGpu(device, {
   }
 
   // Exact signed Schroeder cell index of domainMin relative to chartOrigin!
+  // Add 1e-9 sub-ULP tolerance so double-float (originHi + originLo) roundoff
+  // (~2.7e-17) when chartOrigin === minM never underflows Math.floor(0) to -1!
   const tileMin = [
-    Math.floor((minM[0] - chartOrigin[0]) / dx),
-    Math.floor((minM[1] - chartOrigin[1]) / dx),
-    Math.floor((minM[2] - chartOrigin[2]) / dx)
+    Math.floor((minM[0] - chartOrigin[0]) / dx + 1e-9),
+    Math.floor((minM[1] - chartOrigin[1]) / dx + 1e-9),
+    Math.floor((minM[2] - chartOrigin[2]) / dx + 1e-9)
   ];
 
   const safeEntityCount = Math.max(0, Math.trunc(Number(entityCount) || 0));

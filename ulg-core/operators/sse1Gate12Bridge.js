@@ -388,10 +388,26 @@ export function resolveGate12MaterialDescriptor(rawKey, {
     }
   }
 
-  // 4. Molar mass strictly from periodic-table stoichiometry
-  const molarMassKgMol = parsed
-    ? finitePos(formulaMolarMassKgPerMol(parsed.atomCounts), finitePos(eng?.molarMassKgMol, 0.02897))
-    : finitePos(eng?.molarMassKgMol, finitePos((elBank?.atomicMassU || 0) * 1e-3, 0.02897));
+  // 4. Molar mass strictly from periodic-table stoichiometry (and CIPM-2007 derived
+  //    mixture molar mass / R_spec for atmospheric carrier mixtures like `air` so
+  //    ideal-gas partial pressure P = rho * R_spec * T agrees identically with Studio's
+  //    Amagat room-air initialization).
+  const isAtmMix = isAtmosphericMixtureKey(displayKey);
+  const molarMassFromThermal = isAtmMix
+    ? finitePos(
+      thermalTableEntry?.molarMassKgPerMol ?? thermalTableEntry?.molarMassKgMol,
+      (Number.isFinite(Number(thermalTableEntry?.specificGasConstantJPerKgK))
+        && Number(thermalTableEntry.specificGasConstantJPerKgK) > 1)
+        ? (R_GAS_SI / Number(thermalTableEntry.specificGasConstantJPerKgK))
+        : 0.02896546
+    )
+    : NaN;
+  const molarMassKgMol = finitePos(
+    molarMassFromThermal,
+    parsed
+      ? finitePos(formulaMolarMassKgPerMol(parsed.atomCounts), finitePos(eng?.molarMassKgMol, 0.02897))
+      : finitePos(eng?.molarMassKgMol, finitePos((elBank?.atomicMassU || 0) * 1e-3, 0.02897))
+  );
   const rSpecGas = R_GAS_SI / Math.max(1e-4, molarMassKgMol);
 
   // 5. Phase transition temperatures (calibrated Gate 1/2 coexistence phases take precedence;

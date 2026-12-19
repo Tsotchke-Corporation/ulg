@@ -763,14 +763,22 @@ fn mpm_sse1_cell_reduce_p2g(
           let rho_liq = select(rho_sol, max(100.0, mat.em.y), mat.em.y > 10.0);
           let rho_gas_r = select(max(0.05, mat.mech.x), max(0.05, mat.em.z), mat.em.z > 0.01);
           let rho0 = select(mix(rho_sol, rho_liq, melt_f), rho_gas_r, is_gas);
-          let k_mat = select(max(1.0e8, mat.mech.y), max(1.0e3, mat.mech.y), is_gas);
+          let r_spec_g = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+          let p_ref_g = select(101325.0, max(100.0, p_amb), p_amb > 100.0);
+          let cp_g_k = select(max(120.0, mat.thermo.z), max(120.0, mat.nuc.w), mat.nuc.w > 1.0);
+          let gamma_g = clamp(cp_g_k / max(cp_g_k - r_spec_g, 0.25 * cp_g_k), 1.15, 1.67);
+          let k_mat = select(max(1.0e8, mat.mech.y), max(1.0e3, gamma_g * p_ref_g), is_gas);
           let g_mat_raw = select(max(0.0, mat.mech.z), 0.0, is_gas);
           let t_hom = clamp(t_p / max(t_melt, 4.0), 0.0, 1.0);
           let g_soft_t = max(0.18, 1.0 - 0.55 * t_hom * sqrt(t_hom));
           let g_mat = g_mat_raw * g_soft_t;
           let cp_mat = eshkol_phase_cp(mat, melt_f, vap_f, mat.nuc2.y >= 2.5).w;
           let k_th = eshkol_phase_kth(mat, melt_f, is_gas, t_p, t_boil);
-          let stiff_scale = min(1.0, (rho0 * cfl_r2) / max(1.0e3, k_mat + 1.3333333 * g_mat_raw));
+          let intact_tens = select((1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg), 0.0, is_gas);
+          let rubble_cfl = select(0.0, 0.12 * (1.0 - melt_f), dmg > 0.75 && !is_gas);
+          let g_cfl = g_mat_raw * max(intact_tens, rubble_cfl);
+          let rho_cfl = select(rho0, max(0.01, mass / max(vol0, 1.0e-12)), is_gas);
+          let stiff_scale = min(1.0, (rho_cfl * cfl_r2) / max(1.0e3, k_mat + 1.3333333 * g_cfl));
           let k_num = k_mat * stiff_scale; let g_num = g_mat * stiff_scale;
           let f0 = p_soa[3u * cap + pi].xyz; let f1 = p_soa[4u * cap + pi].xyz;
           let c0 = c0_v.xyz; let c1 = p_soa[7u * cap + pi].xyz; let c2 = p_soa[8u * cap + pi].xyz;
@@ -778,7 +786,6 @@ fn mpm_sse1_cell_reduce_p2g(
           let det_f = mat3_det(F);
           let J = select(0.35, clamp(det_f, 0.35, 3.0), det_f > 0.05);
           let j_mech = J;
-          let intact_tens = select((1.0 - melt_f) * (1.0 - dmg) * (1.0 - dmg), 0.0, is_gas);
           let k_vol = select(k_num * intact_tens, k_num * mix(1.0, 0.45, melt_f), j_mech < 1.0);
           let p_solid = select(0.0, eshkol_iso_pressure(j_mech, k_vol), law_eos);
           var p_cap = 0.0;
@@ -794,9 +801,17 @@ fn mpm_sse1_cell_reduce_p2g(
             let p_laplace = (2.0 * sigma_t / max(dx_min, 1.0e-4)) * stretch * pinch_fade * smoothstep(0.15, 0.65, melt_f);
             p_cap = min(p_laplace, 0.25 * k_num);
           }
-          let p_liq_eos = select(0.0, -max(0.0, eshkol_tait_pressure(clamp(j_mech, 0.5, 2.0), k_num * 0.12, 7.0)), law_eos && law_press);
+          let rho_g_eq = clamp(p_ref_g / max(r_spec_g * max(t_p, 10.0), 1.0), 0.01, 500.0);
+          let rho_cond_p = max(100.0, mix(rho_sol, rho_liq, melt_f));
+          let vf_p = select(vap_f, 1.0, mat.nuc2.y >= 2.5);
+          let v_eq_p = mass * ((1.0 - vf_p) / rho_cond_p + vf_p / rho_g_eq);
+          let is_underexp_g = is_gas && ((mat.nuc2.y < 2.5 && vap_f > 0.5) || (mat.nuc2.y >= 2.5 && vol0 < 0.25 * v_eq_p)) && (v_eq_p > vol0 * J * 1.05);
+          let eta_phase = select(1.0, v_eq_p / max(vol0 * J, 1.0e-12), is_underexp_g);
+          let drive_exp = select(0.0, min(1.2, 0.20 * log(max(1.0, eta_phase))), is_underexp_g);
+          let p_liq_eos = select(0.0, -max(0.0, eshkol_tait_pressure(clamp(j_mech, 0.55, 2.0), k_num * 0.20, 3.0)), law_eos);
           let p_liq = p_liq_eos + p_cap;
-          let p_gas = select(0.0, -k_num * clamp((1.0 / clamp(J, 0.4, 3.0)) - 1.0, -0.25, 2.5), law_eos && law_press);
+          let eta_j = 1.0 / clamp(J, 0.35, 3.0);
+          let p_gas = select(0.0, -k_num * clamp(max(0.0, eta_j - 1.0) + drive_exp, 0.0, 2.0), law_eos && law_press);
           let p_iso = select(mix(p_solid, p_liq, smoothstep(0.45, 0.85, melt_f)), p_gas, is_gas);
           let rubble_shear = select(0.0, 0.12 * (1.0 - melt_f), dmg > 0.75 && j_mech < 1.0 && !is_gas);
           let g_eff = select(0.0, g_num * max(intact_tens, rubble_shear), law_eos);
@@ -844,7 +859,11 @@ fn mpm_sse1_cell_reduce_p2g(
           let fx = clamp(gx - f32(bx), 0.0, 2.0);
           let fy = clamp(gy - f32(by), 0.0, 2.0);
           let fz = clamp(gz - f32(bz), 0.0, 2.0);
-          let alpha_f_p2g = select(0.0, clamp(eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min), 1.0e-4, 0.25), law_thermal);
+          let alpha_f_mol = select(0.0, clamp(eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min), 1.0e-4, 0.25), law_thermal);
+          let s_xy_th = 0.5 * (c0.y + c1.x); let s_xz_th = 0.5 * (c0.z + c2.x); let s_yz_th = 0.5 * (c1.z + c2.y);
+          let s_mag_th = sqrt(max(0.0, 2.0 * (c0.x * c0.x + c1.y * c1.y + c2.z * c2.z + 2.0 * (s_xy_th * s_xy_th + s_xz_th * s_xz_th + s_yz_th * s_yz_th))));
+          let fluid_mob_th = select(smoothstep(0.05, 0.35, melt_f), 1.0, is_gas);
+          let alpha_f_p2g = select(0.0, clamp(alpha_f_mol + 0.212 * s_mag_th * dt * fluid_mob_th, 1.0e-4, 0.25), law_thermal);
           let mcp_cond = mass * cp_mat * alpha_f_p2g;
           let dt_temp = clamp(sth.w - 300.0, -299.0, 9500.0);
           let pin_f = select(0.0, 1.0, ((mt.flags & 1u) != 0u) && (melt_f < 0.55));
@@ -1094,6 +1113,7 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let law_fracture = !explicit_laws || ((mp.counts.z & 8u) != 0u);
   let law_air = explicit_laws && ((mp.counts.z & 16u) != 0u);
   let law_thexp = !explicit_laws || ((mp.counts.z & 32u) != 0u);
+  let law_press = !explicit_laws || ((mp.counts.z & 128u) != 0u);
   let law_rad = !explicit_laws || ((mp.counts.z & 256u) != 0u);
   let dt = mp.origin_dt.w;
   let law_mech = (!explicit_laws || ((mp.counts.z & 512u) != 0u)) && (dt > 0.0);
@@ -1163,11 +1183,30 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cy_i = clamp(by + 1, 1, i32(ny) - 2);
   let cz_i = clamp(bz + 1, 1, i32(nz) - 2);
   if (law_thermal && dt > 0.0) {
-    var h_cur = eshkol_h_from_state(t_p, melt_f, vap_f, mat, pb);
+    var pb_th = pb;
+    if (!is_gas_m && vap_f > 0.5 && t_p < pb.y - 1.0 && law_air && rh_amb > 0.0 && dh_vap > 1.0e4) {
+      let r_s_d = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+      let t_b1_d = select(max(t_melt + 50.0, mat.thermo.y), max(4.0, mat.thermo.y), mat.thermo.y > 1.0);
+      let t_amb_d = clamp(mp.fsi1.w, 10.0, 6500.0);
+      let p_sat_amb_d = 101325.0 * exp(clamp(-(dh_vap / r_s_d) * (1.0 / t_amb_d - 1.0 / t_b1_d), -30.0, 12.0));
+      let p_v_dew = clamp(rh_amb * p_sat_amb_d, 10.0, select(max(100.0, p_amb), 101325.0, p_amb < -0.5));
+      pb_th = eshkol_phase_bounds(mat, p_v_dew);
+    }
+    var h_cur = eshkol_h_from_state(t_p, melt_f, vap_f, mat, pb_th);
     if (t_w_sum > 1.0e-4) {
       let t_grid = t_grid_sum / t_w_sum;
-      // Exact First-Law conservative Fourier exchange (matches P2G mcp_cond = m * cp * alpha_f identically)
-      let alpha_th = clamp(eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min), 1.0e-4, 0.25);
+      // Exact First-Law conservative Fourier + Smagorinsky sub-grid convective eddy exchange
+      // (uses start-of-step APIC velocity gradient C identically to P2G so sum(m*cp*alpha*(T_grid-T_p)) == 0)
+      let c0_prev_th = p_soa[6u * cap + pi].xyz;
+      let c1_prev_th = p_soa[7u * cap + pi].xyz;
+      let c2_prev_th = p_soa[8u * cap + pi].xyz;
+      let s_xy_g = 0.5 * (c0_prev_th.y + c1_prev_th.x);
+      let s_xz_g = 0.5 * (c0_prev_th.z + c2_prev_th.x);
+      let s_yz_g = 0.5 * (c1_prev_th.z + c2_prev_th.y);
+      let s_mag_g = sqrt(max(0.0, 2.0 * (c0_prev_th.x * c0_prev_th.x + c1_prev_th.y * c1_prev_th.y + c2_prev_th.z * c2_prev_th.z + 2.0 * (s_xy_g * s_xy_g + s_xz_g * s_xz_g + s_yz_g * s_yz_g))));
+      let fluid_mob_g = select(smoothstep(0.05, 0.35, melt_f), 1.0, is_gas_cur);
+      let alpha_mol_g = clamp(eshkol_fourier_cond_alpha(k_th, rho0, cp_mat, dt, dx_min), 1.0e-4, 0.25);
+      let alpha_th = clamp(alpha_mol_g + 0.212 * s_mag_g * dt * fluid_mob_g, 1.0e-4, 0.25);
       h_cur = max(120.0 * 1.9, h_cur + cp_mat * (t_grid - t_p) * alpha_th);
     }
     // 6-Ray Symmetric Non-Contact Radiative Transfer + Ambient Stefan-Boltzmann Cooling
@@ -1247,7 +1286,7 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
       let alpha_air = clamp((h_air * dt) / max(rho0 * cp_mat * dx_min, 1.0e-4), 0.0, 0.05);
       h_cur = max(120.0 * 1.9, h_cur + cp_mat * dt_air * alpha_air);
     }
-    let th_out = eshkol_state_from_h(h_cur, mat, pb);
+    let th_out = eshkol_state_from_h(h_cur, mat, pb_th);
     t_p = th_out.x;
     melt_f = th_out.y;
     vap_f = th_out.z;
@@ -1258,17 +1297,21 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   // Archimedes hydrostatic ambient air buoyancy + gas/condensed aerodynamic drag
-  if (law_air && rho_air_amb > 0.0) {
-    let is_gas_post = is_gas_m || (vap_f > 0.5);
+  // Active for all bodies when air3 is enabled, and for vaporized gas plumes inside
+  // any atmospheric-pressure container (p_amb > 1000 Pa -> rho_atm = P_amb / (R_air * T_amb)).
+  let is_gas_post = is_gas_m || (vap_f > 0.5);
+  let rho_atm_gas = select(0.0, clamp(p_amb / max(287.05 * clamp(mp.fsi1.w, 50.0, 6500.0), 1.0), 0.0, 20.0), is_gas_post && !law_air && p_amb > 1000.0 && law_press);
+  let rho_air_eff = select(rho_air_amb, rho_atm_gas, !law_air);
+  if (rho_air_eff > 0.0) {
     let r_s_b = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
     let p_b_eff = select(101325.0, max(100.0, p_amb), p_amb > 100.0);
     let rho_g_t = clamp(p_b_eff / max(r_s_b * max(t_p, 10.0), 1.0), 0.01, 500.0);
     let rho_eff_b = select(mix(rho_sol, rho_liq, melt_f), rho_g_t, is_gas_post);
-    let buoy_ratio = clamp(rho_air_amb / max(rho_eff_b, 0.02), 0.0, 4.0);
+    let buoy_ratio = clamp(rho_air_eff / max(rho_eff_b, 0.02), 0.0, 4.0);
     v_new = v_new - grav * (buoy_ratio * dt);
     let v_spd = length(v_new);
     let cd_f = select(0.45, 1.25, is_gas_post);
-    let drag_rate = clamp((cd_f * rho_air_amb * (0.2 + v_spd)) / max(rho_eff_b * dx_min, 1.0e-3), 0.0, 12.0);
+    let drag_rate = clamp((cd_f * rho_air_eff * (0.2 + v_spd)) / max(rho_eff_b * dx_min, 1.0e-3), 0.0, 12.0);
     v_new = v_new * exp(-drag_rate * dt);
   }
   // 3D Brackbill CSF Curvature + Marangoni Thermocapillary Surface Tension
@@ -1384,7 +1427,29 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let is_cond_liq = !is_gas_m && (vap_f <= 0.5) && (melt_f >= 0.65);
   let has_cap_st = law_st && (mat.nuc2.w > 1.0e-5);
   let j_max_eff = select(3.0, select(1.02, 1.35, has_cap_st), is_cond_liq);
-  let J_new = select(0.35, clamp(det_trial, 0.35, j_max_eff), det_trial > 0.05);
+  var J_new = select(0.35, clamp(det_trial, 0.35, j_max_eff), det_trial > 0.05);
+  // First-principles phase-change (V0, J) volumetric expansion & condensation contraction:
+  // boiling vapor and reaction-born permanent gas expand smoothly toward V_eq = m / rho_gas(T, P)
+  // while absorbing volumetric strain into V0 so F stays well-conditioned; condensing vapor
+  // contracts cleanly back to V_cond = m / rho_cond. Quiescent room air & humidity stay exact.
+  var vol0_next = vel_v0.w;
+  if (law_press && dt > 0.0) {
+    let r_spec_gv = select(287.0, max(10.0, mat.nuc.y), mat.nuc.y > 1.0);
+    let p_ref_gv = select(101325.0, max(100.0, p_amb), p_amb > 100.0);
+    let rho_g_eqv = clamp(p_ref_gv / max(r_spec_gv * max(t_p, 10.0), 1.0), 0.01, 500.0);
+    let rho_cond_v = max(100.0, mix(rho_sol, rho_liq, melt_f));
+    let vf_gv = select(vap_f, 1.0, is_gas_m);
+    let v_cond_p = mass / rho_cond_v;
+    let v_eq_gv = mass * ((1.0 - vf_gv) / rho_cond_v + vf_gv / rho_g_eqv);
+    let should_expand_v = ((!is_gas_m && vap_f > 0.5) || (is_gas_m && vel_v0.w < 0.25 * v_eq_gv)) && (vel_v0.w < v_eq_gv);
+    if (should_expand_v) {
+      let v_grow = min(v_eq_gv, max(vel_v0.w * max(J_new, 1.0), vel_v0.w * exp(clamp(18.0 * dt, 0.0, 0.30))));
+      J_new = clamp(J_new * (vel_v0.w / max(v_grow, 1.0e-12)), 0.5, 2.5);
+      vol0_next = v_grow;
+    } else if (!is_gas_m && vap_f <= 0.5 && vel_v0.w > 1.25 * v_cond_p) {
+      vol0_next = max(v_cond_p, vel_v0.w * exp(-clamp(18.0 * dt, 0.0, 0.45)));
+    }
+  }
   if (melt_f >= 0.65 || is_gas_m || vap_f > 0.5 || !(det_trial > 0.05)) {
     let s_iso = pow(J_new, 1.0 / 3.0);
     F_new = mat3x3<f32>(vec3<f32>(s_iso, 0.0, 0.0), vec3<f32>(0.0, s_iso, 0.0), vec3<f32>(0.0, 0.0, s_iso));
@@ -1454,7 +1519,7 @@ fn mpm_sse1_g2p_svd(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   p_soa[pi] = vec4<f32>(pos_new, mass);
-  p_soa[cap + pi] = vec4<f32>(v_new, vel_v0.w);
+  p_soa[cap + pi] = vec4<f32>(v_new, vol0_next);
   p_soa[2u * cap + pi] = vec4<f32>(melt_f, dmg, eq_pl, t_p);
   p_soa[3u * cap + pi] = vec4<f32>(F_new[0], J_new);
   p_soa[4u * cap + pi] = vec4<f32>(F_new[1], p_soa[4u * cap + pi].w);

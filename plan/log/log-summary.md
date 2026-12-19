@@ -8,6 +8,46 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-18
+
+- Fixed Eshkol SSE1 first-principles liquid mechanics, vapor-air equilibrium, and
+  rigid–fluid lockstep coupling across all Studio MLS-MPM water demos on
+  `fix/sse1-first-principles-liquid-mechanics` (strict publication hold active):
+  - Fixed `3.25×` (`H2O`) / `1.82×` (`Hg`) / `1.64×` (`Fe`) solid-shear dilution
+    of liquid bulk stiffness in `eshkol_mpm_emitter.c` using phase-active `g_cfl`,
+    gated CFL-certified Tait liquid EOS `(B = 0.20 k_num, gamma = 3)` on `law_eos`,
+    and added acoustic-hydrostatic Mach CFL internal substepping
+    (`internalSubstepsPerStep`) in `studioSse1Adapter.js` (`water-realtime` runs
+    at `2.67× RT` with full-depth waves and Worthington splash jet instead of
+    zero-pressure pancake collapse).
+  - Eliminated `5 MPa` Step-1 room-air explosions, `373 K` boiling steam bombs,
+    and giant `44 cm` ceiling ice diamonds / wall blobs in `water-cycle` and
+    `sodium-water` via Amagat multi-level gas control volumes, Clausius–Clapeyron
+    `P_sat(T)` saturation caps, Newton's 2nd Law parcel inertia `rho_inertia`,
+    CIPM-2007 dry-air molar mass, Dalton partial-pressure dewpoint `p_v_dew` for
+    sub-boiling ambient humidity, and physical condensed droplet radius conservation.
+  - Restored strict `1:1` lockstep `solidCouplingChunkSubsteps = 1` in
+    `studioSse1Adapter.js` so dense Co-60 plunges deeply into water in
+    `cherenkov-pool` instead of bouncing on a surface trampoline.
+  - Fixed Eshkol SSE1 steam boiling, volumetric expansion, and canonical white
+    cloud rendering: added exact First-Law conservative Smagorinsky sub-grid
+    convective eddy diffusivity, smooth `(vol0, J)` gas expansion, and
+    headspace Archimedes buoyancy in `eshkol_mpm_emitter.c`; dogfooded ULG's
+    canonical Lorenz–Mie `dispersedMediumOptics` producer + topology-stable
+    ownership carry-forward and `is_sub_boil_unexp` ambient-humidity wake guard
+    in `studioSse1Adapter.js`; enabled zero-count gas continuity and alias-safe
+    resolution in `sphPhaseSceneContracts.js`; and upgraded suspended mist to a
+    3D $SO(3)$-invariant Wendland $C^2$ spherical cloud kernel confined inside
+    container walls (`sphRenderWgsl.js`, `sphRenderFieldSpatialGridGpu.js`).
+  - Verified visually across all post-fix headless Vulkan `.mp4` captures
+    (`water-realtime`, `water-cycle`, `sodium-water`, `cherenkov-pool`,
+    `mercury-water-drop`, and billowing `iron-ice-quench` steam eruption,
+    `0/0/0` errors), all native Vulkan suites, host `npm test`, `npm run build`,
+    and 12 new ICC incident invariants + clean-HEAD oracle
+    `ulg-sse1-first-principles-liquid-mechanics`.
+    Detailed branch log:
+    [`detail/fix--sse1-first-principles-liquid-mechanics.md`](detail/fix--sse1-first-principles-liquid-mechanics.md).
+
 ## 2026-12-16
 
 - Landed `feat/workshop-dynamic-schroeder-tree` (`02b4b118`, authorized merge

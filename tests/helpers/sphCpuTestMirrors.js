@@ -3750,8 +3750,18 @@ function buildSphRenderFieldCpuTestImpl({
           if (phaseWeight <= 0) continue;
           const particle = normalizedPositionFromRenderRow(renderRows, renderOffset, fieldPadding, refEdgeM);
           const particleRadiusM = finiteNumber(renderRows[renderOffset + 13], 0);
+          const particleVolumeRatioJ = finiteNumber(renderRows[renderOffset + 14], 1);
+          const gasExpGain = (surface.phaseId === 3 && particleVolumeRatioJ > 1.02)
+            ? Math.min(4.0, Math.max(1.0, Math.cbrt(particleVolumeRatioJ)))
+            : 1.0;
+          const gasSupportRatio = Math.sqrt((surface.isolation + surface.subtract) / Math.max(surface.subtract, 1e-12));
+          const maxGasExpRNorm = Math.min(0.092 * fieldSpan, (5.8 / Math.max(resolution, 1)) / Math.max(gasSupportRatio, 1.0));
+          const baseParticleRadiusNorm = particleRadiusM * particleRadiusNormScale;
+          const effParticleRadiusNorm = (surface.phaseId === 3 && particleVolumeRatioJ > 1.02)
+            ? Math.max(baseParticleRadiusNorm, Math.min(baseParticleRadiusNorm * gasExpGain, maxGasExpRNorm))
+            : baseParticleRadiusNorm;
           const particleRadiusNorm = particleRadiusScale > 0 && particleRadiusM > 0
-            ? Math.max(particleRadiusM * particleRadiusNormScale, particleRadiusFloorNorm)
+            ? Math.max(effParticleRadiusNorm, particleRadiusFloorNorm)
             : 0;
           const fullParticleStrength = particleRadiusNorm > 0
             ? (surface.isolation + surface.subtract) * particleRadiusNorm ** 2

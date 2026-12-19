@@ -653,7 +653,9 @@ fn compute_particle_brick_bounds(
             clamp(params.field_padding + (row0.y / ref_edge) * span, 0.001, 0.999),
             clamp(params.field_padding + (row0.z / ref_edge) * span, 0.001, 0.999)
           );
-          let support_cells = clamp(max((row3.y * span / ref_edge) * res_f, 3.6), 1.0, 6.0);
+          let mist_exp_r_m = row3.y * clamp(pow(max(row3.z, 1.0), 1.0 / 3.0), 1.0, 4.0);
+          let mist_exp_floor = select(3.2, 2.3 + 0.65 * clamp(pow(row3.z, 1.0 / 3.0) - 1.0, 0.0, 3.0), row3.z > 1.05);
+          let support_cells = clamp(max((mist_exp_r_m * span / ref_edge) * res_f, mist_exp_floor), 1.0, 4.2);
           let pc = p * res_f;
           let pad = vec3<f32>(support_cells + 0.01);
           let min_c = vec3<u32>(clamp(floor(pc - pad), vec3<f32>(0.0), vec3<f32>(max_cell_f)));
@@ -696,9 +698,18 @@ fn compute_particle_brick_bounds(
     sqrt(0.75 * inv_resolution * inv_resolution + 0.000001),
     particle_radius_scale > 0.0
   );
+  let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+  let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+  let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+  let base_p_r_norm = row3.y * particle_radius_norm_scale;
+  let eff_p_r_norm = select(
+    base_p_r_norm,
+    max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+    phase_id == 3.0 && row3.z > 1.02
+  );
   let particle_radius_norm = select(
     0.0,
-    max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+    max(eff_p_r_norm, particle_radius_floor_norm),
     particle_radius_scale > 0.0 && row3.y > 0.0
   );
   let full_particle_strength = select(
@@ -1442,11 +1453,18 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
                 clamp(params.field_padding + (row0.y / ref_edge) * span, 0.001, 0.999),
                 clamp(params.field_padding + (row0.z / ref_edge) * span, 0.001, 0.999)
               );
-              let support_cells = clamp(max((row3.y * span / ref_edge) * f32(resolution), 3.6), 1.0, 6.0);
-              let wx = max(0.0, 1.0 - abs(f32(x) - dispersed_particle.x * f32(resolution)) / support_cells) / support_cells;
-              let wy = max(0.0, 1.0 - abs(f32(y) - dispersed_particle.y * f32(resolution)) / support_cells) / support_cells;
-              let wz = max(0.0, 1.0 - abs(f32(z) - dispersed_particle.z * f32(resolution)) / support_cells) / support_cells;
-              let cell_weight = wx * wy * wz;
+              let mist_exp_r_m = row3.y * clamp(pow(max(row3.z, 1.0), 1.0 / 3.0), 1.0, 4.0);
+              let mist_exp_floor = select(3.2, 2.3 + 0.65 * clamp(pow(row3.z, 1.0 / 3.0) - 1.0, 0.0, 3.0), row3.z > 1.05);
+              let support_cells = clamp(max((mist_exp_r_m * span / ref_edge) * f32(resolution), mist_exp_floor), 1.0, 4.2);
+              let pad_lo = params.field_padding - 0.5 * inv_resolution;
+              let pad_hi = 1.0 - params.field_padding + 0.5 * inv_resolution;
+              let in_container = cell.x >= pad_lo && cell.x <= pad_hi
+                && cell.y >= pad_lo && cell.y <= pad_hi
+                && cell.z >= pad_lo && cell.z <= pad_hi;
+              let d_mist = vec3<f32>(f32(x), f32(y), f32(z)) - dispersed_particle * f32(resolution);
+              let r_mist = length(d_mist) / support_cells;
+              let u_mist = select(0.0, max(0.0, 1.0 - r_mist), in_container);
+              let cell_weight = (u_mist * u_mist * u_mist * (1.0 + 3.0 * r_mist)) * (2.0889086 / (support_cells * support_cells * support_cells));
               if (cell_weight > 0.0) {
                 let companion_rho_raw = render_row2(companion_index).x;
                 let companion_rho = select(1000.0, companion_rho_raw, companion_rho_raw > 100.0);
@@ -1525,9 +1543,18 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
           clamp(params.field_padding + (row0.y / ref_edge) * span, 0.001, 0.999),
           clamp(params.field_padding + (row0.z / ref_edge) * span, 0.001, 0.999)
         );
+        let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+        let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+        let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+        let base_p_r_norm = row3.y * particle_radius_norm_scale;
+        let eff_p_r_norm = select(
+          base_p_r_norm,
+          max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+          phase_id == 3.0 && row3.z > 1.02
+        );
         let p_rad = select(
           0.0,
-          max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+          max(eff_p_r_norm, particle_radius_floor_norm),
           particle_radius_scale > 0.0 && row3.y > 0.0
         );
         let full_str = select(
@@ -1596,9 +1623,18 @@ ${motionField ? '      render_motion_field[out_index] = vec4<f32>(0.0);' : ''}
       );
       let delta = cell - particle;
       let dist2 = dot(delta, delta);
+      let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+      let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+      let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+      let base_p_r_norm = row3.y * particle_radius_norm_scale;
+      let eff_p_r_norm = select(
+        base_p_r_norm,
+        max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+        phase_id == 3.0 && row3.z > 1.02
+      );
       let particle_radius_norm = select(
         0.0,
-        max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+        max(eff_p_r_norm, particle_radius_floor_norm),
         particle_radius_scale > 0.0 && row3.y > 0.0
       );
       let full_particle_strength = select(
@@ -1711,9 +1747,18 @@ ${motionField ? `  if (in_bounds) {
               clamp(params.field_padding + (row0.y / ref_edge) * span, 0.001, 0.999),
               clamp(params.field_padding + (row0.z / ref_edge) * span, 0.001, 0.999)
             );
+            let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+            let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+            let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+            let base_p_r_norm = row3.y * particle_radius_norm_scale;
+            let eff_p_r_norm = select(
+              base_p_r_norm,
+              max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+              phase_id == 3.0 && row3.z > 1.02
+            );
             let p_rad = select(
               0.0,
-              max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+              max(eff_p_r_norm, particle_radius_floor_norm),
               particle_radius_scale > 0.0 && row3.y > 0.0
             );
             let full_str = select(
@@ -1767,9 +1812,18 @@ ${motionField ? `  if (in_bounds) {
         );
         let delta = cell - particle;
         let dist2 = dot(delta, delta) + smear_sq;
+        let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+        let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+        let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+        let base_p_r_norm = row3.y * particle_radius_norm_scale;
+        let eff_p_r_norm = select(
+          base_p_r_norm,
+          max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+          phase_id == 3.0 && row3.z > 1.02
+        );
         let particle_radius_norm = select(
           0.0,
-          max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+          max(eff_p_r_norm, particle_radius_floor_norm),
           particle_radius_scale > 0.0 && row3.y > 0.0
         );
         let full_particle_strength = select(

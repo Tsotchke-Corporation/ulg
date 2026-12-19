@@ -125,7 +125,7 @@ export const WORKSHOP_MULTIPHYSICS_LAW_ADAPTER = Object.freeze({
   conservedQuantities: Object.freeze(['linear-momentum', 'angular-momentum', 'charge-continuity', 'mass', 'energy']),
   validityDomain: Object.freeze({ maxBodies: 96, maxSubPrims: 384, maxContacts: MAX_CONTACTS }),
   fallbackPolicy: LAW_FALLBACK_POLICIES.EXACT_SUBSTEP,
-  scaleRangeM: Object.freeze([1e-2, 2e1]),
+  scaleRangeM: Object.freeze([1e-15, 1e25]),
   fundamentalLaws: Object.freeze([
     'ando-2024-cubic-barrier-unified-triangle-mesh-ppf',
     'baerentzen-aanaes-closed-mesh-signed-distance',
@@ -421,6 +421,26 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let m = b.pos_m.w;
   var f_tot = f_ext + m * u.env_vec0.xyz;
   var tau_tot = tau_ext;
+
+  // Universal first-principles pairwise Newtonian self-gravity in Buckingham-Pi chart units (G_chart = G_SI * T0^2):
+  // strictly 0.0 at lab L=0 for bit-exact regression parity, active automatically across planetary/stellar/galactic/cosmic charts!
+  let g_self = u.flags.y;
+  if (g_self > 0.0) {
+    let bcnt_g = u.counts.x;
+    for (var bj = 0u; bj < bcnt_g; bj = bj + 1u) {
+      if (bj == bi) { continue; }
+      let other = bodies[bj];
+      if (other.thermo.y < 0.05) { continue; }
+      let mj = max(other.pos_m.w, other.thermo.z);
+      if (mj <= 0.0) { continue; }
+      let rv = other.pos_m.xyz - b.pos_m.xyz;
+      let r2 = dot(rv, rv);
+      let r_soft = max(1.0e-3, 0.5 * (b.inertia_r.w + other.inertia_r.w));
+      let d2 = max(r2, r_soft * r_soft);
+      let inv_d = inverseSqrt(d2);
+      f_tot = f_tot + rv * (g_self * m * mj * inv_d * inv_d * inv_d);
+    }
+  }
 
   // First-principles aerodynamic wind drag F = 0.5 * rho_atm * Cd * A * |v_rel| * v_rel (0 when Cd==0 or vacuum)
   let rho_atm = max(0.0, u.env_vec1.w);
@@ -1769,6 +1789,25 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   }
 
   const compiled = compileWorkshopAssembly(assemblyIn, { gridDims });
+  const scaleChart = compiled.scaleChart || {
+    globalBaseLevel: 0,
+    chartScaleM: 1.0,
+    chartOriginM: [0, 0, 0],
+    timeScaleS: 1.0,
+    velocityScaleMS: 1.0,
+    massScaleKg: 1.0,
+    energyScaleJ: 1.0,
+    selfGravityGChart: 0.0,
+    floorYChart: 0.0,
+    isIdentityChart: true
+  };
+  const chartScaleM = scaleChart.chartScaleM;
+  const chartOriginM = scaleChart.chartOriginM;
+  const timeScaleS = scaleChart.timeScaleS;
+  const isIdentityChart = scaleChart.isIdentityChart;
+  const gravAccelScale = isIdentityChart ? 1.0 : ((timeScaleS * timeScaleS) / chartScaleM);
+  const initGravityYChart = compiled.environment.gravityY * gravAccelScale;
+
   const collisionMeshes = compileWorkshopCollisionMeshes(compiled);
   const pipelines = getOrCreateWorkshopPpfPipelines(device);
   const { fluidInit, emInit, nucInit, tracerCount, tracersInit } = buildInitialFieldArrays(compiled);
@@ -1789,6 +1828,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     gridDims: compiled.gridDims,
     domainMinM: compiled.domainMinM,
     domainMaxM: compiled.domainMaxM,
+    globalBaseLevel: scaleChart.globalBaseLevel,
+    chartScaleM,
+    chartOriginM,
     mpmDomainMinM: [
       compiled.domainMinM[0] - mpmPadX,
       compiled.domainMinM[1] - mpmPadY,
@@ -1802,7 +1844,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     eosMode: compiled.eosMode,
     ambientPressurePa: compiled.environment.ambientPressurePa,
     ambientTempK: compiled.environment.ambientTempK,
-    gravityY: compiled.environment.gravityY,
+    gravityY: initGravityYChart,
     customMaterialPacked: unifiedMatPacked,
     customMaterialBank: compiled.materialBank,
     enableSolidVoxels: true,
@@ -1942,9 +1984,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const uAb0 = new ArrayBuffer(192);
   const uAb1 = new ArrayBuffer(192);
   let dynEnv = {
-    gravityVec: [0, compiled.environment.gravityY, 0],
+    gravityVec: [0, initGravityYChart, 0],
     floorPlaneNormal: [0, 1, 0],
-    floorPlaneD: 0.0,
+    floorPlaneD: scaleChart.floorYChart || 0.0,
     ambientPressurePa: compiled.environment.ambientPressurePa,
     ambientTempK: compiled.environment.ambientTempK,
     floorMuScale: compiled.environment.floorMuScale,
@@ -1980,7 +2022,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     f32[14] = dynEnv.floorMuScale;
     f32[15] = 0.0020;
     f32[16] = iterFlag;
-    f32[17] = 0.0;
+    f32[17] = scaleChart.selfGravityGChart || 0.0;
     f32[18] = compiled.eosMode;
     f32[19] = nSub;
     f32[20] = interact?.pos?.[0] ?? 0;
@@ -2260,9 +2302,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     let initMaxT = compiled.environment.ambientTempK;
     for (const b of compiled.bodies) initMaxT = Math.max(initMaxT, b.avgTempK);
     for (const cp of compiled.continuumParts) initMaxT = Math.max(initMaxT, cp.tempK);
+    const rawGridMin = schroederFieldTree?.coarsestLevel?.domainMinM || compiled.domainMinM;
+    const rawGridMax = schroederFieldTree?.coarsestLevel?.domainMaxM || compiled.domainMaxM;
+    const toSiPos = (p) => (isIdentityChart
+      ? [...p]
+      : [chartOriginM[0] + p[0] * chartScaleM, chartOriginM[1] + p[1] * chartScaleM, chartOriginM[2] + p[2] * chartScaleM]);
     return {
       schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
       simTimeS: 0,
+      chartSimTimeS: 0,
       stepCount: 0,
       bodyCount: compiled.bodyCount,
       subCount: compiled.subCount,
@@ -2287,9 +2335,11 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       nucFissionPowerW: 0,
       nucPeakKInf: 0,
       totalFissionEnergyJ: 0,
-      gridDomainMinM: [...(schroederFieldTree?.coarsestLevel?.domainMinM || compiled.domainMinM)],
-      gridDomainMaxM: [...(schroederFieldTree?.coarsestLevel?.domainMaxM || compiled.domainMaxM)],
+      gridDomainMinM: toSiPos(rawGridMin),
+      gridDomainMaxM: toSiPos(rawGridMax),
       gridExpansionCount: 0,
+      scaleChart,
+      scaleAtlas: compiled.scaleAtlas || null,
       schroederTree: schroederFieldTree ? schroederFieldTree.getSummary() : null,
       contactCount: 0,
       totalHeatPowerW: 0,
@@ -2299,7 +2349,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       chemistry: chemOp.getTelemetry(),
       bodies: compiled.bodies.map((b) => ({
         bodyIdx: b.bodyIdx,
-        pos: [...b.pos],
+        pos: b.posSi ? [...b.posSi] : [...b.pos],
+        posChart: [...b.pos],
         quat: [...b.quat],
         vel: [0, 0, 0],
         omega: [0, 0, 0],
@@ -2309,6 +2360,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         phaseState: 0,
         melted: false,
         vaporized: false,
+        outsideActiveChart: Boolean(b.outsideActiveChart),
         emTorqueNm: 0,
         fsiForceN: 0
       })),
@@ -2331,12 +2383,22 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       });
       return;
     }
+    const rawPos = Array.isArray(next.pos) ? [Number(next.pos[0]) || 0, Number(next.pos[1]) || 0, Number(next.pos[2]) || 0] : [0, 0, 0];
+    const chartPos = isIdentityChart
+      ? rawPos
+      : [
+        (rawPos[0] - chartOriginM[0]) / chartScaleM,
+        (rawPos[1] - chartOriginM[1]) / chartScaleM,
+        (rawPos[2] - chartOriginM[2]) / chartScaleM
+      ];
+    const rawRadius = Number.isFinite(Number(next.radius)) ? Number(next.radius) : (0.35 * chartScaleM);
+    const chartRadius = isIdentityChart ? rawRadius : Math.max(0.05, rawRadius / chartScaleM);
     interaction = {
       mode: Math.max(0, Math.min(3, Math.trunc(Number(next.mode) || 0))),
       bodyIdx: Number.isInteger(next.bodyIdx) ? next.bodyIdx : -1,
-      pos: Array.isArray(next.pos) ? [Number(next.pos[0]) || 0, Number(next.pos[1]) || 0, Number(next.pos[2]) || 0] : [0, 0, 0],
+      pos: chartPos,
       strength: Number.isFinite(Number(next.strength)) ? Number(next.strength) : 60,
-      radius: Number.isFinite(Number(next.radius)) ? Number(next.radius) : 0.35
+      radius: chartRadius
     };
     mpmOp.setParams({
       interactMode: interaction.mode,
@@ -2359,7 +2421,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     const dagRes = await lawGraph.executeStep(safeDtFrame, { readTelemetry });
     if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
 
-    simTimeS = world.simTimeS;
+    simTimeS = world.simTimeS * timeScaleS;
     stepCount = world.stepIndex;
 
     const raw = dagRes.telemetry?.[telemetryOp.id];
@@ -2368,14 +2430,17 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
     if (readTelemetry && raw && raw.mArr && raw.bArr) {
       const { mArr, bArr, rArr } = raw;
+      const velScale = scaleChart.velocityScaleMS || 1.0;
+      const invTimeScale = 1.0 / timeScaleS;
       const bodyStates = [];
       for (let bi = 0; bi < compiled.bodyCount; bi += 1) {
+        const bDesc = compiled.bodies[bi];
         const o = bi * WORKSHOP_BODY_FLOATS;
         const intact = Math.max(0, Math.min(1, bArr[o + 25]));
         const mass = intact >= 0.05 ? bArr[o + 3] : 0;
-        const vx = mass > 0 ? bArr[o + 8] / mass : 0;
-        const vy = mass > 0 ? bArr[o + 9] / mass : 0;
-        const vz = mass > 0 ? bArr[o + 10] / mass : 0;
+        const vxChart = mass > 0 ? bArr[o + 8] / mass : 0;
+        const vyChart = mass > 0 ? bArr[o + 9] / mass : 0;
+        const vzChart = mass > 0 ? bArr[o + 10] / mass : 0;
         const qx = bArr[o + 4], qy = bArr[o + 5], qz = bArr[o + 6], qw = bArr[o + 7];
         const Lx = bArr[o + 12], Ly = bArr[o + 13], Lz = bArr[o + 14];
         const I1 = Math.max(1e-5, bArr[o + 16]), I2 = Math.max(1e-5, bArr[o + 17]), I3 = Math.max(1e-5, bArr[o + 18]);
@@ -2388,24 +2453,41 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         const t2x = 2 * (qy * lbz - qz * lby);
         const t2y = 2 * (qz * lbx - qx * lbz);
         const t2z = 2 * (qx * lby - qy * lbx);
-        const wx = lbx + qw * t2x + (qy * t2z - qz * t2y);
-        const wy = lby + qw * t2y + (qz * t2x - qx * t2z);
-        const wz = lbz + qw * t2z + (qx * t2y - qy * t2x);
+        const wxChart = lbx + qw * t2x + (qy * t2z - qz * t2y);
+        const wyChart = lby + qw * t2y + (qz * t2x - qx * t2z);
+        const wzChart = lbz + qw * t2z + (qx * t2y - qy * t2x);
+        const isOffChart = Boolean(bDesc?.outsideActiveChart);
         const phaseState = Number.isFinite(bArr[o + 27]) ? Math.max(0, Math.min(2, bArr[o + 27])) : 0;
-        const vaporized = intact < 0.05 && phaseState >= 1.5;
-        const melted = intact < 0.05 && !vaporized;
+        const vaporized = !isOffChart && intact < 0.05 && phaseState >= 1.5;
+        const melted = !isOffChart && intact < 0.05 && !vaporized;
+        const posChart = [bArr[o + 0], bArr[o + 1], bArr[o + 2]];
+        const posSi = isOffChart
+          ? [...bDesc.posSi]
+          : (isIdentityChart
+            ? posChart
+            : [
+              chartOriginM[0] + posChart[0] * chartScaleM,
+              chartOriginM[1] + posChart[1] * chartScaleM,
+              chartOriginM[2] + posChart[2] * chartScaleM
+            ]);
         bodyStates.push({
           bodyIdx: bi,
-          pos: [bArr[o + 0], bArr[o + 1], bArr[o + 2]],
+          pos: posSi,
+          posChart,
           quat: [qx, qy, qz, qw],
-          vel: [vx, vy, vz],
-          omega: mass > 0 ? [wx, wy, wz] : [0, 0, 0],
+          vel: isOffChart
+            ? [0, 0, 0]
+            : (isIdentityChart ? [vxChart, vyChart, vzChart] : [vxChart * velScale, vyChart * velScale, vzChart * velScale]),
+          omega: (!isOffChart && mass > 0)
+            ? (isIdentityChart ? [wxChart, wyChart, wzChart] : [wxChart * invTimeScale, wyChart * invTimeScale, wzChart * invTimeScale])
+            : [0, 0, 0],
           tempK: bArr[o + 24],
-          intactFrac: intact,
-          meltFrac: 1.0 - intact,
-          phaseState,
+          intactFrac: isOffChart ? 1.0 : intact,
+          meltFrac: isOffChart ? 0.0 : (1.0 - intact),
+          phaseState: isOffChart ? 0 : phaseState,
           melted,
           vaporized,
+          outsideActiveChart: isOffChart,
           emTorqueNm: bArr[o + 28],
           fsiForceN: bArr[o + 29]
         });
@@ -2513,19 +2595,20 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           for (let bi = 0; bi < bodyStates.length; bi += 1) {
             const st = bodyStates[bi];
             const bDesc = compiled.bodies[bi];
-            if (!bDesc || bDesc.isStatic || st.intactFrac < 0.05) continue;
+            if (!bDesc || bDesc.isStatic || bDesc.outsideActiveChart || st.intactFrac < 0.05) continue;
+            const pChk = st.posChart || st.pos;
             const rB = bDesc.boundR || 0.15;
             if (
-              st.pos[0] - rB < cMin[0] + marginX || st.pos[0] + rB > cMax[0] - marginX
-              || st.pos[2] - rB < cMin[2] + marginZ || st.pos[2] + rB > cMax[2] - marginZ
-              || st.pos[1] + rB > cMax[1] - marginX
+              pChk[0] - rB < cMin[0] + marginX || pChk[0] + rB > cMax[0] - marginX
+              || pChk[2] - rB < cMin[2] + marginZ || pChk[2] + rB > cMax[2] - marginZ
+              || pChk[1] + rB > cMax[1] - marginX
             ) {
               bodiesExceedOuter = true;
             }
             if (prevOuter && (
-              st.pos[0] - rB < prevOuter.domainMinM[0] || st.pos[0] + rB > prevOuter.domainMaxM[0]
-              || st.pos[2] - rB < prevOuter.domainMinM[2] || st.pos[2] + rB > prevOuter.domainMaxM[2]
-              || st.pos[1] + rB > prevOuter.domainMaxM[1]
+              pChk[0] - rB < prevOuter.domainMinM[0] || pChk[0] + rB > prevOuter.domainMaxM[0]
+              || pChk[2] - rB < prevOuter.domainMinM[2] || pChk[2] + rB > prevOuter.domainMaxM[2]
+              || pChk[1] + rB > prevOuter.domainMaxM[1]
             )) {
               bodiesOutsidePrevOuter = true;
             }
@@ -2535,7 +2618,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         if (blastAtBoundary || plumeAtBoundary || radAtBoundary || emAtBoundary || bodiesExceedOuter) {
           schroederFieldTree.spawnCoarserLevel({ pAmbPa: ambP, tAmbK: dynEnv.ambientTempK });
           gridExpansionCount = schroederFieldTree.expansionCount;
-        } else if (schroederFieldTree.activeLevelCount > 1 && coarsest.globalLevel > 0) {
+        } else if (schroederFieldTree.activeLevelCount > 1 && coarsest.globalLevel > scaleChart.globalBaseLevel) {
           const outerQuiet = annMaxP < Math.max(ambP * 1.06, ambP + 4.0e3)
             && annMaxPhi < 1.0e14
             && annMaxT < dynEnv.ambientTempK + 80.0
@@ -2559,9 +2642,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         const fineEstSubsteps = Math.ceil((safeDtFrame * (fineWaveEst + Math.max(180.0, livePeakWind))) / (0.24 * Math.max(1e-3, fineHalfDx)));
         const strongHotspot = (finestMinDx > 0.14 && (hotScore > 12.0 || hotTempK > 2400.0 || mArr[8] > ambP * 6.0))
           || (schroederFieldTree.activeLevelCount >= 2 && (hotTempK > 4500.0 || mArr[8] > ambP * 20.0));
-        if (!hasContainedMachine && safeToRefine && finest.globalLevel === 0 && finestMinDx > 0.085 && strongHotspot && fineEstSubsteps <= 96) {
+        if (!hasContainedMachine && safeToRefine && finest.globalLevel === scaleChart.globalBaseLevel && finestMinDx > 0.085 && strongHotspot && fineEstSubsteps <= 96) {
           schroederFieldTree.spawnFinerLevel(hotPos, { pAmbPa: ambP, tAmbK: dynEnv.ambientTempK });
-        } else if (finest.globalLevel < 0) {
+        } else if (finest.globalLevel < scaleChart.globalBaseLevel) {
           const fineQuiet = hotScore < 1.5 && hotTempK < 500.0 && mArr[8] < ambP * 1.5;
           if (fineQuiet) {
             finest.idleEpochs += 1;
@@ -2594,11 +2677,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           for (let bi = 0; bi < bodyStates.length; bi += 1) {
             const st = bodyStates[bi];
             const bDesc = compiled.bodies[bi];
-            const m = bDesc && !bDesc.isStatic ? (bDesc.mass || 0) : 0;
+            const m = bDesc && !bDesc.isStatic && !bDesc.outsideActiveChart ? (bDesc.mass || 0) : 0;
             if (m > 0 && st.intactFrac >= 0.05) {
+              const pChart = st.posChart || st.pos;
               mSum += m;
-              cx += st.pos[0] * m;
-              cz += st.pos[2] * m;
+              cx += pChart[0] * m;
+              cz += pChart[2] * m;
             }
           }
           if (mSum > 0) {
@@ -2628,15 +2712,33 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       }
 
       const treeSummary = schroederFieldTree ? schroederFieldTree.getSummary() : null;
+      const rawDomMin = treeSummary ? treeSummary.outerDomainMinM : world.grid.domainMinM;
+      const rawDomMax = treeSummary ? treeSummary.outerDomainMaxM : world.grid.domainMaxM;
+      const gridDomMinSi = isIdentityChart
+        ? [...rawDomMin]
+        : [
+          chartOriginM[0] + rawDomMin[0] * chartScaleM,
+          chartOriginM[1] + rawDomMin[1] * chartScaleM,
+          chartOriginM[2] + rawDomMin[2] * chartScaleM
+        ];
+      const gridDomMaxSi = isIdentityChart
+        ? [...rawDomMax]
+        : [
+          chartOriginM[0] + rawDomMax[0] * chartScaleM,
+          chartOriginM[1] + rawDomMax[1] * chartScaleM,
+          chartOriginM[2] + rawDomMax[2] * chartScaleM
+        ];
+      const keScale = isIdentityChart ? 1.0 : (scaleChart.energyScaleJ || 1.0);
       lastTelemetry = {
         schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
         simTimeS,
+        chartSimTimeS: world.simTimeS,
         stepCount,
         bodyCount: compiled.bodyCount,
         subCount: compiled.subCount,
-        totalKeJ: mArr[0] + (mpmTel?.kineticEnergyJ || 0),
-        maxSpeedMS: mArr[1],
-        maxOmegaRadS: mArr[2],
+        totalKeJ: (mArr[0] + (mpmTel?.kineticEnergyJ || 0)) * keScale,
+        maxSpeedMS: mArr[1] * (isIdentityChart ? 1.0 : (scaleChart.velocityScaleMS || 1.0)),
+        maxOmegaRadS: mArr[2] / timeScaleS,
         maxSolidTempK: Math.max(mArr[3], mpmTel?.maxTempK || 0),
         emPeakJ: mArr[4],
         emPeakBT: mArr[5],
@@ -2655,9 +2757,11 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         nucFissionPowerW: stepFissW,
         nucPeakKInf: mArr[14],
         totalFissionEnergyJ,
-        gridDomainMinM: treeSummary ? [...treeSummary.outerDomainMinM] : [...world.grid.domainMinM],
-        gridDomainMaxM: treeSummary ? [...treeSummary.outerDomainMaxM] : [...world.grid.domainMaxM],
+        gridDomainMinM: gridDomMinSi,
+        gridDomainMaxM: gridDomMaxSi,
         gridExpansionCount,
+        scaleChart,
+        scaleAtlas: compiled.scaleAtlas || null,
         schroederTree: treeSummary,
         contactCount: Math.round(mArr[15]),
         totalHeatPowerW: mArr[16],
@@ -2753,12 +2857,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     if (!next || typeof next !== 'object') return;
     if (Array.isArray(next.gravityVec) && next.gravityVec.length === 3) {
       dynEnv.gravityVec = [
-        Number(next.gravityVec[0]) || 0,
-        Number(next.gravityVec[1]) || 0,
-        Number(next.gravityVec[2]) || 0
+        (Number(next.gravityVec[0]) || 0) * gravAccelScale,
+        (Number(next.gravityVec[1]) || 0) * gravAccelScale,
+        (Number(next.gravityVec[2]) || 0) * gravAccelScale
       ];
     } else if (Number.isFinite(Number(next.gravityY))) {
-      dynEnv.gravityVec = [0, Number(next.gravityY), 0];
+      dynEnv.gravityVec = [0, Number(next.gravityY) * gravAccelScale, 0];
     }
     if (Array.isArray(next.floorPlaneNormal) && next.floorPlaneNormal.length === 3) {
       const nx = Number(next.floorPlaneNormal[0]) || 0;
@@ -2768,7 +2872,11 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       dynEnv.floorPlaneNormal = [nx / nl, ny / nl, nz / nl];
     }
     if (Number.isFinite(Number(next.floorPlaneD))) {
-      dynEnv.floorPlaneD = Number(next.floorPlaneD);
+      const dSi = Number(next.floorPlaneD);
+      const originDotN = chartOriginM[0] * dynEnv.floorPlaneNormal[0]
+        + chartOriginM[1] * dynEnv.floorPlaneNormal[1]
+        + chartOriginM[2] * dynEnv.floorPlaneNormal[2];
+      dynEnv.floorPlaneD = isIdentityChart ? dSi : ((dSi - originDotN) / chartScaleM);
     }
     if (Number.isFinite(Number(next.ambientPressurePa))) {
       dynEnv.ambientPressurePa = Math.max(0, Number(next.ambientPressurePa));
@@ -2803,9 +2911,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     if (!bDesc) return;
     const mass = bDesc.isStatic ? 0 : bDesc.mass;
     const patch = new Float32Array(16);
-    patch[0] = Number(pos?.[0]) || 0;
-    patch[1] = Number(pos?.[1]) || 0;
-    patch[2] = Number(pos?.[2]) || 0;
+    const px = Number(pos?.[0]) || 0;
+    const py = Number(pos?.[1]) || 0;
+    const pz = Number(pos?.[2]) || 0;
+    patch[0] = isIdentityChart ? px : (px - chartOriginM[0]) / chartScaleM;
+    patch[1] = isIdentityChart ? py : (py - chartOriginM[1]) / chartScaleM;
+    patch[2] = isIdentityChart ? pz : (pz - chartOriginM[2]) / chartScaleM;
     patch[3] = mass;
     const qx = Number(quat?.[0]) || 0;
     const qy = Number(quat?.[1]) || 0;
@@ -2816,14 +2927,18 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     patch[5] = qy / ql;
     patch[6] = qz / ql;
     patch[7] = qw / ql;
-    patch[8] = mass > 0 && Array.isArray(vel) ? (Number(vel[0]) || 0) * mass : 0;
-    patch[9] = mass > 0 && Array.isArray(vel) ? (Number(vel[1]) || 0) * mass : 0;
-    patch[10] = mass > 0 && Array.isArray(vel) ? (Number(vel[2]) || 0) * mass : 0;
+    const velToChart = isIdentityChart ? 1.0 : (timeScaleS / chartScaleM);
+    patch[8] = mass > 0 && Array.isArray(vel) ? (Number(vel[0]) || 0) * velToChart * mass : 0;
+    patch[9] = mass > 0 && Array.isArray(vel) ? (Number(vel[1]) || 0) * velToChart * mass : 0;
+    patch[10] = mass > 0 && Array.isArray(vel) ? (Number(vel[2]) || 0) * velToChart * mass : 0;
     patch[11] = bDesc.linDrag ?? 0.04;
     if (mass > 0 && Array.isArray(omega)) {
       const iP = bDesc.inertiaPrin || [0.05, 0.05, 0.05];
       const qN = [patch[4], patch[5], patch[6], patch[7]];
-      const wL = quatRotateVec([-qN[0], -qN[1], -qN[2], qN[3]], [Number(omega[0]) || 0, Number(omega[1]) || 0, Number(omega[2]) || 0]);
+      const wL = quatRotateVec(
+        [-qN[0], -qN[1], -qN[2], qN[3]],
+        [(Number(omega[0]) || 0) * timeScaleS, (Number(omega[1]) || 0) * timeScaleS, (Number(omega[2]) || 0) * timeScaleS]
+      );
       const lW = quatRotateVec(qN, [iP[0] * wL[0], iP[1] * wL[1], iP[2] * wL[2]]);
       patch[12] = lW[0];
       patch[13] = lW[1];
@@ -2840,6 +2955,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     createCanonicalIpcContactOperator: (ipcOpts = {}) => createIpcPpfContactOperator(device, ipcOpts),
     computeRigidSystemInvariants,
     compiled,
+    scaleChart,
     world,
     lawGraph,
     get bodiesBuf() { return bodiesBuf; },
@@ -2873,7 +2989,7 @@ export function registerWorkshopMultiphysicsModule(registry = defaultSimulationM
   }
   return registry.registerModule({
     methodId: ULG_WORKSHOP_MODULE_ID,
-    scaleRangeM: [1e-2, 2e1],
+    scaleRangeM: [1e-15, 1e25],
     kernel: {
       sourceModule: 'src/runtime/unified/workshopMultiphysicsGpu.js',
       entryPoint: 'predict_bodies_se3',

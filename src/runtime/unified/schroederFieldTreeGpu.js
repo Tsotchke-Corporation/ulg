@@ -544,6 +544,9 @@ export function createSchroederFieldTreeGpu(device, {
   gridDims = [24, 22, 24],
   domainMinM = [-1.75, 0.0, -1.75],
   domainMaxM = [1.75, 2.5, 1.75],
+  rootGlobalLevel = 0,
+  chartScaleM = 1.0,
+  chartOriginM = [0, 0, 0],
   eosMode = 0,
   ambientPressurePa = 101325.0,
   ambientTempK = 300.0,
@@ -557,6 +560,13 @@ export function createSchroederFieldTreeGpu(device, {
   neutronCellsInit = null,
   maxResidentLevels = MAX_SCHROEDER_TREE_LEVELS
 } = {}) {
+  const safeRootGlobalLevel = Math.max(-64, Math.min(96, Math.trunc(Number(rootGlobalLevel) || 0)));
+  const safeChartScaleM = (Number.isFinite(Number(chartScaleM)) && Number(chartScaleM) > 0) ? Number(chartScaleM) : 1.0;
+  const safeChartOriginM = [
+    Number(chartOriginM?.[0]) || 0,
+    Number(chartOriginM?.[1]) || 0,
+    Number(chartOriginM?.[2]) || 0
+  ];
   const nx = Math.max(4, Math.trunc(Number(gridDims[0]) || 24));
   const ny = Math.max(4, Math.trunc(Number(gridDims[1]) || 22));
   const nz = Math.max(4, Math.trunc(Number(gridDims[2]) || 24));
@@ -671,8 +681,8 @@ export function createSchroederFieldTreeGpu(device, {
   ));
 
   let atlasRuntime = createDynamicSchroederScaleAtlasRuntime({
-    referenceSpacingM: baseSpacingM,
-    rootGlobalLevel: 0,
+    referenceSpacingM: baseSpacingM * safeChartScaleM,
+    rootGlobalBaseLevel: safeRootGlobalLevel,
     rootLocalMinLevel: 0,
     rootLocalMaxLevel: 0,
     maxActiveCharts: 64,
@@ -691,7 +701,7 @@ export function createSchroederFieldTreeGpu(device, {
   });
 
   // Active Schroeder levels sorted strictly finest (index 0) -> coarsest (index M-1)
-  let levels = [makeLevelEntry(0, 0, 0, baseMin0, baseMax0)];
+  let levels = [makeLevelEntry(0, 0, safeRootGlobalLevel, baseMin0, baseMax0)];
   let expansionCount = 0;
   let refinementCount = 0;
   let retirementCount = 0;
@@ -988,7 +998,8 @@ export function createSchroederFieldTreeGpu(device, {
 
     let chartId = 0;
     try {
-      const res = atlasRuntime.ensureChartForScaleLevel(nextGlobalLevel, {
+      const res = atlasRuntime.ensureChartForScaleLevel({
+        targetGlobalLevel: nextGlobalLevel,
         label: `${label}-L${nextGlobalLevel}`,
         originInParentUnits: nextMin
       });
@@ -1069,7 +1080,7 @@ export function createSchroederFieldTreeGpu(device, {
     curPAmb = pAmbPa;
     curTAmb = tAmbK;
     const parentLv = levels[0];
-    if (parentLv.globalLevel <= -1) return null; // Cap local refinement to 1 level finer than L0 (0.5x dx)
+    if (parentLv.globalLevel <= safeRootGlobalLevel - 1) return null; // Cap local refinement to 1 level finer than base level (0.5x dx)
     const nextGlobalLevel = parentLv.globalLevel - 1;
     const { minM, maxM } = computeSnappedFinerDomain(parentLv, hotspotPos);
 
@@ -1079,7 +1090,8 @@ export function createSchroederFieldTreeGpu(device, {
 
     let chartId = 0;
     try {
-      const res = atlasRuntime.ensureChartForScaleLevel(nextGlobalLevel, {
+      const res = atlasRuntime.ensureChartForScaleLevel({
+        targetGlobalLevel: nextGlobalLevel,
         label: `${label}-refine-L${nextGlobalLevel}`,
         originInParentUnits: minM
       });
@@ -1128,7 +1140,7 @@ export function createSchroederFieldTreeGpu(device, {
   function retireCoarsestLevel() {
     if (disposed || levels.length <= 1) return false;
     const outer = levels[levels.length - 1];
-    if (outer.slotIdx === 0 || outer.globalLevel <= 0) return false;
+    if (outer.slotIdx === 0 || outer.globalLevel <= safeRootGlobalLevel) return false;
     levels.pop();
     retirementCount += 1;
     try {
@@ -1142,7 +1154,7 @@ export function createSchroederFieldTreeGpu(device, {
   function retireFinestRefinedLevel() {
     if (disposed || levels.length <= 1) return false;
     const finest = levels[0];
-    if (finest.slotIdx === 0 || finest.globalLevel >= 0) return false;
+    if (finest.slotIdx === 0 || finest.globalLevel >= safeRootGlobalLevel) return false;
     const parentLv = levels[1];
     // Conservatively restrict fine interior back into parent L0 before retiring!
     writeCoupleSlot(COUPLE_SLOT_RESTRICT_FULL + 0, finest, parentLv, 1);
@@ -1256,15 +1268,15 @@ export function createSchroederFieldTreeGpu(device, {
       (nextMax[2] - nextMin[2]) / nz
     ));
     atlasRuntime = createDynamicSchroederScaleAtlasRuntime({
-      referenceSpacingM: baseSpacingM,
-      rootGlobalLevel: 0,
+      referenceSpacingM: baseSpacingM * safeChartScaleM,
+      rootGlobalBaseLevel: safeRootGlobalLevel,
       rootLocalMinLevel: 0,
       rootLocalMaxLevel: 0,
       maxActiveCharts: 64,
       minIdleEpochsBeforeRetire: 12
     });
     atlasRuntime.setChartOccupancy(0, cellCount);
-    levels = [makeLevelEntry(0, 0, 0, nextMin, nextMax)];
+    levels = [makeLevelEntry(0, 0, safeRootGlobalLevel, nextMin, nextMax)];
     expansionCount = 0;
     refinementCount = 0;
     retirementCount = 0;
@@ -1276,21 +1288,38 @@ export function createSchroederFieldTreeGpu(device, {
   function getSummary() {
     const finest = levels[0];
     const coarsest = levels[levels.length - 1];
+    const outerSpanChart = Math.max(
+      coarsest.domainMaxM[0] - coarsest.domainMinM[0],
+      coarsest.domainMaxM[2] - coarsest.domainMinM[2]
+    );
     return {
       schema: ULG_SCHROEDER_FIELD_TREE_SCHEMA,
       activeLevelCount: levels.length,
       allocatedCapacity,
       maxResidentLevels: maxLevelsCap,
+      rootGlobalLevel: safeRootGlobalLevel,
+      chartScaleM: safeChartScaleM,
+      chartOriginM: [...safeChartOriginM],
       minGlobalLevel: finest.globalLevel,
       maxGlobalLevel: coarsest.globalLevel,
       finestDxM: Math.min(finest.dx, finest.dy, finest.dz),
       coarsestDxM: Math.max(coarsest.dx, coarsest.dy, coarsest.dz),
+      finestDxSiM: Math.min(finest.dx, finest.dy, finest.dz) * safeChartScaleM,
+      coarsestDxSiM: Math.max(coarsest.dx, coarsest.dy, coarsest.dz) * safeChartScaleM,
       outerDomainMinM: [...coarsest.domainMinM],
       outerDomainMaxM: [...coarsest.domainMaxM],
-      outerSpanM: Math.max(
-        coarsest.domainMaxM[0] - coarsest.domainMinM[0],
-        coarsest.domainMaxM[2] - coarsest.domainMinM[2]
-      ),
+      outerDomainMinSiM: [
+        safeChartOriginM[0] + coarsest.domainMinM[0] * safeChartScaleM,
+        safeChartOriginM[1] + coarsest.domainMinM[1] * safeChartScaleM,
+        safeChartOriginM[2] + coarsest.domainMinM[2] * safeChartScaleM
+      ],
+      outerDomainMaxSiM: [
+        safeChartOriginM[0] + coarsest.domainMaxM[0] * safeChartScaleM,
+        safeChartOriginM[1] + coarsest.domainMaxM[1] * safeChartScaleM,
+        safeChartOriginM[2] + coarsest.domainMaxM[2] * safeChartScaleM
+      ],
+      outerSpanM: outerSpanChart,
+      outerSpanSiM: outerSpanChart * safeChartScaleM,
       expansionCount,
       refinementCount,
       retirementCount,

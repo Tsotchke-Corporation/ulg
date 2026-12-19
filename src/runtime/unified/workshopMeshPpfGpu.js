@@ -267,21 +267,30 @@ function buildTorusRaw(rMaj, rMin, radSeg = 20, tubSeg = 10) {
 
 export function buildRawSubPrimitiveMesh(sub) {
   const sid = Math.round(Number(sub.shapeId) || 0);
-  const sx = Math.max(0.015, Number(sub.scale?.[0]) || 0.1);
-  const sy = Math.max(0.015, Number(sub.scale?.[1]) || 0.1);
-  const sz = Math.max(0.015, Number(sub.scale?.[2]) || 0.1);
+  const rawSx = Number(sub.scale?.[0]);
+  const rawSy = Number(sub.scale?.[1]);
+  const rawSz = Number(sub.scale?.[2]);
+  const s0 = Number.isFinite(rawSx) && rawSx > 0 ? rawSx : 0.1;
+  const s1 = Number.isFinite(rawSy) && rawSy > 0 ? rawSy : 0.1;
+  const s2 = Number.isFinite(rawSz) && rawSz > 0 ? rawSz : 0.1;
+  const charExt = Math.max(s0, s1, s2);
+  const labScale = charExt >= 0.015;
+  const minExt = labScale ? 0.015 : 1e-5;
+  const sx = Math.max(minExt, s0);
+  const sy = Math.max(minExt, s1);
+  const sz = Math.max(minExt, s2);
   const rOut = 0.5 * (sx + sz);
   if (sid === 1) return buildCylinderRaw(rOut, sy, 64);
-  if (sid === 2) return buildSphereRaw(Math.max(0.015, (sx + sy + sz) / 3));
+  if (sid === 2) return buildSphereRaw(Math.max(minExt, (sx + sy + sz) / 3));
   if (sid === 3) {
     const innerRatio = Math.max(0.15, Math.min(0.92, Number(sub.innerRadiusRatio) || 0.65));
-    const rIn = Math.max(0.002, Math.min(rOut - 1e-4, rOut * innerRatio));
+    const rIn = Math.max(minExt * 0.1, Math.min(rOut * 0.99, rOut * innerRatio));
     return buildTubeRaw(rOut, rIn, sy, 64);
   }
   if (sid === 4) return buildConeRaw(rOut, sy, 32);
   if (sid === 5) {
-    const rMaj = Math.max(0.02, rOut * 0.72);
-    const rMin = Math.max(0.012, Math.min(sy, rOut * 0.28));
+    const rMaj = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(minExt, rOut * 0.72);
+    const rMin = labScale ? Math.max(0.012, Math.min(sy, rOut * 0.28)) : Math.max(minExt * 0.5, Math.min(sy, rOut * 0.28));
     return buildTorusRaw(rMaj, rMin, 20, 10);
   }
   if (sid === 6) return buildGearRaw(rOut, sy, Math.round(Number(sub.teeth) || 12));
@@ -358,7 +367,7 @@ export function compileWorkshopCollisionMeshes(compiled) {
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > maxR2) maxR2 = d2;
     }
-    const boundR = Math.max(0.01, Math.sqrt(maxR2));
+    const boundR = Math.max(1e-5, Math.sqrt(maxR2));
 
     // Compute exact face normals, Baerentzen-Aanaes angle-weighted vertex pseudonormals,
     // and undirected edge normal sums (strictly verified closed manifold!)

@@ -73,6 +73,8 @@ function rotatePointAroundAxis(p, origin, axis, angleRad) {
 
 // ---- Canonical Mesh Constructor, Clone & Sanitizer ----
 
+const WINGS_MAX_COORD_M = 1e25;
+
 export function createWingsMesh({
   verts = [],
   faces = [],
@@ -81,9 +83,9 @@ export function createWingsMesh({
   virtualMirrorPlane = null
 } = {}) {
   const cleanVerts = verts.map((v) => [
-    clamp(Number(v[0]) || 0, -10, 10),
-    clamp(Number(v[1]) || 0, -10, 10),
-    clamp(Number(v[2]) || 0, -10, 10)
+    clamp(Number(v[0]) || 0, -WINGS_MAX_COORD_M, WINGS_MAX_COORD_M),
+    clamp(Number(v[1]) || 0, -WINGS_MAX_COORD_M, WINGS_MAX_COORD_M),
+    clamp(Number(v[2]) || 0, -WINGS_MAX_COORD_M, WINGS_MAX_COORD_M)
   ]);
   const vCount = cleanVerts.length;
   const cleanFaces = [];
@@ -121,7 +123,7 @@ export function createWingsMesh({
   if (virtualMirrorPlane && Array.isArray(virtualMirrorPlane.normal) && Number.isFinite(virtualMirrorPlane.d)) {
     vmp = {
       normal: vNorm(virtualMirrorPlane.normal, [1, 0, 0]),
-      d: clamp(Number(virtualMirrorPlane.d), -10, 10)
+      d: clamp(Number(virtualMirrorPlane.d), -WINGS_MAX_COORD_M, WINGS_MAX_COORD_M)
     };
   }
   const mesh = {
@@ -132,9 +134,16 @@ export function createWingsMesh({
     creases: { ...cleanCreases },
     virtualMirrorPlane: vmp
   };
-  // Ensure consistent outward orientation when closed
+  // Ensure consistent outward orientation when closed (scale-invariant threshold across 40 OOM!)
+  let maxVertAbs = 1e-16;
+  for (let i = 0; i < cleanVerts.length; i += 1) {
+    const v = cleanVerts[i];
+    const m = Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
+    if (m > maxVertAbs) maxVertAbs = m;
+  }
   const signedVol = computeSignedVolumeRaw(mesh);
-  if (signedVol < -1e-12) {
+  const volEps = 1e-12 * maxVertAbs * maxVertAbs * maxVertAbs;
+  if (signedVol < -volEps) {
     for (let i = 0; i < mesh.faces.length; i += 1) {
       mesh.faces[i] = [...mesh.faces[i]].reverse();
     }
@@ -528,39 +537,64 @@ export function computeWingsMeshMassProperties(mesh, rhoSolid = 7850) {
     if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
     if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
   }
+  const rawHx = 0.5 * (maxX - minX);
+  const rawHy = 0.5 * (maxY - minY);
+  const rawHz = 0.5 * (maxZ - minZ);
+  const charScale = Math.max(
+    1e-16,
+    rawHx, rawHy, rawHz,
+    Math.abs(minX), Math.abs(maxX),
+    Math.abs(minY), Math.abs(maxY),
+    Math.abs(minZ), Math.abs(maxZ)
+  );
+  // Preserve 0.015 m lab-scale floor for meter-scale meshes while staying exact across 1e-15..1e25 m!
+  const minExt = charScale >= 0.015 ? 0.015 : Math.max(1e-16, charScale * 1e-3);
   const halfExtents = [
-    Math.max(0.015, 0.5 * (maxX - minX)),
-    Math.max(0.015, 0.5 * (maxY - minY)),
-    Math.max(0.015, 0.5 * (maxZ - minZ))
+    Math.max(minExt, rawHx),
+    Math.max(minExt, rawHy),
+    Math.max(minExt, rawHz)
   ];
   const bboxCenter = [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
+
+  // Scale-normalize vertices to O(1) before tetrahedron cross-products to eliminate f64 underflow/overflow across 40 OOM
+  const invS = 1 / charScale;
+  const s3 = charScale * charScale * charScale;
+  const s5 = s3 * charScale * charScale;
 
   let vol6 = 0;
   let comNumX = 0, comNumY = 0, comNumZ = 0;
   for (let t = 0; t < tris.length; t += 1) {
-    const a = verts[tris[t][0]];
-    const b = verts[tris[t][1]];
-    const c = verts[tris[t][2]];
+    const pa = verts[tris[t][0]];
+    const pb = verts[tris[t][1]];
+    const pc = verts[tris[t][2]];
+    const a = [pa[0] * invS, pa[1] * invS, pa[2] * invS];
+    const b = [pb[0] * invS, pb[1] * invS, pb[2] * invS];
+    const c = [pc[0] * invS, pc[1] * invS, pc[2] * invS];
     const det = vDot(a, vCross(b, c));
     vol6 += det;
     comNumX += det * (a[0] + b[0] + c[0]);
     comNumY += det * (a[1] + b[1] + c[1]);
     comNumZ += det * (a[2] + b[2] + c[2]);
   }
-  const signedVol = vol6 / 6;
-  const vol = Math.max(1e-7, Math.abs(signedVol));
-  const comLocal = Math.abs(vol6) > 1e-12
+  const signedVolNorm = vol6 / 6;
+  const signedVol = signedVolNorm * s3;
+  const volNorm = Math.max(1e-7, Math.abs(signedVolNorm));
+  const vol = volNorm * s3;
+  const comLocalNorm = Math.abs(vol6) > 1e-12
     ? [comNumX / (4 * vol6), comNumY / (4 * vol6), comNumZ / (4 * vol6)]
-    : bboxCenter;
+    : [bboxCenter[0] * invS, bboxCenter[1] * invS, bboxCenter[2] * invS];
+  const comLocal = [comLocalNorm[0] * charScale, comLocalNorm[1] * charScale, comLocalNorm[2] * charScale];
 
   // Exact covariance integral C_ij = \int_V (r_i * r_j) dV over tetrahedra anchored at COM
-  // Tonon (2004) / Blower canonical tetrahedron formula: C_ij = (det / 120) * (2*(a_i a_j + b_i b_j + c_i c_j) + a_i b_j + b_i a_j + a_i c_j + c_i a_j + b_i c_j + c_i b_j)
   let cxx = 0, cyy = 0, czz = 0, cxy = 0, cxz = 0, cyz = 0;
-  const signFlip = signedVol < 0 ? -1 : 1;
+  const signFlip = signedVolNorm < 0 ? -1 : 1;
   for (let t = 0; t < tris.length; t += 1) {
-    const a = vSub(verts[tris[t][0]], comLocal);
-    const b = vSub(verts[tris[t][1]], comLocal);
-    const c = vSub(verts[tris[t][2]], comLocal);
+    const pa = verts[tris[t][0]];
+    const pb = verts[tris[t][1]];
+    const pc = verts[tris[t][2]];
+    const a = [pa[0] * invS - comLocalNorm[0], pa[1] * invS - comLocalNorm[1], pa[2] * invS - comLocalNorm[2]];
+    const b = [pb[0] * invS - comLocalNorm[0], pb[1] * invS - comLocalNorm[1], pb[2] * invS - comLocalNorm[2]];
+    const c = [pc[0] * invS - comLocalNorm[0], pc[1] * invS - comLocalNorm[1], pc[2] * invS - comLocalNorm[2]];
     const det = signFlip * vDot(a, vCross(b, c));
     const w = det / 120;
     const ax = a[0], ay = a[1], az = a[2];
@@ -575,15 +609,16 @@ export function computeWingsMeshMassProperties(mesh, rhoSolid = 7850) {
   }
 
   const rho = Math.max(1e-3, Number(rhoSolid) || 7850);
-  const mass = Math.max(1e-4, vol * rho);
-  const Ixx = Math.max(1e-6, rho * (cyy + czz));
-  const Iyy = Math.max(1e-6, rho * (cxx + czz));
-  const Izz = Math.max(1e-6, rho * (cxx + cyy));
-  const Ixy = -rho * cxy;
-  const Ixz = -rho * cxz;
-  const Iyz = -rho * cyz;
+  const mass = Math.max(1e-4 * s3, vol * rho);
+  const minI = 1e-6 * s5;
+  const Ixx = Math.max(minI, rho * (cyy + czz) * s5);
+  const Iyy = Math.max(minI, rho * (cxx + czz) * s5);
+  const Izz = Math.max(minI, rho * (cxx + cyy) * s5);
+  const Ixy = -rho * cxy * s5;
+  const Ixz = -rho * cxz * s5;
+  const Iyz = -rho * cyz * s5;
 
-  let boundR = 0.015;
+  let boundR = minExt;
   for (let i = 0; i < verts.length; i += 1) {
     const r = vDist(verts[i], comLocal);
     if (r > boundR) boundR = r;

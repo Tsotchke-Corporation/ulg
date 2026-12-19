@@ -354,6 +354,9 @@ export function createSpatialWorldGpu(device, {
   enableSolidVoxels = false,   // Optional ActiveGrid3D-aligned UnifiedSolidVoxel field (96 B/cell)
   enableSchroederFieldTree = false, // Optional dynamic multi-level Schroeder Tree (SS) Eulerian hierarchy
   maxSchroederTreeLevels = 16,
+  globalBaseLevel = 0,         // Optional 40-OOM Schroeder Scale Atlas global dyadic base level (L in [-64, +96])
+  chartScaleM = 1.0,           // Optional Buckingham-Pi chart length unit (2^L meters)
+  chartOriginM = [0, 0, 0],    // Optional floating SI f64 origin of the active chart
   solidBodyCount = 0,          // Optional rigid-body wrench accumulator count (32 B/body)
   tracerCount = 0
 } = {}) {
@@ -396,19 +399,30 @@ export function createSpatialWorldGpu(device, {
   // 1b. Canonical Schroeder (SS) 48-OOM Scale Chart Descriptor & GPU Record (ADR-0003)
   // Every derived view of this SpatialWorld (Eulerian leaf grid, MPM mechanics field,
   // and SSE1 exact-near / coarse-body directories) anchors to this single Schroeder chart!
+  const safeGlobalBaseLevel = Math.max(-64, Math.min(96, Math.trunc(Number(globalBaseLevel) || 0)));
+  const safeChartScaleM = (Number.isFinite(Number(chartScaleM)) && Number(chartScaleM) > 0) ? Number(chartScaleM) : 1.0;
+  const safeChartOriginM = [
+    Number(chartOriginM?.[0]) || 0,
+    Number(chartOriginM?.[1]) || 0,
+    Number(chartOriginM?.[2]) || 0
+  ];
   let baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
   let scaleChart = createSchroederScaleChartDescriptor({
     chartId: 0,
-    globalBaseLevel: 0,
+    globalBaseLevel: safeGlobalBaseLevel,
     localMinLevel: -2,
     localMaxLevel: 4,
-    referenceSpacingM: baseSpacingM,
-    localBaseSpacingM: baseSpacingM,
-    originInParentUnits: minM,
+    referenceSpacingM: baseSpacingM * safeChartScaleM,
+    localBaseSpacingM: baseSpacingM * safeChartScaleM,
+    originInParentUnits: [
+      safeChartOriginM[0] + minM[0] * safeChartScaleM,
+      safeChartOriginM[1] + minM[1] * safeChartScaleM,
+      safeChartOriginM[2] + minM[2] * safeChartScaleM
+    ],
     label: `${label}-ss-chart`
   });
   const scaleAtlasPlan = createSchroederScaleAtlasPlan({
-    referenceSpacingM: baseSpacingM,
+    referenceSpacingM: baseSpacingM * safeChartScaleM,
     charts: [scaleChart]
   });
   const scaleChartWords = packSchroederScaleAtlasChartTable(scaleAtlasPlan);
@@ -428,6 +442,9 @@ export function createSpatialWorldGpu(device, {
       gridDims: [nx, ny, nz],
       domainMinM: minM,
       domainMaxM: maxM,
+      rootGlobalLevel: safeGlobalBaseLevel,
+      chartScaleM: safeChartScaleM,
+      chartOriginM: safeChartOriginM,
       eosMode,
       ambientPressurePa,
       ambientTempK,

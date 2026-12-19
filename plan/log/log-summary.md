@@ -10,6 +10,34 @@ preserving.
 
 ## 2026-12-19
 
+- Enabled the full 40-OOM Schroeder Scale Atlas (`10⁻¹⁵ m` nuclear → `10⁺²⁵ m`
+  cosmic web, `L ∈ [-64, +96]`) and multi-part selection (marquee rectangle
+  drag, `Shift` additive/range, `Ctrl`/`Cmd` individual toggle, centroid group
+  gizmo, batch Inspector/Duplicate/Delete/Weld) in ULG Workshop on
+  `feat/workshop-40oom-ss-multiselect` (strict publication hold active):
+  - Wired canonical `SchroederScaleAtlas` (`createDynamicSchroederScaleAtlasRuntime`,
+    `packSchroederScaleAtlasChartTable`, `splitFloat64ToDoubleFloat`) and
+    Buckingham-$\Pi$ chart rebasing across `workshopUrlState.js`,
+    `workshopWingsMeshEngine.js`, `workshopAssemblyCompiler.js`,
+    `workshopMeshPpfGpu.js`, `schroederFieldTreeGpu.js`, `spatialWorldGpu.js`,
+    and `workshopMultiphysicsGpu.js` with 100% bit-exact lab-scale (`L=0`)
+    identity and emergent pairwise Newtonian self-gravity (`G_chart`) at
+    astrophysical scales (`L >= 10`).
+  - Added floating-origin f64 camera-chart rendering, adaptive SI-decade floor
+    grid, and 384-bit `sel_mask` multi-part GPU highlighting in
+    `ulgWorkshopRenderer.js`, plus the 40-OOM Scale Selector card, SI/scientific
+    Inspector inputs, `Box Sel` marquee overlay, `Shift`/`Ctrl` viewport & Parts
+    list selection, and centroid group gizmo transforms in `workshop.html` and
+    `ulgWorkshopDemo.js`.
+  - Verified with `tests/workshop40OomAndMultiSelect.{test,native.test}.mjs`
+    (`13/13` unit + real Vulkan GPU physics across `1 fm .. 10²⁵ m` + live
+    Playwright multi-select + visual WebGPU framebuffer inspection),
+    `workshopEmergentPhysics.native.test.mjs` (`8/8` machines bit-exact,
+    `gearShift` diff `0.032`), `workshopCriticalMassExcursion.native.test.mjs`
+    (`162.3 GW`, `5` Schroeder levels `3.5 -> 56 m`), full host `npm test`
+    (`6,336 pass / 0 fail`), `npm run build`, and ICC v0.10.0 gates
+    (`plan/log/detail/feat--workshop-40oom-ss-multiselect.md`).
+
 - Fixed volumetric steam opacity/realism and lumpy "gnocchi" liquid rendering on
   `fix/sse1-first-principles-liquid-mechanics` (strict publication hold active):
   - Replaced the `0.45 um` Mie resonance opacity spike and tight Wendland cap in

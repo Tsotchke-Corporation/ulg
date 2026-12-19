@@ -26,6 +26,18 @@ import {
   sanitizeWingsMesh,
   wingsMeshLocalSignedDistance
 } from './workshopWingsMeshEngine.js';
+import {
+  SCHROEDER_DYADIC_SCALE_GLOBAL_MAX_LEVEL,
+  SCHROEDER_DYADIC_SCALE_GLOBAL_MIN_LEVEL,
+  packSchroederScaleAtlasChartTable,
+  splitFloat64ToDoubleFloat
+} from '../../../ulg-gpu-abi/src/schroederSpatialScaleAtlas.js';
+import { createDynamicSchroederScaleAtlasRuntime } from '../sph/schroederSpatialScaleAtlasRuntime.js';
+import {
+  WORKSHOP_SCALE_MIN_M,
+  WORKSHOP_SCALE_MAX_M,
+  clampWorkshopScaleM
+} from './workshopUrlState.js';
 
 export const ULG_WORKSHOP_ASSEMBLY_SCHEMA = 'ulg.workshop.emergent-assembly.v1';
 export const ULG_WORKSHOP_TEMPLATE_STORAGE_KEY = 'ulg_workshop_emergent_templates_v1';
@@ -36,6 +48,15 @@ export const MAX_WORKSHOP_BODIES = 96;
 export const MAX_WORKSHOP_SUB_PRIMS = 384;
 export const MAX_IMPORT_JSON_BYTES = 1_500_000;
 export const MAX_SAVED_TEMPLATES = 32;
+
+// Full 40-OOM Schroeder Scale Atlas physical extent bounds (10^-15 m nuclear -> 10^+25 m supergalactic)
+export const WORKSHOP_MIN_HALF_EXTENT_M = 1e-16;
+export const WORKSHOP_MAX_HALF_EXTENT_M = WORKSHOP_SCALE_MAX_M; // 1e25 m
+export const WORKSHOP_MAX_POS_M = 1e26;
+export const WORKSHOP_MAX_INIT_VEL_MS = 2.99792458e8; // Relativistic c bound (m/s)
+export const WORKSHOP_MAX_INIT_ANG_VEL_RADS = 1e12;
+export const WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS = 12; // 2^12 = 4096x dynamic ratio inside one f32 GPU chart
+const WORKSHOP_NEWTON_G_SI = 6.67430e-11;
 
 // Exact GPU binary strides (all 16-byte vec4 aligned)
 export const WORKSHOP_BODY_FLOATS = 32; // 8 x vec4<f32> = 128 B
@@ -275,17 +296,24 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
       boundR: mp.boundR
     };
   }
-  const sx = Math.max(0.015, finiteNum(prim.scale?.[0], 0.12));
-  const sy = Math.max(0.015, finiteNum(prim.scale?.[1], 0.12));
-  const sz = Math.max(0.015, finiteNum(prim.scale?.[2], 0.12));
+  const rawSx = finiteNum(prim.scale?.[0], 0.12);
+  const rawSy = finiteNum(prim.scale?.[1], 0.12);
+  const rawSz = finiteNum(prim.scale?.[2], 0.12);
+  const charExt = Math.max(Math.abs(rawSx), Math.abs(rawSy), Math.abs(rawSz), WORKSHOP_MIN_HALF_EXTENT_M);
+  const labScale = charExt >= 0.015;
+  const minExt = labScale ? 0.015 : WORKSHOP_MIN_HALF_EXTENT_M;
+  const sx = Math.max(minExt, rawSx);
+  const sy = Math.max(minExt, rawSy);
+  const sz = Math.max(minExt, rawSz);
+  const s3Floor = labScale ? 1.0 : (charExt * charExt * charExt);
   const innerR = clamp(finiteNum(prim.innerRadiusRatio, 0.65), 0.15, 0.92);
   let vol = 0;
   let ix = 0, iy = 0, iz = 0;
 
   if (shape === 'Sphere') {
-    const r = Math.max(0.015, (sx + sy + sz) / 3);
+    const r = Math.max(minExt, (sx + sy + sz) / 3);
     vol = (4 / 3) * Math.PI * r * r * r;
-    const m = Math.max(1e-4, vol * rhoSolid);
+    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
     ix = 0.4 * m * r * r;
     iy = ix;
     iz = ix;
@@ -295,7 +323,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const r = 0.5 * (sx + sz);
     const h = 2 * sy;
     vol = Math.PI * r * r * h * (shape === 'Gear' ? 0.92 : 1.0);
-    const m = Math.max(1e-4, vol * rhoSolid);
+    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
     iy = 0.5 * m * r * r;
     ix = (1 / 12) * m * (3 * r * r + h * h);
     iz = ix;
@@ -305,18 +333,19 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const rOut = 0.5 * (sx + sz);
     const rIn = rOut * innerR;
     const h = 2 * sy;
-    vol = Math.max(1e-6, Math.PI * (rOut * rOut - rIn * rIn) * h);
-    const m = Math.max(1e-4, vol * rhoSolid);
+    vol = Math.max(1e-6 * s3Floor, Math.PI * (rOut * rOut - rIn * rIn) * h);
+    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
     iy = 0.5 * m * (rOut * rOut + rIn * rIn);
     ix = (1 / 12) * m * (3 * (rOut * rOut + rIn * rIn) + h * h);
     iz = ix;
     return { vol, mass: m, inertiaLocal: [ix, iy, iz], boundR: Math.hypot(rOut, sy) };
   }
   if (shape === 'Torus') {
-    const R = Math.max(0.02, 0.5 * (sx + sz) * 0.72);
-    const rMinor = Math.max(0.012, Math.min(sy, 0.5 * (sx + sz) * 0.28));
+    const rOut = 0.5 * (sx + sz);
+    const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rOut * 0.72);
+    const rMinor = labScale ? Math.max(0.012, Math.min(sy, rOut * 0.28)) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(sy, rOut * 0.28));
     vol = 2 * Math.PI * Math.PI * R * rMinor * rMinor;
-    const m = Math.max(1e-4, vol * rhoSolid);
+    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
     iy = m * (R * R + 0.75 * rMinor * rMinor);
     ix = m * (0.5 * R * R + 0.625 * rMinor * rMinor);
     iz = ix;
@@ -326,7 +355,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const r = 0.5 * (sx + sz);
     const h = 2 * sy;
     vol = (1 / 3) * Math.PI * r * r * h;
-    const m = Math.max(1e-4, vol * rhoSolid);
+    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
     // Exact centroidal moments of a solid right circular cone (COM at h/4 above base => y = -0.5 * sy)
     iy = 0.3 * m * r * r;
     ix = 0.15 * m * r * r + 0.0375 * m * h * h;
@@ -335,7 +364,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
   }
   // Box or Blade (solid rectangular cuboid of half-extents sx, sy, sz)
   vol = 8 * sx * sy * sz;
-  const m = Math.max(1e-4, vol * rhoSolid);
+  const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
   ix = (1 / 3) * m * (sy * sy + sz * sz);
   iy = (1 / 3) * m * (sx * sx + sz * sz);
   iz = (1 / 3) * m * (sx * sx + sy * sy);
@@ -439,9 +468,9 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     material,
     isotope,
     pos: [
-      clamp(finiteNum(posArr[0], 0), -12, 12),
-      clamp(finiteNum(posArr[1], 0.3), 0.02, 12),
-      clamp(finiteNum(posArr[2], 0), -12, 12)
+      clamp(finiteNum(posArr[0], 0), -WORKSHOP_MAX_POS_M, WORKSHOP_MAX_POS_M),
+      clamp(finiteNum(posArr[1], 0.3), -WORKSHOP_MAX_POS_M, WORKSHOP_MAX_POS_M),
+      clamp(finiteNum(posArr[2], 0), -WORKSHOP_MAX_POS_M, WORKSHOP_MAX_POS_M)
     ],
     rotDeg: [
       clamp(finiteNum(rotArr[0], 0), -360, 360),
@@ -452,15 +481,15 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
       ? (() => {
         const mp = computeWingsMeshMassProperties(customMesh, 1000);
         return [
-          clamp(mp.halfExtents[0], 0.015, 4.0),
-          clamp(mp.halfExtents[1], 0.015, 4.0),
-          clamp(mp.halfExtents[2], 0.015, 4.0)
+          clamp(mp.halfExtents[0], WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M),
+          clamp(mp.halfExtents[1], WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M),
+          clamp(mp.halfExtents[2], WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M)
         ];
       })()
       : [
-        clamp(finiteNum(scArr[0], 0.14), 0.015, 4.0),
-        clamp(finiteNum(scArr[1], 0.14), 0.015, 4.0),
-        clamp(finiteNum(scArr[2], 0.14), 0.015, 4.0)
+        clamp(finiteNum(scArr[0], 0.14), WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M),
+        clamp(finiteNum(scArr[1], 0.14), WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M),
+        clamp(finiteNum(scArr[2], 0.14), WORKSHOP_MIN_HALF_EXTENT_M, WORKSHOP_MAX_HALF_EXTENT_M)
       ],
     customMesh,
     innerRadiusRatio: clamp(finiteNum(raw.innerRadiusRatio, 0.68), 0.18, 0.90),
@@ -469,14 +498,14 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     isStatic: Boolean(raw.isStatic),
     tempK: clamp(finiteNum(raw.tempK, 300), 1.8, 180000000),
     initVel: [
-      clamp(finiteNum(iv[0], 0), -50, 50),
-      clamp(finiteNum(iv[1], 0), -50, 50),
-      clamp(finiteNum(iv[2], 0), -50, 50)
+      clamp(finiteNum(iv[0], 0), -WORKSHOP_MAX_INIT_VEL_MS, WORKSHOP_MAX_INIT_VEL_MS),
+      clamp(finiteNum(iv[1], 0), -WORKSHOP_MAX_INIT_VEL_MS, WORKSHOP_MAX_INIT_VEL_MS),
+      clamp(finiteNum(iv[2], 0), -WORKSHOP_MAX_INIT_VEL_MS, WORKSHOP_MAX_INIT_VEL_MS)
     ],
     initAngVel: [
-      clamp(finiteNum(iw[0], 0), -120, 120),
-      clamp(finiteNum(iw[1], 0), -120, 120),
-      clamp(finiteNum(iw[2], 0), -120, 120)
+      clamp(finiteNum(iw[0], 0), -WORKSHOP_MAX_INIT_ANG_VEL_RADS, WORKSHOP_MAX_INIT_ANG_VEL_RADS),
+      clamp(finiteNum(iw[1], 0), -WORKSHOP_MAX_INIT_ANG_VEL_RADS, WORKSHOP_MAX_INIT_ANG_VEL_RADS),
+      clamp(finiteNum(iw[2], 0), -WORKSHOP_MAX_INIT_ANG_VEL_RADS, WORKSHOP_MAX_INIT_ANG_VEL_RADS)
     ],
     magnetizationT: [
       clamp(finiteNum(mag[0], 0), -2.5, 2.5),
@@ -511,7 +540,9 @@ export function normalizeWorkshopAssembly(rawIn = {}) {
     : 'earth_lab';
   const rawAsmId = trimClamp(raw.id, 64, '');
   const rawAsmName = trimClamp(raw.name, 80, '');
-  return {
+  const rawScale = finiteNumOpt(raw.workingScaleM);
+  const workingScaleM = (rawScale !== null && rawScale > 0) ? clampWorkshopScaleM(rawScale) : null;
+  const out = {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
     id: rawAsmId || 'custom-assembly',
     name: rawAsmName || 'Untitled Assembly',
@@ -520,6 +551,8 @@ export function normalizeWorkshopAssembly(rawIn = {}) {
     parts,
     eshkolClosure: sanitizeEshkolClosure(raw.eshkolClosure)
   };
+  if (workingScaleM !== null) out.workingScaleM = workingScaleM;
+  return out;
 }
 
 /**
@@ -533,7 +566,7 @@ export function stripAllCosmeticLabels(assembly) {
   const norm = normalizeWorkshopAssembly(assembly);
   const groupMap = new Map();
   let gNext = 0;
-  return {
+  const stripped = {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
     id: 'anon',
     name: 'anon',
@@ -557,6 +590,8 @@ export function stripAllCosmeticLabels(assembly) {
       };
     })
   };
+  if (norm.workingScaleM != null) stripped.workingScaleM = norm.workingScaleM;
+  return stripped;
 }
 
 // ---- Exact 3D Physical Surface-Touching & Connected-Component Weld Partitioning ----
@@ -573,16 +608,19 @@ export function primitiveLocalSignedDistance(part, pLocal, customSdfCache = null
   let py = pLocal[1];
   let pz = pLocal[2];
   const sc = part.scale;
-  const sx = Math.max(0.015, sc[0]);
-  const sy = Math.max(0.015, sc[1]);
-  const sz = Math.max(0.015, sc[2]);
+  const charExt = Math.max(Math.abs(sc[0]), Math.abs(sc[1]), Math.abs(sc[2]), WORKSHOP_MIN_HALF_EXTENT_M);
+  const labScale = charExt >= 0.015;
+  const minExt = labScale ? 0.015 : WORKSHOP_MIN_HALF_EXTENT_M;
+  const sx = Math.max(minExt, sc[0]);
+  const sy = Math.max(minExt, sc[1]);
+  const sz = Math.max(minExt, sc[2]);
   const shape = part.shape;
 
   if (shape === 'CustomMesh' && part.customMesh) {
     return wingsMeshLocalSignedDistance(part.customMesh, [px, py, pz], customSdfCache);
   }
   if (shape === 'Sphere') {
-    const r = Math.max(0.015, (sx + sy + sz) / 3);
+    const r = Math.max(minExt, (sx + sy + sz) / 3);
     return Math.hypot(px, py, pz) - r;
   }
   if (shape === 'Cylinder' || shape === 'Gear') {
@@ -601,8 +639,8 @@ export function primitiveLocalSignedDistance(part, pLocal, customSdfCache = null
   }
   if (shape === 'Torus') {
     const rOut = 0.5 * (sx + sz);
-    const R = Math.max(0.02, rOut * 0.72);
-    const rMin = Math.max(0.012, Math.min(sy, rOut * 0.28));
+    const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rOut * 0.72);
+    const rMin = labScale ? Math.max(0.012, Math.min(sy, rOut * 0.28)) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(sy, rOut * 0.28));
     return Math.hypot(Math.hypot(px, pz) - R, py) - rMin;
   }
   if (shape === 'Cone') {
@@ -614,10 +652,10 @@ export function primitiveLocalSignedDistance(part, pLocal, customSdfCache = null
     const k1x = r;
     const k1y = -h;
     const dotK1 = k1x * k1x + k1y * k1y;
-    const tSide = clamp((qx * k1x + qy * k1y) / Math.max(1e-12, dotK1), 0, 1);
+    const tSide = clamp((qx * k1x + qy * k1y) / Math.max(1e-60, dotK1), 0, 1);
     const ax = qx - k1x * tSide;
     const ay = qy - k1y * tSide;
-    const bx = qx - r * clamp(qx / Math.max(1e-12, r), 0, 1);
+    const bx = qx - r * clamp(qx / Math.max(1e-30, r), 0, 1);
     const by = qy + h;
     const d2 = Math.min(ax * ax + ay * ay, bx * bx + by * by);
     const s = Math.max(k1y * (qx - r) - k1x * (qy + h), -(qy + h), qy);
@@ -641,9 +679,12 @@ function buildPartContactProbe(part) {
   const invQ = quatConj(q);
   const pos = part.pos;
   const sc = part.scale;
-  const sx = Math.max(0.015, sc[0]);
-  const sy = Math.max(0.015, sc[1]);
-  const sz = Math.max(0.015, sc[2]);
+  const charExt = Math.max(Math.abs(sc[0]), Math.abs(sc[1]), Math.abs(sc[2]), WORKSHOP_MIN_HALF_EXTENT_M);
+  const labScale = charExt >= 0.015;
+  const minExt = labScale ? 0.015 : WORKSHOP_MIN_HALF_EXTENT_M;
+  const sx = Math.max(minExt, sc[0]);
+  const sy = Math.max(minExt, sc[1]);
+  const sz = Math.max(minExt, sc[2]);
   const shape = part.shape;
   const localPts = [];
   let customSdfCache = null;
@@ -658,7 +699,7 @@ function buildPartContactProbe(part) {
       localPts.push(center);
     }
   } else if (shape === 'Sphere') {
-    const r = Math.max(0.015, (sx + sy + sz) / 3);
+    const r = Math.max(minExt, (sx + sy + sz) / 3);
     localPts.push([0, 0, 0], [r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r]);
     const c = r / Math.sqrt(3);
     for (const a of [-c, c]) for (const b of [-c, c]) for (const d of [-c, c]) localPts.push([a, b, d]);
@@ -697,8 +738,8 @@ function buildPartContactProbe(part) {
     }
   } else if (shape === 'Torus') {
     const rOut = 0.5 * (sx + sz);
-    const R = Math.max(0.02, rOut * 0.72);
-    const rMin = Math.max(0.012, Math.min(sy, rOut * 0.28));
+    const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rOut * 0.72);
+    const rMin = labScale ? Math.max(0.012, Math.min(sy, rOut * 0.28)) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(sy, rOut * 0.28));
     const seg = 16;
     for (let i = 0; i < seg; i += 1) {
       const a = (i / seg) * Math.PI * 2;
@@ -852,7 +893,16 @@ export function partitionPhysicalWeldGroups(partsIn = [], tol = WELD_CONTACT_TOL
         for (let nxt = 0; nxt < partIndices.length; nxt += 1) {
           if (visited[nxt]) continue;
           const ib = partIndices[nxt];
-          if (primitivesPhysicallyTouch(probes[ia].part, probes[ib].part, tol, probes[ia], probes[ib])) {
+          let pairTol = tol;
+          if (tol === WELD_CONTACT_TOL_M) {
+            const sa = Math.max(probes[ia].part.scale[0], probes[ia].part.scale[1], probes[ia].part.scale[2]);
+            const sb = Math.max(probes[ib].part.scale[0], probes[ib].part.scale[1], probes[ib].part.scale[2]);
+            const pairScale = Math.min(sa, sb);
+            if (pairScale < 0.005 || pairScale > 6.0) {
+              pairTol = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, pairScale * 0.015);
+            }
+          }
+          if (primitivesPhysicallyTouch(probes[ia].part, probes[ib].part, pairTol, probes[ia], probes[ib])) {
             visited[nxt] = 1;
             queue.push(nxt);
           }
@@ -881,10 +931,195 @@ export function partitionPhysicalWeldGroups(partsIn = [], tol = WELD_CONTACT_TOL
   return { groups, disconnectedWeldSplits, probes };
 }
 
+function partDyadicScaleLevel(part) {
+  const maxExt = Math.max(
+    WORKSHOP_MIN_HALF_EXTENT_M,
+    Math.abs(part.scale?.[0] || 0),
+    Math.abs(part.scale?.[1] || 0),
+    Math.abs(part.scale?.[2] || 0)
+  );
+  // Anchor lab-scale parts (~0.14 m half-extent) cleanly at L = 0
+  return Math.max(
+    SCHROEDER_DYADIC_SCALE_GLOBAL_MIN_LEVEL,
+    Math.min(SCHROEDER_DYADIC_SCALE_GLOBAL_MAX_LEVEL, Math.round(Math.log2(maxExt / 0.14)))
+  );
+}
+
+function scaleCustomMeshCoords(mesh, invScale) {
+  if (!mesh || invScale === 1.0) return mesh;
+  return {
+    ...mesh,
+    verts: mesh.verts.map((v) => [v[0] * invScale, v[1] * invScale, v[2] * invScale]),
+    virtualMirrorPlane: mesh.virtualMirrorPlane
+      ? { normal: [...mesh.virtualMirrorPlane.normal], d: mesh.virtualMirrorPlane.d * invScale }
+      : null
+  };
+}
+
+/**
+ * Resolve the canonical 40-OOM Schroeder Scale Atlas & Buckingham-Pi chart for an assembly.
+ * Guarantees 100% bit-exact identity (`globalBaseLevel = 0`, `chartScaleM = 1`, `chartOriginM = [0,0,0]`,
+ * `timeScaleS = 1`) for all standard meter-scale lab assemblies, while rebasing arbitrary
+ * `1e-15 m .. 1e25 m` assemblies cleanly into O(1) GPU chart space!
+ */
+export function resolveWorkshopScaleChart(assembly) {
+  const parts = Array.isArray(assembly?.parts) ? assembly.parts : [];
+  const explicitWorkingScaleM = (assembly?.workingScaleM != null && Number.isFinite(assembly.workingScaleM) && assembly.workingScaleM > 0)
+    ? clampWorkshopScaleM(assembly.workingScaleM)
+    : null;
+
+  let allLabExtent = true;
+  let allNearOrigin = true;
+  let minPartLevel = Infinity;
+  let maxPartLevel = -Infinity;
+  const partLevels = new Array(parts.length);
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const p = parts[i];
+    const maxExt = Math.max(
+      WORKSHOP_MIN_HALF_EXTENT_M,
+      Math.abs(p.scale?.[0] || 0),
+      Math.abs(p.scale?.[1] || 0),
+      Math.abs(p.scale?.[2] || 0)
+    );
+    if (maxExt < 0.005 || maxExt > 6.0) allLabExtent = false;
+    const maxPos = Math.max(Math.abs(p.pos?.[0] || 0), Math.abs(p.pos?.[1] || 0), Math.abs(p.pos?.[2] || 0));
+    if (maxPos > 24.0 || (p.pos?.[1] || 0) < -0.5) allNearOrigin = false;
+    const lv = partDyadicScaleLevel(p);
+    partLevels[i] = lv;
+    if (lv < minPartLevel) minPartLevel = lv;
+    if (lv > maxPartLevel) maxPartLevel = lv;
+  }
+
+  const explicitIsLab = explicitWorkingScaleM === null || (explicitWorkingScaleM >= 0.1 && explicitWorkingScaleM <= 10.0);
+  const isIdentityChart = allLabExtent && allNearOrigin && explicitIsLab;
+
+  let globalBaseLevel = 0;
+  if (!isIdentityChart) {
+    if (explicitWorkingScaleM !== null && (parts.length === 0 || !explicitIsLab)) {
+      globalBaseLevel = Math.max(
+        SCHROEDER_DYADIC_SCALE_GLOBAL_MIN_LEVEL,
+        Math.min(SCHROEDER_DYADIC_SCALE_GLOBAL_MAX_LEVEL, Math.round(Math.log2(explicitWorkingScaleM)))
+      );
+    } else if (parts.length > 0) {
+      const sorted = [...partLevels].sort((a, b) => a - b);
+      globalBaseLevel = sorted[Math.floor(sorted.length / 2)];
+    }
+  }
+
+  const chartScaleM = globalBaseLevel === 0 ? 1.0 : Math.pow(2, globalBaseLevel);
+  const timeScaleS = globalBaseLevel === 0
+    ? 1.0
+    : (chartScaleM <= 1.0 ? Math.sqrt(chartScaleM) : Math.min(Math.sqrt(chartScaleM), 2000.0));
+  const velocityScaleMS = chartScaleM / timeScaleS;
+  const massScaleKg = chartScaleM * chartScaleM * chartScaleM;
+  const energyScaleJ = massScaleKg * velocityScaleMS * velocityScaleMS;
+
+  // Compute floating chart origin in exact f64 SI meters over parts inside the active 16-level window
+  let chartOriginM = [0, 0, 0];
+  if (!isIdentityChart && parts.length > 0) {
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    let inWinCount = 0;
+    for (let i = 0; i < parts.length; i += 1) {
+      if (Math.abs(partLevels[i] - globalBaseLevel) > WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS) continue;
+      const p = parts[i];
+      const r = Math.hypot(p.scale[0], p.scale[1], p.scale[2]);
+      minX = Math.min(minX, p.pos[0] - r); maxX = Math.max(maxX, p.pos[0] + r);
+      minY = Math.min(minY, p.pos[1] - r); maxY = Math.max(maxY, p.pos[1] + r);
+      minZ = Math.min(minZ, p.pos[2] - r); maxZ = Math.max(maxZ, p.pos[2] + r);
+      inWinCount += 1;
+    }
+    if (inWinCount === 0) {
+      const p0 = parts[0];
+      minX = maxX = p0.pos[0];
+      minY = maxY = p0.pos[1];
+      minZ = maxZ = p0.pos[2];
+    }
+    const midX = 0.5 * (minX + maxX);
+    const midZ = 0.5 * (minZ + maxZ);
+    const keepGroundOrigin = (minY >= -2.0 * chartScaleM && maxY <= 32.0 * chartScaleM);
+    const originY = keepGroundOrigin ? 0.0 : Math.floor(minY / chartScaleM) * chartScaleM;
+    chartOriginM = [midX, originY, midZ];
+  }
+
+  // Register EVERY part's dyadic scale level across the 40-OOM canonical SchroederScaleAtlas!
+  // Each chart spans up to 16 contiguous dyadic levels (matching WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS);
+  // wider spans automatically compose sparse linked charts across L in [-64, +96].
+  const rootMinOff = Math.max(-7, SCHROEDER_DYADIC_SCALE_GLOBAL_MIN_LEVEL - globalBaseLevel);
+  const rootMaxOff = Math.min(8, rootMinOff + 15, SCHROEDER_DYADIC_SCALE_GLOBAL_MAX_LEVEL - globalBaseLevel);
+  const atlasRuntime = createDynamicSchroederScaleAtlasRuntime({
+    referenceSpacingM: 0.14,
+    rootGlobalBaseLevel: globalBaseLevel,
+    rootLocalMinLevel: rootMinOff,
+    rootLocalMaxLevel: Math.max(rootMinOff, rootMaxOff),
+    maxActiveCharts: 64,
+    minIdleEpochsBeforeRetire: 16
+  });
+  const chartOccupancy = new Map();
+  const partChartIds = new Array(parts.length);
+  for (let i = 0; i < parts.length; i += 1) {
+    const lv = partLevels[i];
+    const ensured = atlasRuntime.ensureChartForScaleLevel({
+      targetGlobalLevel: lv,
+      localSpanLevels: 16,
+      label: `workshop-L${lv}`
+    });
+    partChartIds[i] = ensured.chartId;
+    chartOccupancy.set(ensured.chartId, (chartOccupancy.get(ensured.chartId) || 0) + 1);
+  }
+  if (parts.length === 0) {
+    atlasRuntime.setChartOccupancy(0, 1);
+  } else {
+    for (const [cid, count] of chartOccupancy.entries()) {
+      atlasRuntime.setChartOccupancy(cid, count);
+    }
+  }
+  const scaleAtlas = atlasRuntime.snapshotAtlas();
+  const packedScaleCharts = packSchroederScaleAtlasChartTable(scaleAtlas);
+
+  const oxDf = splitFloat64ToDoubleFloat(chartOriginM[0]);
+  const oyDf = splitFloat64ToDoubleFloat(chartOriginM[1]);
+  const ozDf = splitFloat64ToDoubleFloat(chartOriginM[2]);
+  const minLvOut = Number.isFinite(minPartLevel) ? minPartLevel : globalBaseLevel;
+  const maxLvOut = Number.isFinite(maxPartLevel) ? maxPartLevel : globalBaseLevel;
+  const spanOom = Math.max(0, (maxLvOut - minLvOut) * Math.LOG10E * Math.LN2);
+
+  // Dimensionless universal Newtonian self-gravity G_chart = G_SI * T0^2 (strictly 0 at lab L=0 for bit-exact regression parity!)
+  const selfGravityGChart = globalBaseLevel >= 10
+    ? (WORKSHOP_NEWTON_G_SI * timeScaleS * timeScaleS)
+    : 0.0;
+  const floorYChart = (0.0 - chartOriginM[1]) / chartScaleM;
+
+  return {
+    globalBaseLevel,
+    chartScaleM,
+    chartOriginM,
+    chartOriginHi: [oxDf[0], oyDf[0], ozDf[0]],
+    chartOriginLo: [oxDf[1], oyDf[1], ozDf[1]],
+    timeScaleS,
+    velocityScaleMS,
+    massScaleKg,
+    energyScaleJ,
+    selfGravityGChart,
+    floorYChart,
+    isIdentityChart,
+    minPartLevel: minLvOut,
+    maxPartLevel: maxLvOut,
+    spanOrdersOfMagnitude: Number(spanOom.toFixed(2)),
+    activeChartCount: scaleAtlas.chartCount,
+    partLevels,
+    partChartIds,
+    scaleAtlas,
+    packedScaleCharts
+  };
+}
+
 /**
  * Compile a pure-material Workshop Assembly into GPU-ready rigid bodies (`WorkshopBody[]`),
- * sub-primitive geometries (`WorkshopSubPrim[]`), Gate 1-2 material LUT, and dynamic
- * ActiveGrid3D domain + active law flags!
+ * sub-primitive geometries (`WorkshopSubPrim[]`), Gate 1-2 material LUT, canonical 40-OOM
+ * `SchroederScaleAtlas` chart plan, and dynamic ActiveGrid3D domain + active law flags!
  */
 export function compileWorkshopAssembly(assemblyIn, {
   gridDims = [24, 18, 24],
@@ -894,20 +1129,83 @@ export function compileWorkshopAssembly(assemblyIn, {
   const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
   const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope));
   const materialBank = buildWorkshopMaterialGpuBank(matKeys);
+  const scaleChartInfo = resolveWorkshopScaleChart(assembly);
+  const {
+    globalBaseLevel,
+    chartScaleM,
+    chartOriginM,
+    timeScaleS,
+    isIdentityChart,
+    partLevels,
+    partChartIds,
+    scaleAtlas,
+    packedScaleCharts
+  } = scaleChartInfo;
+  const invChartScale = 1.0 / chartScaleM;
+  const velToChart = timeScaleS / chartScaleM;
 
   // Separate deformable/fracturable/meltable MLS-MPM continuum parts from rigid SE(3) parts (zero mass duplication!)
+  // Rebase into chart-normalized coordinates (exact bit-for-bit identity when isIdentityChart === true!)
   const rigidParts = [];
+  const rigidMeta = [];
   const continuumParts = [];
   for (let i = 0; i < assembly.parts.length; i += 1) {
-    const p = assembly.parts[i];
-    if (p.continuum) {
-      const mKey = formatWorkshopMaterialKey(p.material, p.isotope);
+    const pSi = assembly.parts[i];
+    const partLv = partLevels[i];
+    const outsideActiveChart = !isIdentityChart
+      && Math.abs(partLv - globalBaseLevel) > WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS;
+
+    let pChart = pSi;
+    if (!isIdentityChart) {
+      const clampedScaleChart = outsideActiveChart
+        ? [0.14, 0.14, 0.14]
+        : [
+          clamp(pSi.scale[0] * invChartScale, 1e-4, 2048.0),
+          clamp(pSi.scale[1] * invChartScale, 1e-4, 2048.0),
+          clamp(pSi.scale[2] * invChartScale, 1e-4, 2048.0)
+        ];
+      const relPos = outsideActiveChart
+        ? [0, -1e5, 0]
+        : [
+          clamp((pSi.pos[0] - chartOriginM[0]) * invChartScale, -4096.0, 4096.0),
+          clamp((pSi.pos[1] - chartOriginM[1]) * invChartScale, -4096.0, 4096.0),
+          clamp((pSi.pos[2] - chartOriginM[2]) * invChartScale, -4096.0, 4096.0)
+        ];
+      pChart = {
+        ...pSi,
+        pos: relPos,
+        scale: clampedScaleChart,
+        customMesh: (!outsideActiveChart && pSi.customMesh) ? scaleCustomMeshCoords(pSi.customMesh, invChartScale) : null,
+        isStatic: outsideActiveChart ? true : pSi.isStatic,
+        initVel: outsideActiveChart ? [0, 0, 0] : [
+          clamp(pSi.initVel[0] * velToChart, -60.0, 60.0),
+          clamp(pSi.initVel[1] * velToChart, -60.0, 60.0),
+          clamp(pSi.initVel[2] * velToChart, -60.0, 60.0)
+        ],
+        initAngVel: outsideActiveChart ? [0, 0, 0] : [
+          clamp(pSi.initAngVel[0] * timeScaleS, -80.0, 80.0),
+          clamp(pSi.initAngVel[1] * timeScaleS, -80.0, 80.0),
+          clamp(pSi.initAngVel[2] * timeScaleS, -80.0, 80.0)
+        ]
+      };
+    }
+
+    if (pChart.continuum && !outsideActiveChart) {
+      const mKey = formatWorkshopMaterialKey(pChart.material, pChart.isotope);
       continuumParts.push({
-        ...p,
+        ...pChart,
         matIdx: materialBank.keyToIndex.get(mKey) ?? 0
       });
     } else {
-      rigidParts.push(p);
+      rigidParts.push(pChart);
+      rigidMeta.push({
+        origPartIndex: i,
+        posSi: [...pSi.pos],
+        scaleSi: [...pSi.scale],
+        scaleLevel: partLv,
+        chartId: partChartIds[i],
+        outsideActiveChart
+      });
     }
   }
 
@@ -948,15 +1246,17 @@ export function compileWorkshopAssembly(assemblyIn, {
     const grp = groups[bIdx];
     const members = grp.partIndices.map((idx) => {
       const part = rigidParts[idx];
+      const meta = rigidMeta[idx];
       const mKey = formatWorkshopMaterialKey(part.material, part.isotope);
       const matIdx = materialBank.keyToIndex.get(mKey) ?? 0;
       const mat = materialBank.materials[matIdx];
       const geom = computePrimitiveVolumeAndInertia(part, mat.rhoSolid);
       const qWorld = eulerDegToQuat(part.rotDeg);
-      return { partIndex: idx, part, matIdx, mat, geom, qWorld };
+      return { partIndex: idx, origPartIndex: meta.origPartIndex, meta, part, matIdx, mat, geom, qWorld };
     });
 
-    const isStatic = members.some((m) => m.part.isStatic);
+    const outsideActiveChart = members.every((m) => m.meta.outsideActiveChart);
+    const isStatic = outsideActiveChart || members.some((m) => m.part.isStatic);
     let totalMass = 0;
     let cx = 0, cy = 0, cz = 0;
     let avgTemp = 0;
@@ -1058,19 +1358,23 @@ export function compileWorkshopAssembly(assemblyIn, {
       const rSub = Math.hypot(localPos[0], localPos[1], localPos[2]) + m.geom.boundR;
       if (rSub > boundR) boundR = rSub;
 
-      minX = Math.min(minX, m.part.pos[0] - m.geom.boundR);
-      maxX = Math.max(maxX, m.part.pos[0] + m.geom.boundR);
-      maxY = Math.max(maxY, m.part.pos[1] + m.geom.boundR);
-      minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
-      maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
+      if (!m.meta.outsideActiveChart) {
+        minX = Math.min(minX, m.part.pos[0] - m.geom.boundR);
+        maxX = Math.max(maxX, m.part.pos[0] + m.geom.boundR);
+        maxY = Math.max(maxY, m.part.pos[1] + m.geom.boundR);
+        minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
+        maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
+      }
       const isFieldSource = Boolean(
-        m.mat.nuclear.macroSigF2 > 1e-4
-        || m.mat.nuclear.macroSigF1 > 1e-4
-        || m.part.cavityFill !== 'none'
-        || m.mat.isElectrolyte
-        || (m.mat.mSatT > 0.05 && Math.hypot(m.part.magnetizationT[0], m.part.magnetizationT[1], m.part.magnetizationT[2]) > 1e-4)
-        || Math.abs(m.part.coilCurrentA) > 1.0
-        || Math.abs(m.part.tempK - env.ambientTempK) > 25.0
+        !m.meta.outsideActiveChart && (
+          m.mat.nuclear.macroSigF2 > 1e-4
+          || m.mat.nuclear.macroSigF1 > 1e-4
+          || m.part.cavityFill !== 'none'
+          || m.mat.isElectrolyte
+          || (m.mat.mSatT > 0.05 && Math.hypot(m.part.magnetizationT[0], m.part.magnetizationT[1], m.part.magnetizationT[2]) > 1e-4)
+          || Math.abs(m.part.coilCurrentA) > 1.0
+          || Math.abs(m.part.tempK - env.ambientTempK) > 25.0
+        )
       );
       if (isFieldSource) {
         srcMinX = Math.min(srcMinX, m.part.pos[0] - m.geom.boundR);
@@ -1091,6 +1395,7 @@ export function compileWorkshopAssembly(assemblyIn, {
 
       subPrims.push({
         partIndex: m.partIndex,
+        origPartIndex: m.origPartIndex,
         partId: m.part.id,
         bodyIdx: bIdx,
         shapeId: WORKSHOP_SHAPE_IDS[m.part.shape] ?? 0,
@@ -1099,6 +1404,10 @@ export function compileWorkshopAssembly(assemblyIn, {
         localPos,
         localQuat,
         scale: [...m.part.scale],
+        scaleSi: [...m.meta.scaleSi],
+        scaleLevel: m.meta.scaleLevel,
+        chartId: m.meta.chartId,
+        outsideActiveChart: m.meta.outsideActiveChart,
         innerRadiusRatio: m.part.innerRadiusRatio,
         teeth: m.part.teeth,
         cavityFillId: CAVITY_FILL_IDS[m.part.cavityFill] ?? 0,
@@ -1113,11 +1422,22 @@ export function compileWorkshopAssembly(assemblyIn, {
     const lLocal = [inertiaPrin[0] * wLocal[0], inertiaPrin[1] * wLocal[1], inertiaPrin[2] * wLocal[2]];
     const lWorld = quatRotateVec(bodyQuat, lLocal);
 
+    const posSi = outsideActiveChart
+      ? [...members[0].meta.posSi]
+      : [
+        chartOriginM[0] + cx * chartScaleM,
+        chartOriginM[1] + cy * chartScaleM,
+        chartOriginM[2] + cz * chartScaleM
+      ];
     bodies.push({
       bodyIdx: bIdx,
       key: grp.key,
       isStatic,
+      outsideActiveChart,
+      scaleLevel: members[0].meta.scaleLevel,
+      chartId: members[0].meta.chartId,
       pos: [cx, cy, cz],
+      posSi,
       quat: bodyQuat,
       mass: isStatic ? 0 : totalMass,
       initMass: totalMass,
@@ -1125,6 +1445,9 @@ export function compileWorkshopAssembly(assemblyIn, {
       angMom: isStatic ? [0, 0, 0] : lWorld,
       inertiaPrin: [Math.max(1e-5, inertiaPrin[0]), Math.max(1e-5, inertiaPrin[1]), Math.max(1e-5, inertiaPrin[2])],
       boundR,
+      boundRSi: outsideActiveChart
+        ? Math.hypot(members[0].meta.scaleSi[0], members[0].meta.scaleSi[1], members[0].meta.scaleSi[2])
+        : (boundR * chartScaleM),
       subOff,
       subCnt: members.length,
       primaryMatIdx: members[0].matIdx,
@@ -1169,9 +1492,9 @@ export function compileWorkshopAssembly(assemblyIn, {
     bodiesPacked[o + 21] = b.subCnt;
     bodiesPacked[o + 22] = b.primaryMatIdx;
     bodiesPacked[o + 23] = b.isStatic ? 1.0 : 0.0;
-    // [6] thermo: x = avgTempK, y = intactFrac, z = initMass, w = meltFrac
+    // [6] thermo: x = avgTempK, y = intactFrac (0 for off-chart parked multi-scale bodies), z = initMass, w = meltFrac
     bodiesPacked[o + 24] = b.avgTempK;
-    bodiesPacked[o + 25] = 1.0;
+    bodiesPacked[o + 25] = b.outsideActiveChart ? 0.0 : 1.0;
     bodiesPacked[o + 26] = b.initMass;
     bodiesPacked[o + 27] = 0.0;
     // [7] diag: x = emTorqueMag, y = fsiForceMag, z = powerW, w = contactCount
@@ -1259,6 +1582,35 @@ export function compileWorkshopAssembly(assemblyIn, {
     hasEmActive = true; // Active bimetallic Seebeck thermoelectric gradient (E_sb = -S * grad T)
   }
 
+  const domainMinSiM = [
+    chartOriginM[0] + domainMinM[0] * chartScaleM,
+    chartOriginM[1] + domainMinM[1] * chartScaleM,
+    chartOriginM[2] + domainMinM[2] * chartScaleM
+  ];
+  const domainMaxSiM = [
+    chartOriginM[0] + domainMaxM[0] * chartScaleM,
+    chartOriginM[1] + domainMaxM[1] * chartScaleM,
+    chartOriginM[2] + domainMaxM[2] * chartScaleM
+  ];
+  const scaleChart = Object.freeze({
+    globalBaseLevel,
+    chartScaleM,
+    chartOriginM: Object.freeze([...chartOriginM]),
+    chartOriginHi: Object.freeze([...scaleChartInfo.chartOriginHi]),
+    chartOriginLo: Object.freeze([...scaleChartInfo.chartOriginLo]),
+    timeScaleS,
+    velocityScaleMS: scaleChartInfo.velocityScaleMS,
+    massScaleKg: scaleChartInfo.massScaleKg,
+    energyScaleJ: scaleChartInfo.energyScaleJ,
+    selfGravityGChart: scaleChartInfo.selfGravityGChart,
+    floorYChart: scaleChartInfo.floorYChart,
+    isIdentityChart,
+    minPartLevel: scaleChartInfo.minPartLevel,
+    maxPartLevel: scaleChartInfo.maxPartLevel,
+    spanOrdersOfMagnitude: scaleChartInfo.spanOrdersOfMagnitude,
+    activeChartCount: scaleChartInfo.activeChartCount
+  });
+
   return {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
     assembly,
@@ -1274,8 +1626,13 @@ export function compileWorkshopAssembly(assemblyIn, {
     gridDims: [...gridDims],
     domainMinM,
     domainMaxM,
+    domainMinSiM,
+    domainMaxSiM,
     assemblyBoundsMinM,
     assemblyBoundsMaxM,
+    scaleChart,
+    scaleAtlas,
+    packedScaleCharts,
     eosMode,
     disconnectedWeldSplits,
     activePhysics: Object.freeze({
@@ -1940,13 +2297,16 @@ export function dropTemplateIntoAssembly(targetAssembly, templateAssembly, {
       k += 1;
     }
     existingIds.add(uid);
+    const roundPos = (v) => (Math.abs(v) >= 1e-3 && Math.abs(v) < 1e4 ? Number(v.toFixed(4)) : v);
+    const charExt = Math.max(p.scale[0], p.scale[1], p.scale[2], WORKSHOP_MIN_HALF_EXTENT_M);
+    const minDropY = charExt >= 0.015 ? 0.03 : charExt * 0.5;
     return {
       ...p,
       id: uid,
       pos: [
-        Number((p.pos[0] + ox).toFixed(4)),
-        Math.max(0.03, Number((p.pos[1] + oy).toFixed(4))),
-        Number((p.pos[2] + oz).toFixed(4))
+        roundPos(p.pos[0] + ox),
+        Math.max(minDropY, roundPos(p.pos[1] + oy)),
+        roundPos(p.pos[2] + oz)
       ],
       weldGroupId: p.weldGroupId ? weldMap.get(p.weldGroupId) : null
     };

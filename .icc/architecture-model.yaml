@@ -1301,3 +1301,44 @@ invariants:
       name: "encodeSphLiquidIsosurfaceSmoothWebGpu"
     decision:
       path: "src/services/workerOwnedIsosurfacePresenter.js"
+
+  # ---- 16. Workshop 40-OOM Schroeder Scale Atlas & Multi-Part Selection ----
+  - id: workshop-40oom-schroeder-scale-atlas
+    kind: authority
+    severity: critical
+    incident: "Workshop previously clamped every part to [-12, 12] m positions and [0.015, 4.0] m half-extents, making sub-cm nuclear/atomic/nano and planetary/stellar/supergalactic 40-OOM shapes impossible. Must dogfood ULG's canonical SchroederScaleAtlas (createDynamicSchroederScaleAtlasRuntime + packSchroederScaleAtlasChartTable) across [1e-15 m, 1e25 m] with exact f64 SI persistence and chart-normalized Buckingham-Pi GPU packing."
+    config:
+      name: "createDynamicSchroederScaleAtlasRuntime"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+    forbidden_override:
+      pattern: "clamp\\(finiteNum\\(scArr\\[0\\], 0\\.14\\), 0\\.015, 4\\.0\\)|clamp\\(finiteNum\\(posArr\\[0\\], 0\\), -12, 12\\)"
+
+  - id: workshop-40oom-chart-rebased-gpu-solver
+    kind: authority
+    severity: critical
+    incident: "Raw f32 GPU rigid/field solvers underflow volume/inertia at 1e-15 m (1e-45 m^3) and overflow at 1e25 m (1e75 m^3). Workshop GPU multiphysics must execute inside the active Schroeder scale chart (chartScaleM / rootGlobalBaseLevel) with exact Buckingham-Pi scaling and SI telemetry reconstruction while preserving bit-exact L=0 identity."
+    config:
+      name: "chartScaleM"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-40oom-floating-origin-and-multiselect-highlight
+    kind: authority
+    severity: high
+    incident: "Workshop WebGPU renderer previously fixed near=0.05 / far=2000 m and only highlighted a single selected_sub_idx. Must render via floating-origin camera-chart rebasing (renderOriginM / renderScaleM) across the entire 40-OOM range and highlight all multi-selected parts via the FrameUniforms sel_mask bitmask with zero extra storage buffers."
+    config:
+      name: "sel_mask"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-multiselect-marquee-shift-ctrl
+    kind: authority
+    severity: high
+    incident: "Workshop Build CAD viewport previously supported single-part click selection only (no rectangle marquee, no Shift-add, no Ctrl toggle select/deselect, and single-part gizmo/batch actions). Must provide marquee box selection, Shift additive/range selection, Ctrl individual toggle select/deselect, group gizmo transforms, and batch operations using strict DOM APIs."
+    config:
+      name: "applyMarqueeSelection"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"

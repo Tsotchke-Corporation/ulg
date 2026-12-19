@@ -243,12 +243,52 @@
       .card h3 {
         margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
         text-transform: uppercase; letter-spacing: 0.06em;
-        display: flex; align-items: center; justify-content: space-between;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
       }
+      .card h3 .badge { text-transform: none; white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em; }
       .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
       .grid-2.single-col { grid-template-columns: 1fr; }
       .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
       .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+      .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+      .scale-regime-btn { padding: 3px 2px !important; font-size: 9.5px !important; min-height: 22px !important; }
+      .ws-marquee-box {
+        position: absolute;
+        pointer-events: none;
+        z-index: 26;
+        border: 1.5px dashed var(--cyan);
+        background: rgba(86, 194, 255, 0.16);
+        box-shadow: inset 0 0 0 1px rgba(86, 240, 184, 0.30);
+        border-radius: 3px;
+      }
+      .ws-marquee-box[data-mode="add"] {
+        border-color: var(--accent);
+        background: rgba(86, 240, 184, 0.16);
+      }
+      .ws-marquee-box[data-mode="toggle"] {
+        border-color: var(--amber);
+        background: rgba(245, 158, 11, 0.15);
+      }
+      .ws-marquee-badge {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: ui-monospace, monospace;
+        font-size: 9.5px;
+        font-weight: 700;
+        background: rgba(7, 13, 20, 0.88);
+        color: var(--accent);
+        border: 1px solid var(--border);
+        white-space: nowrap;
+      }
+      html[data-ulg-theme="paper-light"] .ws-marquee-badge,
+      html[data-ulg-theme="paper"] .ws-marquee-badge,
+      html[data-ulg-theme-mode="light"] .ws-marquee-badge {
+        background: rgba(255, 254, 250, 0.94);
+        color: #0b4f3a;
+      }
       .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .field-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
       .field-row label { font-size: 9.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
@@ -557,6 +597,29 @@
             <div id="preset-desc" class="note-muted"></div>
           </section>
 
+          <section class="card" id="card-scale-atlas">
+            <h3><span>Schroeder Scale (40 OOM)</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></h3>
+            <input id="rng-working-scale" type="range" min="-15" max="25" step="0.1" value="0" aria-label="Schroeder Working Scale (10^-15 m to 10^+25 m)" />
+            <div class="grid-6" id="scale-regime-bar" role="group" aria-label="Schroeder 40-OOM Scale Regimes">
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-15" title="Nuclear scale (1 fm = 10^-15 m)">1 fm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-10" title="Atomic scale (1 Å = 10^-10 m)">1 Å</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-9" title="Nanoscale (1 nm = 10^-9 m)">1 nm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-6" title="Microscale (1 µm = 10^-6 m)">1 µm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-3" title="Millimeter scale (1 mm = 10^-3 m)">1 mm</button>
+              <button class="btn scale-regime-btn active" type="button" data-scale-m="1" title="Lab Bench scale (1 m)">1 m</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e3" title="Kilometer scale (1 km = 10^3 m)">1 km</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e7" title="Planetary scale (10 Mm = 10^7 m)">10 Mm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1.495978707e11" title="Solar System scale (1 AU ≈ 1.5×10^11 m)">1 AU</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="9.4607304725808e15" title="Interstellar scale (1 ly ≈ 9.46×10^15 m)">1 ly</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="3.08567758149e20" title="Galactic scale (10 kpc ≈ 3.09×10^20 m)">10 kpc</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e25" title="Supergalactic Cosmic Web (10^25 m)">10²⁵m</button>
+            </div>
+            <div class="row" style="justify-content:space-between;">
+              <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
+              <button id="btn-scale-focus" class="btn" type="button" style="padding:2px 7px;min-height:22px;font-size:10px;" title="Focus camera onto current Schroeder scale">Focus Scale</button>
+            </div>
+          </section>
+
           <section class="card">
             <h3><span>Add Pure Material Primitive</span></h3>
             <div class="grid-2">
@@ -581,7 +644,7 @@
             </div>
             <div class="row">
               <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                <input id="chk-grid-snap" type="checkbox" checked /> Gizmo Snap 0.05 m
+                <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
               </label>
             </div>
             <div class="grid-2">
@@ -599,7 +662,7 @@
               <button id="btn-dup-part" class="btn" type="button">Duplicate</button>
               <button id="btn-del-part" class="btn danger" type="button">Delete</button>
             </div>
-            <div class="note-muted">Shift-click parts in list to multi-select for Welding into one rigid piece. Relative motion emerges from Tube/Cylinder/Gear contact.</div>
+            <div class="note-muted">Box drag / Shift+Click or Shift+Drag adds · Ctrl+Click or Ctrl+Drag toggles · Ctrl+A selects all.</div>
           </section>
 
           <section class="card">
@@ -629,9 +692,13 @@
 
         <main class="viewport">
           <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
+          <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
+            <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
+          </div>
           <div class="hud-bar">
             <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
+            <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
             <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
             <div id="hud-fps" class="hud-chip">READY</div>
           </div>
@@ -649,6 +716,7 @@
             <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
             <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
             <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
+            <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box Marquee Multi-Select (Q) — or Shift/Ctrl+Drag anytime">Box Sel</button>
             <span class="wings-sep"></span>
             <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
             <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
@@ -672,7 +740,7 @@
             <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
           </div>
           <section id="card-inspector" class="card">
-            <h3><span>Physical Primitive Inspector</span></h3>
+            <h3><span>Physical Primitive Inspector</span><span id="inspector-sel-badge" class="badge hidden">1 sel</span></h3>
             <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its material, geometry, and physical initial conditions.</div>
             <div id="part-form" class="part-form hidden">
               <div class="field-row">
@@ -704,14 +772,14 @@
                 </div>
               </div>
               <div class="grid-3">
-                <div class="field-row"><label for="inp-px">Pos X (m)</label><input id="inp-px" type="number" step="0.02" /></div>
-                <div class="field-row"><label for="inp-py">Pos Y (m)</label><input id="inp-py" type="number" step="0.02" /></div>
-                <div class="field-row"><label for="inp-pz">Pos Z (m)</label><input id="inp-pz" type="number" step="0.02" /></div>
+                <div class="field-row"><label for="inp-px">Pos X (SI)</label><input id="inp-px" type="text" inputmode="decimal" placeholder="0 m" /></div>
+                <div class="field-row"><label for="inp-py">Pos Y (SI)</label><input id="inp-py" type="text" inputmode="decimal" placeholder="0.3 m" /></div>
+                <div class="field-row"><label for="inp-pz">Pos Z (SI)</label><input id="inp-pz" type="text" inputmode="decimal" placeholder="0 m" /></div>
               </div>
               <div class="grid-3">
-                <div class="field-row"><label for="inp-sx">Half X (m)</label><input id="inp-sx" type="number" step="0.01" min="0.015" /></div>
-                <div class="field-row"><label for="inp-sy">Half Y (m)</label><input id="inp-sy" type="number" step="0.01" min="0.015" /></div>
-                <div class="field-row"><label for="inp-sz">Half Z (m)</label><input id="inp-sz" type="number" step="0.01" min="0.015" /></div>
+                <div class="field-row"><label for="inp-sx">Half X (SI)</label><input id="inp-sx" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                <div class="field-row"><label for="inp-sy">Half Y (SI)</label><input id="inp-sy" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                <div class="field-row"><label for="inp-sz">Half Z (SI)</label><input id="inp-sz" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
               </div>
               <div class="grid-3">
                 <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>

@@ -94,22 +94,57 @@ function invertMat4(m) {
   return inv;
 }
 
-export function buildCameraViewProj(camera, aspect) {
-  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera?.pitch) ? camera.pitch : 0.42));
-  const yaw = Number.isFinite(camera?.yaw) ? camera.yaw : 0.62;
-  const dist = Math.max(0.25, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
+export function computeCameraRenderChart(camera) {
+  const dist = Math.max(1e-16, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
   const tx = Number.isFinite(camera?.target?.[0]) ? camera.target[0] : 0;
   const ty = Number.isFinite(camera?.target?.[1]) ? camera.target[1] : 0.55;
   const tz = Number.isFinite(camera?.target?.[2]) ? camera.target[2] : 0;
+  const maxTargetAbs = Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz));
+  // Preserve 100% bit-exact lab-scale world space when camera is within standard meter bench bounds!
+  if (dist >= 0.25 && dist <= 250.0 && maxTargetAbs <= 250.0) {
+    return {
+      isFloatingOrigin: false,
+      renderOrigin: [0, 0, 0],
+      renderScale: 1.0,
+      distSi: dist,
+      targetSi: [tx, ty, tz]
+    };
+  }
+  const lv = Math.max(-64, Math.min(96, Math.round(Math.log2(dist))));
+  const renderScale = Math.pow(2, lv);
+  return {
+    isFloatingOrigin: true,
+    renderOrigin: [tx, ty, tz],
+    renderScale,
+    distSi: dist,
+    targetSi: [tx, ty, tz]
+  };
+}
+
+export function buildCameraViewProj(camera, aspect) {
+  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera?.pitch) ? camera.pitch : 0.42));
+  const yaw = Number.isFinite(camera?.yaw) ? camera.yaw : 0.62;
+  const chart = computeCameraRenderChart(camera);
+  const { isFloatingOrigin, renderOrigin, renderScale, distSi, targetSi } = chart;
   const safeAspect = Number.isFinite(aspect) && aspect > 0.05 ? aspect : 1.0;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const eye = [
-    tx + dist * cp * sy,
-    ty + dist * sp,
-    tz + dist * cp * cy
+
+  const eyeSi = [
+    targetSi[0] + distSi * cp * sy,
+    targetSi[1] + distSi * sp,
+    targetSi[2] + distSi * cp * cy
   ];
-  const f = normalize3([tx - eye[0], ty - eye[1], tz - eye[2]]);
+  const distRender = distSi / renderScale;
+  const txR = isFloatingOrigin ? 0 : targetSi[0];
+  const tyR = isFloatingOrigin ? 0 : targetSi[1];
+  const tzR = isFloatingOrigin ? 0 : targetSi[2];
+  const eye = [
+    txR + distRender * cp * sy,
+    tyR + distRender * sp,
+    tzR + distRender * cp * cy
+  ];
+  const f = normalize3([txR - eye[0], tyR - eye[1], tzR - eye[2]]);
   const rawR = cross3(f, [0, 1, 0]);
   const r = Math.hypot(rawR[0], rawR[1], rawR[2]) > 1e-5
     ? normalize3(rawR)
@@ -122,8 +157,8 @@ export function buildCameraViewProj(camera, aspect) {
     -dot3(r, eye), -dot3(u, eye), dot3(f, eye), 1
   ]);
   const fovRad = 0.72;
-  const near = 0.05;
-  const far = 2000.0;
+  const near = isFloatingOrigin ? Math.max(1e-4, distRender * 0.0025) : 0.05;
+  const far = isFloatingOrigin ? Math.max(400.0, distRender * 4000.0) : 2000.0;
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -143,11 +178,11 @@ export function buildCameraViewProj(camera, aspect) {
     }
   }
   const invVp = invertMat4(vp);
-  return { eye, vp, invVp, right: r, up: u, forward: f };
+  return { eye, eyeSi, vp, invVp, right: r, up: u, forward: f, renderOrigin, renderScale, isFloatingOrigin };
 }
 
 export function cameraRayFromNdc(camera, aspect, ndcX, ndcY) {
-  const { eye, invVp } = buildCameraViewProj(camera, aspect);
+  const { eyeSi, invVp } = buildCameraViewProj(camera, aspect);
   const unproj = (z) => {
     const x = invVp[0] * ndcX + invVp[4] * ndcY + invVp[8] * z + invVp[12];
     const y = invVp[1] * ndcX + invVp[5] * ndcY + invVp[9] * z + invVp[13];
@@ -157,7 +192,72 @@ export function cameraRayFromNdc(camera, aspect, ndcX, ndcY) {
   };
   const pNear = unproj(0.0);
   const pFar = unproj(1.0);
-  return { origin: eye, dir: normalize3([pFar[0] - pNear[0], pFar[1] - pNear[1], pFar[2] - pNear[2]]) };
+  return { origin: eyeSi, dir: normalize3([pFar[0] - pNear[0], pFar[1] - pNear[1], pFar[2] - pNear[2]]) };
+}
+
+/**
+ * Project a part's 3D world-space OBB (8 corners + center) into 2D viewport pixel bounds
+ * using exact floating-origin f64 camera-chart rebasing — works across all 40 OOM (1e-15 m .. 1e25 m)!
+ */
+export function projectPartScreenBounds(part, camera, aspect, viewportW, viewportH, precomputedCam = null) {
+  if (!part || !Array.isArray(part.pos) || !Array.isArray(part.scale)) return null;
+  const cam = precomputedCam || buildCameraViewProj(camera, aspect);
+  const { vp, renderOrigin, renderScale } = cam;
+  const invS = 1.0 / renderScale;
+  const cx = (part.pos[0] - renderOrigin[0]) * invS;
+  const cy = (part.pos[1] - renderOrigin[1]) * invS;
+  const cz = (part.pos[2] - renderOrigin[2]) * invS;
+  const q = eulerDegToQuat(part.rotDeg);
+  const sx = Math.abs(part.scale[0] || 0) * invS;
+  const sy = Math.abs(part.scale[1] || 0) * invS;
+  const sz = Math.abs(part.scale[2] || 0) * invS;
+
+  const projectPt = (px, py, pz) => {
+    const clipX = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+    const clipY = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+    const clipZ = vp[2] * px + vp[6] * py + vp[10] * pz + vp[14];
+    const clipW = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+    if (!(clipW > 1e-7) || clipZ < -clipW || clipZ > clipW * 1.0001) return null;
+    const ndcX = clipX / clipW;
+    const ndcY = clipY / clipW;
+    return [
+      (ndcX * 0.5 + 0.5) * viewportW,
+      (0.5 - ndcY * 0.5) * viewportH
+    ];
+  };
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let visiblePts = 0;
+  const cProj = projectPt(cx, cy, cz);
+  if (cProj) {
+    minX = maxX = cProj[0];
+    minY = maxY = cProj[1];
+    visiblePts += 1;
+  }
+  for (const ax of [-1, 1]) {
+    for (const ay of [-1, 1]) {
+      for (const az of [-1, 1]) {
+        const rv = quatRotateVec(q, [ax * sx, ay * sy, az * sz]);
+        const sp = projectPt(cx + rv[0], cy + rv[1], cz + rv[2]);
+        if (!sp) continue;
+        if (sp[0] < minX) minX = sp[0];
+        if (sp[0] > maxX) maxX = sp[0];
+        if (sp[1] < minY) minY = sp[1];
+        if (sp[1] > maxY) maxY = sp[1];
+        visiblePts += 1;
+      }
+    }
+  }
+  if (visiblePts === 0) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    centerX: cProj ? cProj[0] : 0.5 * (minX + maxX),
+    centerY: cProj ? cProj[1] : 0.5 * (minY + maxY),
+    inFront: true
+  };
 }
 
 // ---- Unit Procedural Mesh Builders (`pos.xyz, norm.xyz, uv_tag.xy` = 8 floats/vert) ----
@@ -561,18 +661,24 @@ function buildToolReticleMesh() {
 
 // ---- WGSL Shaders ----
 
+const FRAME_UNIFORMS_BYTES = 352;
+
 const WORKSHOP_RENDER_UNIFORMS_WGSL = /* wgsl */ `
 struct FrameUniforms {
   vp: mat4x4<f32>,
   inv_vp: mat4x4<f32>,
-  eye_time: vec4<f32>,     // xyz = eye, w = sim_time
-  light_dir: vec4<f32>,    // xyz = sun dir, w = light_theme (0 dark, 1 paper light)
-  grid_dims: vec4<u32>,    // xyz = nx, ny, nz, w = cell_count
-  domain_min: vec4<f32>,   // xyz = minM, w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
-  domain_max: vec4<f32>,   // xyz = maxM, w = selected_sub_idx (-1 none)
-  gizmo_pos: vec4<f32>,    // xyz = selected part world pos, w = gizmo_visible (0/1)
-  cam_target: vec4<f32>,   // xyz = camera target world pos (translation-invariant floor center), w = gizmo_hover_axis (-1 none, 0/1/2)
-  tool_ind: vec4<f32>,     // xyz = interactive tool world pos, w = tool_code (0 none, 1 grab, 2 torch, 3 cryo)
+  eye_time: vec4<f32>,         // xyz = eye (render-chart), w = sim_time
+  light_dir: vec4<f32>,        // xyz = sun dir, w = light_theme (0 dark, 1 paper light)
+  grid_dims: vec4<u32>,        // xyz = nx, ny, nz, w = cell_count
+  domain_min: vec4<f32>,       // xyz = minM (sim-chart), w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
+  domain_max: vec4<f32>,       // xyz = maxM (sim-chart), w = primary selected_sub_idx (-1 none)
+  gizmo_pos: vec4<f32>,        // xyz = gizmo anchor (render-chart), w = gizmo_scale_render (0 hidden)
+  cam_target: vec4<f32>,       // xyz = camera target (render-chart), w = gizmo_hover_axis (-1 none, 0/1/2)
+  tool_ind: vec4<f32>,         // xyz = interactive tool pos (render-chart), w = tool_code (0 none, 1 grab, 2 torch, 3 cryo)
+  sel_mask: array<vec4<u32>, 3>, // 384-bit multi-part selection bitmask (1 bit per sub_idx in 0..383)
+  sim_xform: vec4<f32>,        // xyz = (simOrigin - renderOrigin) / renderScale, w = simScale / renderScale
+  grid_params: vec4<f32>,      // x = floor_y_render, y = grid_minor_render, z = grid_major_render, w = grid_extent_render
+  grid_origin: vec4<f32>,      // x = phase_minor_x, y = phase_minor_z, z = phase_major_x, w = phase_major_z
 };
 `;
 
@@ -652,20 +758,20 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   let wq_sub = normalize(q_mul(b.quat, s.lquat));
   let sid = u32(round(s.lpos_shape.w));
 
-  var wpos = wp_sub;
+  var wpos_sim = wp_sub;
   var wnorm = vec3<f32>(0.0, 1.0, 0.0);
 
   if (sid == 8u) {
-    // Exact local metric custom Wings3D closed-manifold mesh (vertices already in meters with crease normals!)
-    wpos = wp_sub + q_rot(wq_sub, in.pos);
+    // Exact local metric custom Wings3D closed-manifold mesh (vertices in sim/render chart units with crease normals!)
+    wpos_sim = wp_sub + q_rot(wq_sub, in.pos);
     wnorm = normalize(q_rot(wq_sub, in.norm));
   } else if (sid == 5u) {
     // Exact parametric Torus matching sub_solid_sdf_local (R = 0.72*r_out, r_min = min(sc.y, 0.28*r_out))
     let r_out = 0.5 * (s.scale_inner.x + s.scale_inner.z);
-    let r_maj = max(0.02, r_out * 0.72);
-    let r_min = max(0.012, min(s.scale_inner.y, r_out * 0.28));
+    let r_maj = max(1.0e-5, r_out * 0.72);
+    let r_min = max(1.0e-5, min(s.scale_inner.y, r_out * 0.28));
     let torus_p = in.pos * r_maj + in.norm * r_min;
-    wpos = wp_sub + q_rot(wq_sub, torus_p);
+    wpos_sim = wp_sub + q_rot(wq_sub, torus_p);
     wnorm = normalize(q_rot(wq_sub, in.norm));
   } else {
     var lp = in.pos;
@@ -677,14 +783,14 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     // Match exact isotropic physics radii (Sphere mean r; Cylinder/Tube/Cone/Gear mean XZ r) so visuals === SDF/inertia!
     var eff_sc = s.scale_inner.xyz;
     if (sid == 2u) {
-      let r_sph = max(0.015, (eff_sc.x + eff_sc.y + eff_sc.z) * 0.333333);
+      let r_sph = max(1.0e-5, (eff_sc.x + eff_sc.y + eff_sc.z) * 0.333333);
       eff_sc = vec3<f32>(r_sph, r_sph, r_sph);
     } else if (sid == 1u || sid == 3u || sid == 4u || sid == 6u) {
       let r_xz = 0.5 * (eff_sc.x + eff_sc.z);
       eff_sc = vec3<f32>(r_xz, eff_sc.y, r_xz);
     }
     var scaled = lp * eff_sc;
-    let inv_s = vec3<f32>(1.0) / max(eff_sc, vec3<f32>(1.0e-4));
+    let inv_s = vec3<f32>(1.0) / max(eff_sc, vec3<f32>(1.0e-6));
     var n_loc = normalize(in.norm * inv_s);
     if (sid == 7u) {
       let cb = cos(0.45);
@@ -692,9 +798,23 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
       scaled = vec3<f32>(scaled.x * cb - scaled.z * sb, scaled.y, scaled.x * sb + scaled.z * cb);
       n_loc = vec3<f32>(n_loc.x * cb - n_loc.z * sb, n_loc.y, n_loc.x * sb + n_loc.z * cb);
     }
-    wpos = wp_sub + q_rot(wq_sub, scaled);
+    wpos_sim = wp_sub + q_rot(wq_sub, scaled);
     wnorm = normalize(q_rot(wq_sub, n_loc));
   }
+
+  let wpos = fr.sim_xform.xyz + wpos_sim * fr.sim_xform.w;
+
+  // 384-bit multi-part selection bitmask lookup (primary = 1.0, secondary multi-selected = 0.7)
+  let word_idx = sub_idx >> 5u;
+  let bit_mask = 1u << (sub_idx & 31u);
+  let vec_idx = word_idx >> 2u;
+  let comp_idx = word_idx & 3u;
+  var mask_word = 0u;
+  if (vec_idx == 0u) { mask_word = fr.sel_mask[0][comp_idx]; }
+  else if (vec_idx == 1u) { mask_word = fr.sel_mask[1][comp_idx]; }
+  else if (vec_idx == 2u) { mask_word = fr.sel_mask[2][comp_idx]; }
+  let is_primary = i32(sub_idx) == i32(round(fr.domain_max.w));
+  let is_multi = (mask_word & bit_mask) != 0u;
 
   var out: VsOut;
   out.clip = fr.vp * vec4<f32>(wpos, 1.0);
@@ -703,7 +823,7 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   out.mat_idx = u32(max(0.0, round(s.sub_meta.y)));
   // Honest per-sub temperature tracking (preserves cryo Nb3Sn 4.2 K vs hot W vessel on same welded body!)
   out.temp_k = max(1.8, s.state.x + (b.thermo.x - s.state.y));
-  out.selected = select(0.0, 1.0, i32(sub_idx) == i32(round(fr.domain_max.w)));
+  out.selected = select(select(0.0, 0.7, is_multi), 1.0, is_primary);
   return out;
 }
 
@@ -727,12 +847,15 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   let thermal_em = ulg_thermal_emission_lin(in.temp_k, m.optics.y);
 
   var col = direct1 + direct2 + env + thermal_em;
-  if (in.selected > 0.5) {
+  if (in.selected > 0.35) {
     let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.0);
+    let is_primary = in.selected > 0.85;
     if (is_light) {
-      col = mix(col, vec3<f32>(0.02, 0.36, 0.78), 0.28 + 0.52 * rim);
+      let tint = select(vec3<f32>(0.02, 0.52, 0.46), vec3<f32>(0.02, 0.36, 0.78), is_primary);
+      col = mix(col, tint, 0.28 + 0.52 * rim);
     } else {
-      col = col + vec3<f32>(0.22, 0.65, 1.0) * (0.28 + 1.15 * rim);
+      let glow = select(vec3<f32>(0.12, 0.92, 0.68), vec3<f32>(0.22, 0.65, 1.0), is_primary);
+      col = col + glow * (0.28 + 1.15 * rim);
     }
   }
   let mapped = ulg_linear_to_srgb(ulg_aces_filmic(col));
@@ -784,11 +907,12 @@ struct FlOut {
 @vertex
 fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
   let pts = array<vec2<f32>, 6>(
-    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, -240.0), vec2<f32>(240.0, 240.0),
-    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, 240.0), vec2<f32>(-240.0, 240.0)
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
-  // Translation-invariant floor centered beneath active camera target!
-  let p = vec3<f32>(pts[vid].x + fr.cam_target.x, 0.0, pts[vid].y + fr.cam_target.z);
+  // Translation-invariant, 40-OOM adaptive SI-decade floor centered beneath active camera target!
+  let ext = max(20.0, fr.grid_params.w);
+  let p = vec3<f32>(pts[vid].x * ext + fr.cam_target.x, fr.grid_params.x, pts[vid].y * ext + fr.cam_target.z);
   var out: FlOut;
   out.clip = fr.vp * vec4<f32>(p, 1.0);
   out.wpos = p;
@@ -798,15 +922,24 @@ fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
 @fragment
 fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let is_light = fr.light_dir.w > 0.5;
+  let cam_dist = max(1e-4, length(fr.eye_time.xyz - fr.cam_target.xyz));
+  let floor_y = fr.grid_params.x;
+  let alt_fade = 1.0 - smoothstep(cam_dist * 4.5, cam_dist * 12.0, abs(fr.eye_time.y - floor_y));
+  if (alt_fade < 0.01) { discard; }
+
   let p = in.wpos.xz;
-  let cam_dist = length(fr.eye_time.xyz - fr.cam_target.xyz);
-  let fade_r = max(52.0, cam_dist * 3.8);
+  let g_min_step = max(1e-5, fr.grid_params.y);
+  let g_maj_step = max(1e-5, fr.grid_params.z);
+  let fade_r = max(g_maj_step * 52.0, cam_dist * 3.8);
   let dist = length(p - fr.cam_target.xz);
-  let fade = clamp(1.0 - dist / fade_r, 0.0, 1.0);
-  // Crisp anti-aliased metric lab grid (0.20 m minor, 1.0 m major)
-  let g_min = abs(fract(p * 5.0 - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p * 5.0));
+  let fade = clamp(1.0 - dist / fade_r, 0.0, 1.0) * alt_fade;
+
+  // Crisp anti-aliased adaptive SI decade grid (0.2x minor, 1.0x major — bit-exact 0.2m/1.0m at L=0!)
+  let u_min = (p + fr.grid_origin.xy) / g_min_step;
+  let g_min = abs(fract(u_min - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_min));
   let line_min = 1.0 - clamp(min(g_min.x, g_min.y), 0.0, 1.0);
-  let g_maj = abs(fract(p - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p));
+  let u_maj = (p + fr.grid_origin.zw) / g_maj_step;
+  let g_maj = abs(fract(u_maj - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_maj));
   let line_maj = 1.0 - clamp(min(g_maj.x, g_maj.y), 0.0, 1.0);
 
   let base_lin = select(vec3<f32>(0.008, 0.011, 0.017), vec3<f32>(0.68, 0.66, 0.60), is_light);
@@ -814,8 +947,10 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let major_lin = select(vec3<f32>(0.065, 0.13, 0.24), vec3<f32>(0.22, 0.27, 0.34), is_light);
   var col_lin = mix(base_lin, minor_lin, line_min * 0.48 * fade);
   col_lin = mix(col_lin, major_lin, line_maj * 0.78 * fade);
-  let ax_x = 1.0 - smoothstep(0.008, 0.025, abs(p.y));
-  let ax_z = 1.0 - smoothstep(0.008, 0.025, abs(p.x));
+  let ax_w0 = g_maj_step * 0.008;
+  let ax_w1 = g_maj_step * 0.025;
+  let ax_x = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.y + fr.grid_origin.w));
+  let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x + fr.grid_origin.z));
   col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * 0.45 * fade);
   col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * 0.45 * fade);
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col_lin)), 1.0);
@@ -1108,7 +1243,10 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
   let outer_ld = ss_tree.levels[active_levels - 1u];
 
-  let ro = fr.eye_time.xyz;
+  let sim_s = max(1.0e-20, fr.sim_xform.w);
+  let inv_sim_s = 1.0 / sim_s;
+  let ro_render = fr.eye_time.xyz;
+  let ro = (ro_render - fr.sim_xform.xyz) * inv_sim_s;
   let p_near = unproj(in.ndc, 0.0);
   let p_far = unproj(in.ndc, 1.0);
   let rd = normalize(p_far - p_near);
@@ -1127,7 +1265,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let scene_z = textureLoad(depth_tex, pix, 0);
   if (scene_z < 0.9998) {
     let p_hit = unproj(in.ndc, scene_z);
-    let t_scene = dot(p_hit - ro, rd);
+    let t_scene = dot(p_hit - ro_render, rd) * inv_sim_s;
     tmax = min(tmax, t_scene + 0.015);
   }
   if (tmax <= tmin) { discard; }
@@ -1226,7 +1364,8 @@ fn vs_tracer(@builtin(vertex_index) vid: u32) -> TrOut {
   else if (corner == 3u) { q = vec2<f32>(-1.0, -1.0); }
   else if (corner == 4u) { q = vec2<f32>(1.0, 1.0); }
   else { q = vec2<f32>(-1.0, 1.0); }
-  let clip = fr.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
+  let tr_render = fr.sim_xform.xyz + tr.pos_t.xyz * fr.sim_xform.w;
+  let clip = fr.vp * vec4<f32>(tr_render, 1.0);
   let sz = 0.022 * clip.w;
   out.clip = vec4<f32>(clip.x + q.x * sz, clip.y + q.y * sz, clip.z, clip.w);
   out.uv = q;
@@ -1265,7 +1404,8 @@ struct GOut {
 @vertex
 fn vs_gizmo(in: GIn) -> GOut {
   var out: GOut;
-  out.clip = fr.vp * vec4<f32>(fr.gizmo_pos.xyz + in.pos, 1.0);
+  let g_scale = max(1.0e-4, fr.gizmo_pos.w);
+  out.clip = fr.vp * vec4<f32>(fr.gizmo_pos.xyz + in.pos * g_scale, 1.0);
   out.wnorm = in.norm;
   out.tag_x = in.tag.x;
   return out;
@@ -1298,8 +1438,9 @@ fn vs_reticle(in: GIn) -> GOut {
   let t = fr.eye_time.w;
   let is_core = in.tag.x > 0.5;
   let pulse = select(1.0 + 0.08 * sin(t * 14.0), 1.0 + 0.15 * sin(t * 18.0), is_core);
+  let r_scale = max(1.0e-4, fr.gizmo_pos.w);
   var out: GOut;
-  out.clip = fr.vp * vec4<f32>(fr.tool_ind.xyz + in.pos * pulse, 1.0);
+  out.clip = fr.vp * vec4<f32>(fr.tool_ind.xyz + in.pos * (pulse * r_scale), 1.0);
   out.wnorm = in.norm;
   out.tag_x = in.tag.x;
   return out;
@@ -1622,7 +1763,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedTracerBuf = null;
 
   const frameUniformBuf = device.createBuffer({
-    size: 256,
+    size: FRAME_UNIFORMS_BYTES,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const mpmRenderUniformBuf = device.createBuffer({
@@ -1902,6 +2043,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     compiled = null,
     session = null,
     selectedSubIdx = -1,
+    selectedSubIndices = null,
     gizmoPos = null,
     gizmoHoverAxis = -1,
     toolIndicator = null,
@@ -1942,22 +2084,99 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const dTex = ensureDepth(targetW, targetH);
     const offColorTex = useXrOffscreenBlit ? ensureXrEyeColor(eyeW, eyeH) : null;
     const camMatrices = isXr && xrEyeView.vp && xrEyeView.invVp && xrEyeView.eye
-      ? { eye: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp }
+      ? { eye: xrEyeView.eye, eyeSi: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp, renderOrigin: [0, 0, 0], renderScale: 1.0, isFloatingOrigin: false }
       : buildCameraViewProj(camera, eyeW / eyeH);
-    const { eye, vp, invVp } = camMatrices;
+    const { eye, vp, invVp, renderOrigin, renderScale, isFloatingOrigin } = camMatrices;
+    const invRenderScale = 1.0 / renderScale;
 
     const activeCompiled = session?.compiled || compiled;
     const bodiesBuf = session ? session.bodiesBuf : buildBodiesBuf;
     const subsBuf = session ? session.subsBuf : buildSubsBuf;
     const matBuf = session ? session.matBuf : buildMatBuf;
+    const activeScaleChart = session?.scaleChart || activeCompiled?.scaleChart || {
+      chartOriginM: [0, 0, 0],
+      chartScaleM: 1.0,
+      isIdentityChart: true
+    };
+    const simOrigin = activeScaleChart.chartOriginM || [0, 0, 0];
+    const simScale = activeScaleChart.chartScaleM || 1.0;
+
+    // Determine whether Build mode should pack parts directly into floating-origin render-chart space
+    // (required for 40-OOM assemblies and multi-scale scenes spanning > 12 dyadic levels!)
+    const useDirectRenderChartBuild = Boolean(
+      !session && compiled && (!activeScaleChart.isIdentityChart || isFloatingOrigin)
+    );
+    const skippedBuildSubSet = useDirectRenderChartBuild ? new Set() : null;
 
     if (!session && compiled) {
-      const bBytes = Math.min(compiled.bodiesPacked.byteLength, MAX_WORKSHOP_BODIES * WORKSHOP_BODY_BYTES);
-      const sBytes = Math.min(compiled.subsPacked.byteLength, MAX_WORKSHOP_SUB_PRIMS * WORKSHOP_SUB_BYTES);
       const mBytes = Math.min(compiled.materialBank.packed.byteLength, 64 * 160);
-      if (bBytes > 0) device.queue.writeBuffer(buildBodiesBuf, 0, compiled.bodiesPacked.buffer, compiled.bodiesPacked.byteOffset, bBytes);
-      if (sBytes > 0) device.queue.writeBuffer(buildSubsBuf, 0, compiled.subsPacked.buffer, compiled.subsPacked.byteOffset, sBytes);
       if (mBytes > 0) device.queue.writeBuffer(buildMatBuf, 0, compiled.materialBank.packed.buffer, compiled.materialBank.packed.byteOffset, mBytes);
+      if (!useDirectRenderChartBuild) {
+        const bBytes = Math.min(compiled.bodiesPacked.byteLength, MAX_WORKSHOP_BODIES * WORKSHOP_BODY_BYTES);
+        const sBytes = Math.min(compiled.subsPacked.byteLength, MAX_WORKSHOP_SUB_PRIMS * WORKSHOP_SUB_BYTES);
+        if (bBytes > 0) device.queue.writeBuffer(buildBodiesBuf, 0, compiled.bodiesPacked.buffer, compiled.bodiesPacked.byteOffset, bBytes);
+        if (sBytes > 0) device.queue.writeBuffer(buildSubsBuf, 0, compiled.subsPacked.buffer, compiled.subsPacked.byteOffset, sBytes);
+      } else {
+        // Pack each rigid body & sub-prim directly into render-chart space in f64 (handles simultaneous 1e-15 m + 1e25 m parts!)
+        const bCount = Math.min(MAX_WORKSHOP_BODIES, compiled.bodyCount || 0);
+        const sCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, compiled.subCount || 0);
+        const bPack = new Float32Array(compiled.bodiesPacked);
+        const sPack = new Float32Array(compiled.subsPacked);
+        const asmParts = compiled.assembly?.parts || [];
+        for (let bi = 0; bi < bCount; bi += 1) {
+          const b = compiled.bodies[bi];
+          const bo = bi * 32;
+          const pSi = b.posSi || [
+            simOrigin[0] + b.pos[0] * simScale,
+            simOrigin[1] + b.pos[1] * simScale,
+            simOrigin[2] + b.pos[2] * simScale
+          ];
+          const rx = (pSi[0] - renderOrigin[0]) * invRenderScale;
+          const ry = (pSi[1] - renderOrigin[1]) * invRenderScale;
+          const rz = (pSi[2] - renderOrigin[2]) * invRenderScale;
+          const boundRender = (b.boundRSi || (b.boundR * simScale)) * invRenderScale;
+          const distRender = Math.hypot(rx, ry, rz);
+          const visibleAtScale = Number.isFinite(boundRender) && boundRender >= 1e-5 && boundRender <= 1e5 && distRender <= 1e5;
+          if (!visibleAtScale) {
+            bPack[bo + 25] = 0.0; // hide cleanly at this camera scale; reappears when zooming to its scale!
+          } else {
+            bPack[bo + 0] = rx;
+            bPack[bo + 1] = ry;
+            bPack[bo + 2] = rz;
+            bPack[bo + 19] = boundRender;
+            bPack[bo + 25] = 1.0;
+          }
+        }
+        const simToRenderRatio = simScale * invRenderScale;
+        for (let si = 0; si < sCount; si += 1) {
+          const sub = compiled.subPrims[si];
+          const so = si * 24;
+          const b = compiled.bodies[sub.bodyIdx];
+          if (!b || bPack[sub.bodyIdx * 32 + 25] < 0.5) {
+            skippedBuildSubSet.add(si);
+            continue;
+          }
+          const origPart = Number.isInteger(sub.origPartIndex) ? asmParts[sub.origPartIndex] : null;
+          if (sub.outsideActiveChart && origPart) {
+            // Single-part far-scale body: render directly at exact SI scale in render-chart space!
+            sPack[so + 0] = 0;
+            sPack[so + 1] = 0;
+            sPack[so + 2] = 0;
+            sPack[so + 8] = origPart.scale[0] * invRenderScale;
+            sPack[so + 9] = origPart.scale[1] * invRenderScale;
+            sPack[so + 10] = origPart.scale[2] * invRenderScale;
+          } else {
+            sPack[so + 0] = sub.localPos[0] * simToRenderRatio;
+            sPack[so + 1] = sub.localPos[1] * simToRenderRatio;
+            sPack[so + 2] = sub.localPos[2] * simToRenderRatio;
+            sPack[so + 8] = sub.scale[0] * simToRenderRatio;
+            sPack[so + 9] = sub.scale[1] * simToRenderRatio;
+            sPack[so + 10] = sub.scale[2] * simToRenderRatio;
+          }
+        }
+        if (bPack.byteLength > 0) device.queue.writeBuffer(buildBodiesBuf, 0, bPack);
+        if (sPack.byteLength > 0) device.queue.writeBuffer(buildSubsBuf, 0, sPack);
+      }
     }
 
     // Partition sub-primitives into opaque vs translucent buckets keyed by exact mesh (including CustomMesh & Gear!)
@@ -1967,6 +2186,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const matList = activeCompiled?.materialBank?.materials || [];
 
     for (let si = 0; si < subCount; si += 1) {
+      if (skippedBuildSubSet && skippedBuildSubSet.has(si)) continue;
       const sub = activeCompiled.subPrims[si];
       const sid = Math.max(0, Math.min(8, Math.round(sub.shapeId || 0)));
       const mat = matList[sub.matIdx];
@@ -1992,12 +2212,20 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
     // Compact opaque draws first, then translucent draws into one `drawOrderScratch`
     let writeOff = 0;
+    const customMeshScaleFactor = useDirectRenderChartBuild ? (simScale * invRenderScale) : 1.0;
+    const getScaledCustomMeshGpu = (cm) => {
+      if (Math.abs(customMeshScaleFactor - 1.0) <= 1e-6) return getCustomMeshGpu(cm);
+      return getCustomMeshGpu({
+        ...cm,
+        verts: cm.verts.map((v) => [v[0] * customMeshScaleFactor, v[1] * customMeshScaleFactor, v[2] * customMeshScaleFactor])
+      });
+    };
     const opaqueDraws = [];
     for (const grp of opaqueGroups.values()) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
       const mesh = grp.customMesh
-        ? getCustomMeshGpu(grp.customMesh)
+        ? getScaledCustomMeshGpu(grp.customMesh)
         : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       opaqueDraws.push({ mesh, first, count: grp.indices.length });
     }
@@ -2006,7 +2234,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
       const mesh = grp.customMesh
-        ? getCustomMeshGpu(grp.customMesh)
+        ? getScaledCustomMeshGpu(grp.customMesh)
         : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       transDraws.push({ mesh, first, count: grp.indices.length });
     }
@@ -2017,8 +2245,22 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     // Keep depth-tested Wings3D mesh overlays (wireframe/faces/edges/verts) separate from
     // post-scene XR UI overlays (controller shells + hit-clamped lasers) so the VR tablet
     // is never occluded behind gears/carts and lasers always render crisply IN FRONT OF the tablet!
-    const wLines = wingsOverlay?.lines || null;
-    const wTris = wingsOverlay?.tris || null;
+    const rebaseOverlayData = (arr) => {
+      if (!arr || !isFloatingOrigin || isXr) return arr;
+      const out = new Float32Array(arr.length);
+      for (let i = 0; i < arr.length; i += 7) {
+        out[i + 0] = (arr[i + 0] - renderOrigin[0]) * invRenderScale;
+        out[i + 1] = (arr[i + 1] - renderOrigin[1]) * invRenderScale;
+        out[i + 2] = (arr[i + 2] - renderOrigin[2]) * invRenderScale;
+        out[i + 3] = arr[i + 3];
+        out[i + 4] = arr[i + 4];
+        out[i + 5] = arr[i + 5];
+        out[i + 6] = arr[i + 6];
+      }
+      return out;
+    };
+    const wLines = rebaseOverlayData(wingsOverlay?.lines || null);
+    const wTris = rebaseOverlayData(wingsOverlay?.tris || null);
     const xLines = xrOverlay?.lines || null;
     const xTris = xrOverlay?.tris || null;
     const ovLineGpu = uploadOverlayBuf('wings-line', wLines);
@@ -2030,8 +2272,54 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const xrOvLineVertCount = xLines ? (xLines.length / 7) : 0;
     const xrOvFaceVertCount = xTris ? (xTris.length / 7) : 0;
 
-    // Pack FrameUniforms (256 B)
-    const ab = new ArrayBuffer(256);
+    // Build 384-bit multi-part selection mask (12 x u32 = 3 x vec4<u32>)
+    const selMaskWords = new Uint32Array(12);
+    if (selectedSubIdx >= 0 && selectedSubIdx < MAX_WORKSHOP_SUB_PRIMS) {
+      selMaskWords[selectedSubIdx >> 5] |= (1 << (selectedSubIdx & 31)) >>> 0;
+    }
+    if (selectedSubIndices) {
+      for (const idx of selectedSubIndices) {
+        const si = idx | 0;
+        if (si >= 0 && si < MAX_WORKSHOP_SUB_PRIMS) {
+          selMaskWords[si >> 5] |= (1 << (si & 31)) >>> 0;
+        }
+      }
+    }
+
+    // Scale-adaptive gizmo & reticle size + adaptive SI decade floor grid!
+    const camDistSi = Math.max(1e-16, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
+    const camDistRender = camDistSi * invRenderScale;
+    const gizmoScaleRender = isXr
+      ? 1.0
+      : (isFloatingOrigin ? (camDistRender * 0.36) : Math.max(0.45, Math.min(18.0, camDistSi * 0.38)));
+
+    // Adaptive base-10 SI decade floor spacing (exact 0.2 m / 1.0 m at standard lab zoom!)
+    const floorMajorSi = (!isFloatingOrigin && camDistSi <= 30.0)
+      ? 1.0
+      : Math.pow(10, Math.floor(Math.log10(Math.max(1e-16, camDistSi * 0.45))));
+    const floorMinorSi = floorMajorSi * 0.2;
+    const floorYRender = (0.0 - renderOrigin[1]) * invRenderScale;
+    const floorMinorRender = floorMinorSi * invRenderScale;
+    const floorMajorRender = floorMajorSi * invRenderScale;
+    const floorExtentRender = isFloatingOrigin ? Math.max(60.0, camDistRender * 90.0) : 240.0;
+    const modPos = (v, m) => ((v % m) + m) % m;
+    const phaseMinX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMinorSi) * invRenderScale) : 0.0;
+    const phaseMinZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMinorSi) * invRenderScale) : 0.0;
+    const phaseMajX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMajorSi) * invRenderScale) : 0.0;
+    const phaseMajZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMajorSi) * invRenderScale) : 0.0;
+
+    // Sim-chart -> render-chart transform (`(0,0,0,1)` at L=0 or when Build mode pre-rebased into render-chart!)
+    const simXform = useDirectRenderChartBuild
+      ? [0.0, 0.0, 0.0, 1.0]
+      : [
+        (simOrigin[0] - renderOrigin[0]) * invRenderScale,
+        (simOrigin[1] - renderOrigin[1]) * invRenderScale,
+        (simOrigin[2] - renderOrigin[2]) * invRenderScale,
+        simScale * invRenderScale
+      ];
+
+    // Pack FrameUniforms (352 B = 88 words)
+    const ab = new ArrayBuffer(FRAME_UNIFORMS_BYTES);
     const f32 = new Float32Array(ab);
     const u32 = new Uint32Array(ab);
     f32.set(vp, 0);
@@ -2042,19 +2330,23 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     u32[40] = g.nx >>> 0; u32[41] = g.ny >>> 0; u32[42] = g.nz >>> 0; u32[43] = g.cellCount >>> 0;
     f32[44] = g.domainMinM[0]; f32[45] = g.domainMinM[1]; f32[46] = g.domainMinM[2]; f32[47] = session ? overlayMode : 4;
     f32[48] = g.domainMaxM[0]; f32[49] = g.domainMaxM[1]; f32[50] = g.domainMaxM[2]; f32[51] = selectedSubIdx;
-    f32[52] = gizmoPos ? gizmoPos[0] : 0;
-    f32[53] = gizmoPos ? gizmoPos[1] : 0;
-    f32[54] = gizmoPos ? gizmoPos[2] : 0;
-    f32[55] = gizmoPos ? 1.0 : 0.0;
-    f32[56] = isXr ? Math.round(eye[0]) : (camera.target[0] || 0);
-    f32[57] = isXr ? 0 : (camera.target[1] || 0);
-    f32[58] = isXr ? Math.round(eye[2]) : (camera.target[2] || 0);
+    f32[52] = gizmoPos ? ((gizmoPos[0] - renderOrigin[0]) * invRenderScale) : 0;
+    f32[53] = gizmoPos ? ((gizmoPos[1] - renderOrigin[1]) * invRenderScale) : 0;
+    f32[54] = gizmoPos ? ((gizmoPos[2] - renderOrigin[2]) * invRenderScale) : 0;
+    f32[55] = gizmoPos ? gizmoScaleRender : 0.0;
+    f32[56] = isXr ? Math.round(eye[0]) : (isFloatingOrigin ? 0 : (camera.target[0] || 0));
+    f32[57] = isXr ? 0 : (isFloatingOrigin ? 0 : (camera.target[1] || 0));
+    f32[58] = isXr ? Math.round(eye[2]) : (isFloatingOrigin ? 0 : (camera.target[2] || 0));
     f32[59] = Number.isInteger(gizmoHoverAxis) ? gizmoHoverAxis : -1;
     const showTool = Boolean(session && toolIndicator && toolIndicator.code > 0 && Array.isArray(toolIndicator.pos));
-    f32[60] = showTool ? toolIndicator.pos[0] : 0;
-    f32[61] = showTool ? toolIndicator.pos[1] : 0;
-    f32[62] = showTool ? toolIndicator.pos[2] : 0;
+    f32[60] = showTool ? ((toolIndicator.pos[0] - renderOrigin[0]) * invRenderScale) : 0;
+    f32[61] = showTool ? ((toolIndicator.pos[1] - renderOrigin[1]) * invRenderScale) : 0;
+    f32[62] = showTool ? ((toolIndicator.pos[2] - renderOrigin[2]) * invRenderScale) : 0;
     f32[63] = showTool ? toolIndicator.code : 0;
+    for (let wi = 0; wi < 12; wi += 1) u32[64 + wi] = selMaskWords[wi];
+    f32[76] = simXform[0]; f32[77] = simXform[1]; f32[78] = simXform[2]; f32[79] = simXform[3];
+    f32[80] = floorYRender; f32[81] = floorMinorRender; f32[82] = floorMajorRender; f32[83] = floorExtentRender;
+    f32[84] = phaseMinX; f32[85] = phaseMinZ; f32[86] = phaseMajX; f32[87] = phaseMajZ;
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 
     if (!cachedSolidBg || cachedSolidKey?.b !== bodiesBuf || cachedSolidKey?.s !== subsBuf || cachedSolidKey?.m !== matBuf) {
@@ -2126,9 +2418,26 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const wld = session?.world;
     if (wld?.hasMpm && wld.mpmCapacity > 0) {
       const mru = new Float32Array(56);
-      mru.set(vp, 0);
-      mru.set(invVp, 16);
-      mru[32] = eye[0]; mru[33] = eye[1]; mru[34] = eye[2]; mru[35] = 0;
+      // Compose sim-chart -> render-chart transform into VP for MPM shaders when rendering off-lab scale!
+      let mpmVp = vp;
+      let mpmInvVp = invVp;
+      let mpmEye = eye;
+      if (Math.abs(simXform[3] - 1.0) > 1e-6 || Math.hypot(simXform[0], simXform[1], simXform[2]) > 1e-6) {
+        const sx = simXform[0], sy = simXform[1], sz = simXform[2], sw = simXform[3];
+        mpmVp = new Float32Array(16);
+        for (let r = 0; r < 4; r += 1) {
+          mpmVp[0 + r] = vp[0 + r] * sw;
+          mpmVp[4 + r] = vp[4 + r] * sw;
+          mpmVp[8 + r] = vp[8 + r] * sw;
+          mpmVp[12 + r] = vp[0 + r] * sx + vp[4 + r] * sy + vp[8 + r] * sz + vp[12 + r];
+        }
+        mpmInvVp = invertMat4(mpmVp);
+        const invSw = 1.0 / Math.max(1e-20, sw);
+        mpmEye = [(eye[0] - sx) * invSw, (eye[1] - sy) * invSw, (eye[2] - sz) * invSw];
+      }
+      mru.set(mpmVp, 0);
+      mru.set(mpmInvVp, 16);
+      mru[32] = mpmEye[0]; mru[33] = mpmEye[1]; mru[34] = mpmEye[2]; mru[35] = 0;
       mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = 1.0; // cutaway disabled, li=1.0
       const envZen = lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36];
       const envHor = lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16];
@@ -2405,7 +2714,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
 // ---- Exact Ray-Primitive & Ray-Gizmo Picking Helpers ----
 
-export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
+export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08, gizmoLength = 0.44) {
   if (!gizmoPos) return null;
   const axes = [
     { axis: 0, dir: [1, 0, 0] },
@@ -2414,7 +2723,8 @@ export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
   ];
   let bestAxis = null;
   let bestDist = threshold;
-  const L = 0.44;
+  const L = Math.max(1e-16, Number(gizmoLength) || 0.44);
+  const minT = L * (0.05 / 0.44);
   for (const a of axes) {
     const w0 = [ray.origin[0] - gizmoPos[0], ray.origin[1] - gizmoPos[1], ray.origin[2] - gizmoPos[2]];
     const b = dot3(ray.dir, a.dir);
@@ -2423,7 +2733,7 @@ export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
     const denom = 1 - b * b;
     if (denom < 1e-6) continue;
     const sc = Math.max(0, (b * e - d) / denom);
-    const tc = Math.max(0.05, Math.min(L, (e - b * d) / denom));
+    const tc = Math.max(minT, Math.min(L, (e - b * d) / denom));
     const pR = [ray.origin[0] + ray.dir[0] * sc, ray.origin[1] + ray.dir[1] * sc, ray.origin[2] + ray.dir[2] * sc];
     const pA = [gizmoPos[0] + a.dir[0] * tc, gizmoPos[1] + a.dir[1] * tc, gizmoPos[2] + a.dir[2] * tc];
     const dist = Math.hypot(pR[0] - pA[0], pR[1] - pA[1], pR[2] - pA[2]);
@@ -2451,6 +2761,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   const rOut = 0.5 * (sc[0] + sc[2]);
   const rIn = rOut * Math.max(0.15, Math.min(0.92, innerRatio || 0.65));
   const hy = sc[1];
+  const epsT = Math.max(1e-18, Math.max(rOut, hy) * 1e-4);
   let bestT = Infinity;
 
   const checkCyl = (r) => {
@@ -2462,7 +2773,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
     if (disc < 0) return;
     const s = Math.sqrt(disc);
     for (const t of [(-b - s) / (2 * a), (-b + s) / (2 * a)]) {
-      if (t > 0.01 && t < bestT) {
+      if (t > epsT && t < bestT) {
         const y = ro[1] + rd[1] * t;
         if (Math.abs(y) <= hy) bestT = t;
       }
@@ -2474,7 +2785,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   if (Math.abs(rd[1]) > 1e-6) {
     for (const capY of [-hy, hy]) {
       const t = (capY - ro[1]) / rd[1];
-      if (t > 0.01 && t < bestT) {
+      if (t > epsT && t < bestT) {
         const x = ro[0] + rd[0] * t;
         const z = ro[2] + rd[2] * t;
         const r = Math.hypot(x, z);
@@ -2495,6 +2806,8 @@ export function pickPartHitAtRay(ray, parts = []) {
     let ro = quatRotateVec(invQ, [ray.origin[0] - p.pos[0], ray.origin[1] - p.pos[1], ray.origin[2] - p.pos[2]]);
     let rd = quatRotateVec(invQ, ray.dir);
     const sc = p.scale;
+    const charExt = Math.max(Math.abs(sc[0] || 0), Math.abs(sc[1] || 0), Math.abs(sc[2] || 0), 1e-16);
+    const labScale = charExt >= 0.015;
 
     if (p.shape === 'CustomMesh' && p.customMesh) {
       const hit = raycastWingsMeshLocal(p.customMesh, ro, rd, 'body');
@@ -2522,21 +2835,21 @@ export function pickPartHitAtRay(ray, parts = []) {
       rd = [rd[0] * c - rd[2] * s, rd[1], rd[0] * s + rd[2] * c];
     }
 
-    // Exact local OBB slab intersection using physics-matched isotropic bounds!
+    // Exact local OBB slab intersection using physics-matched isotropic bounds across all 40 OOM!
     let effSc = p.shape === 'Sphere'
-      ? (() => { const r = Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3); return [r, r, r]; })()
+      ? (() => { const r = labScale ? Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3) : Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3); return [r, r, r]; })()
       : (p.shape === 'Torus'
         ? (() => {
             const rOut = 0.5 * (sc[0] + sc[2]);
-            const R = Math.max(0.02, rOut * 0.72);
-            const rMin = Math.max(0.012, Math.min(sc[1], rOut * 0.28));
+            const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(1e-16, rOut * 0.72);
+            const rMin = labScale ? Math.max(0.012, Math.min(sc[1], rOut * 0.28)) : Math.max(1e-16, Math.min(sc[1], rOut * 0.28));
             return [R + rMin, rMin, R + rMin];
           })()
         : (p.shape === 'Cylinder' || p.shape === 'Cone' || p.shape === 'Gear'
           ? [0.5 * (sc[0] + sc[2]), sc[1], 0.5 * (sc[0] + sc[2])]
           : sc));
-    let tmin = 0.01;
-    let tmax = 1e6;
+    let tmin = Math.max(1e-18, charExt * 1e-4);
+    let tmax = Math.max(1e6, charExt * 1e8);
     for (let k = 0; k < 3; k += 1) {
       if (Math.abs(rd[k]) < 1e-6) {
         if (Math.abs(ro[k]) > effSc[k]) { tmin = Infinity; break; }

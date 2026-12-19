@@ -1493,3 +1493,69 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under SSE1 liquid mechanics emitter or operators"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Workshop 40-OOM Schroeder Scale Atlas & Multi-Part Selection Oracle
+  # =========================================================================
+  - name: ulg-workshop-40oom-ss-multiselect
+    target: workshop-40oom-ss-multiselect
+    aliases: [workshop-40oom, workshop-multiselect, workshop-40oom-multiselect]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Full 40-OOM Schroeder Scale Atlas (1e-15 m nuclear to 1e25 m supergalactic, L in [-64, +96]) shape definition, chart-rebased floating-origin WebGPU rendering, and Buckingham-Pi GPU multiphysics in ULG Workshop, plus multi-part selection (marquee rectangle drag, Shift additive/range, Ctrl individual toggle select/deselect, group gizmo Move/Rotate/Scale, and batch Duplicate/Delete/Weld/Inspector operations)"
+    assumes: >
+      All existing 1m-scale Workshop presets (L=0) remain bit-exact and pass all regression
+      suites; multi-scale assemblies across 40 OOM compile cleanly via canonical SchroederScaleAtlas
+      with zero f32 underflow/overflow NaNs; live headless Vulkan tests prove multi-scale GPU
+      simulation and interactive marquee/Shift/Ctrl selection in workshop.html.
+    authored: "2026-12-19"
+    review_by: "2027-03-19"
+    criteria:
+      - id: workshop-40oom-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. Workshop 40-OOM SchroederScaleAtlas, chart-rebased GPU solver, floating-origin + sel_mask renderer, and marquee/Shift/Ctrl multi-selection) hold with zero blocking FAILs"
+        action: fix_workshop_40oom_architecture_invariants
+
+      - id: workshop-40oom-multiselect-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-40oom-multiselect-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit test receipt proves 40-OOM SchroederScaleAtlas compilation (1e-15 m .. 1e25 m), SI/scientific formatting/parsing, multi-scale chart assignment, JSON round-trip, and marquee/Shift/Ctrl selection logic"
+        action: run_test_execution_oracle_workshop_40oom_unit
+
+      - id: workshop-40oom-multiselect-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-40oom-multiselect-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves live GPU simulation across 40 OOM (1e-15 m nuclear, 1e-9 m nano, 1 m lab, 1e7 m planetary, 1e24 m cosmic) plus live browser marquee rectangle, Shift+click, Ctrl+click toggle, and group gizmo/batch actions in workshop.html"
+        action: run_test_execution_oracle_workshop_40oom_vulkan
+
+      - id: workshop-regression-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-regression-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves zero regression on existing Workshop emergent machines and criticality excursion suites"
+        action: run_test_execution_oracle_workshop_regression_vulkan
+
+      - id: workshop-40oom-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/runtime/unified/schroederFieldTreeGpu.js
+          - src/demos/ulgWorkshopRenderer.js
+          - src/demos/ulgWorkshopDemo.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop 40-OOM Schroeder and multi-selection modules"
+        action: replace_stubbed_paths_with_real_gpu_operators

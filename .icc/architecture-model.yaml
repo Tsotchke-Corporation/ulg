@@ -1245,20 +1245,24 @@ invariants:
   - id: sph-render-isotropic-wendland-container-confined-mist
     kind: authority
     severity: high
-    incident: "Suspended Lorenz-Mie condensate mist previously used an axis-aligned octahedral tent (wx*wy*wz) without container-wall clipping or row3.z^(1/3) physical gas expansion, causing diamond-faceted steam or clouds poking outside container glass walls. Must use the 3D SO(3)-invariant Wendland C^2 spherical cloud kernel confined strictly inside container bounds (in_container) with row3.z^(1/3) expansion."
+    incident: "Suspended Lorenz-Mie condensate mist previously used an octahedral tent, then an over-boosted 0.45 um / Q_sca=3.8 resonance peak with tight Wendland support (tau=840-46,000 per particle, opaque white cotton balls) and hard wall cuts. Must use the soft Poly6 (1-r^2)^3 cloud kernel (support_cells <= 6.0) with smooth container wall_fade, realistic 6.5 um / Q_sca=2.0 / g=0.84 cloud droplets, and Kessler autoconversion LWC saturation (mist_mass_sat_kg)."
     config:
-      name: "in_container"
+      name: "mist_mass_sat_kg"
     decision:
       path: "ulg-gpu-abi/src/sphRenderWgsl.js"
+    forbidden_override:
+      pattern: "0\\.45e-6"
 
   - id: sph-render-spatial-grid-isotropic-wendland-mist
     kind: authority
     severity: high
-    incident: "Spatial-brick render-field binning and gather in sphRenderFieldSpatialGridGpu must stay bit-consistent with dense sphRenderWgsl: isotropic Wendland C^2 spherical mist kernel confined inside container bounds (in_container) with row3.z^(1/3) volumetric gas expansion."
+    incident: "Spatial-brick render-field binning and gather in sphRenderFieldSpatialGridGpu must stay bit-consistent with dense sphRenderWgsl: soft Poly6 (1-r^2)^3 cloud kernel (support_cells <= 6.0), smooth container wall_fade, realistic 6.5 um cloud droplets, and Kessler autoconversion LWC saturation (mist_mass_sat_kg)."
     config:
-      name: "in_container"
+      name: "mist_mass_sat_kg"
     decision:
       path: "src/runtime/sph/sphRenderFieldSpatialGridGpu.js"
+    forbidden_override:
+      pattern: "0\\.45e-6"
 
   - id: sph-render-zero-count-gas-continuity-policy
     kind: authority
@@ -1268,3 +1272,32 @@ invariants:
       name: "gasWithoutHostRadiusEligible"
     decision:
       path: "src/visualization/sphPhaseSceneContracts.js"
+
+  - id: participating-medium-3d-self-shadowing-and-albedo-ms
+    kind: authority
+    severity: high
+    incident: "Participating-medium raymarcher previously computed unshadowed single-scatter luminance with unbounded phase (>3-12), clipping clouds to flat #FFFFFF discs with zero 3D volumetric depth. Must march 3D directional Beer-Lambert shadow rays (shadow_ray_optical_depth) with Wrenninge dual-octave albedo-weighted multiple scattering (albedo_ms) and highlight compression while staying strictly material-agnostic."
+    config:
+      name: "shadow_ray_optical_depth"
+    decision:
+      path: "src/runtime/sph/sphParticipatingMediumGpu.js"
+
+  - id: liquid-isosurface-sdf-closing-no-gnocchi
+    kind: authority
+    severity: high
+    incident: "Raw 1/r^2 metaball density singularities (~2e5 at particle centers vs iso=80) slammed marching-cubes linear edge interpolation onto voxel corners and swamped finite-difference normals into radial single-particle spikes, turning spreading liquid water and molten iron into lumpy gnocchi dumplings/flutes. Must run canonical material-agnostic GPU analytical SDF inversion + isotropic morphological closing + separable Gaussian smoothing (encodeSphLiquidIsosurfaceSmoothWebGpu) before marching-cubes extraction."
+    config:
+      name: "encodeSphLiquidIsosurfaceSmoothWebGpu"
+    decision:
+      path: "src/runtime/sph/sphLiquidSurfaceSmoothGpu.js"
+    forbidden_override:
+      pattern: "\\b(?:h2o|water|steam|naoh|sodium|iron|mercury|preset|scenario)\\b"
+
+  - id: worker-presenter-liquid-smooth-hook
+    kind: authority
+    severity: high
+    incident: "Worker-owned native WebGPU isosurface presenter must run encodeSphLiquidIsosurfaceSmoothWebGpu on ordinary liquid surfaces right before marching-cubes surface extraction so Studio liquid sheets stay smooth without affecting physics-step budgets or render-field parity."
+    config:
+      name: "encodeSphLiquidIsosurfaceSmoothWebGpu"
+    decision:
+      path: "src/services/workerOwnedIsosurfacePresenter.js"

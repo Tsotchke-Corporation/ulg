@@ -76,7 +76,7 @@ const RENDER_UNIFORM_FLOATS = 40;
 const RENDER_UNIFORM_BYTES = RENDER_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const DEFAULT_MAX_OPTICAL_DEPTH = 80;
 const DEFAULT_ACTIVITY_EPSILON = 1e-6;
-const DEFAULT_STEP_COUNT = 40;
+const DEFAULT_STEP_COUNT = 56;
 const MIN_STEP_COUNT = 8;
 const MAX_STEP_COUNT = 128;
 const F32_FINITE_MAX = 3.4028234663852886e38;
@@ -378,6 +378,29 @@ fn relative_henyey_greenstein(asymmetry: f32, cosine_angle: f32) -> f32 {
   return (1.0 - g * g) / pow(denominator, 1.5);
 }
 
+fn shadow_ray_optical_depth(
+  origin_world: vec3<f32>,
+  light_dir: vec3<f32>,
+  cell_edge: f32,
+  bounds_min: vec3<f32>,
+  inv_bounds_span: vec3<f32>
+) -> f32 {
+  let offsets = array<f32, 6>(0.7, 1.6, 2.9, 4.7, 7.2, 10.5);
+  let widths = array<f32, 6>(0.9, 1.1, 1.5, 2.1, 2.9, 4.0);
+  var light_tau = 0.0;
+  for (var i = 0u; i < 6u; i += 1u) {
+    let sample_pos = origin_world + light_dir * (offsets[i] * cell_edge);
+    let l_uvw = (sample_pos - bounds_min) * inv_bounds_span;
+    if (any(l_uvw < vec3<f32>(0.0)) || any(l_uvw > vec3<f32>(1.0))) {
+      break;
+    }
+    let l_opt = textureSampleLevel(optical_volume, volume_sampler, l_uvw, 0.0);
+    let l_ext = finite_nonnegative_sample(l_opt.x) + finite_nonnegative_sample(l_opt.y);
+    light_tau += l_ext * widths[i];
+  }
+  return light_tau;
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let viewport = max(uniforms.viewport_depth_epsilon.xy, vec2<f32>(1.0));
@@ -420,7 +443,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
   );
   let step_length = (ray_end - ray_start) / f32(requested_steps);
   let cell_edge = max(uniforms.bounds_min_cell_edge.w, 1.0e-8);
+  let bounds_span = max(
+    uniforms.bounds_max_ambient.xyz - uniforms.bounds_min_cell_edge.xyz,
+    vec3<f32>(1.0e-8)
+  );
+  let inv_bounds_span = 1.0 / bounds_span;
   let light_direction = normalize(uniforms.light_direction_intensity.xyz);
+  let has_direct_light = uniforms.light_direction_intensity.w > 1.0e-5;
+  let ign = fract(52.9829189 * fract(dot(input.position.xy, vec2<f32>(0.06711056, 0.00583715))));
+  let step_jitter = select(0.5, ign, has_direct_light);
   let view_direction = -ray_direction;
   var transmittance = 1.0;
   var radiance = vec3<f32>(0.0);
@@ -428,15 +459,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (step_index >= requested_steps || transmittance < 0.00390625) {
       break;
     }
-    let distance = ray_start + (f32(step_index) + 0.5) * step_length;
+    let distance = ray_start + (f32(step_index) + step_jitter) * step_length;
     let world_position = near_world + ray_direction * distance;
     let uvw = clamp(
-      (world_position - uniforms.bounds_min_cell_edge.xyz)
-        / (uniforms.bounds_max_ambient.xyz - uniforms.bounds_min_cell_edge.xyz),
+      (world_position - uniforms.bounds_min_cell_edge.xyz) * inv_bounds_span,
       vec3<f32>(0.0),
       vec3<f32>(1.0)
     );
     var sample_uvw = uvw;
+    var shadow_origin_world = world_position;
     if (uniforms.motion_params.x > 0.0 && uniforms.motion_params.w > 0.0) {
       let local_velocity = sample_medium_velocity(uvw);
       let raw_disp = local_velocity * uniforms.motion_params.x;
@@ -444,9 +475,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
       if (disp_len > 1.0e-9) {
         let max_disp = cell_edge * 1.5;
         let adv_disp = raw_disp * (max_disp / (max_disp + disp_len));
+        shadow_origin_world = world_position - adv_disp;
         sample_uvw = clamp(
-          (world_position - adv_disp - uniforms.bounds_min_cell_edge.xyz)
-            / (uniforms.bounds_max_ambient.xyz - uniforms.bounds_min_cell_edge.xyz),
+          (shadow_origin_world - uniforms.bounds_min_cell_edge.xyz) * inv_bounds_span,
           vec3<f32>(0.0),
           vec3<f32>(1.0)
         );
@@ -490,14 +521,46 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
       // by the physical asymmetry convention.
       cos_theta
     );
-    let backward_phase = relative_henyey_greenstein(-0.35 * asymmetry, cos_theta);
-    let phase = 0.70 * forward_phase + 0.30 * backward_phase + 0.55 * albedo * albedo;
+    let backward_phase = relative_henyey_greenstein(-0.32 * asymmetry, cos_theta);
+    let phase_single = clamp(0.72 * forward_phase + 0.28 * backward_phase, 0.18, 2.8);
+    let phase_multi = clamp(relative_henyey_greenstein(0.32 * asymmetry, cos_theta), 0.40, 1.45);
     let scattering_color = finite_nonnegative_sample3(scattering_color_depth)
       / max(cell_scattering_depth, 1.0e-8);
-    let source = max(scattering_color, vec3<f32>(0.0))
+    var source = max(scattering_color, vec3<f32>(0.0))
       * albedo
-      * (uniforms.bounds_max_ambient.w
-        + uniforms.light_direction_intensity.w * phase);
+      * uniforms.bounds_max_ambient.w;
+    if (has_direct_light) {
+      let light_tau = shadow_ray_optical_depth(
+        shadow_origin_world,
+        light_direction,
+        cell_edge,
+        uniforms.bounds_min_cell_edge.xyz,
+        inv_bounds_span
+      );
+      let albedo_ms = albedo * albedo * albedo;
+      let t_single = exp(-light_tau);
+      let t_multi = mix(0.32, 0.78, albedo_ms) * exp(-0.18 * light_tau);
+      let powder = mix(1.0, 1.0 - 0.30 * exp(-1.6 * light_tau), 0.45);
+      let direct_scatter = uniforms.light_direction_intensity.w
+        * (0.58 * t_single * powder * phase_single + 0.42 * t_multi * phase_multi);
+      let sky_factor = clamp(sample_uvw.y, 0.0, 1.0);
+      let ambient_tint = mix(
+        vec3<f32>(0.80, 0.85, 0.92),
+        vec3<f32>(1.0, 1.0, 1.0),
+        0.42 + 0.58 * sky_factor
+      );
+      let ambient_occ = mix(mix(0.34, 0.78, albedo_ms), 1.0, exp(-0.20 * light_tau));
+      let sky_ambient = max(
+        uniforms.bounds_max_ambient.w,
+        0.60 * albedo_ms * uniforms.light_direction_intensity.w
+      );
+      let ambient_scatter = sky_ambient * ambient_occ * ambient_tint;
+      let sun_tint = vec3<f32>(1.02, 1.00, 0.97);
+      let raw_source = max(scattering_color, vec3<f32>(0.0))
+        * albedo
+        * (ambient_scatter + direct_scatter * sun_tint);
+      source = raw_source / (vec3<f32>(1.0) + 0.36 * raw_source);
+    }
     radiance += transmittance * segment_opacity * source;
     transmittance *= segment_transmission;
   }

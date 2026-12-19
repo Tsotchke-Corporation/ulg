@@ -44,3 +44,28 @@ User reported that water acted strangely in the MLS-MPM Studio demos, asked to i
 5. **Verification & ICC Governance:**
    - Regenerated `mpm_sse1_f32.wgsl`, `mpm_sse1_sf64.wgsl`, and `ulg_mpm_emitter.{mjs,wasm}` from `iron_ice_quench.esk` (`12/12` C tests + `9/9` browser VM bridge tests PASS).
    - Added 12 executable incident invariants to `.icc/architecture-model.yaml`, clean-HEAD completion oracle `ulg-sse1-first-principles-liquid-mechanics` to `.icc/completion-oracles.yaml`, unit coverage in `tests/sphPhaseRenderer.test.mjs`, and 5 native Vulkan regression proofs (Sections 7a–7e) in `tests/sse1FirstPrinciplesLawEnvelopes.native.test.mjs`.
+
+## 2026-12-19 — First-Principles Volumetric Steam Self-Shadowing & Smooth Liquid SDF Reconstruction (Zero Gnocchi)
+
+### Prompt
+
+User asked why water turns into lumpy "gnocchi" in sparse demos and why steam looked artificially opaque compared to realistic translucent clouds, then approved fixing both from first principles.
+
+### Root Causes Diagnosed
+
+1. **Artificially opaque flat-white steam (`tau = 840–46,000` per particle):**
+   - `f186abe6` tightened mist `support_cells` (`6.0 -> 4.2`) with a sharper Wendland peak (`2.0889 / s^3`, `6.1×` center boost) on top of a `0.45 um` Mie resonance peak (`Q_sca = 3.8`) applied to 100% uncapped condensed particle mass (`LWC ~ 2,300 g/m^3` vs real clouds `1–15 g/m^3`).
+   - `sphParticipatingMediumGpu.js` lacked directional light-ray Beer–Lambert self-shadowing and clipped unbounded phase to flat `#FFFFFF` discs.
+2. **"Gnocchi" fluted/lumpy water & faceted molten iron:**
+   - Raw $1/r^2$ metaball density hits `~2e5` at particle centers vs `isolation = 80`, slamming `three-webgpu-marching-cubes` linear edge interpolation (`t -> 0.99`) onto outer voxel corners and swamping finite-difference normals into radial single-particle spikes.
+
+### First-Principles Fixes Implemented
+
+- **Volumetric cloud droplet optics & 3D directional self-shadowing (`ulg-gpu-abi/src/sphRenderWgsl.js`, `src/runtime/sph/sphRenderFieldSpatialGridGpu.js`, `src/runtime/sph/sphParticipatingMediumGpu.js`):**
+  - Replaced tight Wendland + `0.45 um` spike with soft $C^2$ Poly6 `(1 - r^2)^3 * 1.5666815 / s^3` (`support_cells <= 6.0`), smooth `1.5`-cell container `wall_fade`, realistic `r_32 = 6.5 um` (`Q_sca = 2.0`, `g = 0.84`) cloud droplets, and Kessler autoconversion/sedimentation LWC saturation (`0.012 * (rho/1000)` kg/m³ inside `V_cloud`).
+  - Added 6-step hardware-trilinear Beer–Lambert directional shadow rays (`shadow_ray_optical_depth`), Wrenninge dual-octave multiple scattering scaled by `albedo^3` (`albedo_ms`, keeping pure-scattering white steam luminous on shadowed undersides while dark absorbing smoke stays dark), interleaved gradient noise ray jitter, and highlight compression (`DEFAULT_STEP_COUNT = 56`, strictly material-agnostic).
+- **Canonical GPU smooth liquid SDF reconstruction (`src/runtime/sph/sphLiquidSurfaceSmoothGpu.js`, wired into `workerOwnedIsosurfacePresenter.js` and `sphSceneResidentRenderRowAndStateRunner.js`):**
+  - For every ordinary liquid surface (`phaseId === 2, opticalStateId === 0`, 100% material-agnostic), analytically inverts $1/r^2$ into a linear bounded signed distance field $\psi \in [0, 2\,\text{iso}]$ (`psi(iso) = iso`, antisymmetric across flat pools), then runs SO(3)-isotropic Euclidean morphological closing (dilate → 5-tap separable Gaussian → dual erode → 3-tap polish) with neighbor temperature preservation for incandescent molten metals.
+- **Verification (`realism-videos-v2/`, `realism-videos-v3/`):**
+  - Visually verified all `6/6` presets on live headless Vulkan `.mp4` (`iron-ice-quench`, `sodium-water`, `water-cycle`, `water-realtime`, `mercury-water-drop`, `cherenkov-pool`, `0/0/0` errors): luminous wispy translucent 3D-shaded white steam plumes and mirror-smooth continuous water/molten-iron surfaces with zero gnocchi.
+  - Added `tests/sphLiquidSurfaceSmoothGpu.test.mjs` (unit + native Vulkan SDF/closing/translation/SO(3)/temp proof), strengthened `tests/sphParticipatingMediumGpu.test.mjs` & `tests/sphRenderFieldSpatialGridGpu.test.mjs`, and added 3 incident invariants + upgraded 2 mist invariants in `.icc/architecture-model.yaml`.

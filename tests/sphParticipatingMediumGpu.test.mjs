@@ -702,6 +702,8 @@ test('WGSL aggregates conserved moments, reverses depth remap, and source stays 
   assert.match(sphParticipatingMediumRenderWgsl, /transmittance < 0\.00390625/);
   assert.match(sphParticipatingMediumRenderWgsl, /finite_signed_sample\(optical\.z\)/);
   assert.match(sphParticipatingMediumRenderWgsl, /raw_asymmetry == raw_asymmetry/);
+  assert.match(sphParticipatingMediumRenderWgsl, /fn shadow_ray_optical_depth\(/);
+  assert.match(sphParticipatingMediumRenderWgsl, /albedo_ms/);
 
   const source = readFileSync(resolve(
     'src/runtime/sph/sphParticipatingMediumGpu.js'

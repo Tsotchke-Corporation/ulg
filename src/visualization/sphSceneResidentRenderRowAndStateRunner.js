@@ -7,6 +7,9 @@ import {
   encodeSchroederSolidIsosurfaceFieldSplatWebGpu
 } from '../runtime/sph/schroederSolidIsosurfaceFieldGpu.js';
 import {
+  encodeSphLiquidIsosurfaceSmoothWebGpu
+} from '../runtime/sph/sphLiquidSurfaceSmoothGpu.js';
+import {
   ensureSchroederSolidRigidFamilyForUpload
 } from '../runtime/sph/schroederSolidRigidLane.js';
 
@@ -274,6 +277,27 @@ export async function runResidentRenderRowBridgePhaseRecord(ctx, localState) {
             }
           } catch {
             // Best-effort T=0 coherent rigid solid splat; worker lane handles live steps.
+          }
+        }
+        if (
+          localState.renderFieldExecution?.fieldRowsBuffer
+          && localState.resolvedDeviceResult?.device
+        ) {
+          try {
+            const liquidSmoothEncoder = localState.resolvedDeviceResult.device.createCommandEncoder({
+              label: 'ulg-t0-liquid-isosurface-field-smooth'
+            });
+            const liquidSmoothHandle = encodeSphLiquidIsosurfaceSmoothWebGpu({
+              device: localState.resolvedDeviceResult.device,
+              encoder: liquidSmoothEncoder,
+              renderField: localState.renderFieldExecution
+            });
+            if (liquidSmoothHandle) {
+              localState.resolvedDeviceResult.device.queue.submit([liquidSmoothEncoder.finish()]);
+              liquidSmoothHandle.destroy?.();
+            }
+          } catch {
+            // Best-effort T=0 smooth liquid reconstruction; worker lane handles live steps.
           }
         }
         if (

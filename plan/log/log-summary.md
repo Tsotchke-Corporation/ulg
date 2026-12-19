@@ -8,6 +8,32 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-19
+
+- Fixed volumetric steam opacity/realism and lumpy "gnocchi" liquid rendering on
+  `fix/sse1-first-principles-liquid-mechanics` (strict publication hold active):
+  - Replaced the `0.45 um` Mie resonance opacity spike and tight Wendland cap in
+    `sphRenderWgsl.js` & `sphRenderFieldSpatialGridGpu.js` with a soft Poly6
+    `(1 - r^2)^3` cloud kernel (`support_cells <= 6.0`), smooth `1.5`-cell
+    container `wall_fade`, `6.5 um` (`Q_sca = 2.0`, `g = 0.84`) cloud droplets,
+    and Kessler autoconversion/sedimentation LWC saturation (`mist_mass_sat_kg`).
+  - Added 6-step Beer–Lambert 3D directional self-shadowing
+    (`shadow_ray_optical_depth`), `albedo^3`-weighted Wrenninge dual-octave
+    multiple scattering (`albedo_ms`), ray-start IGN jitter, and highlight
+    compression in `sphParticipatingMediumGpu.js` (strictly material-agnostic).
+  - Added canonical GPU smooth liquid isosurface reconstruction
+    (`src/runtime/sph/sphLiquidSurfaceSmoothGpu.js`, wired into
+    `workerOwnedIsosurfacePresenter.js` and
+    `sphSceneResidentRenderRowAndStateRunner.js`) analytically inverting the
+    $1/r^2$ metaball pole into a bounded linear SDF followed by SO(3)-isotropic
+    Euclidean morphological closing + separable Gaussian smoothing with thermal
+    glow preservation.
+  - Verified visually across all `6/6` Studio water/steam presets on live
+    headless Vulkan video (`iron-ice-quench`, `sodium-water`, `water-cycle`,
+    `water-realtime`, `mercury-water-drop`, `cherenkov-pool`, `0/0/0` errors),
+    plus `tests/sphLiquidSurfaceSmoothGpu.test.mjs`, spatial/medium Vulkan
+    parity proofs, full host `npm test`, `npm run build`, and ICC v0.10.0 gates.
+
 ## 2026-12-18
 
 - Fixed Eshkol SSE1 first-principles liquid mechanics, vapor-air equilibrium, and

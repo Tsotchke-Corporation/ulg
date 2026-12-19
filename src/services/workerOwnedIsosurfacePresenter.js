@@ -5,6 +5,7 @@ import {
   schroederSolidRigidFamilyForUpload
 } from '../runtime/sph/schroederSolidRigidLane.js';
 import { encodeSchroederSolidIsosurfaceFieldSplatWebGpu } from '../runtime/sph/schroederSolidIsosurfaceFieldGpu.js';
+import { encodeSphLiquidIsosurfaceSmoothWebGpu } from '../runtime/sph/sphLiquidSurfaceSmoothGpu.js';
 import { createSchroederSolidMemberShapeRenderer } from '../runtime/sph/schroederSolidShapeCarrier.js';
 import { createSchroederDeformableSolidSurfaceRenderer } from '../runtime/sph/schroederSolidDeformableShapeGpu.js';
 import {
@@ -2398,6 +2399,11 @@ export function createWorkerOwnedIsosurfacePresenter({
         });
         solidRigidIsosurfaceSplatted = Boolean(solidIsosurfaceParams);
       }
+      encodeSphLiquidIsosurfaceSmoothWebGpu({
+        device,
+        encoder,
+        renderField
+      });
       for (const descriptor of marchingCubesDescriptors) {
         const entry = await adapterForDescriptor(descriptor);
         bindUlgWebGpuMarchingCubesVolumeSuccessorLineage({

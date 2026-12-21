@@ -790,9 +790,10 @@
                 <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
                 <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
               </div>
-              <div class="grid-2">
+              <div class="grid-3">
                 <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
-                <div class="field-row"><label for="inp-wz">Init Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
+                <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" inputmode="decimal" placeholder="Auto" /></div>
+                <div class="field-row"><label for="inp-wz">Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
               </div>
               <div id="row-em-mag" class="grid-3">
                 <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
@@ -837,11 +838,12 @@
               </div>
               <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
               <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
-                <button class="btn" type="button" data-dt-ms="0.2" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
-                <button class="btn" type="button" data-dt-ms="1" title="1.0 ms slow-motion (0.06×)">1ms</button>
-                <button class="btn" type="button" data-dt-ms="5" title="5.0 ms slow-motion (0.30×)">5ms</button>
-                <button class="btn active" type="button" data-dt-ms="16.6667" title="16.7 ms real-time (1.00×)">1×</button>
+                <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
+                <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
+                <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
+                <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
               </div>
+              <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="Custom dt: e.g. 1ms, 1d, 10yr, 5kyr, 1Myr" />
             </div>
             <div class="grid-4" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
               <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>

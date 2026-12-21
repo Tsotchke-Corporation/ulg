@@ -1559,3 +1559,72 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Workshop 40-OOM Schroeder and multi-selection modules"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Workshop Continuous 40-OOM Zoom, Multi-Scale dt, & First-Principles Star Formation Oracle
+  # =========================================================================
+  - name: ulg-workshop-continuous-zoom-dt-stellar
+    target: workshop-continuous-zoom-dt-stellar
+    aliases: [workshop-continuous-zoom, workshop-stellar-collapse, workshop-multiscale-dt]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Continuous 40-OOM mousewheel/pinch zoom with live Schroeder scale tracking (zero discrete scale walls), scale-spanning dt controls from sub-millisecond through days/years/kyr/Myr, and pure first-principles self-gravitating astrophysical cloud collapse to thermonuclear star formation in ULG Workshop strictly dogfooding createSelfGravitatingHydroEngine, SchroederScaleAtlas multipole gravity, quantum hydrogen plasma EOS, and Gate 1 nuclear burn"
+    assumes: >
+      All existing lab-scale L=0 Workshop presets and 40-OOM rigid-body tests remain green;
+      self-gravitating hydro activates strictly from physical material/thermodynamic/scale state
+      with zero role tags or preset-name hacks and passes Strip-All-Labels and off-origin
+      translation invariance; live headless Vulkan tests prove continuous wheel zoom to 1 ly,
+      days/years/kyr dt stepping, and emergent 1 ly hydrogen sphere gravitational collapse into
+      a fusing Main-Sequence Star with visual verification.
+    authored: "2026-12-21"
+    review_by: "2027-03-21"
+    criteria:
+      - id: workshop-continuous-zoom-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. continuous 40-OOM wheel zoom, multi-scale dt bounds, canonical createSelfGravitatingHydroEngine dogfooding, and zero-copy WORKSHOP_STELLAR_HYDRO_WGSL rendering) hold with zero blocking FAILs"
+        action: fix_workshop_continuous_zoom_architecture_invariants
+
+      - id: workshop-continuous-zoom-dt-stellar-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuous-zoom-dt-stellar-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit test receipt proves multi-scale dt bounds/parsing/formatting (ms through Myr), Jeans gas cloud compiler & Strip-All-Labels invariance, and floating-origin hydro seed projection"
+        action: run_test_execution_oracle_workshop_continuous_zoom_unit
+
+      - id: workshop-continuous-zoom-dt-stellar-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuous-zoom-dt-stellar-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves continuous mousewheel zoom across 40 OOM (1 m -> 1 ly and 1 m -> 1 fm without scale buttons), days/years/kyr/Myr dt control, and hand-driven 1 ly Hydrogen sphere collapse into an igniting >10^7 K fusing star with translation invariance and visual screenshots"
+        action: run_test_execution_oracle_workshop_continuous_zoom_vulkan
+
+      - id: workshop-regression-vulkan-continuous-zoom-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-regression-vulkan-continuous-zoom]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves zero regression on workshop40OomAndMultiSelect, workshopCriticalMassExcursion, and workshopEmergentPhysics"
+        action: run_test_execution_oracle_workshop_regression_vulkan
+
+      - id: workshop-continuous-zoom-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/workshopUrlState.js
+          - src/runtime/unified/workshopMaterialPhysics.js
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/demos/ulgWorkshopRenderer.js
+          - src/demos/ulgWorkshopDemo.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop continuous zoom, multi-scale dt, and self-gravitating hydro modules"
+        action: replace_stubbed_paths_with_real_gpu_operators

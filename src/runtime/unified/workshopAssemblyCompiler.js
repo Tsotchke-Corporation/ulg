@@ -14,6 +14,7 @@ import {
   MAX_WORKSHOP_MATERIALS,
   buildWorkshopMaterialGpuBank,
   countDistinctWorkshopMaterials,
+  deriveMaterialElementalMassFractions,
   formatWorkshopMaterialKey,
   normalizeWorkshopIsotopeForMaterial,
   parseWorkshopMaterialSpec,
@@ -57,6 +58,12 @@ export const WORKSHOP_MAX_INIT_VEL_MS = 2.99792458e8; // Relativistic c bound (m
 export const WORKSHOP_MAX_INIT_ANG_VEL_RADS = 1e12;
 export const WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS = 12; // 2^12 = 4096x dynamic ratio inside one f32 GPU chart
 const WORKSHOP_NEWTON_G_SI = 6.67430e-11;
+const WORKSHOP_KB_SI = 1.380649e-23;
+const WORKSHOP_NA_SI = 6.02214076e23;
+export const WORKSHOP_SOLAR_MASS_KG = 1.98847e30;
+export const WORKSHOP_SELF_GRAV_CLOUD_MIN_R_M = 1e7; // Planetary/stellar/interstellar self-gravitating compressible fluid threshold (10 Mm)
+export const WORKSHOP_MIN_DENSITY_KGM3 = 1e-26;
+export const WORKSHOP_MAX_DENSITY_KGM3 = 1e18;
 
 // Exact GPU binary strides (all 16-byte vec4 aligned)
 export const WORKSHOP_BODY_FLOATS = 32; // 8 x vec4<f32> = 128 B
@@ -96,6 +103,7 @@ export const WORKSHOP_ENVIRONMENTS = Object.freeze({
   moon_vac: Object.freeze({ id: 'moon_vac', label: 'Lunar Vacuum (0 Pa, 1.62 m/s²)', gravityY: -1.62, ambientPressurePa: 100, ambientTempK: 250, floorMuScale: 1.0 }),
   mars_atmo: Object.freeze({ id: 'mars_atmo', label: 'Mars Bench (610 Pa, 3.72 m/s²)', gravityY: -3.72, ambientPressurePa: 610, ambientTempK: 240, floorMuScale: 1.0 }),
   zero_g: Object.freeze({ id: 'zero_g', label: 'Orbital Micro-G (1 atm, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0 }),
+  deep_space: Object.freeze({ id: 'deep_space', label: 'Deep Space Vacuum (0 Pa, 20 K, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 0.0, ambientTempK: 20, floorMuScale: 1.0 }),
   high_grip: Object.freeze({ id: 'high_grip', label: 'High-Traction Test Track (9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 3.0 })
 });
 
@@ -461,6 +469,10 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
   const mag = Array.isArray(raw.magnetizationT) ? raw.magnetizationT : [0, 0, 0];
   const iv = Array.isArray(raw.initVel) ? raw.initVel : [0, 0, 0];
   const iw = Array.isArray(raw.initAngVel) ? raw.initAngVel : [0, 0, 0];
+  const rawDens = finiteNumOpt(raw.densityKgM3);
+  const densityKgM3 = (rawDens !== null && rawDens > 0)
+    ? clamp(rawDens, WORKSHOP_MIN_DENSITY_KGM3, WORKSHOP_MAX_DENSITY_KGM3)
+    : null;
   return {
     id,
     name,
@@ -514,7 +526,82 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     ],
     coilCurrentA: clamp(finiteNum(raw.coilCurrentA, 0), -5e6, 5e6),
     cavityFill,
-    continuum: Boolean(raw.continuum)
+    continuum: Boolean(raw.continuum),
+    densityKgM3
+  };
+}
+
+/**
+ * Evaluate pure first-principles compressible gas-cloud / Jeans self-gravity physics
+ * for any Workshop primitive directly from its Gate 1-2 material, 3D volume, temperature,
+ * and density. Zero part-name, role-tag, or preset-ID checks!
+ */
+export function computePartGasCloudJeansPhysics(part, matIn = null, envIn = null) {
+  const mat = matIn || resolveWorkshopMaterial(part?.material || 'Fe', part?.isotope || null);
+  const unitGeom = computePrimitiveVolumeAndInertia(part, 1.0);
+  const volumeM3 = Math.max(1e-48, unitGeom.vol);
+  const rEffM = Math.cbrt((3.0 * volumeM3) / (4.0 * Math.PI));
+  const tempK = Math.max(1.8, Number(part?.tempK) || 300);
+  const boilTempK = Math.max(1.0, Number(mat?.boilTempK) || 100.0);
+  const rhoSolid = Math.max(1.0, Number(mat?.rhoSolid) || 1000.0);
+  const explicitRho = (part?.densityKgM3 != null && Number.isFinite(part.densityKgM3) && part.densityKgM3 > 0)
+    ? part.densityKgM3
+    : null;
+  const hasExplicitGasRho = explicitRho !== null && explicitRho < 0.1 * rhoSolid;
+  // Clausius-Clapeyron vacuum sublimation: in ultra-low-pressure deep space (< 100 Pa),
+  // cryogenic volatiles (H, He, etc., T_boil < 120 K at 1 atm) exist in the rarefied gas phase down to ~0.45 T_boil!
+  const ambP = envIn && Number.isFinite(Number(envIn.ambientPressurePa)) ? Number(envIn.ambientPressurePa) : 101325;
+  const effGasTempK = (ambP < 100 && boilTempK < 120) ? (boilTempK * 0.45) : boilTempK;
+  const isAboveBoiling = tempK > effGasTempK;
+  const isSelfGravitatingGasCloud = Boolean(
+    !part?.isStatic
+    && rEffM >= WORKSHOP_SELF_GRAV_CLOUD_MIN_R_M
+    && (hasExplicitGasRho || isAboveBoiling)
+  );
+
+  // Mean molecular particle mass mu_kg from Gate 1 molarMassKgMol (diatomic H2 below ~1800 K CAS(2,2) dissociation)
+  const species = Array.isArray(mat?.species) ? mat.species : [];
+  const isPureH = species.length === 1 && species[0].Z === 1 && (Number(species[0].count) || 1) === 1;
+  const molFactor = (isPureH && tempK < 1800.0) ? 2.0 : 1.0;
+  const muKg = Math.max(1e-28, ((Number(mat?.molarMassKgMol) || 0.002) * molFactor) / WORKSHOP_NA_SI);
+
+  // Exact Bonnor-Ebert / Singular Isothermal Sphere critical collapse mass M_BE = 2.0 R k_B T / (mu G)
+  const jeansMassKg = (2.0 * rEffM * WORKSHOP_KB_SI * tempK) / (muKg * WORKSHOP_NEWTON_G_SI);
+  const jeansMassSolar = jeansMassKg / WORKSHOP_SOLAR_MASS_KG;
+
+  // When a diffuse astrophysical gas cloud has no explicit user density override, initialize
+  // just above the Bonnor-Ebert critical collapse threshold (~1.15 M_BE / V, bounded strictly below condensed rho_solid)
+  const defaultCloudRho = Math.min(
+    0.01 * rhoSolid,
+    Math.max(WORKSHOP_MIN_DENSITY_KGM3, (1.15 * jeansMassKg) / volumeM3)
+  );
+  const densityKgM3 = explicitRho !== null
+    ? explicitRho
+    : (isSelfGravitatingGasCloud ? defaultCloudRho : rhoSolid);
+  const massKg = densityKgM3 * volumeM3;
+  const massSolar = massKg / WORKSHOP_SOLAR_MASS_KG;
+  const freeFallTimeS = Math.sqrt((3.0 * Math.PI) / (32.0 * WORKSHOP_NEWTON_G_SI * Math.max(1e-30, densityKgM3)));
+  const fractions = deriveMaterialElementalMassFractions(mat);
+
+  return {
+    volumeM3,
+    rEffM,
+    boundRSi: unitGeom.boundR,
+    tempK,
+    boilTempK,
+    rhoSolid,
+    densityKgM3,
+    hasExplicitDensity: explicitRho !== null,
+    massKg,
+    massSolar,
+    jeansMassKg,
+    jeansMassSolar,
+    jeansSupercritical: massKg >= jeansMassKg,
+    freeFallTimeS,
+    isSelfGravitatingGasCloud,
+    xH: fractions.xH,
+    xHe: fractions.xHe,
+    xZ: fractions.xZ
   };
 }
 
@@ -1144,16 +1231,46 @@ export function compileWorkshopAssembly(assemblyIn, {
   const invChartScale = 1.0 / chartScaleM;
   const velToChart = timeScaleS / chartScaleM;
 
-  // Separate deformable/fracturable/meltable MLS-MPM continuum parts from rigid SE(3) parts (zero mass duplication!)
+  // Separate deformable/fracturable/meltable MLS-MPM continuum parts and self-gravitating
+  // astrophysical gas-cloud parts from rigid SE(3) parts (zero mass duplication!)
   // Rebase into chart-normalized coordinates (exact bit-for-bit identity when isIdentityChart === true!)
   const rigidParts = [];
   const rigidMeta = [];
   const continuumParts = [];
+  const selfGravitatingHydroParts = [];
   for (let i = 0; i < assembly.parts.length; i += 1) {
     const pSi = assembly.parts[i];
     const partLv = partLevels[i];
     const outsideActiveChart = !isIdentityChart
       && Math.abs(partLv - globalBaseLevel) > WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS;
+    const mKeySi = formatWorkshopMaterialKey(pSi.material, pSi.isotope);
+    const matIdxSi = materialBank.keyToIndex.get(mKeySi) ?? 0;
+    const matSi = materialBank.materials[matIdxSi];
+    const gasPhys = computePartGasCloudJeansPhysics(pSi, matSi, env);
+
+    if (gasPhys.isSelfGravitatingGasCloud && !outsideActiveChart) {
+      selfGravitatingHydroParts.push({
+        ...pSi,
+        origPartIndex: i,
+        shapeId: WORKSHOP_SHAPE_IDS[pSi.shape] ?? 2,
+        matIdx: matIdxSi,
+        scaleLevel: partLv,
+        chartId: partChartIds[i],
+        densityKgM3: gasPhys.densityKgM3,
+        massKg: gasPhys.massKg,
+        massSolar: gasPhys.massSolar,
+        jeansMassKg: gasPhys.jeansMassKg,
+        jeansMassSolar: gasPhys.jeansMassSolar,
+        jeansSupercritical: gasPhys.jeansSupercritical,
+        freeFallTimeS: gasPhys.freeFallTimeS,
+        rEffM: gasPhys.rEffM,
+        boundRSi: gasPhys.boundRSi,
+        xH: gasPhys.xH,
+        xHe: gasPhys.xHe,
+        xZ: gasPhys.xZ
+      });
+      continue;
+    }
 
     let pChart = pSi;
     if (!isIdentityChart) {
@@ -1191,10 +1308,9 @@ export function compileWorkshopAssembly(assemblyIn, {
     }
 
     if (pChart.continuum && !outsideActiveChart) {
-      const mKey = formatWorkshopMaterialKey(pChart.material, pChart.isotope);
       continuumParts.push({
         ...pChart,
-        matIdx: materialBank.keyToIndex.get(mKey) ?? 0
+        matIdx: matIdxSi
       });
     } else {
       rigidParts.push(pChart);
@@ -1250,7 +1366,8 @@ export function compileWorkshopAssembly(assemblyIn, {
       const mKey = formatWorkshopMaterialKey(part.material, part.isotope);
       const matIdx = materialBank.keyToIndex.get(mKey) ?? 0;
       const mat = materialBank.materials[matIdx];
-      const geom = computePrimitiveVolumeAndInertia(part, mat.rhoSolid);
+      const rhoEff = (part.densityKgM3 != null && part.densityKgM3 > 0) ? part.densityKgM3 : mat.rhoSolid;
+      const geom = computePrimitiveVolumeAndInertia(part, rhoEff);
       const qWorld = eulerDegToQuat(part.rotDeg);
       return { partIndex: idx, origPartIndex: meta.origPartIndex, meta, part, matIdx, mat, geom, qWorld };
     });
@@ -1611,6 +1728,58 @@ export function compileWorkshopAssembly(assemblyIn, {
     activeChartCount: scaleChartInfo.activeChartCount
   });
 
+  // Build aggregate self-gravitating hydro system descriptor when astrophysical gas clouds are present
+  let selfGravitatingHydroConfig = null;
+  if (selfGravitatingHydroParts.length > 0) {
+    let totalMassKg = 0;
+    let totalVolM3 = 0;
+    let cx = 0, cy = 0, cz = 0;
+    let sumXH = 0, sumXHe = 0, sumXZ = 0, sumT = 0;
+    for (const gp of selfGravitatingHydroParts) {
+      const m = Math.max(1e-30, gp.massKg);
+      totalMassKg += m;
+      totalVolM3 += (4 / 3) * Math.PI * gp.rEffM * gp.rEffM * gp.rEffM;
+      cx += m * gp.pos[0];
+      cy += m * gp.pos[1];
+      cz += m * gp.pos[2];
+      sumXH += m * gp.xH;
+      sumXHe += m * gp.xHe;
+      sumXZ += m * gp.xZ;
+      sumT += m * gp.tempK;
+    }
+    const invM = 1.0 / Math.max(1e-30, totalMassKg);
+    const comSiM = [cx * invM, cy * invM, cz * invM];
+    let boundingRadiusM = 0;
+    for (const gp of selfGravitatingHydroParts) {
+      const dist = Math.hypot(gp.pos[0] - comSiM[0], gp.pos[1] - comSiM[1], gp.pos[2] - comSiM[2]) + gp.boundRSi;
+      if (dist > boundingRadiusM) boundingRadiusM = dist;
+    }
+    boundingRadiusM = Math.max(WORKSHOP_SELF_GRAV_CLOUD_MIN_R_M, boundingRadiusM);
+    const meanRhoKgM3 = totalMassKg / Math.max(1e-30, totalVolM3);
+    const freeFallTimeS = Math.sqrt((3.0 * Math.PI) / (32.0 * WORKSHOP_NEWTON_G_SI * Math.max(1e-30, meanRhoKgM3)));
+    const totalMassSolar = totalMassKg / WORKSHOP_SOLAR_MASS_KG;
+    const hydroScaleM = boundingRadiusM / 8.8;
+    const meanXH = sumXH * invM;
+    const meanXHe = sumXHe * invM;
+    const meanXZ = Math.max(0, 1.0 - meanXH - meanXHe);
+    selfGravitatingHydroConfig = Object.freeze({
+      partCount: selfGravitatingHydroParts.length,
+      totalMassKg,
+      totalMassSolar,
+      comSiM: Object.freeze(comSiM),
+      boundingRadiusM,
+      meanRhoKgM3,
+      log10MeanRho: Math.log10(Math.max(1e-24, meanRhoKgM3)),
+      freeFallTimeS,
+      hydroOriginM: Object.freeze([...comSiM]),
+      hydroScaleM,
+      meanXH,
+      meanXHe,
+      meanXZ,
+      meanTempK: sumT * invM
+    });
+  }
+
   return {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
     assembly,
@@ -1619,6 +1788,8 @@ export function compileWorkshopAssembly(assemblyIn, {
     bodies,
     subPrims,
     continuumParts,
+    selfGravitatingHydroParts,
+    selfGravitatingHydroConfig,
     bodyCount,
     subCount,
     bodiesPacked,
@@ -1638,6 +1809,7 @@ export function compileWorkshopAssembly(assemblyIn, {
     activePhysics: Object.freeze({
       mechanics: bodyCount > 0,
       continuum: continuumParts.length > 0,
+      selfGravitatingHydro: selfGravitatingHydroParts.length > 0,
       em: hasEmActive,
       neutronics: hasFissile,
       fluid: hasFluidActive || hasFissile,

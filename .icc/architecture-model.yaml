@@ -1342,3 +1342,42 @@ invariants:
       path: "src/demos/ulgWorkshopDemo.js"
     forbidden_override:
       pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  # ---- 17. Workshop Continuous 40-OOM Zoom, Multi-Scale dt, & First-Principles Self-Gravitating Stellar Collapse ----
+  - id: workshop-continuous-40oom-wheel-zoom
+    kind: authority
+    severity: high
+    incident: "Workshop mousewheel zoom previously hit hard [0.6 m, 48 m] / charS*5000 walls without updating workingScaleM, forcing users to click discrete scale buttons to cross 40 OOM. Must zoom smoothly and continuously across [1e-16 m, 1e26 m] while tracking workingScaleM via syncWorkingScaleFromCamera."
+    config:
+      name: "syncWorkingScaleFromCamera"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-multiscale-dt-days-years-myr
+    kind: authority
+    severity: high
+    incident: "Workshop simulation dt was rigidly capped at [0.1 ms, 25 ms], making planetary, stellar, and interstellar dynamical timescales (days, years, kyr, Myr) unreachable. Must provide scale-adaptive dt bounds/presets and SI time unit parsing/formatting (getWorkshopSimDtBoundsForScale) while preserving bit-exact lab L=0 defaults."
+    config:
+      name: "getWorkshopSimDtBoundsForScale"
+    decision:
+      path: "src/runtime/unified/workshopUrlState.js"
+
+  - id: workshop-first-principles-self-gravitating-hydro-dogfood
+    kind: authority
+    severity: critical
+    incident: "Astrophysical gas/hydrogen spheres (e.g. a 1 ly H sphere) were previously compiled as 1 rigid solid body with condensed solid density, making gravitational collapse and emergent star formation impossible. Must dogfood ULG canonical createSelfGravitatingHydroEngine (self-gravitating-hydro@1 + SchroederScaleAtlas multipole + Gate 1 nuclear burn + quantum plasma EOS) activated strictly from physical gas/astrophysical state with zero role-tag or preset-name hacks."
+    config:
+      name: "createSelfGravitatingHydroEngine"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](star|nebula|protostar|sun)|preset\\s*===\\s*['\"].*star"
+
+  - id: workshop-zero-copy-stellar-hydro-renderer
+    kind: authority
+    severity: high
+    incident: "Self-gravitating astrophysical gas clouds in Workshop must render directly from the zero-copy HydroParticle GPU buffer in floating-origin 40-OOM render-chart space (WORKSHOP_STELLAR_HYDRO_WGSL) using physical Planck blackbody and fusion radiance with zero per-frame CPU particle readback."
+    config:
+      name: "WORKSHOP_STELLAR_HYDRO_WGSL"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"

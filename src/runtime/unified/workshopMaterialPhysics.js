@@ -93,6 +93,8 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'LiF', label: 'Lithium Fluoride (LiF · Electrolyte)', category: 'electrolyte' }),
   Object.freeze({ key: 'FLiBe', label: 'FLiBe Salt (Li₂BeF₄ · Molten Electrolyte)', category: 'electrolyte' }),
   Object.freeze({ key: 'NaCl', label: 'Halite Salt (NaCl · Ionic)', category: 'electrolyte' }),
+  Object.freeze({ key: 'H', label: 'Hydrogen (H₂ / H · Gas / Fusion)', category: 'fluid-media' }),
+  Object.freeze({ key: 'He', label: 'Helium (He · Noble Gas)', category: 'fluid-media' }),
   Object.freeze({ key: 'H2O', label: 'Water / Ice (H₂O)', category: 'fluid-media' }),
   Object.freeze({ key: 'SiO2', label: 'Silica Glass (SiO₂ · Insulator)', category: 'insulator' }),
   Object.freeze({ key: 'Al2O3', label: 'Alumina Ceramic (Al₂O₃ · Insulator)', category: 'insulator' }),
@@ -931,6 +933,35 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
   }
   RESOLVED_WORKSHOP_MAT_CACHE.set(cacheKey, record);
   return record;
+}
+
+/**
+ * Derive exact nucleon-conserving elemental mass fractions `(xH, xHe, xZ)`
+ * strictly from a resolved Gate 1-2 material's atomic species list & atomic masses.
+ * Zero material-name checks!
+ */
+export function deriveMaterialElementalMassFractions(mat) {
+  const species = Array.isArray(mat?.species) ? mat.species : [];
+  let mH = 0;
+  let mHe = 0;
+  let mZ = 0;
+  for (const sp of species) {
+    const z = Number(sp.Z) || 0;
+    const cnt = Math.max(1, Number(sp.count) || 1);
+    const aMass = (mat?.isotopeZ === z && mat?.nuclearClosure?.atomicMassU)
+      ? mat.nuclearClosure.atomicMassU
+      : (ATOMIC_MASS_U[z - 1] || Math.max(1, z * 2.1));
+    const m = cnt * aMass;
+    if (z === 1) mH += m;
+    else if (z === 2) mHe += m;
+    else mZ += m;
+  }
+  const total = mH + mHe + mZ;
+  if (!(total > 0)) return Object.freeze({ xH: 0, xHe: 0, xZ: 1 });
+  const xH = mH / total;
+  const xHe = mHe / total;
+  const xZ = Math.max(0, 1.0 - xH - xHe);
+  return Object.freeze({ xH, xHe, xZ });
 }
 
 /**

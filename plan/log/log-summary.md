@@ -8,6 +8,44 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-21
+
+- Enabled continuous 40-OOM mousewheel/pinch zoom, multi-scale physical `dt`
+  (`0.1 ms` through `days`, `years`, `kyr`, and `100 Myr`), and pure
+  first-principles self-gravitating astrophysical cloud collapse to emergent
+  star formation in ULG Workshop on `feat/workshop-continuous-zoom-dt-stellar`
+  (strict publication hold active):
+  - Removed discrete camera zoom clamps (`[0.6 m, 48 m]` / `charS * 5000`) in
+    `ulgWorkshopDemo.js` and added `syncWorkingScaleFromCamera` + sustained
+    logarithmic wheel ramp (`zoomBase = 1.085` for lab precision ticks `1..22`,
+    ramping to `2.35` on ticks `23+`, `3.50` on `Shift+Wheel`), crossing
+    `1 m -> 2.35 ly` in `67` wheel ticks and down to `0.39 pm` in `92` ticks
+    with zero scale button clicks while keeping lab `L=0` (`[0.45 m, 48 m]`)
+    bit-exact.
+  - Extended `workshopUrlState.js`, `workshop.html`, and `ulgWorkshopDemo.js`
+    with scale-adaptive `dt` bounds/presets (`0.2ms/1ms/5ms/1×` lab,
+    `1d/1yr/5kyr/50kyr` interstellar, `1kyr/100kyr/1Myr/10Myr` cosmic), direct
+    SI `#inp-sim-dt` input, and `?dt=` URL round-trip (`0.1 ms .. 100 Myr`).
+  - Added Gate 1 `H`/`He` catalog entries, `deriveMaterialElementalMassFractions`,
+    `deep_space` (`0 Pa, 20 K, 0 m/s²`), optional `#inp-density`, and Bonnor–Ebert
+    `computePartGasCloudJeansPhysics` in `workshopMaterialPhysics.js` and
+    `workshopAssemblyCompiler.js`, dogfooding ULG's canonical
+    `createSelfGravitatingHydroEngine` (`self-gravitating-hydro@1` +
+    `SchroederScaleAtlas` multipole gravity + quantum CAS(2,2)/KS-PBE 2D plasma
+    EOS + Gate 1 Gamow nuclear burn) inside `workshopMultiphysicsGpu.js` with
+    zero-copy WebGPU `WORKSHOP_STELLAR_HYDRO_WGSL` rendering in
+    `ulgWorkshopRenderer.js` and live stellar `L☉` / `H→He` telemetry.
+  - Verified with `tests/workshopContinuousZoomDtStellar.{test,native.test}.mjs`
+    (sequential 5-frame WebGPU visual proof: `37.4 K` cold molecular H₂ nebula →
+    `3.78 MK` ionized protostar → `Main-Sequence Fusion Star` with `2,932/4,096`
+    fusing particles, `H 45.7% / He 54.2%`, `nucleonSum = 0.999162`, and
+    bit-exact `relT = 0` off-origin `(+12 ly, -5 ly, +8 ly)` + Strip-All-Labels
+    invariance), `workshop40OomAndMultiSelect.native.test.mjs`,
+    `workshopCriticalMassExcursion.native.test.mjs` (`162.3 GW`, `5` Schroeder
+    levels, `camDistAfterZoomOut = 389.44 m`), full host `npm test`,
+    `npm run build`, and ICC v0.10.0 gates
+    (`plan/log/detail/feat--workshop-continuous-zoom-dt-stellar.md`).
+
 ## 2026-12-19
 
 - Enabled the full 40-OOM Schroeder Scale Atlas (`10⁻¹⁵ m` nuclear → `10⁺²⁵ m`

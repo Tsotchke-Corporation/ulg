@@ -34,6 +34,7 @@ import {
   WORKSHOP_SHAPE_LIST,
   buildWorkshopPresets,
   compileWorkshopAssembly,
+  computePartGasCloudJeansPhysics,
   deleteTemplateFromStorageWithStatus,
   dropTemplateIntoAssembly,
   eulerDegToQuat,
@@ -53,6 +54,8 @@ import {
 import {
   WORKSHOP_CAMERA_ABS_MAX_DIST,
   WORKSHOP_CAMERA_ABS_MIN_DIST,
+  WORKSHOP_SIM_DT_ABS_MAX_S,
+  WORKSHOP_SIM_DT_ABS_MIN_S,
   WORKSHOP_SIM_DT_DEFAULT_S,
   WORKSHOP_SIM_DT_MAX_S,
   WORKSHOP_SIM_DT_MIN_S,
@@ -65,7 +68,10 @@ import {
   formatSiLengthM,
   formatSiTimeS,
   formatWorkshopSimDtLabel,
+  formatWorkshopSimDtQueryParam,
+  getWorkshopSimDtBoundsForScale,
   parseSiLengthM,
+  parseWorkshopSimDtParam,
   parseWorkshopUrlOptions,
   scaleMToDyadicLevel,
   workshopScaleRegimeLabel
@@ -194,11 +200,17 @@ function fmtNum(v, digits = 2) {
 }
 
 function fmtSi(v, unit) {
-  const a = Math.abs(v || 0);
-  if (a >= 1e9) return `${(v / 1e9).toFixed(2)} G${unit}`;
-  if (a >= 1e6) return `${(v / 1e6).toFixed(2)} M${unit}`;
-  if (a >= 1e3) return `${(v / 1e3).toFixed(2)} k${unit}`;
-  return `${(v || 0).toFixed(a < 10 ? 2 : 1)} ${unit}`;
+  const num = Number(v);
+  if (!Number.isFinite(num)) return `0 ${unit}`;
+  const a = Math.abs(num);
+  if (a >= 1e21) return `${num.toExponential(2)} ${unit}`;
+  if (a >= 1e18) return `${(num / 1e18).toFixed(2)} E${unit}`;
+  if (a >= 1e15) return `${(num / 1e15).toFixed(2)} P${unit}`;
+  if (a >= 1e12) return `${(num / 1e12).toFixed(2)} T${unit}`;
+  if (a >= 1e9) return `${(num / 1e9).toFixed(2)} G${unit}`;
+  if (a >= 1e6) return `${(num / 1e6).toFixed(2)} M${unit}`;
+  if (a >= 1e3) return `${(num / 1e3).toFixed(2)} k${unit}`;
+  return `${num.toFixed(a < 10 ? 2 : 1)} ${unit}`;
 }
 
 function countDistinctBodies(parts) {
@@ -311,7 +323,7 @@ export async function mountUlgWorkshopDemo() {
   const inpSx = $('inp-sx'); const inpSy = $('inp-sy'); const inpSz = $('inp-sz');
   const inpRx = $('inp-rx'); const inpRy = $('inp-ry'); const inpRz = $('inp-rz');
   const inpInner = $('inp-inner'); const inpTeeth = $('inp-teeth');
-  const inpTemp = $('inp-temp'); const inpWz = $('inp-wz');
+  const inpTemp = $('inp-temp'); const inpDensity = $('inp-density'); const inpWz = $('inp-wz');
   const inpMx = $('inp-mx'); const inpMy = $('inp-my'); const inpMz = $('inp-mz');
   const inpCoil = $('inp-coil'); const selCavity = $('sel-cavity');
   const rowShapeExtras = $('row-shape-extras');
@@ -325,6 +337,7 @@ export async function mountUlgWorkshopDemo() {
   const rngSimDt = $('rng-sim-dt');
   const valSimDt = $('val-sim-dt');
   const dtPresets = $('dt-presets');
+  const inpSimDt = $('inp-sim-dt');
 
   const hudMode = $('hud-mode');
   const hudBodies = $('hud-bodies');
@@ -414,7 +427,9 @@ export async function mountUlgWorkshopDemo() {
 
   let mode = 'build'; // 'build' | 'simulate'
   let simPlaying = true;
-  let simDtSec = clampWorkshopSimDtS(urlOpts.simDtSec ?? WORKSHOP_SIM_DT_DEFAULT_S);
+  let simDtSec = clampWorkshopSimDtS(urlOpts.simDtSec ?? WORKSHOP_SIM_DT_DEFAULT_S, { allowExtended: true });
+  let userPinnedDt = Boolean(urlOpts.hasCustomDt);
+  let scaleUrlSyncTimer = null;
   let gpuBusy = false;
   let pendingGpuOps = 0;
   let distillInFlight = false;
@@ -568,19 +583,10 @@ export async function mountUlgWorkshopDemo() {
   }
 
   function getDynamicCameraMaxDist() {
-    const outer = session?.schroederFieldTree?.coarsestLevel;
-    const sc = session?.scaleChart || compiledPreview?.scaleChart;
-    if (!isLabScaleContext()) {
-      const charS = Math.max(workingScaleM, sc?.chartScaleM || 1.0);
-      return Math.min(WORKSHOP_CAMERA_ABS_MAX_DIST, Math.max(48.0, charS * 5000.0));
-    }
-    if (!outer) return 48.0;
-    const span = Math.max(outer.domainMaxM[0] - outer.domainMinM[0], outer.domainMaxM[2] - outer.domainMinM[2]);
-    return Math.max(48.0, Math.min(480.0, span * 1.6));
+    return WORKSHOP_CAMERA_ABS_MAX_DIST;
   }
 
   function getDynamicCameraMinDist() {
-    if (isLabScaleContext()) return 0.6;
     return WORKSHOP_CAMERA_ABS_MIN_DIST;
   }
 
@@ -589,11 +595,11 @@ export async function mountUlgWorkshopDemo() {
     if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
     const labMode = isLabScaleContext();
     camera.pitch = Math.max(labMode ? 0.06 : -1.48, Math.min(1.48, camera.pitch));
-    const maxD = getDynamicCameraMaxDist();
-    const minD = getDynamicCameraMinDist();
-    camera.distance = labMode
-      ? clampWorkshopCameraDistance(Number.isFinite(camera.distance) ? camera.distance : 2.65, maxD)
-      : clampWorkshopCameraDistance(Number.isFinite(camera.distance) ? camera.distance : (2.65 * workingScaleM), maxD, minD);
+    camera.distance = clampWorkshopCameraDistance(
+      Number.isFinite(camera.distance) ? camera.distance : (2.65 * workingScaleM),
+      WORKSHOP_CAMERA_ABS_MAX_DIST,
+      WORKSHOP_CAMERA_ABS_MIN_DIST
+    );
     if (!Array.isArray(camera.target) || camera.target.length < 3) {
       camera.target = [0, 0.55 * workingScaleM, 0];
     } else {
@@ -746,7 +752,7 @@ export async function mountUlgWorkshopDemo() {
       const span = Math.max(workingScaleM * 0.6, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
       camera.distance = span * 1.65;
     } else {
-      camera.target = [0, 0.35 * workingScaleM, 0];
+      camera.target = workingScaleM >= 1e6 ? [0, 0, 0] : [0, 0.35 * workingScaleM, 0];
       camera.distance = 2.65 * workingScaleM;
     }
     sanitizeWorkshopCamera();
@@ -870,6 +876,49 @@ export async function mountUlgWorkshopDemo() {
     }
   }
 
+  function scheduleScaleUrlSync() {
+    if (scaleUrlSyncTimer) clearTimeout(scaleUrlSyncTimer);
+    scaleUrlSyncTimer = setTimeout(() => {
+      scaleUrlSyncTimer = null;
+      if (!disposed) syncBrowserUrl({});
+    }, 240);
+  }
+
+  /**
+   * Continuous 40-OOM camera-driven scale tracking: scrolling the mousewheel
+   * seamlessly updates `workingScaleM`, HUD `SS: L=...`, Gizmo Snap, and scale-appropriate
+   * `dt` bounds across `[1e-15 m, 1e25 m]` without requiring discrete scale button clicks!
+   * Preserves exact `L=0` (`workingScaleM = 1.0`) behavior inside the lab bench band `[0.45 m, 48 m]`.
+   */
+  function syncWorkingScaleFromCamera({ syncUrl = false } = {}) {
+    const d = Number.isFinite(camera.distance) && camera.distance > 0 ? camera.distance : 2.65;
+    const sc = session?.scaleChart || compiledPreview?.scaleChart;
+    const hasLabIdentity = !sc || sc.isIdentityChart !== false;
+    const inLabBand = d >= 0.45 && d <= 48.0;
+    let nextScale;
+    if (inLabBand && hasLabIdentity && workingScaleM >= 0.1 && workingScaleM <= 10.0) {
+      nextScale = 1.0;
+    } else if (d >= 1.2 && d <= 6.0 && (assembly.parts.length === 0 || hasLabIdentity)) {
+      nextScale = 1.0;
+    } else {
+      nextScale = clampWorkshopScaleM(d / 2.65);
+    }
+    const prevLog = Math.log10(clampWorkshopScaleM(workingScaleM));
+    const nextLog = Math.log10(clampWorkshopScaleM(nextScale));
+    if (Math.abs(nextLog - prevLog) < 0.015 && nextScale === workingScaleM) return workingScaleM;
+    workingScaleM = nextScale;
+    if (Math.abs(nextLog) > 0.05) {
+      assembly.workingScaleM = workingScaleM;
+    } else {
+      delete assembly.workingScaleM;
+    }
+    syncScaleUi();
+    syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
+    if (syncUrl) syncBrowserUrl({});
+    else scheduleScaleUrlSync();
+    return workingScaleM;
+  }
+
   function setWorkingScaleM(nextScaleM, { focusCamera = false, syncUrl = true } = {}) {
     workingScaleM = clampWorkshopScaleM(nextScaleM);
     if (Math.abs(Math.log10(workingScaleM)) > 0.05) {
@@ -881,6 +930,7 @@ export async function mountUlgWorkshopDemo() {
     if (focusCamera) focusCameraOnWorkingScale();
     else sanitizeWorkshopCamera();
     syncScaleUi();
+    syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
     if (syncUrl) syncBrowserUrl({});
     return workingScaleM;
   }
@@ -909,50 +959,122 @@ export async function mountUlgWorkshopDemo() {
     syncPresetLinksUi(activePresetId);
   }
 
-  const LOG_DT_MIN = Math.log(WORKSHOP_SIM_DT_MIN_S);
-  const LOG_DT_MAX = Math.log(WORKSHOP_SIM_DT_MAX_S);
+  function getEffectiveDtScaleM() {
+    const shCfg = session?.selfGravitatingHydro?.config || compiledPreview?.selfGravitatingHydroConfig;
+    if (shCfg && Number.isFinite(shCfg.boundingRadiusM) && shCfg.boundingRadiusM > 0) {
+      return clampWorkshopScaleM(shCfg.boundingRadiusM * 2.0);
+    }
+    const sc = session?.scaleChart || compiledPreview?.scaleChart;
+    if (sc && !sc.isIdentityChart && Number.isFinite(sc.chartScaleM) && sc.chartScaleM > 0) {
+      return clampWorkshopScaleM(Math.max(workingScaleM, sc.chartScaleM));
+    }
+    return clampWorkshopScaleM(workingScaleM);
+  }
+
+  let activeDtBounds = getWorkshopSimDtBoundsForScale(getEffectiveDtScaleM());
   function dtSecToSliderPos(dtS) {
-    const safe = clampWorkshopSimDtS(dtS);
-    return Math.round(((Math.log(safe) - LOG_DT_MIN) / (LOG_DT_MAX - LOG_DT_MIN)) * 1000);
+    const lo = Math.log(activeDtBounds.minS);
+    const hi = Math.log(activeDtBounds.maxS);
+    const safe = Math.max(activeDtBounds.minS, Math.min(activeDtBounds.maxS, Number(dtS) || activeDtBounds.defaultS));
+    return Math.round(((Math.log(safe) - lo) / Math.max(1e-6, hi - lo)) * 1000);
   }
   function sliderPosToDtSec(pos) {
+    const lo = Math.log(activeDtBounds.minS);
+    const hi = Math.log(activeDtBounds.maxS);
     const frac = Math.max(0, Math.min(1, Number(pos) / 1000));
-    return clampWorkshopSimDtS(Math.exp(LOG_DT_MIN + frac * (LOG_DT_MAX - LOG_DT_MIN)));
+    return clampWorkshopSimDtS(Math.exp(lo + frac * (hi - lo)), { allowExtended: true });
+  }
+  function renderDtPresetButtons() {
+    if (!dtPresets) return;
+    const btns = Array.from(dtPresets.querySelectorAll('button'));
+    const list = activeDtBounds.presets || [];
+    for (let i = 0; i < btns.length && i < list.length; i += 1) {
+      const btn = btns[i];
+      const spec = list[i];
+      btn.textContent = spec.label;
+      btn.title = spec.title;
+      btn.setAttribute('data-dt-s', String(spec.dtS));
+      if (spec.dtMs != null) btn.setAttribute('data-dt-ms', String(spec.dtMs));
+      else btn.removeAttribute('data-dt-ms');
+    }
+    if (rngSimDt) {
+      rngSimDt.setAttribute(
+        'aria-label',
+        `Simulation Time Step dt (${formatSiTimeS(activeDtBounds.minS)} to ${formatSiTimeS(activeDtBounds.maxS)})`
+      );
+    }
   }
   function syncSimDtUi() {
     if (valSimDt) valSimDt.textContent = formatWorkshopSimDtLabel(simDtSec);
     if (rngSimDt) rngSimDt.value = String(dtSecToSliderPos(simDtSec));
+    if (inpSimDt && document.activeElement !== inpSimDt) {
+      inpSimDt.value = formatWorkshopSimDtQueryParam(simDtSec);
+    }
     if (dtPresets) {
-      for (const btn of dtPresets.querySelectorAll('button[data-dt-ms]')) {
-        const targetS = Number(btn.getAttribute('data-dt-ms')) * 1e-3;
-        const isActive = Number.isFinite(targetS) && Math.abs(Math.log(simDtSec / targetS)) < 0.08;
+      for (const btn of dtPresets.querySelectorAll('button')) {
+        const rawS = btn.getAttribute('data-dt-s');
+        const rawMs = btn.getAttribute('data-dt-ms');
+        const targetS = rawS !== null ? Number(rawS) : (rawMs !== null ? Number(rawMs) * 1e-3 : NaN);
+        const isActive = Number.isFinite(targetS) && targetS > 0 && Math.abs(Math.log(simDtSec / targetS)) < 0.08;
         btn.classList.toggle('active', isActive);
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       }
     }
   }
-  function setSimDt(nextDtSec, { syncUrl = true } = {}) {
-    simDtSec = clampWorkshopSimDtS(nextDtSec);
+  function syncSimDtScaleProfile({ autoAdoptDefault = false, forceReset = false } = {}) {
+    const nextBounds = getWorkshopSimDtBoundsForScale(getEffectiveDtScaleM());
+    const changedRegime = nextBounds.regimeId !== activeDtBounds.regimeId;
+    activeDtBounds = nextBounds;
+    if (changedRegime || forceReset) {
+      renderDtPresetButtons();
+      if ((autoAdoptDefault && !userPinnedDt) || forceReset) {
+        simDtSec = nextBounds.defaultS;
+      }
+    }
+    syncSimDtUi();
+  }
+  function setSimDt(nextDtSec, { syncUrl = true, pin = true } = {}) {
+    const safe = clampWorkshopSimDtS(nextDtSec, { allowExtended: true });
+    simDtSec = safe;
+    if (pin) userPinnedDt = true;
+    // Expand active slider bounds smoothly if user explicitly entered a dt outside current scale regime
+    if (safe < activeDtBounds.minS || safe > activeDtBounds.maxS) {
+      activeDtBounds = Object.freeze({
+        ...activeDtBounds,
+        minS: Math.min(activeDtBounds.minS, safe),
+        maxS: Math.max(activeDtBounds.maxS, safe)
+      });
+    }
     syncSimDtUi();
     if (syncUrl) syncBrowserUrl({});
     return simDtSec;
   }
+  renderDtPresetButtons();
   syncSimDtUi();
 
   function recompilePreview() {
     compiledPreview = compileWorkshopAssembly(assembly);
     const splitCnt = compiledPreview.disconnectedWeldSplits?.length || 0;
+    const cloudCnt = compiledPreview.selfGravitatingHydroParts?.length || 0;
+    const cloudTag = cloudCnt > 0 ? ` · CLOUDS: ${cloudCnt}` : '';
     hudBodies.textContent = splitCnt > 0
-      ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount} · ${splitCnt} UNTOUCHED SPLIT`
-      : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}`;
-    const laws = ['PPF'];
-    if (compiledPreview.scaleChart && compiledPreview.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
+      ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag} · ${splitCnt} UNTOUCHED SPLIT`
+      : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag}`;
+    const laws = [];
+    if (compiledPreview.activePhysics.selfGravitatingHydro) {
+      laws.push('SS-GRAV', 'HYDRO', 'EOS', 'FUSION');
+    }
+    if (compiledPreview.bodyCount > 0 || !compiledPreview.activePhysics.selfGravitatingHydro) {
+      laws.push('PPF');
+    }
+    if (!compiledPreview.activePhysics.selfGravitatingHydro && compiledPreview.scaleChart && compiledPreview.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
     if (compiledPreview.activePhysics.em) laws.push('EM/MHD');
     if (compiledPreview.activePhysics.neutronics) laws.push('NUC-2G');
     if (compiledPreview.activePhysics.fluid) laws.push('FVM-FSI');
     if (compiledPreview.activePhysics.plasma) laws.push('BOSCH-HALE');
     hudPhysics.textContent = `LAWS: ${laws.join(' + ')}`;
     syncScaleUi();
+    syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
     presetDesc.textContent = assembly.description || 'Pure material primitives — zero role tags, zero abstract joints.';
     if (assembly.eshkolClosure) {
       const c = assembly.eshkolClosure;
@@ -1108,6 +1230,10 @@ export async function mountUlgWorkshopDemo() {
     for (let si = 0; si < subs.length; si += 1) {
       const pIdx = Number.isInteger(subs[si].origPartIndex) ? subs[si].origPartIndex : subs[si].partIndex;
       if (multiSelected.has(pIdx)) out.add(si);
+    }
+    const hydroParts = compiledPreview?.selfGravitatingHydroParts || [];
+    for (let hi = 0; hi < hydroParts.length; hi += 1) {
+      if (multiSelected.has(hydroParts[hi].origPartIndex)) out.add(subs.length + hi);
     }
     return out;
   }
@@ -1315,6 +1441,11 @@ export async function mountUlgWorkshopDemo() {
     inpInner.value = String(Number(p.innerRadiusRatio.toFixed(2)));
     inpTeeth.value = String(p.teeth);
     inpTemp.value = String(Number(p.tempK.toFixed(1)));
+    if (inpDensity) {
+      inpDensity.value = (p.densityKgM3 != null && Number.isFinite(p.densityKgM3))
+        ? p.densityKgM3.toExponential(2)
+        : '';
+    }
     inpWz.value = String(Number((p.initAngVel?.[2] || 0).toFixed(2)));
     inpMx.value = String(Number((p.magnetizationT?.[0] || 0).toFixed(2)));
     inpMy.value = String(Number((p.magnetizationT?.[1] || 0).toFixed(2)));
@@ -1348,19 +1479,24 @@ export async function mountUlgWorkshopDemo() {
     rowEmCoilCavity?.classList.toggle('hidden', !showCoil && !showCavity);
     rowEmCoilCavity?.classList.toggle('single-col', showCoil !== showCavity);
 
+    const gasPhys = computePartGasCloudJeansPhysics(p, m, WORKSHOP_ENVIRONMENTS[assembly.environment] || null);
     const isoPrefix = m.isotope && m.nuclearClosure
       ? `${m.isotope} (${m.nuclearClosure.atomicMassU.toFixed(2)} u, B/A=${m.nuclearClosure.bindingPerNucleonMeV.toFixed(2)} MeV, ${m.nuclearClosure.dominantMode}) · `
       : '';
+    const cloudSuffix = gasPhys.isSelfGravitatingGasCloud
+      ? ` · Self-Grav Gas Cloud: ρ=${gasPhys.densityKgM3.toExponential(2)} kg/m³ · M=${gasPhys.massSolar.toFixed(2)} M☉ (M_J=${gasPhys.jeansMassSolar.toFixed(2)} M☉, t_ff=${formatSiTimeS(gasPhys.freeFallTimeS)})`
+      : '';
     matPhysicsReadout.textContent =
       isoPrefix
-      + `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
+      + `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · Tb=${Math.round(m.boilTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
       + (isFerro ? ` · Ferromagnet B_r≤${m.mSatT.toFixed(2)}T (Tc=${Math.round(m.curieTK)}K)` : '')
       + (m.isElectrolyte ? ' · Ionic Electrolyte' : '')
       + (m.tcScK > 1 ? ` · SC Tc=${m.tcScK.toFixed(1)}K` : '')
       + (m.nuclear.macroSigF2 > 1e-4
         ? ` · Fissile Σf2=${m.nuclear.macroSigF2.toFixed(2)}/m`
         : (m.isotopeZ >= 90 ? ` · Fertile (Σf2=0, Σa2=${m.nuclear.macroSigA2.toFixed(1)}/m)` : ''))
-      + (m.nuclear.macroSigA2 > 50 ? ` · Absorber Σa2=${m.nuclear.macroSigA2.toFixed(0)}/m` : '');
+      + (m.nuclear.macroSigA2 > 50 ? ` · Absorber Σa2=${m.nuclear.macroSigA2.toFixed(0)}/m` : '')
+      + cloudSuffix;
   }
 
   // Exact typed inspector values (SI lengths across all 40 OOM + batch shared-field apply when multi-selected!)
@@ -1380,6 +1516,8 @@ export async function mountUlgWorkshopDemo() {
     const parsedSx = parseSiLengthM(inpSx.value);
     const parsedSy = parseSiLengthM(inpSy.value);
     const parsedSz = parseSiLengthM(inpSz.value);
+    const parsedDensRaw = inpDensity ? String(inpDensity.value || '').trim() : '';
+    const parsedDensityKgM3 = parsedDensRaw === '' ? null : finiteNumOpt(parsedDensRaw);
     const updated = normalizeWorkshopPrimitive({
       ...prev,
       name: inpPartName.value.trim() || prev.name,
@@ -1407,6 +1545,7 @@ export async function mountUlgWorkshopDemo() {
       innerRadiusRatio: finiteNumOpt(inpInner.value) ?? prev.innerRadiusRatio,
       teeth: finiteNumOpt(inpTeeth.value) ?? prev.teeth,
       tempK: finiteNumOpt(inpTemp.value) ?? prev.tempK,
+      densityKgM3: parsedDensRaw === '' ? null : (parsedDensityKgM3 !== null && parsedDensityKgM3 > 0 ? parsedDensityKgM3 : prev.densityKgM3),
       initAngVel: [
         prev.initAngVel?.[0] || 0,
         prev.initAngVel?.[1] || 0,
@@ -1430,6 +1569,7 @@ export async function mountUlgWorkshopDemo() {
       const staticChanged = changedControl === chkPartStatic || updated.isStatic !== prev.isStatic;
       const weldChanged = changedControl === inpPartWeld || updated.weldGroupId !== prev.weldGroupId;
       const tempChanged = changedControl === inpTemp || updated.tempK !== prev.tempK;
+      const densChanged = changedControl === inpDensity || updated.densityKgM3 !== prev.densityKgM3;
       const wzChanged = changedControl === inpWz || updated.initAngVel[2] !== prev.initAngVel[2];
       const magChanged = changedControl === inpMx || changedControl === inpMy || changedControl === inpMz
         || updated.magnetizationT[0] !== prev.magnetizationT[0]
@@ -1450,6 +1590,7 @@ export async function mountUlgWorkshopDemo() {
         if (staticChanged) nextP.isStatic = updated.isStatic;
         if (weldChanged) nextP.weldGroupId = updated.weldGroupId;
         if (tempChanged) nextP.tempK = updated.tempK;
+        if (densChanged) nextP.densityKgM3 = updated.densityKgM3;
         if (wzChanged) nextP.initAngVel = [p.initAngVel[0], p.initAngVel[1], updated.initAngVel[2]];
         if (magChanged) nextP.magnetizationT = [...updated.magnetizationT];
         if (coilChanged) nextP.coilCurrentA = updated.coilCurrentA;
@@ -1583,6 +1724,28 @@ export async function mountUlgWorkshopDemo() {
 
   function updateTelemetryDom(tel) {
     if (!tel) return;
+    const sh = tel.stellarHydro;
+    if (sh) {
+      telKe.textContent = `${fmtNum(sh.totalMassSolar, 2)} M☉ · t_ff ${formatSiTimeS(sh.freeFallTimeS)}`;
+      telVel.textContent = `${sh.fusingCount || 0}/${sh.particleCount || 0} fusing`;
+      const tCore = Number(sh.coreTempK) || 0;
+      const tStr = tCore >= 1e9 ? `${(tCore / 1e9).toFixed(2)} GK`
+        : (tCore >= 1e6 ? `${(tCore / 1e6).toFixed(2)} MK`
+          : (tCore >= 1e4 ? `${(tCore / 1e3).toFixed(1)} kK` : `${Math.round(tCore)} K`));
+      const stLbl = sh.stage?.label || 'Self-Grav Gas Cloud';
+      telTemp.textContent = `${tStr} · ${stLbl}`;
+      telContacts.textContent = String(tel.contactCount || 0);
+      telEm.textContent = `H₂ ${(100 * (sh.coreFH2 ?? sh.meanFH2 ?? 0)).toFixed(0)}% · H⁺ ${(100 * (sh.coreXIonized ?? sh.meanXIonized ?? 0)).toFixed(0)}%`;
+      telTau.textContent = `γ_eff ${fmtNum(sh.coreGammaEff || 1.67, 2)}`;
+      telFvm.textContent = `ρ_c ${(Number(sh.coreRhoKgM3) || 0).toExponential(1)} kg/m³`;
+      const fusW = Number(sh.fusionPowerW) || 0;
+      const lSun = fusW / 3.828e26;
+      const fusLabel = fusW >= 1e23
+        ? (lSun >= 1e4 ? `${lSun.toExponential(2)} L☉` : `${lSun.toFixed(lSun >= 10 ? 1 : 2)} L☉`)
+        : fmtSi(fusW, 'W');
+      telNuc.textContent = `${fusLabel} · H ${(100 * (sh.meanXH || 0)).toFixed(1)}% He ${(100 * (sh.meanXHe || 0)).toFixed(1)}%`;
+      return;
+    }
     telKe.textContent = fmtSi(tel.totalKeJ, 'J');
     telVel.textContent = `${fmtNum(tel.maxOmegaRadS, 1)} r/s · ${fmtNum(tel.maxSpeedMS, 2)} m/s`;
     const vapCnt = Number(tel.vaporizedBodyCount) || 0;
@@ -1707,6 +1870,7 @@ export async function mountUlgWorkshopDemo() {
     workingScaleM = clampWorkshopScaleM(
       candidate.workingScaleM ?? (nextCompiled.scaleChart?.isIdentityChart ? 1.0 : nextCompiled.scaleChart.chartScaleM)
     );
+    if (!urlOpts.hasCustomDt) userPinnedDt = false;
     assemblyEpoch += 1;
     const isKnownPreset = presets.some((p) => p.id === assembly.id);
     if (isKnownPreset) selPreset.value = assembly.id;
@@ -3141,9 +3305,14 @@ export async function mountUlgWorkshopDemo() {
     });
 
     const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
-    const activeSubIdx = mode === 'build' && selectedIdx >= 0
-      ? compiledPreview.subPrims.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === selectedIdx)
-      : -1;
+    let activeSubIdx = -1;
+    if (mode === 'build' && selectedIdx >= 0) {
+      activeSubIdx = compiledPreview.subPrims.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === selectedIdx);
+      if (activeSubIdx < 0 && Array.isArray(compiledPreview.selfGravitatingHydroParts)) {
+        const hi = compiledPreview.selfGravitatingHydroParts.findIndex((gp) => gp.origPartIndex === selectedIdx);
+        if (hi >= 0) activeSubIdx = compiledPreview.subPrims.length + hi;
+      }
+    }
     const activeMultiSubIndices = getSelectedSubIndicesSet();
     // Show the large 3D Body X/Y/Z axis gizmo ONLY in Body mode so Face/Edge/Vertex sculpting is completely unobstructed!
     const gizmoPos = mode === 'build' && wingsCtrl.getSelectionMode() === 'body'
@@ -3227,13 +3396,21 @@ export async function mountUlgWorkshopDemo() {
     const wasSim = mode === 'simulate';
     setMode('build');
     const sMul = workingScaleM;
+    const matResolved = resolveWorkshopMaterial(defaultMat, chosenAddIso);
+    const isAstroGas = sMul >= 1e6 && matResolved.boilTempK < 120;
+    if (assembly.parts.length === 0 && sMul >= 1e6 && assembly.environment === 'earth_lab') {
+      assembly.environment = 'deep_space';
+      if (selEnv) selEnv.value = 'deep_space';
+    }
     const baseScale = shapeName === 'Tube'
       ? [0.16, 0.14, 0.16]
       : (shapeName === 'Cylinder'
         ? [0.09, 0.24, 0.09]
         : (shapeName === 'Gear'
           ? [0.24, 0.045, 0.24]
-          : (shapeName === 'Blade' ? [0.025, 0.16, 0.08] : [0.14, 0.14, 0.14])));
+          : (shapeName === 'Blade'
+            ? [0.025, 0.16, 0.08]
+            : ((shapeName === 'Sphere' && isAstroGas) ? [0.5, 0.5, 0.5] : [0.14, 0.14, 0.14]))));
     const defaultScale = [
       Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(WORKSHOP_MAX_HALF_EXTENT_M, baseScale[0] * sMul)),
       Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(WORKSHOP_MAX_HALF_EXTENT_M, baseScale[1] * sMul)),
@@ -3248,7 +3425,9 @@ export async function mountUlgWorkshopDemo() {
         refPart.pos[1],
         refPart.pos[2]
       ]
-      : [0, roundCoord(Math.max(defaultScale[1] + 0.02 * sMul, 0.20 * sMul)), 0];
+      : (sMul >= 1e6
+        ? (assembly.parts.length === 0 ? [0, 0, 0] : [camera.target[0] || 0, camera.target[1] || 0, camera.target[2] || 0])
+        : [0, roundCoord(Math.max(defaultScale[1] + 0.02 * sMul, 0.20 * sMul)), 0]);
     const seq = partSeq++;
     const labelMat = chosenAddIso && defaultMat !== chosenAddIso.split('-')[0]
       ? `${defaultMat} (${chosenAddIso})`
@@ -3260,7 +3439,8 @@ export async function mountUlgWorkshopDemo() {
       material: defaultMat,
       isotope: chosenAddIso,
       pos,
-      scale: defaultScale
+      scale: defaultScale,
+      tempK: isAstroGas ? 12 : 300
     }, assembly.parts.length);
     prevSelectedIdx = selectedIdx;
     assembly.parts.push(nextPart);
@@ -3300,17 +3480,33 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   rngSimDt?.addEventListener('input', () => {
-    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: false });
+    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: false, pin: true });
   }, { signal: sig });
   rngSimDt?.addEventListener('change', () => {
-    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: true });
+    setSimDt(sliderPosToDtSec(rngSimDt.value), { syncUrl: true, pin: true });
   }, { signal: sig });
   dtPresets?.addEventListener('click', (ev) => {
-    const btn = ev.target?.closest?.('button[data-dt-ms]');
+    const btn = ev.target?.closest?.('button[data-dt-s], button[data-dt-ms]');
     if (!btn) return;
-    const ms = Number(btn.getAttribute('data-dt-ms'));
-    if (Number.isFinite(ms) && ms > 0) {
-      setSimDt(ms * 1e-3, { syncUrl: true });
+    const rawS = btn.getAttribute('data-dt-s');
+    const rawMs = btn.getAttribute('data-dt-ms');
+    const dtS = rawS !== null ? Number(rawS) : (rawMs !== null ? Number(rawMs) * 1e-3 : NaN);
+    if (Number.isFinite(dtS) && dtS > 0) {
+      setSimDt(dtS, { syncUrl: true, pin: true });
+    }
+  }, { signal: sig });
+  inpSimDt?.addEventListener('change', () => {
+    const parsed = parseWorkshopSimDtParam(inpSimDt.value);
+    if (parsed !== null) {
+      setSimDt(parsed, { syncUrl: true, pin: true });
+    } else {
+      syncSimDtUi();
+    }
+  }, { signal: sig });
+  inpSimDt?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      inpSimDt.blur();
     }
   }, { signal: sig });
 
@@ -3623,7 +3819,7 @@ export async function mountUlgWorkshopDemo() {
   const inspectorControls = [
     inpPartName, selPartShape, selPartMat, selPartIsotope, chkPartStatic, inpPartWeld,
     inpPx, inpPy, inpPz, inpSx, inpSy, inpSz, inpRx, inpRy, inpRz,
-    inpInner, inpTeeth, inpTemp, inpWz, inpMx, inpMy, inpMz, inpCoil, selCavity
+    inpInner, inpTeeth, inpTemp, inpDensity, inpWz, inpMx, inpMy, inpMz, inpCoil, selCavity
   ].filter(Boolean);
   for (const ctrl of inspectorControls) {
     ctrl.addEventListener('input', () => { inspectorDirty = true; }, { signal: sig });
@@ -3810,14 +4006,17 @@ export async function mountUlgWorkshopDemo() {
     sanitizeWorkshopCamera();
   }
 
-  function applyWorkshopZoomFactor(factor) {
+  function applyWorkshopZoomFactor(factor, { trackScale = true } = {}) {
     if (!Number.isFinite(factor) || factor <= 0) return;
     sanitizeWorkshopCamera();
-    const maxD = getDynamicCameraMaxDist();
-    const minD = getDynamicCameraMinDist();
-    camera.distance = isLabScaleContext()
-      ? clampWorkshopCameraDistance(camera.distance * factor, maxD)
-      : clampWorkshopCameraDistance(camera.distance * factor, maxD, minD);
+    camera.distance = clampWorkshopCameraDistance(
+      camera.distance * factor,
+      WORKSHOP_CAMERA_ABS_MAX_DIST,
+      WORKSHOP_CAMERA_ABS_MIN_DIST
+    );
+    if (trackScale) {
+      syncWorkingScaleFromCamera({ syncUrl: false });
+    }
   }
 
   btnCamZoomIn?.addEventListener('click', () => applyWorkshopZoomFactor(1 / 1.24), { signal: sig });
@@ -4187,8 +4386,9 @@ export async function mountUlgWorkshopDemo() {
       if (Number.isFinite(dx) && Number.isFinite(dy)) {
         sanitizeWorkshopCamera();
         const sens = dragState.pointerType === 'touch' ? 0.0068 * 1.25 : 0.0068;
+        const minPitch = isLabScaleContext() ? 0.06 : -1.48;
         camera.yaw -= dx * sens;
-        camera.pitch = Math.max(0.06, Math.min(1.48, camera.pitch + dy * sens));
+        camera.pitch = Math.max(minPitch, Math.min(1.48, camera.pitch + dy * sens));
         sanitizeWorkshopCamera();
       }
     } else if (dragState.kind === 'pan') {
@@ -4366,11 +4566,30 @@ export async function mountUlgWorkshopDemo() {
     clearDrag();
   }, { signal: sig });
   canvas.addEventListener('contextmenu', (ev) => ev.preventDefault(), { signal: sig });
+  let wheelStreakDir = 0;
+  let wheelStreakCount = 0;
+  let lastWheelTs = 0;
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const dy = normalizeWheelDeltaY(ev);
+    const dir = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+    const nowTs = performance.now();
+    if (dir !== 0 && dir === wheelStreakDir && (nowTs - lastWheelTs) < 480) {
+      wheelStreakCount += 1;
+    } else {
+      wheelStreakDir = dir;
+      wheelStreakCount = 1;
+    }
+    lastWheelTs = nowTs;
     const norm = Math.max(-2.5, Math.min(2.5, dy / 120));
-    applyWorkshopZoomFactor(Math.pow(1.11, norm));
+    let zoomBase = 1.085;
+    if (ev.shiftKey) {
+      zoomBase = 3.50;
+    } else if (wheelStreakCount > 22) {
+      const ramp = Math.min(1.0, (wheelStreakCount - 22) / 26);
+      zoomBase = 1.085 + 1.265 * ramp * ramp;
+    }
+    applyWorkshopZoomFactor(Math.pow(zoomBase, norm));
   }, { passive: false, signal: sig });
 
   window.addEventListener('keydown', (ev) => {
@@ -4486,9 +4705,14 @@ export async function mountUlgWorkshopDemo() {
 
   function renderCurrentFrame() {
     if (disposed || deviceLost) return;
-    const activeSubIdx = mode === 'build' && selectedIdx >= 0
-      ? compiledPreview.subPrims.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === selectedIdx)
-      : -1;
+    let activeSubIdx = -1;
+    if (mode === 'build' && selectedIdx >= 0) {
+      activeSubIdx = compiledPreview.subPrims.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === selectedIdx);
+      if (activeSubIdx < 0 && Array.isArray(compiledPreview.selfGravitatingHydroParts)) {
+        const hi = compiledPreview.selfGravitatingHydroParts.findIndex((gp) => gp.origPartIndex === selectedIdx);
+        if (hi >= 0) activeSubIdx = compiledPreview.subPrims.length + hi;
+      }
+    }
     const activeMultiSubIndices = getSelectedSubIndicesSet();
     const gizmoPos = mode === 'build' && wingsCtrl.getSelectionMode() === 'body'
       ? getSelectionGizmoPos()
@@ -4605,6 +4829,7 @@ export async function mountUlgWorkshopDemo() {
       const prevTel = session.getTelemetry?.();
       const fastTrackDomain = Boolean(
         session.compiled?.activePhysics?.neutronics
+        || session.compiled?.activePhysics?.selfGravitatingHydro
         || (prevTel && (
           prevTel.fvmPeakPressurePa > 1.5e5
           || prevTel.fvmMaxWaveSpeedMS > 750
@@ -4630,10 +4855,15 @@ export async function mountUlgWorkshopDemo() {
     }
 
     const dtSuffix = Math.abs(simDtSec - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025
-      ? ` · dt=${(simDtSec * 1e3).toFixed(simDtSec < 0.001 ? 2 : 1)}ms`
+      ? ` · dt=${formatWorkshopSimDtQueryParam(simDtSec)}`
       : '';
-    const simTimeLabel = session?.scaleChart && !session.scaleChart.isIdentityChart
-      ? formatSiTimeS(session.simTimeS)
+    const useSiClock = Boolean(
+      (session?.scaleChart && !session.scaleChart.isIdentityChart)
+      || session?.selfGravitatingHydro
+      || simDtSec > WORKSHOP_SIM_DT_MAX_S
+    );
+    const simTimeLabel = useSiClock
+      ? formatSiTimeS(session?.simTimeS || 0)
       : `${(session?.simTimeS || 0).toFixed(simDtSec < 0.002 ? 3 : 2)}s`;
     hudFps.textContent = mode === 'simulate' && session
       ? `${fpsAvg.toFixed(0)} FPS · t=${simTimeLabel}${dtSuffix}`
@@ -4651,6 +4881,7 @@ export async function mountUlgWorkshopDemo() {
     activeDistillAbort = null;
     abortCtrl.abort();
     if (toastTimer) clearTimeout(toastTimer);
+    if (scaleUrlSyncTimer) clearTimeout(scaleUrlSyncTimer);
     eshkolLawPanel?.dispose?.();
     eshkolLawPanel = null;
     activeCompiledEshkolLaw = null;
@@ -4694,11 +4925,10 @@ export async function mountUlgWorkshopDemo() {
       pitch: camera.pitch
     }),
     setCameraDistance: (distance) => {
-      const maxD = getDynamicCameraMaxDist();
-      const minD = getDynamicCameraMinDist();
-      camera.distance = isLabScaleContext()
-        ? clampWorkshopCameraDistance(distance, maxD)
-        : clampWorkshopCameraDistance(distance, maxD, minD);
+      camera.distance = clampWorkshopCameraDistance(distance, WORKSHOP_CAMERA_ABS_MAX_DIST, WORKSHOP_CAMERA_ABS_MIN_DIST);
+      if (camera.distance > 48.0 || camera.distance < 0.45) {
+        syncWorkingScaleFromCamera({ syncUrl: false });
+      }
       return camera.distance;
     },
     getSelectedIndices: () => [...multiSelected].filter((i) => i >= 0 && i < assembly.parts.length).sort((a, b) => a - b),
@@ -4728,7 +4958,8 @@ export async function mountUlgWorkshopDemo() {
       }
     ),
     getSimDt: () => simDtSec,
-    setSimDt: (dtSec) => setSimDt(dtSec, { syncUrl: true }),
+    getSimDtBounds: () => activeDtBounds,
+    setSimDt: (dtSec) => setSimDt(dtSec, { syncUrl: true, pin: true }),
     setMode,
     clearAssembly: clearAssemblyForVr,
     loadPreset: (id) => {
@@ -4738,7 +4969,7 @@ export async function mountUlgWorkshopDemo() {
     stepOnce: (n = 1, dtOverrideS = null) => {
       if (disposed || deviceLost) return Promise.resolve(null);
       setSimPlayingUi(false);
-      const dtUse = dtOverrideS != null ? clampWorkshopSimDtS(dtOverrideS) : simDtSec;
+      const dtUse = dtOverrideS != null ? clampWorkshopSimDtS(dtOverrideS, { allowExtended: true }) : simDtSec;
       return enqueueGpuOp(async () => {
         if (disposed || deviceLost) return null;
         if (!session) setMode('simulate');

@@ -13,7 +13,11 @@ export const WORKSHOP_SCALE_MIN_LEVEL = -64;
 export const WORKSHOP_SCALE_MAX_LEVEL = 96;
 export const WORKSHOP_SIM_DT_DEFAULT_S = 1 / 60;
 export const WORKSHOP_SIM_DT_MIN_S = 0.0001; // 0.1 ms (0.006x bullet-time slow-mo for shockwaves & prompt criticality)
-export const WORKSHOP_SIM_DT_MAX_S = 0.025;  // 25.0 ms (1.5x)
+export const WORKSHOP_SIM_DT_MAX_S = 0.025;  // 25.0 ms (1.5x lab-scale real-time ceiling)
+export const WORKSHOP_SIM_DT_ABS_MIN_S = 1e-12;       // 1 ps (sub-atomic / nuclear scales)
+export const WORKSHOP_SIM_DT_ABS_MAX_S = 3.15576e15;  // 100 Myr (galactic / cosmological timescales)
+export const WORKSHOP_SECONDS_PER_DAY = 86400;
+export const WORKSHOP_SECONDS_PER_YEAR = 3.15576e7;   // Julian year (365.25 d)
 
 export const WORKSHOP_SCALE_REGIMES = Object.freeze([
   Object.freeze({ id: 'nuclear', label: 'Nuclear', shortLabel: '1 fm', scaleM: 1e-15, log10: -15 }),
@@ -185,8 +189,173 @@ export function formatSiTimeS(timeS) {
   if (a < 3600) return `${n.toFixed(2)} s`;
   if (a < 86400) return `${(n / 3600).toFixed(2)} hr`;
   if (a < 3.15576e7) return `${(n / 86400).toFixed(2)} d`;
-  if (a < 3.15576e13) return `${(n / 3.15576e7).toFixed(2)} yr`;
-  return `${(n / 3.15576e13).toFixed(2)} Myr`;
+  if (a < 3.15576e10) return `${(n / 3.15576e7).toFixed(2)} yr`;
+  if (a < 3.15576e13) return `${(n / 3.15576e10).toFixed(2)} kyr`;
+  if (a < 3.15576e16) return `${(n / 3.15576e13).toFixed(2)} Myr`;
+  return `${(n / 3.15576e16).toFixed(2)} Gyr`;
+}
+
+const SI_TIME_UNITS = Object.freeze({
+  fs: 1e-15,
+  ps: 1e-12,
+  ns: 1e-9,
+  us: 1e-6,
+  'µs': 1e-6,
+  'μs': 1e-6,
+  ms: 1e-3,
+  s: 1.0,
+  sec: 1.0,
+  secs: 1.0,
+  min: 60.0,
+  mins: 60.0,
+  m: 60.0,
+  h: 3600.0,
+  hr: 3600.0,
+  hrs: 3600.0,
+  hour: 3600.0,
+  hours: 3600.0,
+  d: 86400.0,
+  day: 86400.0,
+  days: 86400.0,
+  wk: 604800.0,
+  week: 604800.0,
+  weeks: 604800.0,
+  mo: 2629800.0,
+  mon: 2629800.0,
+  month: 2629800.0,
+  months: 2629800.0,
+  y: 3.15576e7,
+  yr: 3.15576e7,
+  yrs: 3.15576e7,
+  year: 3.15576e7,
+  years: 3.15576e7,
+  ky: 3.15576e10,
+  kyr: 3.15576e10,
+  my: 3.15576e13,
+  myr: 3.15576e13,
+  gy: 3.15576e16,
+  gyr: 3.15576e16
+});
+
+export function parseSiTimeS(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? raw : null;
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const m = s.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Zµμ]+)$/);
+  if (m) {
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const unit = m[2].toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(SI_TIME_UNITS, unit)) {
+      return val * SI_TIME_UNITS[unit];
+    }
+    return null;
+  }
+  const num = Number(s);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num;
+}
+
+/**
+ * Resolve scale-appropriate simulation time-step (`dt`) slider bounds, defaults,
+ * and quick-select presets across ULG's 40-OOM Schroeder Scale Atlas:
+ *   - Lab Bench (1 m): exact 0.1 ms .. 25 ms (`0.2ms / 1ms / 5ms / 1x`)
+ *   - Geo / Planetary: seconds -> minutes -> hours -> days
+ *   - Solar System (1 AU): hours -> days -> years -> decades
+ *   - Interstellar (1 ly star formation): days -> years -> kyr -> Myr
+ *   - Galactic / Cosmic: years -> kyr -> Myr -> 100 Myr
+ */
+export function getWorkshopSimDtBoundsForScale(scaleM = 1.0) {
+  const s = clampWorkshopScaleM(scaleM);
+  if (s <= 12.0) {
+    return Object.freeze({
+      regimeId: s < 0.08 ? 'sub-lab' : 'lab',
+      isLab: true,
+      minS: WORKSHOP_SIM_DT_MIN_S,
+      maxS: WORKSHOP_SIM_DT_MAX_S,
+      defaultS: WORKSHOP_SIM_DT_DEFAULT_S,
+      presets: Object.freeze([
+        Object.freeze({ label: '0.2ms', dtS: 0.0002, dtMs: '0.2', title: '0.2 ms ultra slow-motion (0.012×)' }),
+        Object.freeze({ label: '1ms', dtS: 0.001, dtMs: '1', title: '1.0 ms slow-motion (0.06×)' }),
+        Object.freeze({ label: '5ms', dtS: 0.005, dtMs: '5', title: '5.0 ms slow-motion (0.30×)' }),
+        Object.freeze({ label: '1×', dtS: WORKSHOP_SIM_DT_DEFAULT_S, dtMs: '16.6667', title: '16.7 ms real-time (1.00×)' })
+      ])
+    });
+  }
+  if (s <= 1e5) {
+    return Object.freeze({
+      regimeId: 'geo',
+      isLab: false,
+      minS: 0.001,
+      maxS: 3600.0,
+      defaultS: 1.0,
+      presets: Object.freeze([
+        Object.freeze({ label: '0.1s', dtS: 0.1, dtMs: null, title: '0.1 s per step' }),
+        Object.freeze({ label: '1s', dtS: 1.0, dtMs: null, title: '1.0 s per step' }),
+        Object.freeze({ label: '10s', dtS: 10.0, dtMs: null, title: '10 s per step' }),
+        Object.freeze({ label: '1min', dtS: 60.0, dtMs: null, title: '1 minute per step' })
+      ])
+    });
+  }
+  if (s <= 1e9) {
+    return Object.freeze({
+      regimeId: 'planetary',
+      isLab: false,
+      minS: 1.0,
+      maxS: 86400.0 * 30.0,
+      defaultS: 600.0,
+      presets: Object.freeze([
+        Object.freeze({ label: '1min', dtS: 60.0, dtMs: null, title: '1 minute per step' }),
+        Object.freeze({ label: '1hr', dtS: 3600.0, dtMs: null, title: '1 hour per step' }),
+        Object.freeze({ label: '1d', dtS: 86400.0, dtMs: null, title: '1 day (86,400 s) per step' }),
+        Object.freeze({ label: '10d', dtS: 864000.0, dtMs: null, title: '10 days per step' })
+      ])
+    });
+  }
+  if (s <= 1e14) {
+    return Object.freeze({
+      regimeId: 'solar',
+      isLab: false,
+      minS: 3600.0,
+      maxS: WORKSHOP_SECONDS_PER_YEAR * 100.0,
+      defaultS: 86400.0 * 7.0,
+      presets: Object.freeze([
+        Object.freeze({ label: '1d', dtS: 86400.0, dtMs: null, title: '1 day per step' }),
+        Object.freeze({ label: '30d', dtS: 86400.0 * 30.0, dtMs: null, title: '30 days per step' }),
+        Object.freeze({ label: '1yr', dtS: WORKSHOP_SECONDS_PER_YEAR, dtMs: null, title: '1 Julian year per step' }),
+        Object.freeze({ label: '10yr', dtS: WORKSHOP_SECONDS_PER_YEAR * 10.0, dtMs: null, title: '10 years per step' })
+      ])
+    });
+  }
+  if (s <= 1e18) {
+    return Object.freeze({
+      regimeId: 'stellar',
+      isLab: false,
+      minS: 86400.0,
+      maxS: WORKSHOP_SECONDS_PER_YEAR * 1e6,
+      defaultS: WORKSHOP_SECONDS_PER_YEAR * 5000.0,
+      presets: Object.freeze([
+        Object.freeze({ label: '1d', dtS: 86400.0, dtMs: null, title: '1 day per step' }),
+        Object.freeze({ label: '1yr', dtS: WORKSHOP_SECONDS_PER_YEAR, dtMs: null, title: '1 year per step' }),
+        Object.freeze({ label: '5kyr', dtS: WORKSHOP_SECONDS_PER_YEAR * 5000.0, dtMs: null, title: '5,000 years per step (nebula collapse)' }),
+        Object.freeze({ label: '50kyr', dtS: WORKSHOP_SECONDS_PER_YEAR * 50000.0, dtMs: null, title: '50,000 years per step (stellar evolution)' })
+      ])
+    });
+  }
+  return Object.freeze({
+    regimeId: 'cosmic',
+    isLab: false,
+    minS: WORKSHOP_SECONDS_PER_YEAR,
+    maxS: WORKSHOP_SIM_DT_ABS_MAX_S,
+    defaultS: WORKSHOP_SECONDS_PER_YEAR * 5e5,
+    presets: Object.freeze([
+      Object.freeze({ label: '1kyr', dtS: WORKSHOP_SECONDS_PER_YEAR * 1e3, dtMs: null, title: '1,000 years per step' }),
+      Object.freeze({ label: '100kyr', dtS: WORKSHOP_SECONDS_PER_YEAR * 1e5, dtMs: null, title: '100,000 years per step' }),
+      Object.freeze({ label: '1Myr', dtS: WORKSHOP_SECONDS_PER_YEAR * 1e6, dtMs: null, title: '1 million years per step' }),
+      Object.freeze({ label: '10Myr', dtS: WORKSHOP_SECONDS_PER_YEAR * 1e7, dtMs: null, title: '10 million years per step' })
+    ])
+  });
 }
 
 export function parseWorkshopScaleParam(raw) {
@@ -196,10 +365,23 @@ export function parseWorkshopScaleParam(raw) {
   return clampWorkshopScaleM(parsed);
 }
 
-export function clampWorkshopSimDtS(dtSec) {
+export function clampWorkshopSimDtS(dtSec, opts = null) {
   const n = Number(dtSec);
-  if (!Number.isFinite(n) || n <= 0) return WORKSHOP_SIM_DT_DEFAULT_S;
-  return Math.max(WORKSHOP_SIM_DT_MIN_S, Math.min(WORKSHOP_SIM_DT_MAX_S, n));
+  const bounds = opts && typeof opts === 'object'
+    ? (opts.scaleM != null
+      ? getWorkshopSimDtBoundsForScale(opts.scaleM)
+      : {
+        minS: opts.allowExtended ? WORKSHOP_SIM_DT_ABS_MIN_S : (Number.isFinite(Number(opts.minS)) ? Number(opts.minS) : WORKSHOP_SIM_DT_MIN_S),
+        maxS: opts.allowExtended ? WORKSHOP_SIM_DT_ABS_MAX_S : (Number.isFinite(Number(opts.maxS)) ? Number(opts.maxS) : WORKSHOP_SIM_DT_MAX_S),
+        defaultS: WORKSHOP_SIM_DT_DEFAULT_S
+      })
+    : null;
+  const lo = bounds ? Math.max(WORKSHOP_SIM_DT_ABS_MIN_S, bounds.minS) : WORKSHOP_SIM_DT_MIN_S;
+  const hi = bounds ? Math.min(WORKSHOP_SIM_DT_ABS_MAX_S, Math.max(lo, bounds.maxS)) : WORKSHOP_SIM_DT_MAX_S;
+  if (!Number.isFinite(n) || n <= 0) {
+    return bounds ? bounds.defaultS : WORKSHOP_SIM_DT_DEFAULT_S;
+  }
+  return Math.max(lo, Math.min(hi, n));
 }
 
 export function parseWorkshopSimDtParam(raw) {
@@ -209,26 +391,48 @@ export function parseWorkshopSimDtParam(raw) {
   if (s.endsWith('ms')) {
     const ms = Number(s.slice(0, -2));
     if (!Number.isFinite(ms) || ms <= 0) return null;
-    return clampWorkshopSimDtS(ms * 1e-3);
+    return clampWorkshopSimDtS(ms * 1e-3, { allowExtended: ms > 25 });
   }
-  if (s.endsWith('s')) {
-    const sec = Number(s.slice(0, -1));
-    if (!Number.isFinite(sec) || sec <= 0) return null;
-    return clampWorkshopSimDtS(sec);
+  const unitMatch = s.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zµμ]+)$/);
+  if (unitMatch) {
+    const val = Number(unitMatch[1]);
+    const unit = unitMatch[2];
+    if (!Number.isFinite(val) || val <= 0 || !Object.prototype.hasOwnProperty.call(SI_TIME_UNITS, unit)) return null;
+    const sec = val * SI_TIME_UNITS[unit];
+    return clampWorkshopSimDtS(sec, { allowExtended: sec > WORKSHOP_SIM_DT_MAX_S || sec < WORKSHOP_SIM_DT_MIN_S });
   }
   const num = Number(s);
   if (!Number.isFinite(num) || num <= 0) return null;
-  // Values > 0.05 without unit suffix are treated as milliseconds (e.g. ?dt=0.5 or ?dt=2 -> 0.5 ms / 2 ms)
+  // Bare numbers > 0.05 without unit suffix preserve legacy millisecond convention (?dt=0.5 / ?dt=2 -> 0.5 ms / 2 ms)
   return clampWorkshopSimDtS(num > 0.05 ? num * 1e-3 : num);
 }
 
+export function formatWorkshopSimDtQueryParam(dtSec) {
+  const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
+    const ms = safe * 1e3;
+    return `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`;
+  }
+  if (safe < 60) return `${Number(safe.toFixed(2))}s`;
+  if (safe < 3600) return `${Number((safe / 60).toFixed(2))}min`;
+  if (safe < 86400) return `${Number((safe / 3600).toFixed(2))}hr`;
+  if (safe < WORKSHOP_SECONDS_PER_YEAR) return `${Number((safe / 86400).toFixed(2))}d`;
+  if (safe < 3.15576e10) return `${Number((safe / WORKSHOP_SECONDS_PER_YEAR).toFixed(2))}yr`;
+  if (safe < 3.15576e13) return `${Number((safe / 3.15576e10).toFixed(2))}kyr`;
+  return `${Number((safe / 3.15576e13).toFixed(2))}Myr`;
+}
+
 export function formatWorkshopSimDtLabel(dtSec) {
-  const safe = clampWorkshopSimDtS(dtSec);
-  const ms = safe * 1e3;
-  const rate = safe / WORKSHOP_SIM_DT_DEFAULT_S;
-  const msStr = ms < 1 ? ms.toFixed(2) : (ms < 10 ? ms.toFixed(1) : ms.toFixed(1));
-  const rateStr = rate < 0.1 ? rate.toFixed(3) : rate.toFixed(2);
-  return `${msStr} ms · ${rateStr}×`;
+  const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
+    const clampedLab = clampWorkshopSimDtS(safe);
+    const ms = clampedLab * 1e3;
+    const rate = clampedLab / WORKSHOP_SIM_DT_DEFAULT_S;
+    const msStr = ms < 1 ? ms.toFixed(2) : ms.toFixed(1);
+    const rateStr = rate < 0.1 ? rate.toFixed(3) : rate.toFixed(2);
+    return `${msStr} ms · ${rateStr}×`;
+  }
+  return `${formatSiTimeS(safe)} / step`;
 }
 
 export const WORKSHOP_PRESET_ALIASES = Object.freeze({
@@ -369,10 +573,9 @@ export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = f
     url.searchParams.delete('sim');
   }
   if (dtSec !== null && dtSec !== undefined) {
-    const safeDt = clampWorkshopSimDtS(dtSec);
+    const safeDt = clampWorkshopSimDtS(dtSec, { allowExtended: true });
     if (Math.abs(safeDt - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025) {
-      const ms = safeDt * 1e3;
-      url.searchParams.set('dt', `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`);
+      url.searchParams.set('dt', formatWorkshopSimDtQueryParam(safeDt));
     } else {
       url.searchParams.delete('dt');
     }
@@ -407,10 +610,9 @@ export function buildWorkshopRelativePresetHref({ presetId = null, empty = false
     params.delete('sim');
   }
   if (dtSec !== null && dtSec !== undefined) {
-    const safeDt = clampWorkshopSimDtS(dtSec);
+    const safeDt = clampWorkshopSimDtS(dtSec, { allowExtended: true });
     if (Math.abs(safeDt - WORKSHOP_SIM_DT_DEFAULT_S) > 0.00025) {
-      const ms = safeDt * 1e3;
-      params.set('dt', `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`);
+      params.set('dt', formatWorkshopSimDtQueryParam(safeDt));
     } else {
       params.delete('dt');
     }

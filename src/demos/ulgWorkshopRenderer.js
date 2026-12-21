@@ -1383,6 +1383,141 @@ fn fs_tracer(in: TrOut) -> @location(0) vec4<f32> {
 }
 `;
 
+// Zero-Copy Self-Gravitating Hydro / Nebula-to-Star WebGPU Particle Renderer
+// Directly consumes `selfGravitatingHydroEngine.getResidentBuffer()` (`HydroParticle` 64 B = 4 x vec4<f32>)
+// in floating-origin 40-OOM render-chart coordinates using physical Planck blackbody & fusion radiance
+// (dogfooding ULG Universes' canonical L3 stellar blackbody shading!).
+const WORKSHOP_STELLAR_HYDRO_WGSL = /* wgsl */ `
+${WORKSHOP_RENDER_UNIFORMS_WGSL}
+${ULG_MATERIAL_PBR_WGSL}
+
+struct StellarHydroRenderUniforms {
+  hydro_xform: vec4<f32>, // xyz = (hydroOriginM - renderOrigin) / renderScale, w = hydroScaleM / renderScale
+  params: vec4<f32>,      // x = pt_size_world, y = alpha_gain, z = teff_log10, w = particle_count
+};
+
+@group(0) @binding(0) var<uniform> fr: FrameUniforms;
+@group(0) @binding(1) var<uniform> sh: StellarHydroRenderUniforms;
+@group(0) @binding(2) var<storage, read> hydro_raw: array<vec4<f32>>;
+
+struct ShOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) col: vec4<f32>,
+  @location(2) core_w: f32,
+};
+
+fn stellar_blackbody_rgb(log10_t: f32) -> vec3<f32> {
+  if (log10_t < 2.2) { return vec3<f32>(0.42, 0.24, 0.82); }
+  if (log10_t < 3.45) {
+    let f = clamp((log10_t - 2.2) / 1.25, 0.0, 1.0);
+    return mix(vec3<f32>(0.82, 0.26, 0.14), vec3<f32>(1.0, 0.58, 0.20), f);
+  }
+  if (log10_t < 4.1) {
+    let f = clamp((log10_t - 3.45) / 0.65, 0.0, 1.0);
+    return mix(vec3<f32>(1.0, 0.62, 0.24), vec3<f32>(1.0, 0.96, 0.84), f);
+  }
+  let f = clamp((log10_t - 4.1) / 2.2, 0.0, 1.0);
+  return mix(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.44, 0.80, 1.0), f);
+}
+
+@vertex
+fn vs_stellar_hydro(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32
+) -> ShOut {
+  var out: ShOut;
+  let max_p = arrayLength(&hydro_raw) / 4u;
+  if (iid >= max_p) {
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.col = vec4<f32>(0.0);
+    out.core_w = 0.0;
+    return out;
+  }
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid % 6u];
+  let base = iid * 4u;
+  let pm = hydro_raw[base + 0u];
+  let th = hydro_raw[base + 2u];
+  let st = hydro_raw[base + 3u];
+
+  let p_render = sh.hydro_xform.xyz + pm.xyz * sh.hydro_xform.w;
+  let log_t = th.x;
+  let log_rho = th.y;
+  let log_eps = th.w;
+  let f_mol = clamp(st.x, 0.0, 1.0);
+  let x_ion = clamp(st.y, 0.0, 1.0);
+
+  let fusion_glow = smoothstep(-0.8, 4.2, log_eps);
+  let dens_w = clamp((log_rho + 18.0) / 22.0, 0.12, 1.0);
+  let thick_star = smoothstep(3.05, 3.85, log_t);
+  let teff_log = select(3.76, sh.params.z, sh.params.z > 2.5);
+  let t_phot = clamp(mix(teff_log, clamp(log_t - 2.35, 3.0, 4.7), 0.36), 3.0, 4.65);
+
+  let c_bd = vec3<f32>(0.76, 0.16, 0.28);
+  let c_rsg = vec3<f32>(1.00, 0.22, 0.06);
+  let c_sun = vec3<f32>(1.00, 0.74, 0.26);
+  let c_ob = vec3<f32>(0.40, 0.76, 1.00);
+  var phot_col = mix(c_bd, c_rsg, smoothstep(3.05, 3.48, t_phot));
+  phot_col = mix(phot_col, c_sun, smoothstep(3.52, 3.82, t_phot));
+  phot_col = mix(phot_col, c_ob, smoothstep(3.88, 4.38, t_phot));
+
+  let env_t = clamp((log_t - 4.6) / 2.6, 0.0, 1.0);
+  let core_tint = mix(vec3<f32>(1.0, 0.90, 0.66), vec3<f32>(0.80, 0.95, 1.0), smoothstep(3.85, 4.30, teff_log));
+  let solar_mid = mix(phot_col * (0.76 + 0.55 * env_t), core_tint, smoothstep(0.50, 0.98, env_t) * 0.75);
+  let sn_flash = smoothstep(7.7, 8.6, log_t);
+  let star_col = mix(solar_mid, vec3<f32>(0.76, 0.94, 1.0), clamp(fusion_glow * 0.45 + sn_flash * 0.85, 0.0, 1.0));
+  let cold_neb = mix(vec3<f32>(0.28, 0.38, 0.96), vec3<f32>(0.74, 0.34, 0.92), 1.0 - f_mol * 0.55);
+  let cloud_base = mix(cold_neb, stellar_blackbody_rgb(log_t), smoothstep(2.05, 2.85, log_t));
+  let cloud_col = mix(cloud_base, vec3<f32>(0.54, 0.90, 1.0), clamp(fusion_glow * 0.48 + x_ion * 0.20, 0.0, 0.74));
+  let col = mix(cloud_col, star_col, thick_star) * (0.86 + 0.78 * fusion_glow + 0.40 * sn_flash);
+
+  // Physically compact parcel radii: wispy diffuse cold H2 nebula gas shrinks smoothly into a dense,
+  // luminous stellar photosphere as density rises — crisp both at 1 ly overview and in close-up zoom!
+  let compact_fac = mix(1.25, 0.56, smoothstep(0.35, 0.92, dens_w));
+  let world_r = sh.params.x * compact_fac * (1.0 + 0.34 * fusion_glow);
+  let clip_c = fr.vp * vec4<f32>(p_render, 1.0);
+  if (clip_c.w <= 1.0e-5) {
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.col = vec4<f32>(0.0);
+    out.core_w = 0.0;
+    return out;
+  }
+  // Project true world radius to clip space with tight close-up bounds so stars stay radiant & chromatic
+  // from 1 ly overview all the way into close-up inspection without giant blown-out polka dots!
+  let focal_x = length(vec3<f32>(fr.vp[0][0], fr.vp[1][0], fr.vp[2][0]));
+  let focal_y = length(vec3<f32>(fr.vp[0][1], fr.vp[1][1], fr.vp[2][1]));
+  let min_ndc = select(0.009, 0.015, thick_star > 0.35 || fusion_glow > 0.15);
+  let max_ndc = select(0.060, 0.088, fusion_glow > 0.25);
+  let sx = clamp((world_r * focal_x) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
+  let sy = clamp((world_r * focal_y) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
+  out.clip = vec4<f32>(clip_c.x + uv.x * sx, clip_c.y + uv.y * sy, clip_c.z, clip_c.w);
+  out.uv = uv;
+  // Optical-depth self-attenuation keeps dense stellar cores richly colored instead of flat chalk white
+  let crowd_atten = mix(1.0, 0.42, smoothstep(0.45, 0.95, dens_w));
+  let a = sh.params.y * crowd_atten * (0.48 + 0.58 * dens_w + 0.40 * fusion_glow);
+  out.col = vec4<f32>(col, clamp(a, 0.025, 0.60));
+  out.core_w = clamp(thick_star * 0.58 + fusion_glow * 0.42, 0.0, 1.0);
+  return out;
+}
+
+@fragment
+fn fs_stellar_hydro(in: ShOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let soft_halo = exp(-r2 * mix(2.8, 4.8, in.core_w));
+  let hot_core = exp(-r2 * 13.0) * in.core_w;
+  let rad = in.col.rgb * (soft_halo * 0.52 + hot_core * 1.05) * in.col.a;
+  let a = clamp((soft_halo * 0.45 + hot_core * 0.72) * in.col.a, 0.0, 0.78);
+  return vec4<f32>(rad, a);
+}
+`;
+
 // Build-mode 3D Solid X/Y/Z Axis Arrow Gizmo + Simulate-mode 3D World-Space Tool Reticle
 const WORKSHOP_GIZMO_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
@@ -1762,6 +1897,31 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedTracerBg = null;
   let cachedTracerBuf = null;
 
+  const stellarHydroMod = device.createShaderModule({ label: 'workshop-stellar-hydro-wgsl', code: WORKSHOP_STELLAR_HYDRO_WGSL });
+  const stellarHydroPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: stellarHydroMod, entryPoint: 'vs_stellar_hydro' },
+    fragment: {
+      module: stellarHydroMod,
+      entryPoint: 'fs_stellar_hydro',
+      targets: [{
+        format,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const stellarHydroUniformBuf = device.createBuffer({
+    size: 32,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  let cachedStellarHydroBg = null;
+  let cachedStellarHydroBuf = null;
+
   const frameUniformBuf = device.createBuffer({
     size: FRAME_UNIFORMS_BYTES,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
@@ -2102,11 +2262,15 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const simScale = activeScaleChart.chartScaleM || 1.0;
 
     // Determine whether Build mode should pack parts directly into floating-origin render-chart space
-    // (required for 40-OOM assemblies and multi-scale scenes spanning > 12 dyadic levels!)
+    // (required for 40-OOM assemblies, multi-scale scenes spanning > 12 dyadic levels, and gas-cloud previews!)
+    const buildHydroParts = (!session && Array.isArray(compiled?.selfGravitatingHydroParts))
+      ? compiled.selfGravitatingHydroParts
+      : [];
     const useDirectRenderChartBuild = Boolean(
-      !session && compiled && (!activeScaleChart.isIdentityChart || isFloatingOrigin)
+      !session && compiled && (!activeScaleChart.isIdentityChart || isFloatingOrigin || buildHydroParts.length > 0)
     );
     const skippedBuildSubSet = useDirectRenderChartBuild ? new Set() : null;
+    const buildExtraSubs = [];
 
     if (!session && compiled) {
       const mBytes = Math.min(compiled.materialBank.packed.byteLength, 64 * 160);
@@ -2117,11 +2281,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         if (bBytes > 0) device.queue.writeBuffer(buildBodiesBuf, 0, compiled.bodiesPacked.buffer, compiled.bodiesPacked.byteOffset, bBytes);
         if (sBytes > 0) device.queue.writeBuffer(buildSubsBuf, 0, compiled.subsPacked.buffer, compiled.subsPacked.byteOffset, sBytes);
       } else {
-        // Pack each rigid body & sub-prim directly into render-chart space in f64 (handles simultaneous 1e-15 m + 1e25 m parts!)
+        // Pack each rigid body & sub-prim (+ translucent Build-CAD preview of self-gravitating gas clouds!)
+        // directly into render-chart space in f64 (handles simultaneous 1e-15 m + 1e25 m parts cleanly!)
         const bCount = Math.min(MAX_WORKSHOP_BODIES, compiled.bodyCount || 0);
         const sCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, compiled.subCount || 0);
-        const bPack = new Float32Array(compiled.bodiesPacked);
-        const sPack = new Float32Array(compiled.subsPacked);
+        const totalBCount = Math.min(MAX_WORKSHOP_BODIES, bCount + buildHydroParts.length);
+        const totalSCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, sCount + buildHydroParts.length);
+        const bPack = new Float32Array(Math.max(1, totalBCount) * 32);
+        const sPack = new Float32Array(Math.max(1, totalSCount) * 24);
+        if (compiled.bodiesPacked.length > 0) bPack.set(compiled.bodiesPacked.subarray(0, bCount * 32), 0);
+        if (compiled.subsPacked.length > 0) sPack.set(compiled.subsPacked.subarray(0, sCount * 24), 0);
         const asmParts = compiled.assembly?.parts || [];
         for (let bi = 0; bi < bCount; bi += 1) {
           const b = compiled.bodies[bi];
@@ -2158,7 +2327,6 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           }
           const origPart = Number.isInteger(sub.origPartIndex) ? asmParts[sub.origPartIndex] : null;
           if (sub.outsideActiveChart && origPart) {
-            // Single-part far-scale body: render directly at exact SI scale in render-chart space!
             sPack[so + 0] = 0;
             sPack[so + 1] = 0;
             sPack[so + 2] = 0;
@@ -2174,6 +2342,43 @@ export function createWorkshopRendererWebGpu(device, canvas) {
             sPack[so + 10] = sub.scale[2] * simToRenderRatio;
           }
         }
+        // Append translucent Build-CAD previews of self-gravitating gas/nebula clouds!
+        for (let hi = 0; hi < buildHydroParts.length && (bCount + hi) < MAX_WORKSHOP_BODIES && (sCount + hi) < MAX_WORKSHOP_SUB_PRIMS; hi += 1) {
+          const gp = buildHydroParts[hi];
+          const bi = bCount + hi;
+          const si = sCount + hi;
+          const bo = bi * 32;
+          const so = si * 24;
+          const rx = (gp.pos[0] - renderOrigin[0]) * invRenderScale;
+          const ry = (gp.pos[1] - renderOrigin[1]) * invRenderScale;
+          const rz = (gp.pos[2] - renderOrigin[2]) * invRenderScale;
+          const boundRender = gp.boundRSi * invRenderScale;
+          const distRender = Math.hypot(rx, ry, rz);
+          const visible = Number.isFinite(boundRender) && boundRender >= 1e-5 && boundRender <= 1e5 && distRender <= 1e5;
+          if (!visible) continue;
+          const q = eulerDegToQuat(gp.rotDeg);
+          bPack[bo + 0] = rx; bPack[bo + 1] = ry; bPack[bo + 2] = rz; bPack[bo + 3] = 1.0;
+          bPack[bo + 4] = q[0]; bPack[bo + 5] = q[1]; bPack[bo + 6] = q[2]; bPack[bo + 7] = q[3];
+          bPack[bo + 19] = boundRender;
+          bPack[bo + 20] = si; bPack[bo + 21] = 1; bPack[bo + 22] = gp.matIdx; bPack[bo + 23] = 0;
+          bPack[bo + 24] = gp.tempK; bPack[bo + 25] = 1.0; bPack[bo + 26] = 1.0; bPack[bo + 27] = 0;
+          sPack[so + 0] = 0; sPack[so + 1] = 0; sPack[so + 2] = 0; sPack[so + 3] = gp.shapeId;
+          sPack[so + 4] = 0; sPack[so + 5] = 0; sPack[so + 6] = 0; sPack[so + 7] = 1;
+          sPack[so + 8] = gp.scale[0] * invRenderScale;
+          sPack[so + 9] = gp.scale[1] * invRenderScale;
+          sPack[so + 10] = gp.scale[2] * invRenderScale;
+          sPack[so + 11] = gp.innerRadiusRatio || 0.68;
+          sPack[so + 12] = bi; sPack[so + 13] = gp.matIdx; sPack[so + 14] = gp.teeth || 12; sPack[so + 15] = 0;
+          sPack[so + 20] = gp.tempK; sPack[so + 21] = gp.tempK;
+          buildExtraSubs.push({
+            si,
+            shapeId: gp.shapeId,
+            teeth: gp.teeth || 12,
+            customMesh: gp.customMesh || null,
+            matIdx: gp.matIdx,
+            forceTranslucent: true
+          });
+        }
         if (bPack.byteLength > 0) device.queue.writeBuffer(buildBodiesBuf, 0, bPack);
         if (sPack.byteLength > 0) device.queue.writeBuffer(buildSubsBuf, 0, sPack);
       }
@@ -2185,29 +2390,36 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const subCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, activeCompiled?.subCount || 0);
     const matList = activeCompiled?.materialBank?.materials || [];
 
-    for (let si = 0; si < subCount; si += 1) {
-      if (skippedBuildSubSet && skippedBuildSubSet.has(si)) continue;
-      const sub = activeCompiled.subPrims[si];
-      const sid = Math.max(0, Math.min(8, Math.round(sub.shapeId || 0)));
-      const mat = matList[sub.matIdx];
-      const isTrans = (mat?.transmission || 0) > 0.05;
+    const addSubToBucket = (si, sidRaw, teeth, customMeshArg, matIdx, forceTranslucent = false) => {
+      const sid = Math.max(0, Math.min(8, Math.round(sidRaw || 0)));
+      const mat = matList[matIdx];
+      const isTrans = forceTranslucent || (mat?.transmission || 0) > 0.05;
       const map = isTrans ? transGroups : opaqueGroups;
       let meshKey;
       let customMesh = null;
-      if (sid === 8 && sub.customMesh) {
+      if (sid === 8 && customMeshArg) {
         meshKey = `cm:${si}`;
-        customMesh = sub.customMesh;
+        customMesh = customMeshArg;
       } else if (sid === 6) {
-        meshKey = `g:${Math.max(6, Math.min(24, Math.round(sub.teeth || 12)))}`;
+        meshKey = `g:${Math.max(6, Math.min(24, Math.round(teeth || 12)))}`;
       } else {
         meshKey = `s:${Math.min(baseMeshes.length - 1, sid)}`;
       }
       let list = map.get(meshKey);
       if (!list) {
-        list = { sid, teeth: sub.teeth || 12, customMesh, indices: [] };
+        list = { sid, teeth: teeth || 12, customMesh, indices: [] };
         map.set(meshKey, list);
       }
       list.indices.push(si);
+    };
+
+    for (let si = 0; si < subCount; si += 1) {
+      if (skippedBuildSubSet && skippedBuildSubSet.has(si)) continue;
+      const sub = activeCompiled.subPrims[si];
+      addSubToBucket(si, sub.shapeId, sub.teeth, sub.customMesh, sub.matIdx, false);
+    }
+    for (const ex of buildExtraSubs) {
+      addSubToBucket(ex.si, ex.shapeId, ex.teeth, ex.customMesh, ex.matIdx, ex.forceTranslucent);
     }
 
     // Compact opaque draws first, then translucent draws into one `drawOrderScratch`
@@ -2400,9 +2612,15 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass1.setBindGroup(0, bgBg);
       pass1.draw(3);
     }
-    pass1.setPipeline(floorPipe);
-    pass1.setBindGroup(0, bgFloor);
-    pass1.draw(6);
+    const hideFloorInDeepSpace = Boolean(
+      (session && session.selfGravitatingHydro)
+      || (activeCompiled?.environment?.id === 'deep_space')
+    );
+    if (!hideFloorInDeepSpace) {
+      pass1.setPipeline(floorPipe);
+      pass1.setBindGroup(0, bgFloor);
+      pass1.draw(6);
+    }
 
     if (opaqueDraws.length > 0) {
       pass1.setPipeline(solidOpaquePipe);
@@ -2509,7 +2727,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     pass1.end();
 
     // Render Pass 2: Depth-Occluded 3D Multi-Level Schroeder Tree Volumetric Multiphysics Overlay (Simulate Mode)
-    if (session && overlayMode < 4) {
+    const hasActiveLabVolume = Boolean(session && overlayMode < 4 && (session.compiled?.bodyCount > 0 || session.compiled?.continuumParts?.length > 0));
+    if (hasActiveLabVolume) {
       const treeMetaBuf = session.schroederTreeMetaBuf || fallbackTreeMetaBuf;
       if (!session.schroederTreeMetaBuf) {
         const fb = new ArrayBuffer(SCHROEDER_TREE_META_BYTES);
@@ -2554,12 +2773,15 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Depth-Tested Wings3D Overlays
+    // Render Pass 3: Translucent Dielectric Solids + Live Self-Gravitating Stellar Hydro + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Depth-Tested Wings3D Overlays
+    const shObj = session?.selfGravitatingHydro || null;
+    const shBuf = shObj ? shObj.getResidentBuffer() : null;
+    const hasStellarHydro = Boolean(shObj && shBuf && shObj.count > 0);
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
     const hasWingsOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
     const hasXrOverlays = xrOvLineVertCount > 0 || xrOvFaceVertCount > 0;
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
-    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
+    if (transDraws.length > 0 || hasStellarHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -2569,6 +2791,37 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         }
       });
       applyVpRect(pass3);
+      if (hasStellarHydro) {
+        const shCfg = shObj.config;
+        const shTel = shObj.getTelemetry();
+        const teffLog = Math.log10(Math.max(1200, Math.min(40000, shTel?.photosphereTempK || 5778)));
+        const hScaleRender = shCfg.hydroScaleM * invRenderScale;
+        const shUniforms = new Float32Array([
+          (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
+          (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
+          (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
+          hScaleRender,
+          Math.max(1e-4, hScaleRender * 0.42),
+          0.28,
+          teffLog,
+          shObj.count
+        ]);
+        device.queue.writeBuffer(stellarHydroUniformBuf, 0, shUniforms);
+        if (cachedStellarHydroBuf !== shBuf) {
+          cachedStellarHydroBuf = shBuf;
+          cachedStellarHydroBg = device.createBindGroup({
+            layout: stellarHydroPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: frameUniformBuf } },
+              { binding: 1, resource: { buffer: stellarHydroUniformBuf } },
+              { binding: 2, resource: { buffer: shBuf } }
+            ]
+          });
+        }
+        pass3.setPipeline(stellarHydroPipe);
+        pass3.setBindGroup(0, cachedStellarHydroBg);
+        pass3.draw(6, shObj.count);
+      }
       if (hasLiveTracers) {
         if (cachedTracerBuf !== session.tracerBuf) {
           cachedTracerBuf = session.tracerBuf;
@@ -2681,6 +2934,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedMpmSolidBg = null;
     cachedMpmDropBg = null;
     cachedMeltIsoBg = null;
+    cachedStellarHydroBg = null;
+    cachedStellarHydroBuf = null;
     try { depthTex?.destroy(); } catch {}
     try { xrEyeColorTex?.destroy(); } catch {}
     try { xrBlitUniformBuf?.destroy(); } catch {}
@@ -2699,7 +2954,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }

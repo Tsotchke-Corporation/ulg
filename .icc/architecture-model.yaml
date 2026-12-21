@@ -1448,3 +1448,12 @@ invariants:
       name: "createWingsMeshFromIce9Polytope"
     decision:
       path: "src/runtime/unified/workshopWingsMeshEngine.js"
+
+  - id: workshop-evolved-hydro-live-com-radius-pick-and-zoom
+    kind: authority
+    severity: high
+    incident: "After self-gravitational collapse (e.g. H-2 sphere at R=2.094e10 m viewed from 29 AU after 46.5 yr), the formed star drifted ~3.17e9 m off origin and shrank 100x-1000x (r50=0.010, r90=0.077 sim units) while picking, orbit tracking, and framing still used frozen t=0 hydroOriginM/scale, trapping clicks inside the stale ghost sphere and leaving Frame stuck at workingScaleM*0.5. Must reduce live GPU COM, density-weighted core centroid, and log-radial quantiles in selfGravitatingHydroGpu.js and resolve live evolved bounds via resolveSimulatedHydroCloudState with screen-space pick cone fallback."
+    config:
+      name: "resolveSimulatedHydroCloudState"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"

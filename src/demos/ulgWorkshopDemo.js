@@ -104,6 +104,7 @@ import {
   pickSimulatedObjectAtRay,
   projectPartScreenBounds,
   projectRayOntoAxis,
+  resolveSimulatedHydroCloudState,
   resolveSimulatedSubWorldPose,
   stepSmoothOrbitTrackingTarget
 } from './ulgWorkshopRenderer.js';
@@ -375,6 +376,7 @@ export async function mountUlgWorkshopDemo() {
   const hudPhysics = $('hud-physics');
   const hudFps = $('hud-fps');
   const hudTrack = $('hud-track');
+  const hudTrackZoom = $('hud-track-zoom');
   const toastMsg = $('toast-msg');
 
   const telKe = $('tel-ke');
@@ -835,7 +837,7 @@ export async function mountUlgWorkshopDemo() {
     sanitizeWorkshopCamera();
   }
 
-  function frameCameraToAssembly() {
+  function frameCameraToAssembly({ smooth = false } = {}) {
     if (!Number.isFinite(camera.yaw)) camera.yaw = 0.62;
     if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
     if (mode === 'simulate' && simTrackTarget) {
@@ -843,15 +845,68 @@ export async function mountUlgWorkshopDemo() {
       if (live) {
         simTrackTarget.lastPos = [...live.pos];
         simTrackTarget.boundRSi = live.boundRSi;
-        simTrackDesiredDist = clampWorkshopCameraDistance(
+        const targetDist = clampWorkshopCameraDistance(
           Math.max(isLabScaleContext() ? 0.55 : (live.boundRSi * 3.8), live.boundRSi * 3.8),
           WORKSHOP_CAMERA_ABS_MAX_DIST,
           WORKSHOP_CAMERA_ABS_MIN_DIST
         );
-        camera.target = [...live.pos];
-        camera.distance = simTrackDesiredDist;
-        simTrackDesiredDist = null;
+        if (smooth) {
+          simTrackDesiredDist = targetDist;
+        } else {
+          camera.target = [...live.pos];
+          camera.distance = targetDist;
+          simTrackDesiredDist = null;
+          sanitizeWorkshopCamera();
+          syncWorkingScaleFromCamera({ syncUrl: false });
+        }
+        return;
+      }
+    }
+    if (mode === 'simulate' && session) {
+      const comp = session.compiled || compiledPreview;
+      const tel = session.getTelemetry?.();
+      const chartScaleM = Number.isFinite(comp?.scaleChart?.chartScaleM) && comp.scaleChart.chartScaleM > 0
+        ? comp.scaleChart.chartScaleM
+        : 1.0;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      let liveCount = 0;
+      const subs = Array.isArray(comp?.subPrims) ? comp.subPrims : [];
+      const telBodies = Array.isArray(tel?.bodies) ? tel.bodies : [];
+      for (let si = 0; si < subs.length; si += 1) {
+        const sub = subs[si];
+        const bSt = telBodies[sub.bodyIdx];
+        if (!bSt || (Number.isFinite(bSt.intactFrac) && bSt.intactFrac < 0.05)) continue;
+        const pose = resolveSimulatedSubWorldPose(sub, bSt, { chartScaleM });
+        if (!pose) continue;
+        const r = pose.boundRSi;
+        minX = Math.min(minX, pose.pos[0] - r); maxX = Math.max(maxX, pose.pos[0] + r);
+        minY = Math.min(minY, pose.pos[1] - r); maxY = Math.max(maxY, pose.pos[1] + r);
+        minZ = Math.min(minZ, pose.pos[2] - r); maxZ = Math.max(maxZ, pose.pos[2] + r);
+        liveCount += 1;
+      }
+      const hydroParts = Array.isArray(comp?.selfGravitatingHydroParts) ? comp.selfGravitatingHydroParts : [];
+      for (let hi = 0; hi < hydroParts.length; hi += 1) {
+        const cloud = resolveSimulatedHydroCloudState(hydroParts[hi], hi, hydroParts, tel?.stellarHydro || null, tel?.simTimeS || 0, assembly.parts);
+        if (!cloud) continue;
+        const r = cloud.boundRSi;
+        minX = Math.min(minX, cloud.pos[0] - r); maxX = Math.max(maxX, cloud.pos[0] + r);
+        minY = Math.min(minY, cloud.pos[1] - r); maxY = Math.max(maxY, cloud.pos[1] + r);
+        minZ = Math.min(minZ, cloud.pos[2] - r); maxZ = Math.max(maxZ, cloud.pos[2] + r);
+        liveCount += 1;
+      }
+      if (liveCount > 0 && Number.isFinite(minX)) {
+        const rawSpan = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+        if (isLabScaleContext()) {
+          camera.target = [0.5 * (minX + maxX), Math.max(0.25, 0.5 * (minY + maxY)), 0.5 * (minZ + maxZ)];
+          const span = Math.max(0.9, rawSpan);
+          camera.distance = clampWorkshopCameraDistance(Math.max(1.6, Math.min(12.0, span * 1.55)));
+        } else {
+          camera.target = [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
+          const refExt = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rawSpan);
+          camera.distance = clampWorkshopCameraDistance(refExt * 1.35, getDynamicCameraMaxDist(), getDynamicCameraMinDist());
+        }
         sanitizeWorkshopCamera();
+        syncWorkingScaleFromCamera({ syncUrl: false });
         return;
       }
     }
@@ -896,10 +951,11 @@ export async function mountUlgWorkshopDemo() {
       camera.distance = clampWorkshopCameraDistance(Math.max(1.6, Math.min(12.0, span * 1.55)));
     } else {
       camera.target = [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
-      const refExt = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rawSpan, workingScaleM * 0.5);
+      const refExt = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rawSpan);
       camera.distance = clampWorkshopCameraDistance(refExt * 1.65, getDynamicCameraMaxDist(), getDynamicCameraMinDist());
     }
     sanitizeWorkshopCamera();
+    syncWorkingScaleFromCamera({ syncUrl: false });
   }
 
   function syncPresetLinksUi(presetId = null) {
@@ -1491,9 +1547,11 @@ export async function mountUlgWorkshopDemo() {
       const lbl = String(simTrackTarget.label || `Part ${(simTrackTarget.partIdx ?? 0) + 1}`).slice(0, 28);
       hudTrack.textContent = `LOCK: ${lbl} ×`;
       hudTrack.classList.remove('hidden');
+      hudTrackZoom?.classList.remove('hidden');
     } else {
       hudTrack.textContent = '';
       hudTrack.classList.add('hidden');
+      hudTrackZoom?.classList.add('hidden');
     }
   }
 
@@ -1509,18 +1567,16 @@ export async function mountUlgWorkshopDemo() {
         : hydroParts.findIndex((gp) => gp.origPartIndex === track.partIdx);
       const gp = hi >= 0 ? hydroParts[hi] : null;
       if (!gp) return null;
-      const shTel = tel.stellarHydro || null;
-      const simTimeS = Number.isFinite(tel.simTimeS) ? tel.simTimeS : 0;
-      const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
-      const basePos = hydroParts.length === 1 && Array.isArray(shTel?.hydroOriginM) ? shTel.hydroOriginM : gp.pos;
-      const pos = [
-        (basePos?.[0] || 0) + (iv[0] || 0) * simTimeS,
-        (basePos?.[1] || 0) + (iv[1] || 0) * simTimeS,
-        (basePos?.[2] || 0) + (iv[2] || 0) * simTimeS
-      ];
-      const sc = assembly.parts[gp.origPartIndex]?.scale || gp.scale || [1e15, 1e15, 1e15];
-      const boundRSi = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
-      return { pos, boundRSi, intact: true };
+      const cloud = resolveSimulatedHydroCloudState(
+        gp,
+        hi,
+        hydroParts,
+        tel.stellarHydro || null,
+        tel.simTimeS || 0,
+        assembly.parts
+      );
+      if (!cloud) return null;
+      return { pos: cloud.pos, boundRSi: cloud.boundRSi, intact: true };
     }
     const subs = Array.isArray(comp.subPrims) ? comp.subPrims : [];
     const sub = (Number.isInteger(track.subIdx) && track.subIdx >= 0 && track.subIdx < subs.length)
@@ -1639,6 +1695,7 @@ export async function mountUlgWorkshopDemo() {
   }
 
   hudTrack?.addEventListener('click', () => clearSimTrackTarget({ silent: false }), { signal: sig });
+  hudTrackZoom?.addEventListener('click', () => frameCameraToAssembly({ smooth: true }), { signal: sig });
 
   function getSelectedSubIndicesSet() {
     const out = new Set();
@@ -1802,6 +1859,19 @@ export async function mountUlgWorkshopDemo() {
       if (mode === 'simulate' && session) {
         trackPartIndex(idx, { frame: false, toast: true });
       }
+    }
+  }, { signal: sig });
+
+  partsList.addEventListener('dblclick', (ev) => {
+    const item = ev.target?.closest?.('[data-part-idx]');
+    if (!item || !partsList.contains(item)) return;
+    const idx = Number(item.getAttribute('data-part-idx'));
+    if (!Number.isInteger(idx) || idx < 0 || idx >= assembly.parts.length) return;
+    selectPartIndex(idx, { mode: 'replace' });
+    if (mode === 'simulate' && session) {
+      trackPartIndex(idx, { frame: true, toast: true });
+    } else {
+      frameCameraToAssembly();
     }
   }, { signal: sig });
 
@@ -4915,10 +4985,13 @@ export async function mountUlgWorkshopDemo() {
     if (mode !== 'simulate' || !session || activeTool !== 'orbit') return;
     const { ndcX, ndcY, aspect } = canvasNdc(ev);
     const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
+    const rectH = canvas.getBoundingClientRect().height || 720;
     const hit = pickSimulatedObjectAtRay(ray, {
       compiled: session.compiled || compiledPreview,
       telemetry: session.getTelemetry?.(),
-      parts: assembly.parts
+      parts: assembly.parts,
+      viewportH: rectH,
+      minPickPx: 22
     });
     if (hit) {
       lockSimTrackOnTarget(hit, { frame: true, toast: true });
@@ -5176,10 +5249,13 @@ export async function mountUlgWorkshopDemo() {
       } else if (finished?.kind === 'orbit' && ev.type === 'pointerup' && (finished.movedPx || 0) < 5) {
         if (finished.simClickNdc && mode === 'simulate' && session && activeTool === 'orbit') {
           const ray = cameraRayFromNdc(camera, finished.simClickNdc.aspect, finished.simClickNdc.ndcX, finished.simClickNdc.ndcY);
+          const rectH = canvas.getBoundingClientRect().height || 720;
           const hit = pickSimulatedObjectAtRay(ray, {
             compiled: session.compiled || compiledPreview,
             telemetry: session.getTelemetry?.(),
-            parts: assembly.parts
+            parts: assembly.parts,
+            viewportH: rectH,
+            minPickPx: 22
           });
           if (hit) {
             lockSimTrackOnTarget(hit, { frame: false, toast: true });
@@ -5217,7 +5293,7 @@ export async function mountUlgWorkshopDemo() {
     const dy = normalizeWheelDeltaY(ev);
     const dir = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
     const nowTs = performance.now();
-    if (dir !== 0 && dir === wheelStreakDir && (nowTs - lastWheelTs) < 480) {
+    if (dir !== 0 && dir === wheelStreakDir && (nowTs - lastWheelTs) < 650) {
       wheelStreakCount += 1;
     } else {
       wheelStreakDir = dir;
@@ -5225,12 +5301,18 @@ export async function mountUlgWorkshopDemo() {
     }
     lastWheelTs = nowTs;
     const norm = Math.max(-2.5, Math.min(2.5, dy / 120));
-    let zoomBase = 1.085;
+    const labZoomOutPrecision = dir > 0 && camera.distance <= 500.0;
+    let zoomBase = labZoomOutPrecision ? 1.085 : 1.11;
     if (ev.shiftKey) {
       zoomBase = 3.50;
-    } else if (wheelStreakCount > 22) {
-      const ramp = Math.min(1.0, (wheelStreakCount - 22) / 26);
-      zoomBase = 1.085 + 1.265 * ramp * ramp;
+    } else if (labZoomOutPrecision) {
+      if (wheelStreakCount > 22) {
+        const ramp = Math.min(1.0, (wheelStreakCount - 22) / 26);
+        zoomBase = 1.085 + 1.265 * ramp * ramp;
+      }
+    } else if (wheelStreakCount > 10) {
+      const ramp = Math.min(1.0, (wheelStreakCount - 10) / 22);
+      zoomBase = 1.11 + 1.34 * ramp * ramp;
     }
     applyWorkshopZoomFactor(Math.pow(zoomBase, norm));
   }, { passive: false, signal: sig });
@@ -5306,9 +5388,9 @@ export async function mountUlgWorkshopDemo() {
         applyWorkshopZoomFactor(1 / 1.18);
         return;
       }
-      if (ev.key === '0') {
+      if (ev.key === '0' || String(ev.key || '').toLowerCase() === 'f') {
         ev.preventDefault();
-        frameCameraToAssembly();
+        frameCameraToAssembly({ smooth: Boolean(mode === 'simulate' && simTrackTarget) });
         return;
       }
     }
@@ -5475,6 +5557,9 @@ export async function mountUlgWorkshopDemo() {
       }
       return;
     }
+    const trackedOverlay = (mode === 'simulate' && session && simTrackTarget && Array.isArray(simTrackTarget.lastPos))
+      ? { pos: simTrackTarget.lastPos, radiusSi: simTrackTarget.boundRSi }
+      : null;
     renderer.render({
       camera,
       compiled: compiledPreview,
@@ -5484,6 +5569,7 @@ export async function mountUlgWorkshopDemo() {
       gizmoPos,
       gizmoHoverAxis: activeGizmoAxis,
       toolIndicator,
+      trackedOverlay,
       overlayMode,
       lightTheme: isLightThemeNow(),
       wingsOverlay: wingsOv
@@ -5624,10 +5710,12 @@ export async function mountUlgWorkshopDemo() {
         bodyIdx: simTrackTarget.bodyIdx,
         subIdx: simTrackTarget.subIdx,
         label: simTrackTarget.label,
-        pos: [...(simTrackTarget.lastPos || camera.target)]
+        pos: [...(simTrackTarget.lastPos || camera.target)],
+        boundRSi: simTrackTarget.boundRSi
       }
       : null),
     trackPartIndex,
+    frameCamera: (opts = {}) => frameCameraToAssembly(opts),
     clearTrackedObject: () => clearSimTrackTarget({ silent: true }),
     getEntityLawGraph: (partIdx = null) => computeCurrentEntityLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
     setRightDockTab,

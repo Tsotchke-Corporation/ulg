@@ -2209,6 +2209,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     gizmoPos = null,
     gizmoHoverAxis = -1,
     toolIndicator = null,
+    trackedOverlay = null,
     overlayMode = 0,
     lightTheme = false,
     wingsOverlay = null,
@@ -2246,9 +2247,9 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const dTex = ensureDepth(targetW, targetH);
     const offColorTex = useXrOffscreenBlit ? ensureXrEyeColor(eyeW, eyeH) : null;
     const camMatrices = isXr && xrEyeView.vp && xrEyeView.invVp && xrEyeView.eye
-      ? { eye: xrEyeView.eye, eyeSi: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp, renderOrigin: [0, 0, 0], renderScale: 1.0, isFloatingOrigin: false }
+      ? { eye: xrEyeView.eye, eyeSi: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp, right: [1, 0, 0], up: [0, 1, 0], renderOrigin: [0, 0, 0], renderScale: 1.0, isFloatingOrigin: false }
       : buildCameraViewProj(camera, eyeW / eyeH);
-    const { eye, vp, invVp, renderOrigin, renderScale, isFloatingOrigin } = camMatrices;
+    const { eye, vp, invVp, right, up, renderOrigin, renderScale, isFloatingOrigin } = camMatrices;
     const invRenderScale = 1.0 / renderScale;
 
     const activeCompiled = session?.compiled || compiled;
@@ -2473,7 +2474,61 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       }
       return out;
     };
-    const wLines = rebaseOverlayData(wingsOverlay?.lines || null);
+    const buildTrackedReticleLines = (ov) => {
+      if (!ov || !Array.isArray(ov.pos) || ov.pos.length < 3 || isXr) return null;
+      const cx = (ov.pos[0] - renderOrigin[0]) * invRenderScale;
+      const cy = (ov.pos[1] - renderOrigin[1]) * invRenderScale;
+      const cz = (ov.pos[2] - renderOrigin[2]) * invRenderScale;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) return null;
+      const distFromEye = Math.hypot(cx - eye[0], cy - eye[1], cz - eye[2]);
+      const rObjRender = Math.max(0, Number(ov.radiusSi) || 0) * invRenderScale;
+      const rRing = Math.max(rObjRender * 1.25, distFromEye * 0.044);
+      if (!(rRing > 0) || !Number.isFinite(rRing)) return null;
+      const segs = 28;
+      const out = new Float32Array((segs + 4) * 2 * 7);
+      const colR = lightTheme ? 0.05 : 0.24;
+      const colG = lightTheme ? 0.44 : 0.88;
+      const colB = lightTheme ? 0.56 : 0.98;
+      const colA = lightTheme ? 0.92 : 0.88;
+      let o = 0;
+      const pushSeg = (ax, ay, az, bx, by, bz) => {
+        out[o++] = ax; out[o++] = ay; out[o++] = az; out[o++] = colR; out[o++] = colG; out[o++] = colB; out[o++] = colA;
+        out[o++] = bx; out[o++] = by; out[o++] = bz; out[o++] = colR; out[o++] = colG; out[o++] = colB; out[o++] = colA;
+      };
+      for (let i = 0; i < segs; i += 1) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        const c0 = Math.cos(a0) * rRing;
+        const s0 = Math.sin(a0) * rRing;
+        const c1 = Math.cos(a1) * rRing;
+        const s1 = Math.sin(a1) * rRing;
+        pushSeg(
+          cx + right[0] * c0 + up[0] * s0, cy + right[1] * c0 + up[1] * s0, cz + right[2] * c0 + up[2] * s0,
+          cx + right[0] * c1 + up[0] * s1, cy + right[1] * c1 + up[1] * s1, cz + right[2] * c1 + up[2] * s1
+        );
+      }
+      const rTickIn = rRing * 1.08;
+      const rTickOut = rRing * 1.38;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        pushSeg(
+          cx + (right[0] * dx + up[0] * dy) * rTickIn, cy + (right[1] * dx + up[1] * dy) * rTickIn, cz + (right[2] * dx + up[2] * dy) * rTickIn,
+          cx + (right[0] * dx + up[0] * dy) * rTickOut, cy + (right[1] * dx + up[1] * dy) * rTickOut, cz + (right[2] * dx + up[2] * dy) * rTickOut
+        );
+      }
+      return out;
+    };
+    const wLinesBase = rebaseOverlayData(wingsOverlay?.lines || null);
+    const trackLines = session ? buildTrackedReticleLines(trackedOverlay) : null;
+    let wLines = wLinesBase;
+    if (trackLines && trackLines.length > 0) {
+      if (wLinesBase && wLinesBase.length > 0) {
+        wLines = new Float32Array(wLinesBase.length + trackLines.length);
+        wLines.set(wLinesBase, 0);
+        wLines.set(trackLines, wLinesBase.length);
+      } else {
+        wLines = trackLines;
+      }
+    }
     const wTris = rebaseOverlayData(wingsOverlay?.tris || null);
     const xLines = xrOverlay?.lines || null;
     const xTris = xrOverlay?.tris || null;
@@ -2801,12 +2856,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         const shTel = shObj.getTelemetry();
         const teffLog = Math.log10(Math.max(1200, Math.min(40000, shTel?.photosphereTempK || 5778)));
         const hScaleRender = shCfg.hydroScaleM * invRenderScale;
+        const liveR90Sim = Number.isFinite(shTel?.r90Sim) && shTel.r90Sim > 0 ? shTel.r90Sim : 7.5;
+        const compactSimScale = Math.max(0.016, Math.min(1.0, liveR90Sim / 4.2));
         const shUniforms = new Float32Array([
           (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
           (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
           (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
           hScaleRender,
-          Math.max(1e-4, hScaleRender * 0.42),
+          Math.max(1e-5, hScaleRender * 0.42 * compactSimScale),
           0.28,
           teffLog,
           shObj.count
@@ -3197,19 +3254,123 @@ export function resolveSimulatedSubWorldPose(sub, bodyState, { chartScaleM = 1.0
 }
 
 /**
+ * Resolve the live evolved SI world center and physical radius of a self-gravitating
+ * astrophysical cloud/star strictly from GPU telemetry (`liveCorePosSiM` / `liveComSiM`
+ * and collapsed `liveRadiusM`) across all 40 orders of magnitude.
+ */
+export function resolveSimulatedHydroCloudState(gp, hi, hydroParts, shTel, simTimeS = 0, parts = []) {
+  if (!gp) return null;
+  const origIdx = Number.isInteger(gp.origPartIndex) ? gp.origPartIndex : hi;
+  const part = parts[origIdx] || gp;
+  const sc = part?.scale || gp.scale || [1e15, 1e15, 1e15];
+  const initR = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+  const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
+  const tS = Number.isFinite(simTimeS) ? simTimeS : 0;
+
+  if (Array.isArray(hydroParts) && hydroParts.length === 1 && shTel) {
+    const hasLiveCore = Array.isArray(shTel.liveCorePosSiM) && shTel.liveCorePosSiM.length >= 3
+      && Number.isFinite(shTel.liveCorePosSiM[0]) && Number.isFinite(shTel.liveCorePosSiM[1]) && Number.isFinite(shTel.liveCorePosSiM[2]);
+    const hasLiveCom = Array.isArray(shTel.liveComSiM) && shTel.liveComSiM.length >= 3
+      && Number.isFinite(shTel.liveComSiM[0]) && Number.isFinite(shTel.liveComSiM[1]) && Number.isFinite(shTel.liveComSiM[2]);
+    const livePos = hasLiveCore
+      ? [...shTel.liveCorePosSiM]
+      : (hasLiveCom
+        ? [...shTel.liveComSiM]
+        : [
+          (shTel.hydroOriginM?.[0] ?? gp.pos?.[0] ?? 0) + (iv[0] || 0) * tS,
+          (shTel.hydroOriginM?.[1] ?? gp.pos?.[1] ?? 0) + (iv[1] || 0) * tS,
+          (shTel.hydroOriginM?.[2] ?? gp.pos?.[2] ?? 0) + (iv[2] || 0) * tS
+        ]);
+    const liveR = Number.isFinite(shTel.liveRadiusM) && shTel.liveRadiusM > 0
+      ? Math.max(1e-16, shTel.liveRadiusM)
+      : initR;
+    return {
+      pos: livePos,
+      boundRSi: liveR,
+      initRSi: initR,
+      partIdx: origIdx,
+      name: part?.name || gp.name || `Cloud ${hi + 1}`
+    };
+  }
+
+  const comShift = (Array.isArray(shTel?.liveComSiM) && Array.isArray(shTel?.hydroOriginM))
+    ? [
+      (shTel.liveComSiM[0] - shTel.hydroOriginM[0]) || 0,
+      (shTel.liveComSiM[1] - shTel.hydroOriginM[1]) || 0,
+      (shTel.liveComSiM[2] - shTel.hydroOriginM[2]) || 0
+    ]
+    : [0, 0, 0];
+  const basePos = Array.isArray(gp.pos) ? gp.pos : [0, 0, 0];
+  const livePos = [
+    basePos[0] + comShift[0] + (iv[0] || 0) * tS,
+    basePos[1] + comShift[1] + (iv[1] || 0) * tS,
+    basePos[2] + comShift[2] + (iv[2] || 0) * tS
+  ];
+  return {
+    pos: livePos,
+    boundRSi: initR,
+    initRSi: initR,
+    partIdx: origIdx,
+    name: part?.name || gp.name || `Cloud ${hi + 1}`
+  };
+}
+
+/**
  * Ray-pick live simulated rigid/welded sub-primitives AND self-gravitating astrophysical clouds
  * at their true live GPU world poses across all 40 orders of magnitude!
+ * Combines exact 3D surface hits (front-surface only for clouds so interior zoom never traps
+ * clicks on a stale ghost sphere) with a screen-space angular pick cone for distant/collapsed
+ * glowing objects whose rendered sprite exceeds their geometric radius.
  */
-export function pickSimulatedObjectAtRay(ray, { compiled, telemetry, parts = [] } = {}) {
+export function pickSimulatedObjectAtRay(ray, {
+  compiled,
+  telemetry,
+  parts = [],
+  viewportH = 720,
+  minPickPx = 22
+} = {}) {
   if (!ray || !compiled) return null;
   const chartScaleM = Number.isFinite(compiled.scaleChart?.chartScaleM) && compiled.scaleChart.chartScaleM > 0
     ? compiled.scaleChart.chartScaleM
     : 1.0;
   const telBodies = Array.isArray(telemetry?.bodies) ? telemetry.bodies : [];
   const subs = Array.isArray(compiled.subPrims) ? compiled.subPrims : [];
+  const halfFovTan = Math.tan(0.72 * 0.5);
+  const safeVpH = Math.max(160, Number(viewportH) || 720);
+  const maxConePx = Math.max(4, Number(minPickPx) || 22);
+  const pxPerRad = (safeVpH * 0.5) / halfFovTan;
 
   let best = null;
   let bestT = Infinity;
+  let bestCone = null;
+  let bestConePx = Infinity;
+  let bestConeT = Infinity;
+
+  const considerCone = (candidate) => {
+    const ocx = candidate.pos[0] - ray.origin[0];
+    const ocy = candidate.pos[1] - ray.origin[1];
+    const ocz = candidate.pos[2] - ray.origin[2];
+    const along = ocx * ray.dir[0] + ocy * ray.dir[1] + ocz * ray.dir[2];
+    if (!(along > Math.max(1e-18, candidate.boundRSi * 0.15))) return;
+    const px = ocx - ray.dir[0] * along;
+    const py = ocy - ray.dir[1] * along;
+    const pz = ocz - ray.dir[2] * along;
+    const perp = Math.hypot(px, py, pz);
+    const screenPx = (perp / along) * pxPerRad;
+    if (screenPx <= maxConePx && (screenPx < bestConePx - 1.5 || (Math.abs(screenPx - bestConePx) <= 1.5 && along < bestConeT))) {
+      bestConePx = screenPx;
+      bestConeT = along;
+      bestCone = {
+        ...candidate,
+        dist: along,
+        point: [
+          ray.origin[0] + ray.dir[0] * along,
+          ray.origin[1] + ray.dir[1] * along,
+          ray.origin[2] + ray.dir[2] * along
+        ]
+      };
+    }
+  };
 
   // 1. Live moving GPU rigid / welded sub-primitives
   for (let si = 0; si < subs.length; si += 1) {
@@ -3220,6 +3381,17 @@ export function pickSimulatedObjectAtRay(ray, { compiled, telemetry, parts = [] 
     if (!pose) continue;
     const origIdx = Number.isInteger(sub.origPartIndex) ? sub.origPartIndex : sub.partIndex;
     const part = parts[origIdx] || null;
+    const candBase = {
+      kind: 'sub',
+      partIdx: origIdx,
+      bodyIdx: sub.bodyIdx,
+      subIdx: si,
+      hydroIdx: -1,
+      pos: pose.pos,
+      bodyPos: pose.bodyPos,
+      boundRSi: pose.boundRSi,
+      name: part?.name || sub.partId || `Part ${origIdx + 1}`
+    };
     const tHit = intersectPrimitivePoseAtRay(ray, {
       pos: pose.pos,
       quat: pose.quat,
@@ -3231,73 +3403,62 @@ export function pickSimulatedObjectAtRay(ray, { compiled, telemetry, parts = [] 
     if (tHit < bestT) {
       bestT = tHit;
       best = {
-        kind: 'sub',
-        partIdx: origIdx,
-        bodyIdx: sub.bodyIdx,
-        subIdx: si,
-        hydroIdx: -1,
-        pos: pose.pos,
-        bodyPos: pose.bodyPos,
-        boundRSi: pose.boundRSi,
+        ...candBase,
         dist: tHit,
         point: [
           ray.origin[0] + ray.dir[0] * tHit,
           ray.origin[1] + ray.dir[1] * tHit,
           ray.origin[2] + ray.dir[2] * tHit
-        ],
-        name: part?.name || sub.partId || `Part ${origIdx + 1}`
+        ]
       };
+    } else {
+      considerCone(candBase);
     }
   }
 
-  // 2. Live self-gravitating astrophysical clouds / forming stars
+  // 2. Live self-gravitating astrophysical clouds / collapsed stars (live GPU COM + collapsed radius!)
   const hydroParts = Array.isArray(compiled.selfGravitatingHydroParts) ? compiled.selfGravitatingHydroParts : [];
   const shTel = telemetry?.stellarHydro || null;
   const simTimeS = Number.isFinite(telemetry?.simTimeS) ? telemetry.simTimeS : 0;
   for (let hi = 0; hi < hydroParts.length; hi += 1) {
     const gp = hydroParts[hi];
-    const origIdx = Number.isInteger(gp.origPartIndex) ? gp.origPartIndex : hi;
-    const part = parts[origIdx] || gp;
-    const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
-    const basePos = hydroParts.length === 1 && Array.isArray(shTel?.hydroOriginM)
-      ? shTel.hydroOriginM
-      : gp.pos;
-    const livePos = [
-      (basePos?.[0] || 0) + (iv[0] || 0) * simTimeS,
-      (basePos?.[1] || 0) + (iv[1] || 0) * simTimeS,
-      (basePos?.[2] || 0) + (iv[2] || 0) * simTimeS
-    ];
-    const sc = part?.scale || gp.scale || [1e15, 1e15, 1e15];
-    const rCloud = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
-    const tHit = intersectPrimitivePoseAtRay(ray, {
-      pos: livePos,
-      quat: eulerDegToQuat(part?.rotDeg || gp.rotDeg || [0, 0, 0]),
-      scale: [rCloud, rCloud, rCloud],
-      shape: 'Sphere'
-    });
-    if (tHit < bestT) {
-      bestT = tHit;
+    const cloud = resolveSimulatedHydroCloudState(gp, hi, hydroParts, shTel, simTimeS, parts);
+    if (!cloud) continue;
+    const candBase = {
+      kind: 'hydro',
+      partIdx: cloud.partIdx,
+      bodyIdx: -1,
+      subIdx: subs.length + hi,
+      hydroIdx: hi,
+      pos: cloud.pos,
+      bodyPos: [...cloud.pos],
+      boundRSi: cloud.boundRSi,
+      name: cloud.name
+    };
+    // Front-surface sphere intersection ONLY (never hit back wall t1 when camera is inside a translucent cloud!)
+    const ro = [ray.origin[0] - cloud.pos[0], ray.origin[1] - cloud.pos[1], ray.origin[2] - cloud.pos[2]];
+    const bDot = ro[0] * ray.dir[0] + ro[1] * ray.dir[1] + ro[2] * ray.dir[2];
+    const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - cloud.boundRSi * cloud.boundRSi;
+    const disc = bDot * bDot - cDot;
+    const epsT = Math.max(1e-18, cloud.boundRSi * 1e-4);
+    const tFront = disc >= 0 ? (-bDot - Math.sqrt(disc)) : Infinity;
+    if (tFront > epsT && tFront < bestT) {
+      bestT = tFront;
       best = {
-        kind: 'hydro',
-        partIdx: origIdx,
-        bodyIdx: -1,
-        subIdx: subs.length + hi,
-        hydroIdx: hi,
-        pos: livePos,
-        bodyPos: [...livePos],
-        boundRSi: rCloud,
-        dist: tHit,
+        ...candBase,
+        dist: tFront,
         point: [
-          ray.origin[0] + ray.dir[0] * tHit,
-          ray.origin[1] + ray.dir[1] * tHit,
-          ray.origin[2] + ray.dir[2] * tHit
-        ],
-        name: part?.name || gp.name || `Cloud ${hi + 1}`
+          ray.origin[0] + ray.dir[0] * tFront,
+          ray.origin[1] + ray.dir[1] * tFront,
+          ray.origin[2] + ray.dir[2] * tFront
+        ]
       };
+    } else {
+      considerCone(candBase);
     }
   }
 
-  return best;
+  return best || bestCone;
 }
 
 /**

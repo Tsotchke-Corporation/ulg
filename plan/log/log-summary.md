@@ -10,6 +10,17 @@ preserving.
 
 ## 2026-12-21
 
+- Fixed Simulate-mode picking, orbit tracking, and zoom-in on evolved/collapsed
+  self-gravitating astrophysical clouds & distant objects (exact `H-2` `29 AU`
+  `46.5 yr` collapse case): added live GPU COM, density-weighted core centroid,
+  and 7-bin log-radial `r50`/`r90` quantile reductions in
+  `selfGravitatingHydroGpu.js` (`0 B` particle readback), live evolved hydro
+  state + front-surface-only + `22 px` screen-space cone picking + 3D cyan
+  tracking reticle + adaptive close-up star sprite scaling in
+  `ulgWorkshopRenderer.js`, and live-bounds `frameCameraToAssembly` + HUD
+  `⌖ Zoom` (`F`/`0`) + Parts-list double-click zoom in `ulgWorkshopDemo.js`
+  (local commit only).
+
 - Built ONE reusable Periodic Table, Compound/Molecule, Isotope & Material
   Polytope selector (`src/demos/ulgMaterialPolytopeSelector.js`, `0` HTML
   string injection) backed by a shared Gate 1–2 extensible catalog

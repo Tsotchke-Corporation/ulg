@@ -105,3 +105,22 @@ User asked to consider constructing things at the smallest end of the scale ladd
 
 - Visually inspected all 4 live screenshots (`selector_01_pt_carbon_diamond.png`, `selector_02_nanoscale_diamond_wulff.png`, `selector_03_compounds_define_new.png`, `selector_04_compounds_custom_added.png`): verified crisp 118-tile Periodic Table, live WebGPU nanoscale `1 nm` Diamond Wulff crystal (`V:38 E:108 F:72 χ:2`), inline `TiB₂` Gate 1–2 preview, and polished metallic Wulff wireframe stroke contrast, duplicate `(A3)` label suppression, and `H₂SO₄` `ice-Ih` default polytope.
 - Unit + Vulkan E2E verification (`tests/ulgMaterialPolytopeSelector.{test,native.test}.mjs`, `elementsLabIce9Crystal.native.test.mjs`, `workshop40OomAndMultiSelect.native.test.mjs`, `workshopContinuousZoomDtStellar.native.test.mjs`, full `npm test`, `npm run build`, and ICC clean-HEAD receipts).
+
+## 2026-12-21 — Simulate-Mode Picking & Zooming on Evolved / Collapsed Astrophysical Objects (`H-2` `29 AU` Collapse)
+
+### Prompt
+
+User shared an assembly JSON (`H-2` sphere, `R = 2.094e10 m`, `workingScaleM = 4.331e12 m` = `29 AU`, `deep_space`) and screenshot (`t = 46.54 yr`, `SS: L=+42 · 29.0 AU`, tiny glowing white/blue star dot), reporting trouble selecting and zooming in on the object after simulation steps changed it.
+
+### Root Causes Found on Live Vulkan GPU
+
+1. **Frozen `t = 0` cloud center & radius (`selfGravitatingHydroGpu.js`, `workshopMultiphysicsGpu.js`, `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`):** After `300` steps (`46.5 yr`), the `H-2` cloud collapsed >100× (`r50 = 0.010`, `r90 = 0.077` sim units = `1.83e8 m`, `7.69 MK` `fusion-ignition`) and drifted `3.15e9 m` off `[0, 0, 0]` (`[+2.48e9, -3.31e8, -1.91e9] m`), while picking, orbit tracking, and framing still used frozen `t = 0` `[0, 0, 0]` & `2.094e10 m`.
+2. **Ghost back-wall pick trap + tiny distant hitbox:** At `29 AU`, `vs_stellar_hydro` renders a `~16 px` glow (`min_ndc = 0.015`) while the geometric sphere was `2–5 px` (so halo clicks missed); once zoomed inside `2.094e10 m`, `intersectPrimitivePoseAtRay` returned the back-wall `t1` of the stale ghost sphere on every empty-space click, snapping the camera back to empty `[0, 0, 0]`.
+3. **Frame button stuck at `workingScaleM * 0.5` + oversized close-up sprites:** `frameCameraToAssembly()` clamped `refExt` up to `workingScaleM * 0.5`, refusing to zoom in from `29 AU`; `shUniforms.pt_size_world` stayed at `0.42 * hydroScaleM` (42× larger than the collapsed star).
+
+### Fix & Verification
+
+- Expanded `selfGravitatingHydroGpu.js` fixed-size GPU telemetry reduction (`64 B -> 128 B`, `0` extra passes/submits, `0 B` particle readback) to publish exact IEEE-754 live GPU `comSim`, density-weighted `corePosSim`, and 7-bin log-radial quantiles (`r50Sim`, `r90Sim`, `meanRadiusSim`, `maxRadiusSim`), surfaced as `liveComSiM`, `liveCorePosSiM`, `liveRadiusM`, and `liveCoreRadiusM` in `workshopMultiphysicsGpu.js`.
+- Exported `resolveSimulatedHydroCloudState`, switched hydro picking to front-surface-only + `22 CSS px` screen-space angular pick cone fallback, scaled `shUniforms.pt_size_world` smoothly with `r90Sim`, and added a floating-origin 3D cyan tracking reticle in `ulgWorkshopRenderer.js`.
+- Wired `resolveSimTrackWorldState`, live-bounds `frameCameraToAssembly` (removing the `workingScaleM * 0.5` lock and calling `syncWorkingScaleFromCamera`), `#hud-track-zoom` (`⌖ Zoom` / `F` / `0`), Parts-list `dblclick`, and off-lab/zoom-in wheel acceleration while keeping lab blast zoom-out precision bit-exact.
+- Verified visually (`h2_01_29au_locked-canvas.png`, `h2_02_zoomed_closeup_star-canvas.png`), unit + Vulkan E2E (`workshopContinuousZoomDtStellar`, `workshopCriticalMassExcursion`, `workshop40OomAndMultiSelect`, `ulgMaterialPolytopeSelector`), full `npm test`, `npm run build`, and ICC gates.

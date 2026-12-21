@@ -42,6 +42,7 @@ import { HYDRO_PARTICLE_STRIDE_FLOATS } from '../src/runtime/sph/selfGravitating
 import {
   cameraRayFromNdc,
   pickSimulatedObjectAtRay,
+  resolveSimulatedHydroCloudState,
   resolveSimulatedSubWorldPose,
   stepSmoothOrbitTrackingTarget
 } from '../src/demos/ulgWorkshopRenderer.js';
@@ -448,4 +449,105 @@ test('Workshop multi-scale chart camera-invariance, explicit floor/gravity setti
   const lgSceneStar = inspectWorkshopEntityLawGraph(starComp, -1);
   assert.equal(lgSceneStar.entityKind, 'scene');
   assert.equal(lgSceneStar.nodes.find((n) => n.id === 'self-grav-hydro').status, 'active');
+});
+
+test('Evolved/collapsed H-2 star picking, live GPU COM/radius tracking, screen-space cone, and ghost back-wall immunity', () => {
+  // Exact user assembly: H-2 sphere R = 2.094e10 m in deep_space viewed from 29 AU (workingScaleM = 4.331e12 m)
+  const h2Asm = normalizeWorkshopAssembly({
+    id: 'custom-mxxvo67y',
+    environment: 'deep_space',
+    workingScaleM: 4330967833735.1978,
+    parts: [{
+      id: 'part-2-r43i',
+      name: 'Al Sphere 1',
+      shape: 'Sphere',
+      material: 'H',
+      isotope: 'H-2',
+      pos: [0, 0, 0],
+      scale: [20940000000, 20940000000, 20940000000],
+      tempK: 300
+    }]
+  });
+  const comp = compileWorkshopAssembly(h2Asm);
+  assert.equal(comp.activePhysics.selfGravitatingHydro, true);
+
+  // Simulated evolved state after ~46.5 yr collapse: star drifted ~3.17e9 m off origin and collapsed ~114x!
+  const driftedCore = [2.51e9, -3.33e8, -1.91e9];
+  const collapsedRadius = 1.83e8;
+  const evolvedTel = {
+    simTimeS: 46.5 * 3.15576e7,
+    bodies: [],
+    stellarHydro: {
+      hydroOriginM: [0, 0, 0],
+      hydroScaleM: 2.38e9,
+      liveComSiM: [2.40e9, -3.10e8, -1.80e9],
+      liveCorePosSiM: [...driftedCore],
+      liveRadiusM: collapsedRadius,
+      r50Sim: 0.010,
+      r90Sim: 0.077
+    }
+  };
+
+  // 1. resolveSimulatedHydroCloudState returns the LIVE drifted core & collapsed radius (never stale [0,0,0] / 2.094e10 m!)
+  const cloud = resolveSimulatedHydroCloudState(
+    comp.selfGravitatingHydroParts[0],
+    0,
+    comp.selfGravitatingHydroParts,
+    evolvedTel.stellarHydro,
+    evolvedTel.simTimeS,
+    h2Asm.parts
+  );
+  assert.ok(Math.hypot(cloud.pos[0] - driftedCore[0], cloud.pos[1] - driftedCore[1], cloud.pos[2] - driftedCore[2]) < 1);
+  assert.equal(cloud.boundRSi, collapsedRadius);
+
+  // 2. From 29 AU (dist = 3.57e12 m), clicking 10 CSS px off center on the glowing star halo MUST hit via screen-space cone!
+  const camFar = { yaw: 0.62, pitch: 0.42, distance: 3.573e12, target: [0, 0, 0] };
+  const vpH = 754;
+  const aspect = 652 / vpH;
+  const off10NdcX = (10 / (652 * 0.5));
+  const hitFarHalo = pickSimulatedObjectAtRay(cameraRayFromNdc(camFar, aspect, off10NdcX, 0), {
+    compiled: comp,
+    telemetry: evolvedTel,
+    parts: h2Asm.parts,
+    viewportH: vpH,
+    minPickPx: 22
+  });
+  assert.ok(hitFarHalo && hitFarHalo.kind === 'hydro', `10 px halo click at 29 AU must select evolved star (got ${JSON.stringify(hitFarHalo)})`);
+  assert.ok(Math.hypot(hitFarHalo.pos[0] - driftedCore[0], hitFarHalo.pos[1] - driftedCore[1], hitFarHalo.pos[2] - driftedCore[2]) < 1);
+  assert.equal(hitFarHalo.boundRSi, collapsedRadius);
+
+  // 3. Clicking 50 CSS px away in empty space at 29 AU must MISS (null) so empty-click unlocks cleanly!
+  const off50NdcX = (50 / (652 * 0.5));
+  const missFar = pickSimulatedObjectAtRay(cameraRayFromNdc(camFar, aspect, off50NdcX, 0), {
+    compiled: comp,
+    telemetry: evolvedTel,
+    parts: h2Asm.parts,
+    viewportH: vpH,
+    minPickPx: 22
+  });
+  assert.equal(missFar, null, 'Clicking empty space 50 px away must return null');
+
+  // 4. Inside the stale t=0 ghost radius (dist = 2e9 m < 2.094e10 m), clicking empty space looking AWAY from drifted star
+  //    must NEVER hit the back wall of the stale ghost sphere!
+  const camInsideGhost = { yaw: 0, pitch: 0, distance: 2.0e9, target: [-4.0e9, 0, 4.0e9] };
+  const missInsideGhost = pickSimulatedObjectAtRay(cameraRayFromNdc(camInsideGhost, aspect, 0, 0), {
+    compiled: comp,
+    telemetry: evolvedTel,
+    parts: h2Asm.parts,
+    viewportH: vpH,
+    minPickPx: 22
+  });
+  assert.equal(missInsideGhost, null, 'Camera inside stale t=0 cloud radius must not trap empty clicks on ghost back-wall');
+
+  // 5. Clicking directly on the drifted collapsed star in close-up (dist = 1.2e9 m) hits the live collapsed star!
+  const camClose = { yaw: 0.4, pitch: 0.2, distance: 1.2e9, target: [...driftedCore] };
+  const hitClose = pickSimulatedObjectAtRay(cameraRayFromNdc(camClose, aspect, 0, 0), {
+    compiled: comp,
+    telemetry: evolvedTel,
+    parts: h2Asm.parts,
+    viewportH: vpH,
+    minPickPx: 22
+  });
+  assert.ok(hitClose && hitClose.kind === 'hydro' && hitClose.boundRSi === collapsedRadius);
+  assert.ok(Math.hypot(hitClose.pos[0] - driftedCore[0], hitClose.pos[1] - driftedCore[1], hitClose.pos[2] - driftedCore[2]) < 1);
 });

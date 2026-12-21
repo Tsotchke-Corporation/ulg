@@ -2586,6 +2586,54 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     }
   }));
 
+  const buildStellarHydroTelemetrySnapshot = (htIn) => {
+    if (!selfGravHydroEngine || !selfGravCfg) return null;
+    const ht = htIn || lastHydroTelemetry || selfGravHydroEngine.getTelemetry();
+    const hOrigin = selfGravCfg.hydroOriginM;
+    const hScale = selfGravCfg.hydroScaleM;
+    const comSim = Array.isArray(ht?.comSim) && ht.comSim.length >= 3 ? ht.comSim : [0, 0, 0];
+    const corePosSim = Array.isArray(ht?.corePosSim) && ht.corePosSim.length >= 3 ? ht.corePosSim : comSim;
+    const liveComSiM = [
+      hOrigin[0] + (Number.isFinite(comSim[0]) ? comSim[0] : 0) * hScale,
+      hOrigin[1] + (Number.isFinite(comSim[1]) ? comSim[1] : 0) * hScale,
+      hOrigin[2] + (Number.isFinite(comSim[2]) ? comSim[2] : 0) * hScale
+    ];
+    const liveCorePosSiM = [
+      hOrigin[0] + (Number.isFinite(corePosSim[0]) ? corePosSim[0] : 0) * hScale,
+      hOrigin[1] + (Number.isFinite(corePosSim[1]) ? corePosSim[1] : 0) * hScale,
+      hOrigin[2] + (Number.isFinite(corePosSim[2]) ? corePosSim[2] : 0) * hScale
+    ];
+    const r50Sim = Number.isFinite(ht?.r50Sim) && ht.r50Sim > 0 ? ht.r50Sim : 0;
+    const r90Sim = Number.isFinite(ht?.r90Sim) && ht.r90Sim > 0 ? ht.r90Sim : 0;
+    const liveEffSimR = r90Sim > 0 || r50Sim > 0
+      ? Math.max(0.018, Math.max(r90Sim, r50Sim * 1.8))
+      : 8.8;
+    const liveRadiusM = Math.max(
+      1e-16,
+      Math.min(selfGravCfg.boundingRadiusM * 2.0, liveEffSimR * hScale)
+    );
+    const liveCoreRadiusM = Math.max(
+      1e-16,
+      Math.min(selfGravCfg.boundingRadiusM * 2.0, Math.max(0.012, r50Sim > 0 ? r50Sim * 1.5 : liveEffSimR) * hScale)
+    );
+    const estFusionPowerW = (ht?.peakEpsNucWPerKg || 0) * selfGravCfg.totalMassKg * 0.12;
+    return {
+      ...ht,
+      totalMassSolar: selfGravCfg.totalMassSolar,
+      meanRhoKgM3: selfGravCfg.meanRhoKgM3,
+      freeFallTimeS: selfGravCfg.freeFallTimeS,
+      boundingRadiusM: selfGravCfg.boundingRadiusM,
+      hydroOriginM: [...hOrigin],
+      hydroScaleM: hScale,
+      liveComSiM,
+      liveCorePosSiM,
+      liveRadiusM,
+      liveCoreRadiusM,
+      particleCount: selfGravHydroEngine.count,
+      fusionPowerW: estFusionPowerW
+    };
+  };
+
   const makeInitialTelemetry = () => {
     let initMaxT = compiled.environment.ambientTempK;
     for (const b of compiled.bodies) initMaxT = Math.max(initMaxT, b.avgTempK);
@@ -2635,17 +2683,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       eshkolReceipt: null,
       mpm: mpmOp.getTelemetry(),
       chemistry: chemOp.getTelemetry(),
-      stellarHydro: selfGravHydroEngine ? {
-        ...lastHydroTelemetry,
-        totalMassSolar: selfGravCfg.totalMassSolar,
-        meanRhoKgM3: selfGravCfg.meanRhoKgM3,
-        freeFallTimeS: selfGravCfg.freeFallTimeS,
-        boundingRadiusM: selfGravCfg.boundingRadiusM,
-        hydroOriginM: [...selfGravCfg.hydroOriginM],
-        hydroScaleM: selfGravCfg.hydroScaleM,
-        particleCount: selfGravHydroEngine.count,
-        fusionPowerW: (lastHydroTelemetry?.peakEpsNucWPerKg || 0) * selfGravCfg.totalMassKg * 0.12
-      } : null,
+      stellarHydro: buildStellarHydroTelemetrySnapshot(lastHydroTelemetry),
       bodies: compiled.bodies.map((b) => ({
         bodyIdx: b.bodyIdx,
         pos: b.posSi ? [...b.posSi] : [...b.pos],
@@ -2753,26 +2791,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       if (compiled.bodyCount === 0 && compiled.continuumParts.length === 0) {
         simTimeS += safeAstroDtS;
         stepCount += 1;
-        const ht = lastHydroTelemetry || selfGravHydroEngine.getTelemetry();
-        const estFusionPowerW = (ht?.peakEpsNucWPerKg || 0) * selfGravCfg.totalMassKg * 0.12;
+        const shSnap = buildStellarHydroTelemetrySnapshot(lastHydroTelemetry);
         lastTelemetry = {
           ...lastTelemetry,
           simTimeS,
           chartSimTimeS: simTimeS / Math.max(1e-12, timeScaleS),
           stepCount,
-          maxSolidTempK: ht?.coreTempK || selfGravCfg.meanTempK,
-          fusionPowerW: estFusionPowerW,
-          stellarHydro: {
-            ...ht,
-            totalMassSolar: selfGravCfg.totalMassSolar,
-            meanRhoKgM3: selfGravCfg.meanRhoKgM3,
-            freeFallTimeS: selfGravCfg.freeFallTimeS,
-            boundingRadiusM: selfGravCfg.boundingRadiusM,
-            hydroOriginM: [...selfGravCfg.hydroOriginM],
-            hydroScaleM: selfGravCfg.hydroScaleM,
-            particleCount: selfGravHydroEngine.count,
-            fusionPowerW: estFusionPowerW
-          }
+          maxSolidTempK: shSnap?.coreTempK || selfGravCfg.meanTempK,
+          fusionPowerW: shSnap?.fusionPowerW || 0,
+          stellarHydro: shSnap
         };
         return lastTelemetry;
       }
@@ -3145,17 +3172,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         eshkolReceipt: decodeEshkolReceiptWords(rArr, { enabled: eshkolClosuresEnabled }),
         mpm: mpmTel,
         chemistry: chemTel,
-        stellarHydro: selfGravHydroEngine ? {
-          ...(lastHydroTelemetry || selfGravHydroEngine.getTelemetry()),
-          totalMassSolar: selfGravCfg.totalMassSolar,
-          meanRhoKgM3: selfGravCfg.meanRhoKgM3,
-          freeFallTimeS: selfGravCfg.freeFallTimeS,
-          boundingRadiusM: selfGravCfg.boundingRadiusM,
-          hydroOriginM: [...selfGravCfg.hydroOriginM],
-          hydroScaleM: selfGravCfg.hydroScaleM,
-          particleCount: selfGravHydroEngine.count,
-          fusionPowerW: ((lastHydroTelemetry || selfGravHydroEngine.getTelemetry())?.peakEpsNucWPerKg || 0) * selfGravCfg.totalMassKg * 0.12
-        } : null,
+        stellarHydro: buildStellarHydroTelemetrySnapshot(lastHydroTelemetry),
         meltedBodyCount,
         vaporizedBodyCount,
         bodies: bodyStates

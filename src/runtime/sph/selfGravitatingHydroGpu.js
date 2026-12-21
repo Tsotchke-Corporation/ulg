@@ -135,7 +135,7 @@ struct HydroParams {
 @group(0) @binding(4) var<storage, read_write> hydro_grid: array<vec4<f32>>;
 // Pluggable 2D (log10 rho, log10 T) EOS & opacity closure table
 @group(0) @binding(5) var<storage, read> eos_table: array<EosClosureCell>;
-// 16 atomic<u32> global diagnostic telemetry slots (64 B)
+// 32 atomic<u32> global diagnostic telemetry slots (128 B: physics + live COM, dense core, & radial quantiles)
 @group(0) @binding(6) var<storage, read_write> telemetry: array<atomic<u32>>;
 @group(0) @binding(7) var<uniform> params: HydroParams;
 
@@ -181,7 +181,7 @@ fn sample_eos_table(log_rho: f32, log_t: f32) -> EosClosureCell {
 @compute @workgroup_size(64)
 fn sgh_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
-  if (i < 16u) {
+  if (i < 32u) {
     let is_peak_slot = (i <= 2u || i == 14u);
     if (!is_peak_slot || params.reset_peaks != 0u) {
       atomicStore(&telemetry[i], 0u);
@@ -410,13 +410,19 @@ fn sgh_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p = src_particles[idx];
   let self_pm = p.pos_mass;
   let self_vs = p.vel_smooth;
+  let com_pos = ss_acc_phi[params.count].xyz;
+  let com_vel = ss_acc_phi[params.count + 1u].xyz;
+  let com_next = com_pos + com_vel * params.dt;
+  if (idx == 0u) {
+    atomicStore(&telemetry[16u], bitcast<u32>(com_next.x));
+    atomicStore(&telemetry[17u], bitcast<u32>(com_next.y));
+    atomicStore(&telemetry[18u], bitcast<u32>(com_next.z));
+  }
   if (!(self_pm.w > 0.0)) {
     dst_particles[idx] = p;
     return;
   }
 
-  let com_pos = ss_acc_phi[params.count].xyz;
-  let com_vel = ss_acc_phi[params.count + 1u].xyz;
   let self_rel = self_pm.xyz - com_pos;
   let self_vrel_sys = self_vs.xyz - com_vel;
 
@@ -653,10 +659,61 @@ fn sgh_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (pNuc_frac > 0.08) {
     atomicAdd(&telemetry[14u], 1u);
   }
+  // 10. Live GPU COM-relative radial quantiles & density-weighted core centroid (100% translation-invariant!)
+  let next_rel_com = pos - com_next;
+  let r_next_com = length(next_rel_com);
+  let r_com_u = u32(clamp(r_next_com * 1000.0, 0.0, 100000.0));
+  atomicAdd(&telemetry[19u], r_com_u);
+  atomicMax(&telemetry[20u], r_com_u);
+  let hist_slot = select(
+    select(
+      select(
+        select(
+          select(
+            select(27u, 26u, r_next_com < 6.0),
+            25u, r_next_com < 2.4
+          ),
+          24u, r_next_com < 0.8
+        ),
+        23u, r_next_com < 0.25
+      ),
+      22u, r_next_com < 0.08
+    ),
+    21u, r_next_com < 0.025
+  );
+  atomicAdd(&telemetry[hist_slot], 1u);
+  let w_core = u32(clamp(log2(max(1.0, rho_ratio)) * 4.0, 0.0, 32.0));
+  if (w_core > 0u) {
+    let inv_2box = 1.0 / max(1e-4, 2.0 * params.box_half);
+    let u_c = clamp((next_rel_com + vec3<f32>(params.box_half)) * inv_2box, vec3<f32>(0.0), vec3<f32>(1.0));
+    atomicAdd(&telemetry[28u], u32(round(u_c.x * 2048.0)) * w_core);
+    atomicAdd(&telemetry[29u], u32(round(u_c.y * 2048.0)) * w_core);
+    atomicAdd(&telemetry[30u], u32(round(u_c.z * 2048.0)) * w_core);
+    atomicAdd(&telemetry[31u], w_core);
+  }
 }
 `;
 
-function decodeHydroTelemetry(u32, count, totalMassSolar, hadNuclearBounce) {
+const HYDRO_RADIAL_HIST_EDGES = [0.0, 0.025, 0.08, 0.25, 0.80, 2.40, 6.00];
+
+function interpolateHydroRadialQuantile(histCounts, totalCount, qFrac, maxRadiusSim) {
+  if (!(totalCount > 0)) return 0;
+  const target = Math.max(0, Math.min(totalCount, totalCount * qFrac));
+  let cum = 0;
+  for (let b = 0; b < 7; b += 1) {
+    const c = histCounts[b] || 0;
+    const lo = HYDRO_RADIAL_HIST_EDGES[b];
+    const hi = b < 6 ? HYDRO_RADIAL_HIST_EDGES[b + 1] : Math.max(6.001, maxRadiusSim);
+    if (cum + c >= target && c > 0) {
+      const frac = Math.max(0, Math.min(1, (target - cum) / c));
+      return lo + (hi - lo) * frac;
+    }
+    cum += c;
+  }
+  return maxRadiusSim;
+}
+
+function decodeHydroTelemetry(u32, count, totalMassSolar, hadNuclearBounce, boxHalf = 14.0) {
   const n = Math.max(1, count);
   const coreCount = Math.max(1, u32[10]);
   const coreLogT = Math.max(1.15, (u32[0] || 1400) / 1000);
@@ -674,6 +731,46 @@ function decodeHydroTelemetry(u32, count, totalMassSolar, hadNuclearBounce) {
   const coreGammaEff = u32[10] > 0 ? (u32[15] || 1667) / (coreCount * 1000) : 5 / 3;
   const shockCount = u32[13] || 0;
   const nuclearBounceCount = u32[14] || 0;
+
+  let comSim = [0, 0, 0];
+  let meanRadiusSim = 0;
+  let maxRadiusSim = 0;
+  let r50Sim = 0;
+  let r90Sim = 0;
+  let corePosSim = [0, 0, 0];
+  if (u32.length >= 32) {
+    const f32View = new Float32Array(u32.buffer, u32.byteOffset, u32.length);
+    comSim = [
+      Number.isFinite(f32View[16]) ? f32View[16] : 0,
+      Number.isFinite(f32View[17]) ? f32View[17] : 0,
+      Number.isFinite(f32View[18]) ? f32View[18] : 0
+    ];
+    meanRadiusSim = (u32[19] || 0) / (n * 1000);
+    maxRadiusSim = (u32[20] || 0) / 1000;
+    const histCounts = [u32[21] || 0, u32[22] || 0, u32[23] || 0, u32[24] || 0, u32[25] || 0, u32[26] || 0, u32[27] || 0];
+    const histTot = histCounts[0] + histCounts[1] + histCounts[2] + histCounts[3] + histCounts[4] + histCounts[5] + histCounts[6];
+    if (histTot > 0) {
+      r50Sim = interpolateHydroRadialQuantile(histCounts, histTot, 0.50, maxRadiusSim);
+      r90Sim = interpolateHydroRadialQuantile(histCounts, histTot, 0.90, maxRadiusSim);
+    } else {
+      r50Sim = meanRadiusSim;
+      r90Sim = Math.max(meanRadiusSim, maxRadiusSim);
+    }
+    const coreW = u32[31] || 0;
+    const safeBox = Math.max(1e-4, Number(boxHalf) || 14.0);
+    if (coreW > 0) {
+      const dx = ((u32[28] / coreW) / 2048.0) * (2.0 * safeBox) - safeBox;
+      const dy = ((u32[29] / coreW) / 2048.0) * (2.0 * safeBox) - safeBox;
+      const dz = ((u32[30] / coreW) / 2048.0) * (2.0 * safeBox) - safeBox;
+      corePosSim = [
+        comSim[0] + (Number.isFinite(dx) ? dx : 0),
+        comSim[1] + (Number.isFinite(dy) ? dy : 0),
+        comSim[2] + (Number.isFinite(dz) ? dz : 0)
+      ];
+    } else {
+      corePosSim = [...comSim];
+    }
+  }
 
   const coreTempK = Math.pow(10, coreLogT);
   const coreRhoKgM3 = Math.pow(10, coreLogRho);
@@ -758,7 +855,13 @@ function decodeHydroTelemetry(u32, count, totalMassSolar, hadNuclearBounce) {
     schwarzschildRadiusM,
     photosphereTempK,
     photosphereSrgb,
-    stage
+    stage,
+    comSim,
+    corePosSim,
+    meanRadiusSim,
+    r50Sim,
+    r90Sim,
+    maxRadiusSim
   };
 }
 
@@ -807,6 +910,7 @@ export function createSelfGravitatingHydroEngine({
     let maxLogT = 1.2;
     let maxLogRho = baseLogRho;
     let sumFH2 = 0; let sumXH = 0; let sumXHe = 0; let sumXZ = 0;
+    let cx = 0; let cy = 0; let cz = 0; let mTot = 0;
     for (let i = 0; i < particleCount; i += 1) {
       const o = i * HYDRO_PARTICLE_STRIDE_FLOATS;
       if (bodies[o + 8] > maxLogT) maxLogT = bodies[o + 8];
@@ -815,8 +919,15 @@ export function createSelfGravitatingHydroEngine({
       sumXH += bodies[o + 10];
       sumXHe += bodies[o + 14];
       sumXZ += bodies[o + 15];
+      const m = Math.max(0, bodies[o + 3] || 0);
+      cx += (bodies[o + 0] || 0) * m;
+      cy += (bodies[o + 1] || 0) * m;
+      cz += (bodies[o + 2] || 0) * m;
+      mTot += m;
     }
-    const u32 = new Uint32Array(16);
+    if (mTot > 0) { cx /= mTot; cy /= mTot; cz /= mTot; }
+    const u32 = new Uint32Array(32);
+    const f32View = new Float32Array(u32.buffer);
     u32[0] = Math.round(maxLogT * 1000);
     u32[1] = Math.round((maxLogRho + 20) * 1000);
     u32[4] = Math.round(sumFH2 * 1000);
@@ -827,7 +938,23 @@ export function createSelfGravitatingHydroEngine({
     u32[11] = Math.round((sumXZ / particleCount) * 1000);
     u32[12] = Math.round((sumXH / particleCount) * 1000);
     u32[15] = 1667;
-    return decodeHydroTelemetry(u32, particleCount, totalMassSolar, false);
+    f32View[16] = cx;
+    f32View[17] = cy;
+    f32View[18] = cz;
+    let sumR = 0;
+    let maxR = 0;
+    for (let i = 0; i < particleCount; i += 1) {
+      const o = i * HYDRO_PARTICLE_STRIDE_FLOATS;
+      const r = Math.hypot((bodies[o + 0] || 0) - cx, (bodies[o + 1] || 0) - cy, (bodies[o + 2] || 0) - cz);
+      const rU = Math.round(Math.max(0, Math.min(100000, r * 1000)));
+      sumR += rU;
+      if (rU > maxR) maxR = rU;
+      const slot = r < 0.025 ? 21 : (r < 0.08 ? 22 : (r < 0.25 ? 23 : (r < 0.80 ? 24 : (r < 2.40 ? 25 : (r < 6.00 ? 26 : 27)))));
+      u32[slot] += 1;
+    }
+    u32[19] = sumR;
+    u32[20] = maxR;
+    return decodeHydroTelemetry(u32, particleCount, totalMassSolar, false, boxHalf);
   }
 
   let lastTelemetry = makeInitialTelemetry(hostSeedBodies);
@@ -852,8 +979,8 @@ export function createSelfGravitatingHydroEngine({
   const hydroAccumBuf = device.createBuffer({ label: `${label}-hydro-accum`, size: HYDRO_ACCUM_I32 * 4, usage: USAGE_STORAGE });
   const hydroGridBuf = device.createBuffer({ label: `${label}-hydro-grid`, size: HYDRO_COUNT * 2 * 16, usage: USAGE_STORAGE });
   const eosTableBuf = device.createBuffer({ label: `${label}-eos-table`, size: table.data.byteLength, usage: USAGE_STORAGE | USAGE_COPY_DST });
-  const telemetryBuf = device.createBuffer({ label: `${label}-telemetry`, size: 64, usage: USAGE_STORAGE | USAGE_COPY_SRC });
-  const telemetryStagingBuf = device.createBuffer({ label: `${label}-telemetry-staging`, size: 64, usage: USAGE_COPY_DST | USAGE_MAP_READ });
+  const telemetryBuf = device.createBuffer({ label: `${label}-telemetry`, size: 128, usage: USAGE_STORAGE | USAGE_COPY_SRC });
+  const telemetryStagingBuf = device.createBuffer({ label: `${label}-telemetry-staging`, size: 128, usage: USAGE_COPY_DST | USAGE_MAP_READ });
   const paramsBuf = device.createBuffer({ label: `${label}-params`, size: 96, usage: USAGE_UNIFORM | USAGE_COPY_DST });
   const bodyStagingBuf = device.createBuffer({ label: `${label}-body-staging`, size: byteLength, usage: USAGE_COPY_DST | USAGE_MAP_READ });
 
@@ -872,7 +999,7 @@ export function createSelfGravitatingHydroEngine({
     computeBufferBinding(7, 'uniform')
   ];
   const mk = (entryPoint) => createCachedExplicitComputePipeline(device, {
-    cacheKey: `ulg-self-gravitating-hydro-${entryPoint}.v26-cic-grad-ss-atlas`,
+    cacheKey: `ulg-self-gravitating-hydro-${entryPoint}.v27-cic-grad-ss-atlas-com-radii`,
     label: `ulg-self-gravitating-hydro-${entryPoint}`,
     code: selfGravitatingHydroWgsl,
     entryPoint,
@@ -996,7 +1123,7 @@ export function createSelfGravitatingHydroEngine({
 
     const doTelRead = readTelemetry && !telemetryMapInFlight;
     if (doTelRead) {
-      enc.copyBufferToBuffer(telemetryBuf, 0, telemetryStagingBuf, 0, 64);
+      enc.copyBufferToBuffer(telemetryBuf, 0, telemetryStagingBuf, 0, 128);
     }
     resetPeaksNextStep = doTelRead;
     device.queue.submit([enc.finish()]);
@@ -1013,7 +1140,7 @@ export function createSelfGravitatingHydroEngine({
         if (snap[14] > 4 && Math.pow(10, (snap[0] || 1400) / 1000) >= 1.5e8) {
           hadNuclearBounce = true;
         }
-        lastTelemetry = decodeHydroTelemetry(snap, particleCount, totalMassSolar, hadNuclearBounce);
+        lastTelemetry = decodeHydroTelemetry(snap, particleCount, totalMassSolar, hadNuclearBounce, boxHalf);
       } finally {
         telemetryMapInFlight = false;
       }

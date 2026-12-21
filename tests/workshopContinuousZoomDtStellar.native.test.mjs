@@ -664,6 +664,166 @@ test('ULG Workshop continuous 40-OOM wheel zoom, multi-scale dt (days/years/kyr/
     assert.ok(floorGravProof.yAfterLiveGrav > 0.08 && floorGravProof.yAfterLiveGrav < 0.25, `Re-enabling Global Gravity live must drop sphere onto y=0 floor (got y=${floorGravProof.yAfterLiveGrav} m)`);
     assert.equal(floorGravProof.feNucStatus, 'dormant', 'Fe sphere must show neutronics-2g DORMANT in Law Graph');
 
+    // ---- PART 6: Evolved Collapsed H-2 Star (exact user JSON) Live GPU COM/Radius Selection & 29 AU -> Star Zoom Proof ----
+    const evolvedStarSetup = await page.evaluate(async () => {
+      const api = window.__ulgWorkshop;
+      api.loadAssembly({
+        schema: 'ulg.workshop.emergent-assembly.v1',
+        id: 'custom-mxxvo67y',
+        name: 'Custom Machine',
+        description: 'Built from scratch out of pure ULG Gate 1–2 material primitives.',
+        environment: 'deep_space',
+        parts: [{
+          id: 'part-2-r43i',
+          name: 'Al Sphere 1',
+          shape: 'Sphere',
+          material: 'H',
+          isotope: 'H-2',
+          pos: [0, 0, 0],
+          rotDeg: [0, 0, 0],
+          scale: [20940000000, 20940000000, 20940000000],
+          customMesh: null,
+          innerRadiusRatio: 0.68,
+          teeth: 12,
+          weldGroupId: null,
+          isStatic: false,
+          tempK: 300,
+          initVel: [0, 0, 0],
+          initAngVel: [0, 0, 0],
+          magnetizationT: [0, 0, 0],
+          coilCurrentA: 0,
+          cavityFill: 'none',
+          continuum: false,
+          densityKgM3: null
+        }],
+        eshkolClosure: null,
+        workingScaleM: 4330967833735.1978
+      });
+      api.setMode('simulate');
+      // Evolve ~46.5 yr so H-2 collapses >100x into a hot dense core and drifts off [0,0,0]!
+      await api.stepOnce(300, 0.155 * 3.15576e7);
+      const tel = api.getTelemetry();
+      const sh = tel?.stellarHydro || null;
+
+      // Zoom back out to 29 AU (3.57e12 m) and pan slightly off-center (reproducing user's screenshot!)
+      api.setCameraDistance(3.573e12);
+      const canvas = document.getElementById('ws-canvas');
+      const rect = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, button: 2, clientX: rect.left + 260, clientY: rect.top + 260, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, button: 2, clientX: rect.left + 320, clientY: rect.top + 300, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, button: 2, clientX: rect.left + 320, clientY: rect.top + 300, bubbles: true }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      // Project live star center to exact CSS pixel
+      const { buildCameraViewProj } = await import('/src/demos/ulgWorkshopRenderer.js');
+      const cam = api.getCamera();
+      const vp = buildCameraViewProj(cam, rect.width / Math.max(1, rect.height));
+      const p = sh.liveCorePosSiM || sh.liveComSiM || [0, 0, 0];
+      const invS = 1.0 / vp.renderScale;
+      const dx = (p[0] - vp.renderOrigin[0]) * invS;
+      const dy = (p[1] - vp.renderOrigin[1]) * invS;
+      const dz = (p[2] - vp.renderOrigin[2]) * invS;
+      const m = vp.vp;
+      const cx = m[0] * dx + m[4] * dy + m[8] * dz + m[12];
+      const cy = m[1] * dx + m[5] * dy + m[9] * dz + m[13];
+      const cw = m[3] * dx + m[7] * dy + m[11] * dz + m[15];
+      return {
+        starPxX: rect.left + (0.5 + 0.5 * (cx / cw)) * rect.width,
+        starPxY: rect.top + (0.5 - 0.5 * (cy / cw)) * rect.height,
+        rectLeft: rect.left,
+        rectTop: rect.top,
+        rectW: rect.width,
+        rectH: rect.height,
+        coreTempK: sh?.coreTempK || 0,
+        stageId: sh?.stage?.id || '',
+        r50Sim: sh?.r50Sim ?? null,
+        r90Sim: sh?.r90Sim ?? null,
+        liveCorePosSiM: sh?.liveCorePosSiM || null,
+        liveRadiusM: sh?.liveRadiusM ?? null,
+        farCamDist: cam.distance
+      };
+    });
+    // Click 10 CSS px off center on the glowing star dot's outer halo at 29 AU!
+    await page.mouse.click(evolvedStarSetup.starPxX + 10, evolvedStarSetup.starPxY);
+    await page.waitForTimeout(100);
+    await saveShot('h2_01_29au_locked');
+
+    const afterHaloClick = await page.evaluate(() => ({
+      tracked: window.__ulgWorkshop.getTrackedObject(),
+      hudTrackVisible: !document.getElementById('hud-track')?.classList.contains('hidden'),
+      hudZoomVisible: !document.getElementById('hud-track-zoom')?.classList.contains('hidden')
+    }));
+
+    // Click the HUD "⌖ Zoom" button to smoothly fly across 3+ OOM straight onto the collapsed drifted star!
+    await page.click('#hud-track-zoom');
+    await page.waitForTimeout(950);
+    await saveShot('h2_02_zoomed_closeup_star');
+
+    const afterZoomIn = await page.evaluate(() => {
+      const api = window.__ulgWorkshop;
+      const cam = api.getCamera();
+      const tr = api.getTrackedObject();
+      const sc = api.getScaleState();
+      const sh = api.getTelemetry()?.stellarHydro;
+      return {
+        cam,
+        tracked: tr,
+        workingScaleM: sc.workingScaleM,
+        liveCorePosSiM: sh?.liveCorePosSiM,
+        liveRadiusM: sh?.liveRadiusM
+      };
+    });
+
+    // Clicking empty space in the corner while zoomed INSIDE the old t=0 2.094e10 m ghost sphere MUST unlock cleanly!
+    await page.mouse.click(evolvedStarSetup.rectLeft + 48, evolvedStarSetup.rectTop + evolvedStarSetup.rectH - 48);
+    await page.waitForTimeout(80);
+    const afterEmptyInsideGhost = await page.evaluate(() => window.__ulgWorkshop.getTrackedObject());
+
+    // Zoom back out to 29 AU while UNLOCKED and click Frame ("⌖") -> MUST jump right onto evolved star (< 5e9 m), NEVER stay stuck at 3.57e12 m!
+    const afterUnlockedFrame = await page.evaluate(() => {
+      const api = window.__ulgWorkshop;
+      api.setCameraDistance(3.573e12);
+      document.getElementById('btn-cam-frame')?.click();
+      return {
+        cam: api.getCamera(),
+        workingScaleM: api.getScaleState().workingScaleM
+      };
+    });
+
+    console.log('WORKSHOP_EVOLVED_H2_PICK_ZOOM=' + JSON.stringify({
+      setup: {
+        coreTempK: Math.round(evolvedStarSetup.coreTempK),
+        stageId: evolvedStarSetup.stageId,
+        r50Sim: +Number(evolvedStarSetup.r50Sim).toFixed(4),
+        r90Sim: +Number(evolvedStarSetup.r90Sim).toFixed(4),
+        liveCorePosSiM: evolvedStarSetup.liveCorePosSiM,
+        liveRadiusM: evolvedStarSetup.liveRadiusM
+      },
+      afterHaloClick,
+      afterZoomIn: {
+        dist: afterZoomIn.cam.distance,
+        target: afterZoomIn.cam.target,
+        workingScaleM: afterZoomIn.workingScaleM
+      },
+      afterEmptyInsideGhost,
+      afterUnlockedFrameDist: afterUnlockedFrame.cam.distance
+    }));
+
+    assert.ok(evolvedStarSetup.coreTempK >= 1e6, `Evolved H-2 core must reach fusion-ignition >= 1 MK (got ${evolvedStarSetup.coreTempK})`);
+    assert.ok(evolvedStarSetup.liveRadiusM > 0 && evolvedStarSetup.liveRadiusM < 0.5 * 20940000000, `Live collapsed radius must shrink well below initial 2.094e10 m (got ${evolvedStarSetup.liveRadiusM})`);
+    assert.ok(afterHaloClick.tracked && afterHaloClick.tracked.kind === 'hydro', `10 px halo click at 29 AU must lock onto evolved H-2 star (${JSON.stringify(afterHaloClick)})`);
+    assert.equal(afterHaloClick.hudTrackVisible, true);
+    assert.equal(afterHaloClick.hudZoomVisible, true);
+    assert.ok(afterZoomIn.cam.distance < 5e9 && afterZoomIn.cam.distance < evolvedStarSetup.farCamDist * 0.005, `Zooming onto collapsed star must descend >200x from 29 AU down to < 5e9 m (got ${afterZoomIn.cam.distance})`);
+    const targetErrM = Math.hypot(
+      afterZoomIn.cam.target[0] - afterZoomIn.liveCorePosSiM[0],
+      afterZoomIn.cam.target[1] - afterZoomIn.liveCorePosSiM[1],
+      afterZoomIn.cam.target[2] - afterZoomIn.liveCorePosSiM[2]
+    );
+    assert.ok(targetErrM < Math.max(1e8, afterZoomIn.liveRadiusM * 0.5), `Orbit target must track live drifted star center (err=${targetErrM} m, target=${JSON.stringify(afterZoomIn.cam.target)}, live=${JSON.stringify(afterZoomIn.liveCorePosSiM)})`);
+    assert.equal(afterEmptyInsideGhost, null, 'Clicking empty space while inside stale t=0 cloud radius must unlock cleanly (no ghost back-wall trap)');
+    assert.ok(afterUnlockedFrame.cam.distance < 5e9, `Clicking Frame button from 29 AU must zoom right onto evolved collapsed star (got ${afterUnlockedFrame.cam.distance})`);
+
     assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);
 

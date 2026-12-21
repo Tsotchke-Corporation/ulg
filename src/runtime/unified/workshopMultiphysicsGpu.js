@@ -416,7 +416,9 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (imode == 1u && target_bi == i32(bi)) {
       let dp = clamp(u.interact0.xyz - b.pos_m.xyz, vec3<f32>(-0.25), vec3<f32>(0.25));
       b.pos_m = vec4<f32>(b.pos_m.xyz + dp * clamp(dt * 12.0, 0.0, 0.5), b.pos_m.w);
-      b.pos_m.y = max(0.05, b.pos_m.y);
+      if (dot(u.env_vec1.xyz, u.env_vec1.xyz) >= 0.25) {
+        b.pos_m.y = max(0.05, b.pos_m.y);
+      }
     }
     prev_bodies[bi * 4u + 2u] = vec4<f32>(0.0, 0.0, 0.0, q_rad_emit);
     prev_bodies[bi * 4u + 3u] = vec4<f32>(0.0, 0.0, 0.0, st_next.x);
@@ -2108,6 +2110,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     domainMaxM: compiled.domainMaxM,
     globalBaseLevel: scaleChart.globalBaseLevel,
     chartScaleM,
+    timeScaleS,
     chartOriginM,
     mpmDomainMinM: [
       compiled.domainMinM[0] - mpmPadX,
@@ -2261,10 +2264,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   const uAb0 = new ArrayBuffer(192);
   const uAb1 = new ArrayBuffer(192);
+  const initFloorEnabled = compiled.environment.floorEnabled !== false;
+  const initGravityEnabled = compiled.environment.gravityEnabled !== false;
+  const initFloorD = initFloorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e9;
   let dynEnv = {
+    floorEnabled: initFloorEnabled,
+    gravityEnabled: initGravityEnabled,
     gravityVec: [0, initGravityYChart, 0],
-    floorPlaneNormal: [0, 1, 0],
-    floorPlaneD: scaleChart.floorYChart || 0.0,
+    floorPlaneNormal: initFloorEnabled ? [0, 1, 0] : [0, 0, 0],
+    floorPlaneD: initFloorD,
     ambientPressurePa: compiled.environment.ambientPressurePa,
     ambientTempK: compiled.environment.ambientTempK,
     floorMuScale: compiled.environment.floorMuScale,
@@ -2391,6 +2399,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       // dry-air/vacuum fast-spectrum metallic assemblies have ~36:1 diffusivity jump across metal-air boundaries (12 sweeps).
       sorSweeps: compiled.activePhysics.h2o ? 10 : 12,
       sorOmega: 1.35,
+      chartScaleM,
+      timeScaleS,
       active: true,
       after: [rasterOp.id]
     }))
@@ -2425,7 +2435,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     after: mpmAfter,
     substeps: compiled.continuumParts.length > 0 ? 12 : 4,
     xpbdIters: compiled.continuumParts.length > 0 ? 4 : 0,
-    floorYM: 0.0,
+    floorYM: initFloorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6,
     muFriction: 0.45 * compiled.environment.floorMuScale,
     velDragS1: 0.08,
     ambientTempK: compiled.environment.ambientTempK,
@@ -2883,8 +2893,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       const bndMaxAer = Number.isFinite(mArr[37]) ? mArr[37] : 0;
       const annMaxAer = Number.isFinite(mArr[38]) ? mArr[38] : 0;
       const annMaxT = Number.isFinite(mArr[39]) ? mArr[39] : dynEnv.ambientTempK;
-      const stepFissW = Number.isFinite(mArr[13]) ? Math.max(0, mArr[13]) : 0;
-      totalFissionEnergyJ += stepFissW * safeDtFrame;
+      const rawFissW = Number.isFinite(mArr[13]) ? Math.max(0, mArr[13]) : 0;
+      const stepFissW = rawFissW * (isIdentityChart ? 1.0 : (scaleChart.massScaleKg || 1.0));
+      totalFissionEnergyJ += stepFissW * (safeDtFrame * timeScaleS);
       if (stepFissW > peakFissionPowerSeenW) peakFissionPowerSeenW = stepFissW;
 
       // Feed live GPU wave/wind speed into FVM CFL controller strictly when supersonic blast/plasma waves are
@@ -3239,21 +3250,51 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   function setEnvironment(next = {}) {
     if (!next || typeof next !== 'object') return;
+    if (typeof next.floorEnabled === 'boolean') {
+      dynEnv.floorEnabled = next.floorEnabled;
+      dynEnv.floorPlaneNormal = next.floorEnabled ? [0, 1, 0] : [0, 0, 0];
+      dynEnv.floorPlaneD = next.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e9;
+      if (mpmOp && typeof mpmOp.setParams === 'function') {
+        mpmOp.setParams({ floorYM: next.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6 });
+      }
+    }
+    if (typeof next.gravityEnabled === 'boolean') {
+      dynEnv.gravityEnabled = next.gravityEnabled;
+      if (!next.gravityEnabled) {
+        dynEnv.gravityVec = [0, 0, 0];
+      } else if (!Array.isArray(next.gravityVec) && !Number.isFinite(Number(next.gravityY))) {
+        const baseG = Number.isFinite(Number(compiled.environment?.baseGravityY))
+          ? Number(compiled.environment.baseGravityY)
+          : -9.81;
+        dynEnv.gravityVec = [0, baseG * gravAccelScale, 0];
+      }
+    }
     if (Array.isArray(next.gravityVec) && next.gravityVec.length === 3) {
       dynEnv.gravityVec = [
         (Number(next.gravityVec[0]) || 0) * gravAccelScale,
         (Number(next.gravityVec[1]) || 0) * gravAccelScale,
         (Number(next.gravityVec[2]) || 0) * gravAccelScale
       ];
+      dynEnv.gravityEnabled = Math.hypot(dynEnv.gravityVec[0], dynEnv.gravityVec[1], dynEnv.gravityVec[2]) > 1e-6;
     } else if (Number.isFinite(Number(next.gravityY))) {
       dynEnv.gravityVec = [0, Number(next.gravityY) * gravAccelScale, 0];
+      dynEnv.gravityEnabled = Math.abs(Number(next.gravityY)) > 1e-6;
+    }
+    if (typeof world.setGravityY === 'function') {
+      world.setGravityY(dynEnv.gravityVec[1]);
     }
     if (Array.isArray(next.floorPlaneNormal) && next.floorPlaneNormal.length === 3) {
       const nx = Number(next.floorPlaneNormal[0]) || 0;
-      const ny = Number(next.floorPlaneNormal[1]) || 1;
+      const ny = Number(next.floorPlaneNormal[1]) || 0;
       const nz = Number(next.floorPlaneNormal[2]) || 0;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      dynEnv.floorPlaneNormal = [nx / nl, ny / nl, nz / nl];
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 1e-4) {
+        dynEnv.floorPlaneNormal = [nx / nl, ny / nl, nz / nl];
+        dynEnv.floorEnabled = true;
+      } else {
+        dynEnv.floorPlaneNormal = [0, 0, 0];
+        dynEnv.floorEnabled = false;
+      }
     }
     if (Number.isFinite(Number(next.floorPlaneD))) {
       const dSi = Number(next.floorPlaneD);
@@ -3367,6 +3408,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get simTimeS() { return simTimeS; },
     get stepCount() { return stepCount; },
     getTelemetry: () => lastTelemetry,
+    getEnvironment: () => ({
+      ...dynEnv,
+      gravityVec: [...dynEnv.gravityVec],
+      floorPlaneNormal: [...dynEnv.floorPlaneNormal],
+      windVecMS: [...dynEnv.windVecMS]
+    }),
     setEnvironment,
     setBodyPose,
     setInteraction,

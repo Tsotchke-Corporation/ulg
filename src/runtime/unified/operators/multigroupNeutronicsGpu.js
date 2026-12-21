@@ -868,12 +868,14 @@ ${UNIFIED_NEUTRON_ABI_WGSL}
 ${UNIFIED_SOLID_VOXEL_WGSL}
 
 struct VoxelNucParams {
-  // x = dt_s, y = sor_omega, z = color_bit (0/1), w = body_count
+  // x = dt_s (chart), y = sor_omega, z = color_bit (0/1), w = body_count
   p0: vec4<f32>,
-  // xyz = finer child exclusion minM (m), w = has_parent (1.0/0.0)
+  // xyz = finer child exclusion minM (chart), w = has_parent (1.0/0.0)
   p1: vec4<f32>,
-  // xyz = finer child exclusion maxM (m), w = has_child (1.0/0.0)
+  // xyz = finer child exclusion maxM (chart), w = has_child (1.0/0.0)
   p2: vec4<f32>,
+  // x = chart_scale_m (SI m per chart unit; 1.0 at L=0), y = time_scale_s (SI s per chart unit; 1.0 at L=0), z/w = reserved
+  p3: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
@@ -1050,8 +1052,11 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let color = u32(round(vp.p0.z)) & 1u;
   if (((gid.x + gid.y + gid.z) & 1u) != color) { return; }
   let idx = vn_idx(gid.x, gid.y, gid.z);
-  let dt = max(1.0e-4, vp.p0.x);
+  let chart_scale_m = max(1.0e-15, vp.p3.x);
+  let time_scale_s = max(1.0e-12, vp.p3.y);
+  let dt = max(1.0e-4, vp.p0.x * time_scale_s);
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
+  let dx_si = dx * chart_scale_m; let dy_si = dy * chart_scale_m; let dz_si = dz * chart_scale_m;
   let has_parent = vp.p1.w > 0.5;
   let has_child = vp.p2.w > 0.5;
 
@@ -1071,8 +1076,8 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
       let iy_in = min(gid.y, ny - 2u);
       let iz_in = clamp(gid.z, 1u, nz - 2u);
       let in_phi = n_curr[vn_idx(ix_in, iy_in, iz_in)].phi_p;
-      let atten1 = 1.0 / (1.0 + max(dx, dz) / 0.90);
-      let atten2 = 1.0 / (1.0 + max(dx, dz) / 0.70);
+      let atten1 = 1.0 / (1.0 + max(dx_si, dz_si) / 0.90);
+      let atten2 = 1.0 / (1.0 + max(dx_si, dz_si) / 0.70);
       n_curr[idx].phi_p = vec4<f32>(in_phi.x * atten1, in_phi.y * atten2, 0.0, 0.0);
       return;
     }
@@ -1098,7 +1103,10 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let np_c = n_prev[idx];
   let nc = n_curr[idx];
-  let ix2 = 1.0 / (dx * dx); let iy2 = 1.0 / (dy * dy); let iz2 = 1.0 / (dz * dz);
+  let inv_dx_si = 1.0 / max(1.0e-12, dx_si);
+  let inv_dy_si = 1.0 / max(1.0e-12, dy_si);
+  let inv_dz_si = 1.0 / max(1.0e-12, dz_si);
+  let ix2 = inv_dx_si * inv_dx_si; let iy2 = inv_dy_si * inv_dy_si; let iz2 = inv_dz_si * inv_dz_si;
 
   let ixm = vn_idx(gid.x - 1u, gid.y, gid.z); let ixp = vn_idx(gid.x + 1u, gid.y, gid.z);
   let iym = vn_idx(gid.x, gid.y - 1u, gid.z); let iyp = vn_idx(gid.x, gid.y + 1u, gid.z);
@@ -1186,8 +1194,14 @@ fn voxel_neutronics_reduce_keff(@builtin(local_invocation_id) lid: vec3<u32>) {
   let tid = lid.x;
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   let n_tot = grid.dims.w;
-  let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
-  let ix2 = 1.0 / (dx * dx); let iy2 = 1.0 / (dy * dy); let iz2 = 1.0 / (dz * dz);
+  let chart_scale_m = max(1.0e-15, vp.p3.x);
+  let dx_si = grid.spacing_g.x * chart_scale_m;
+  let dy_si = grid.spacing_g.y * chart_scale_m;
+  let dz_si = grid.spacing_g.z * chart_scale_m;
+  let inv_dx_si = 1.0 / max(1.0e-12, dx_si);
+  let inv_dy_si = 1.0 / max(1.0e-12, dy_si);
+  let inv_dz_si = 1.0 / max(1.0e-12, dz_si);
+  let ix2 = inv_dx_si * inv_dx_si; let iy2 = inv_dy_si * inv_dy_si; let iz2 = inv_dz_si * inv_dz_si;
 
   var prod_s = 0.0;
   var loss_s = 0.0;
@@ -1270,7 +1284,8 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
     }
   }
   let idx = vn_idx(gid.x, gid.y, gid.z);
-  let dt = max(1.0e-4, vp.p0.x);
+  let time_scale_s = max(1.0e-12, vp.p3.y);
+  let dt = max(1.0e-4, vp.p0.x * time_scale_s);
   let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
   let nc = n_curr[idx];
   let k_eff_global = n_curr[0u].prec1.w;
@@ -1321,7 +1336,9 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
       return;
     }
   }
-  let dt = max(1.0e-4, vp.p0.x);
+  let chart_scale_m = max(1.0e-15, vp.p3.x);
+  let time_scale_s = max(1.0e-12, vp.p3.y);
+  let dt = max(1.0e-4, vp.p0.x * time_scale_s);
   let vc = vox[idx];
   var fc = fluid_cells[idx];
   let xs = eval_solid_voxel_xs_at(gid.x, gid.y, gid.z);
@@ -1334,7 +1351,7 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (q_fiss > 1.0 && xs.fv > 0.005 && vc.occ_ids.y >= 0.0) {
     let bi = u32(round(vc.occ_ids.y));
     if (bi < bcnt) {
-      let q_core_w = clamp(0.85 * q_fiss * dvol, 0.0, 5.0e10);
+      let q_core_w = clamp(0.85 * q_fiss * dvol * time_scale_s, 0.0, 5.0e10 * max(1.0, time_scale_s));
       vn_atomic_add_f32(&wrenches[bi * 8u + 6u], q_core_w);
 
       // Bethe-Tait prompt-critical hydrodynamic / vapor-pressure disassembly recoil along -grad(q_fiss):
@@ -1360,7 +1377,9 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
           // Excess superheated energy density above 1,250 K drives Bethe-Tait vapor disassembly pressure P = gamma_G * e_excess
           let e_excess = max(0.0, (t_est_k - 1250.0) * 2.2e6);
           let p_shock = min(2.0e8, 0.35 * e_excess);
-          let f_disasm = (-gq / gq_len) * clamp(p_shock * (dvol / max(0.02, grid.spacing_g.x)), 0.0, 8.0e5);
+          let vel_scale_inv = time_scale_s / chart_scale_m;
+          let force_scale_chart = vel_scale_inv * vel_scale_inv;
+          let f_disasm = (-gq / gq_len) * clamp(p_shock * (dvol / max(0.02, grid.spacing_g.x)) * force_scale_chart, 0.0, 8.0e5 * max(1.0, force_scale_chart));
           let woff = bi * 8u;
           vn_atomic_add_f32(&wrenches[woff + 0u], f_disasm.x);
           vn_atomic_add_f32(&wrenches[woff + 1u], f_disasm.y);
@@ -1401,7 +1420,7 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (xs.sf1 + xs.sf2 <= 1.0e-4) {
         let bi_s = u32(round(vc.occ_ids.y));
         if (bi_s < bcnt) {
-          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol, 0.0, 5.0e9));
+          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol * time_scale_s, 0.0, 5.0e9 * max(1.0, time_scale_s)));
         }
       }
     } else if (fc.prim.w > 0.5) {
@@ -1437,6 +1456,8 @@ function createSolidVoxelNeutronicsOperator(world, {
   after = [],
   sorSweeps = 16,
   sorOmega = 1.40,
+  chartScaleM = 1.0,
+  timeScaleS = 1.0,
   active = true
 } = {}) {
   const { device, grid } = world;
@@ -1502,7 +1523,7 @@ function createSolidVoxelNeutronicsOperator(world, {
         layout: bgl,
         entries: [
           { binding: 0, resource: hdrRes },
-          { binding: 1, resource: { buffer: pBuf, offset: slotIdx * PARAM_STRIDE, size: 48 } },
+          { binding: 1, resource: { buffer: pBuf, offset: slotIdx * PARAM_STRIDE, size: 64 } },
           { binding: 2, resource: voxRes },
           { binding: 3, resource: { buffer: world.materialBuf } },
           { binding: 4, resource: fRes },
@@ -1515,9 +1536,17 @@ function createSolidVoxelNeutronicsOperator(world, {
     }
     return bg;
   }
-  const state = { sorSweeps: Math.max(4, Math.trunc(sorSweeps)), sorOmega, active: Boolean(active) };
-  const pRed = new Float32Array(12);
-  const pBlk = new Float32Array(12);
+  const safeInitChartScaleM = (Number.isFinite(Number(chartScaleM)) && Number(chartScaleM) > 0) ? Number(chartScaleM) : 1.0;
+  const safeInitTimeScaleS = (Number.isFinite(Number(timeScaleS)) && Number(timeScaleS) > 0) ? Number(timeScaleS) : 1.0;
+  const state = {
+    sorSweeps: Math.max(4, Math.trunc(sorSweeps)),
+    sorOmega,
+    chartScaleM: safeInitChartScaleM,
+    timeScaleS: safeInitTimeScaleS,
+    active: Boolean(active)
+  };
+  const pRed = new Float32Array(16);
+  const pBlk = new Float32Array(16);
   let disposed = false;
 
   return Object.freeze({
@@ -1528,6 +1557,12 @@ function createSolidVoxelNeutronicsOperator(world, {
     prepareStep(w, dtS) {
       if (disposed) return;
       const safeDt = Math.max(1e-4, Number(dtS) || 1e-3);
+      const effChartScaleM = (Number.isFinite(Number(w?.chartScaleM)) && Number(w.chartScaleM) > 0)
+        ? Number(w.chartScaleM)
+        : state.chartScaleM;
+      const effTimeScaleS = (Number.isFinite(Number(w?.timeScaleS)) && Number(w.timeScaleS) > 0)
+        ? Number(w.timeScaleS)
+        : state.timeScaleS;
       const tree = w.schroederFieldTree;
       if (tree && tree.activeLevelCount >= 1) {
         const nLv = tree.activeLevelCount;
@@ -1537,16 +1572,16 @@ function createSolidVoxelNeutronicsOperator(world, {
           const hasChild = lv.globalLevel > 0 && i > 0 ? 1.0 : 0.0;
           const chMin = hasChild > 0.5 ? lv.childMinM : [1e9, 1e9, 1e9];
           const chMax = hasChild > 0.5 ? lv.childMaxM : [-1e9, -1e9, -1e9];
-          pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild]);
-          pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild]);
+          pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild, effChartScaleM, effTimeScaleS, 0.0, 0.0]);
+          pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, chMin[0], chMin[1], chMin[2], hasParent, chMax[0], chMax[1], chMax[2], hasChild, effChartScaleM, effTimeScaleS, 0.0, 0.0]);
           device.queue.writeBuffer(pRedBuf, lv.slotIdx * PARAM_STRIDE, pRed);
           device.queue.writeBuffer(pBlkBuf, lv.slotIdx * PARAM_STRIDE, pBlk);
         }
         tree.writeCouplingStepParams();
         return;
       }
-      pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0]);
-      pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0]);
+      pRed.set([safeDt, state.sorOmega, 0.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0, effChartScaleM, effTimeScaleS, 0.0, 0.0]);
+      pBlk.set([safeDt, state.sorOmega, 1.0, w.solidBodyCount || 0, 1e9, 1e9, 1e9, 0.0, -1e9, -1e9, -1e9, 0.0, effChartScaleM, effTimeScaleS, 0.0, 0.0]);
       device.queue.writeBuffer(pRedBuf, 0, pRed);
       device.queue.writeBuffer(pBlkBuf, 0, pBlk);
     },
@@ -1676,6 +1711,8 @@ export function createMultigroupNeutronicsOperator(world, {
   batemanTimeScale = 1.0, // Strict 1:1 SI physical time by default!
   sorSweeps = 16,
   sorOmega = 1.50,
+  chartScaleM = 1.0,
+  timeScaleS = 1.0,
   eFissJ = 0.0, // <=0 reads Gate 1 binding defect energy straight from world.materialBuf[fuelMatId].nuc2.z!
   fuelMatId = UNIFIED_MAT_IDS.UO2,
   fuelBankXsScale = 0.0,
@@ -1683,7 +1720,7 @@ export function createMultigroupNeutronicsOperator(world, {
   coreDisassemblyFrac = 0.0 // 0=intact solid lattice; 0..0.96=physical breach/melt core dispersal feedback
 } = {}) {
   if (useSolidVoxels && world?.hasSolidVoxels) {
-    return createSolidVoxelNeutronicsOperator(world, { id, after, sorSweeps, sorOmega, active });
+    return createSolidVoxelNeutronicsOperator(world, { id, after, sorSweeps, sorOmega, chartScaleM, timeScaleS, active });
   }
   const { device } = world;
   const mod = device.createShaderModule({ label: `${world.label}-neutronics-wgsl`, code: NEUTRONICS_WGSL });

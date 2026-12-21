@@ -10,6 +10,15 @@ preserving.
 
 ## 2026-12-21
 
+- Added Simulate-mode object picking & smooth orbit camera tracking, fixed
+  multi-scale 40-OOM U-235 neutronics chart scaling (`R = 1,112 m` and `600 m`
+  go prompt supercritical on first try while `U-238` stays subcritical), built
+  an interactive right-dock 12-node/26-edge SVG Entity Law Graph inspector
+  (`0` `innerHTML`), and added explicit `Floor Plane (y=0)` and
+  `Global Gravity` toggles across GPU PPF, MLS-MPM, FVM, and WebGPU rendering
+  on `feat/workshop-continuous-zoom-dt-stellar` (`3/3` Vulkan Workshop suites +
+  `6,340/6,340` `npm test` + `npm run build` PASS, local commit only).
+
 - Enabled continuous 40-OOM mousewheel/pinch zoom, multi-scale physical `dt`
   (`0.1 ms` through `days`, `years`, `kyr`, and `100 Myr`), and pure
   first-principles self-gravitating astrophysical cloud collapse to emergent

@@ -46,6 +46,8 @@ import {
   WORKSHOP_BODY_BYTES,
   WORKSHOP_SUB_BYTES,
   eulerDegToQuat,
+  quatMul,
+  quatNorm,
   quatRotateVec
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 
@@ -2612,11 +2614,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass1.setBindGroup(0, bgBg);
       pass1.draw(3);
     }
-    const hideFloorInDeepSpace = Boolean(
-      (session && session.selfGravitatingHydro)
-      || (activeCompiled?.environment?.id === 'deep_space')
+    const envFloorEnabled = typeof session?.getEnvironment === 'function'
+      ? (session.getEnvironment().floorEnabled !== false)
+      : (activeCompiled?.environment?.floorEnabled !== false);
+    const hideFloor = Boolean(
+      !envFloorEnabled
+      || (session && session.selfGravitatingHydro)
     );
-    if (!hideFloorInDeepSpace) {
+    if (!hideFloor) {
       pass1.setPipeline(floorPipe);
       pass1.setBindGroup(0, bgFloor);
       pass1.draw(6);
@@ -3051,73 +3056,90 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   return bestT;
 }
 
+function intersectPrimitivePoseAtRay(ray, { pos, quat, scale, shape, innerRadiusRatio = 0.65, customMesh = null }) {
+  const q = quatNorm(quat || [0, 0, 0, 1]);
+  const invQ = [-q[0], -q[1], -q[2], q[3]];
+  let ro = quatRotateVec(invQ, [ray.origin[0] - pos[0], ray.origin[1] - pos[1], ray.origin[2] - pos[2]]);
+  let rd = quatRotateVec(invQ, ray.dir);
+  const sc = scale || [0.1, 0.1, 0.1];
+  const charExt = Math.max(Math.abs(sc[0] || 0), Math.abs(sc[1] || 0), Math.abs(sc[2] || 0), 1e-16);
+  const labScale = charExt >= 0.015;
+
+  if (shape === 'CustomMesh' && customMesh) {
+    const hit = raycastWingsMeshLocal(customMesh, ro, rd, 'body');
+    return hit && Number.isFinite(hit.t) ? hit.t : Infinity;
+  }
+
+  if (shape === 'Tube') {
+    return intersectHollowTubeLocal(ro, rd, sc, innerRadiusRatio);
+  }
+
+  if (shape === 'Blade') {
+    // Exact inverse -0.45 rad Y twist matching vs_solid & sub_solid_sdf_local!
+    const c = Math.cos(-0.45);
+    const s = Math.sin(-0.45);
+    ro = [ro[0] * c - ro[2] * s, ro[1], ro[0] * s + ro[2] * c];
+    rd = [rd[0] * c - rd[2] * s, rd[1], rd[0] * s + rd[2] * c];
+  }
+
+  if (shape === 'Sphere') {
+    const r = labScale
+      ? Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3)
+      : Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+    const epsT = Math.max(1e-18, r * 1e-4);
+    const bDot = ro[0] * rd[0] + ro[1] * rd[1] + ro[2] * rd[2];
+    const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - r * r;
+    const disc = bDot * bDot - cDot;
+    if (disc < 0) return Infinity;
+    const sq = Math.sqrt(disc);
+    const t0 = -bDot - sq;
+    if (t0 > epsT) return t0;
+    const t1 = -bDot + sq;
+    return t1 > epsT ? t1 : Infinity;
+  }
+
+  // Exact local OBB slab intersection using physics-matched isotropic bounds across all 40 OOM!
+  const effSc = shape === 'Torus'
+    ? (() => {
+        const rOut = 0.5 * (sc[0] + sc[2]);
+        const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(1e-16, rOut * 0.72);
+        const rMin = labScale ? Math.max(0.012, Math.min(sc[1], rOut * 0.28)) : Math.max(1e-16, Math.min(sc[1], rOut * 0.28));
+        return [R + rMin, rMin, R + rMin];
+      })()
+    : (shape === 'Cylinder' || shape === 'Cone' || shape === 'Gear'
+      ? [0.5 * (sc[0] + sc[2]), sc[1], 0.5 * (sc[0] + sc[2])]
+      : sc);
+  let tmin = Math.max(1e-18, charExt * 1e-4);
+  let tmax = Math.max(1e6, charExt * 1e8);
+  for (let k = 0; k < 3; k += 1) {
+    if (Math.abs(rd[k]) < 1e-6) {
+      if (Math.abs(ro[k]) > effSc[k]) { tmin = Infinity; break; }
+    } else {
+      let t1 = (-effSc[k] - ro[k]) / rd[k];
+      let t2 = (effSc[k] - ro[k]) / rd[k];
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+    }
+  }
+  return tmin <= tmax ? tmin : Infinity;
+}
+
 export function pickPartHitAtRay(ray, parts = []) {
   let bestIdx = -1;
   let bestT = Infinity;
   for (let i = 0; i < parts.length; i += 1) {
     const p = parts[i];
-    const q = eulerDegToQuat(p.rotDeg);
-    const invQ = [-q[0], -q[1], -q[2], q[3]];
-    let ro = quatRotateVec(invQ, [ray.origin[0] - p.pos[0], ray.origin[1] - p.pos[1], ray.origin[2] - p.pos[2]]);
-    let rd = quatRotateVec(invQ, ray.dir);
-    const sc = p.scale;
-    const charExt = Math.max(Math.abs(sc[0] || 0), Math.abs(sc[1] || 0), Math.abs(sc[2] || 0), 1e-16);
-    const labScale = charExt >= 0.015;
-
-    if (p.shape === 'CustomMesh' && p.customMesh) {
-      const hit = raycastWingsMeshLocal(p.customMesh, ro, rd, 'body');
-      if (hit && hit.t < bestT) {
-        bestT = hit.t;
-        bestIdx = i;
-      }
-      continue;
-    }
-
-    if (p.shape === 'Tube') {
-      const tTube = intersectHollowTubeLocal(ro, rd, sc, p.innerRadiusRatio);
-      if (tTube < bestT) {
-        bestT = tTube;
-        bestIdx = i;
-      }
-      continue;
-    }
-
-    if (p.shape === 'Blade') {
-      // Exact inverse -0.45 rad Y twist matching vs_solid & sub_solid_sdf_local!
-      const c = Math.cos(-0.45);
-      const s = Math.sin(-0.45);
-      ro = [ro[0] * c - ro[2] * s, ro[1], ro[0] * s + ro[2] * c];
-      rd = [rd[0] * c - rd[2] * s, rd[1], rd[0] * s + rd[2] * c];
-    }
-
-    // Exact local OBB slab intersection using physics-matched isotropic bounds across all 40 OOM!
-    let effSc = p.shape === 'Sphere'
-      ? (() => { const r = labScale ? Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3) : Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3); return [r, r, r]; })()
-      : (p.shape === 'Torus'
-        ? (() => {
-            const rOut = 0.5 * (sc[0] + sc[2]);
-            const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(1e-16, rOut * 0.72);
-            const rMin = labScale ? Math.max(0.012, Math.min(sc[1], rOut * 0.28)) : Math.max(1e-16, Math.min(sc[1], rOut * 0.28));
-            return [R + rMin, rMin, R + rMin];
-          })()
-        : (p.shape === 'Cylinder' || p.shape === 'Cone' || p.shape === 'Gear'
-          ? [0.5 * (sc[0] + sc[2]), sc[1], 0.5 * (sc[0] + sc[2])]
-          : sc));
-    let tmin = Math.max(1e-18, charExt * 1e-4);
-    let tmax = Math.max(1e6, charExt * 1e8);
-    for (let k = 0; k < 3; k += 1) {
-      if (Math.abs(rd[k]) < 1e-6) {
-        if (Math.abs(ro[k]) > effSc[k]) { tmin = Infinity; break; }
-      } else {
-        let t1 = (-effSc[k] - ro[k]) / rd[k];
-        let t2 = (effSc[k] - ro[k]) / rd[k];
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tmin = Math.max(tmin, t1);
-        tmax = Math.min(tmax, t2);
-      }
-    }
-    if (tmin <= tmax && tmin < bestT) {
-      bestT = tmin;
+    const tHit = intersectPrimitivePoseAtRay(ray, {
+      pos: p.pos,
+      quat: eulerDegToQuat(p.rotDeg),
+      scale: p.scale,
+      shape: p.shape,
+      innerRadiusRatio: p.innerRadiusRatio,
+      customMesh: p.customMesh
+    });
+    if (tHit < bestT) {
+      bestT = tHit;
       bestIdx = i;
     }
   }
@@ -3137,4 +3159,204 @@ export function pickPartHitAtRay(ray, parts = []) {
 
 export function pickPartAtRay(ray, parts = []) {
   return pickPartHitAtRay(ray, parts).index;
+}
+
+/**
+ * Compute the exact live 3D SI world pose of one compiled sub-primitive from its parent GPU body state.
+ * Strictly 40-OOM & translation-invariant (works identically at 1 fm, 1 m, and 1e25 m!).
+ */
+export function resolveSimulatedSubWorldPose(sub, bodyState, { chartScaleM = 1.0 } = {}) {
+  if (!sub || !bodyState || !Array.isArray(bodyState.pos)) return null;
+  const scM = Number.isFinite(chartScaleM) && chartScaleM > 0 ? chartScaleM : 1.0;
+  const lp = sub.localPos || [0, 0, 0];
+  const offSi = [lp[0] * scM, lp[1] * scM, lp[2] * scM];
+  const bq = quatNorm(bodyState.quat || [0, 0, 0, 1]);
+  const rotOff = quatRotateVec(bq, offSi);
+  const pos = [
+    bodyState.pos[0] + rotOff[0],
+    bodyState.pos[1] + rotOff[1],
+    bodyState.pos[2] + rotOff[2]
+  ];
+  const quat = quatNorm(quatMul(bq, sub.localQuat || [0, 0, 0, 1]));
+  const scale = Array.isArray(sub.scaleSi)
+    ? [...sub.scaleSi]
+    : [
+      (sub.scale?.[0] || 0.1) * scM,
+      (sub.scale?.[1] || 0.1) * scM,
+      (sub.scale?.[2] || 0.1) * scM
+    ];
+  const boundRSi = Math.max(1e-16, Math.hypot(scale[0], scale[1], scale[2]));
+  return {
+    pos,
+    quat,
+    scale,
+    boundRSi,
+    bodyPos: [bodyState.pos[0], bodyState.pos[1], bodyState.pos[2]],
+    intactFrac: Number.isFinite(bodyState.intactFrac) ? bodyState.intactFrac : 1.0
+  };
+}
+
+/**
+ * Ray-pick live simulated rigid/welded sub-primitives AND self-gravitating astrophysical clouds
+ * at their true live GPU world poses across all 40 orders of magnitude!
+ */
+export function pickSimulatedObjectAtRay(ray, { compiled, telemetry, parts = [] } = {}) {
+  if (!ray || !compiled) return null;
+  const chartScaleM = Number.isFinite(compiled.scaleChart?.chartScaleM) && compiled.scaleChart.chartScaleM > 0
+    ? compiled.scaleChart.chartScaleM
+    : 1.0;
+  const telBodies = Array.isArray(telemetry?.bodies) ? telemetry.bodies : [];
+  const subs = Array.isArray(compiled.subPrims) ? compiled.subPrims : [];
+
+  let best = null;
+  let bestT = Infinity;
+
+  // 1. Live moving GPU rigid / welded sub-primitives
+  for (let si = 0; si < subs.length; si += 1) {
+    const sub = subs[si];
+    const bSt = telBodies[sub.bodyIdx];
+    if (!bSt || (Number.isFinite(bSt.intactFrac) && bSt.intactFrac < 0.05)) continue;
+    const pose = resolveSimulatedSubWorldPose(sub, bSt, { chartScaleM });
+    if (!pose) continue;
+    const origIdx = Number.isInteger(sub.origPartIndex) ? sub.origPartIndex : sub.partIndex;
+    const part = parts[origIdx] || null;
+    const tHit = intersectPrimitivePoseAtRay(ray, {
+      pos: pose.pos,
+      quat: pose.quat,
+      scale: pose.scale,
+      shape: part?.shape || 'Box',
+      innerRadiusRatio: part?.innerRadiusRatio ?? sub.innerRatio ?? 0.65,
+      customMesh: part?.customMesh || null
+    });
+    if (tHit < bestT) {
+      bestT = tHit;
+      best = {
+        kind: 'sub',
+        partIdx: origIdx,
+        bodyIdx: sub.bodyIdx,
+        subIdx: si,
+        hydroIdx: -1,
+        pos: pose.pos,
+        bodyPos: pose.bodyPos,
+        boundRSi: pose.boundRSi,
+        dist: tHit,
+        point: [
+          ray.origin[0] + ray.dir[0] * tHit,
+          ray.origin[1] + ray.dir[1] * tHit,
+          ray.origin[2] + ray.dir[2] * tHit
+        ],
+        name: part?.name || sub.partId || `Part ${origIdx + 1}`
+      };
+    }
+  }
+
+  // 2. Live self-gravitating astrophysical clouds / forming stars
+  const hydroParts = Array.isArray(compiled.selfGravitatingHydroParts) ? compiled.selfGravitatingHydroParts : [];
+  const shTel = telemetry?.stellarHydro || null;
+  const simTimeS = Number.isFinite(telemetry?.simTimeS) ? telemetry.simTimeS : 0;
+  for (let hi = 0; hi < hydroParts.length; hi += 1) {
+    const gp = hydroParts[hi];
+    const origIdx = Number.isInteger(gp.origPartIndex) ? gp.origPartIndex : hi;
+    const part = parts[origIdx] || gp;
+    const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
+    const basePos = hydroParts.length === 1 && Array.isArray(shTel?.hydroOriginM)
+      ? shTel.hydroOriginM
+      : gp.pos;
+    const livePos = [
+      (basePos?.[0] || 0) + (iv[0] || 0) * simTimeS,
+      (basePos?.[1] || 0) + (iv[1] || 0) * simTimeS,
+      (basePos?.[2] || 0) + (iv[2] || 0) * simTimeS
+    ];
+    const sc = part?.scale || gp.scale || [1e15, 1e15, 1e15];
+    const rCloud = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+    const tHit = intersectPrimitivePoseAtRay(ray, {
+      pos: livePos,
+      quat: eulerDegToQuat(part?.rotDeg || gp.rotDeg || [0, 0, 0]),
+      scale: [rCloud, rCloud, rCloud],
+      shape: 'Sphere'
+    });
+    if (tHit < bestT) {
+      bestT = tHit;
+      best = {
+        kind: 'hydro',
+        partIdx: origIdx,
+        bodyIdx: -1,
+        subIdx: subs.length + hi,
+        hydroIdx: hi,
+        pos: livePos,
+        bodyPos: [...livePos],
+        boundRSi: rCloud,
+        dist: tHit,
+        point: [
+          ray.origin[0] + ray.dir[0] * tHit,
+          ray.origin[1] + ray.dir[1] * tHit,
+          ray.origin[2] + ray.dir[2] * tHit
+        ],
+        name: part?.name || gp.name || `Cloud ${hi + 1}`
+      };
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Scale-invariant, frame-rate-independent smooth orbit camera tracking step with
+ * critically damped velocity feedforward so the camera glides smoothly onto a newly
+ * selected simulated object and follows moving objects cleanly with zero steady-state lag!
+ */
+export function stepSmoothOrbitTrackingTarget(currentTarget, desiredTarget, dtSec, {
+  prevDesiredTarget = null,
+  smoothVel = null,
+  timeConstantS = 0.085,
+  velTimeConstantS = 0.075,
+  minY = null,
+  maxAbsCoord = 1e26
+} = {}) {
+  const dt = Math.max(1e-3, Math.min(0.1, Number.isFinite(dtSec) ? dtSec : (1 / 60)));
+  const tau = Math.max(0.015, Number(timeConstantS) || 0.085);
+  const vTau = Math.max(0.015, Number(velTimeConstantS) || 0.075);
+  const alpha = 1 - Math.exp(-dt / tau);
+  const vAlpha = 1 - Math.exp(-dt / vTau);
+
+  const cur = [
+    Number.isFinite(currentTarget?.[0]) ? currentTarget[0] : 0,
+    Number.isFinite(currentTarget?.[1]) ? currentTarget[1] : 0,
+    Number.isFinite(currentTarget?.[2]) ? currentTarget[2] : 0
+  ];
+  const des = [
+    Number.isFinite(desiredTarget?.[0]) ? desiredTarget[0] : cur[0],
+    Number.isFinite(desiredTarget?.[1]) ? desiredTarget[1] : cur[1],
+    Number.isFinite(desiredTarget?.[2]) ? desiredTarget[2] : cur[2]
+  ];
+  const vel = [
+    Number.isFinite(smoothVel?.[0]) ? smoothVel[0] : 0,
+    Number.isFinite(smoothVel?.[1]) ? smoothVel[1] : 0,
+    Number.isFinite(smoothVel?.[2]) ? smoothVel[2] : 0
+  ];
+  if (Array.isArray(prevDesiredTarget) && prevDesiredTarget.length >= 3) {
+    for (let k = 0; k < 3; k += 1) {
+      const instV = (des[k] - prevDesiredTarget[k]) / dt;
+      if (Number.isFinite(instV)) {
+        vel[k] += (instV - vel[k]) * vAlpha;
+      }
+    }
+  } else {
+    vel[0] *= (1 - vAlpha);
+    vel[1] *= (1 - vAlpha);
+    vel[2] *= (1 - vAlpha);
+  }
+
+  const next = [0, 0, 0];
+  for (let k = 0; k < 3; k += 1) {
+    const predicted = cur[k] + vel[k] * dt;
+    let v = predicted + (des[k] - predicted) * alpha;
+    if (!Number.isFinite(v)) v = des[k];
+    v = Math.max(-maxAbsCoord, Math.min(maxAbsCoord, v));
+    next[k] = v;
+  }
+  if (minY !== null && Number.isFinite(minY)) {
+    next[1] = Math.max(minY, next[1]);
+  }
+  return { target: next, smoothVel: vel };
 }

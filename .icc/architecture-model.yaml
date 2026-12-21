@@ -1381,3 +1381,41 @@ invariants:
       name: "WORKSHOP_STELLAR_HYDRO_WGSL"
     decision:
       path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-sim-mode-select-and-smooth-orbit-track
+    kind: authority
+    severity: high
+    incident: "Workshop previously disabled viewport object selection during Simulate mode and only nudged camera.target.xz toward total assembly COM when no static anchor existed, preventing users from clicking a moving part or star in Simulate mode to anchor orbit/zoom onto its live 3D center. Must ray-pick live moving GPU poses (pickSimulatedObjectAtRay) and smoothly track the selected object center with frame-rate-independent orbit camera updates (stepSmoothOrbitTrackingTarget)."
+    config:
+      name: "pickSimulatedObjectAtRay"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-multiscale-neutronics-chart-scale
+    kind: authority
+    severity: critical
+    incident: "Large off-lab supercritical fissile assemblies (e.g. a 1,112 m or 600 m U-235 sphere on a km-scale Schroeder chart) previously evaluated 2-group neutron diffusion leakage using dimensionless chart cell spacing instead of true SI spacing dx_si = dx_chart * chartScaleM and let camera workingScaleM override parts' physical Schroeder level, shrinking physically supercritical masses below critical radius in chart space. Must anchor non-empty assembly charts to physical parts and scale 2-group voxel neutronics by chartScaleM and timeScaleS."
+    config:
+      name: "chart_scale_m"
+    decision:
+      path: "src/runtime/unified/operators/multigroupNeutronicsGpu.js"
+
+  - id: workshop-explicit-floor-and-gravity-toggles
+    kind: authority
+    severity: high
+    incident: "Workshop environments previously coupled the y=0 floor plane and uniform global gravity tightly to preset IDs without user-facing independent toggles. Must resolve explicit floorEnabled and gravityEnabled overrides via resolveWorkshopEnvironmentSettings and propagate them into GPU PPF floor contacts, MLS-MPM continuum, WebGPU floor rendering, and live session.setEnvironment updates."
+    config:
+      name: "resolveWorkshopEnvironmentSettings"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-entity-law-graph-inspector
+    kind: authority
+    severity: high
+    incident: "Users previously had no way to visually inspect the full Workshop physical Law DAG and see which law nodes are active vs dormant for a specific selected object (e.g. why natural U is subcritical vs U-235 supercritical, or why 1 ly H activates self-gravitating hydro). Must compute per-entity Law Graph diagnostics from pure Gate 1-2 closures via inspectWorkshopEntityLawGraph and render an interactive SVG Law Graph panel using strict DOM/SVG APIs with zero innerHTML."
+    config:
+      name: "inspectWorkshopEntityLawGraph"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"

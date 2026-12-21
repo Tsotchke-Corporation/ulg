@@ -39,6 +39,7 @@ import {
   dropTemplateIntoAssembly,
   eulerDegToQuat,
   finiteNumOpt,
+  inspectWorkshopEntityLawGraph,
   loadSavedTemplates,
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
@@ -48,6 +49,7 @@ import {
   quatNorm,
   quatRotateVec,
   quatToEulerDeg,
+  resolveWorkshopEnvironmentSettings,
   saveTemplateToStorageWithStatus,
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
@@ -91,8 +93,11 @@ import {
   pickGizmoAxis,
   pickPartAtRay,
   pickPartHitAtRay,
+  pickSimulatedObjectAtRay,
   projectPartScreenBounds,
-  projectRayOntoAxis
+  projectRayOntoAxis,
+  resolveSimulatedSubWorldPose,
+  stepSmoothOrbitTrackingTarget
 } from './ulgWorkshopRenderer.js';
 import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
 import {
@@ -334,6 +339,16 @@ export async function mountUlgWorkshopDemo() {
   const fieldCoil = $('field-coil');
   const fieldCavity = $('field-cavity');
   const selEnv = $('sel-env'); const selOverlay = $('sel-overlay');
+  const chkEnvFloor = $('chk-env-floor');
+  const chkEnvGravity = $('chk-env-gravity');
+  const tabBtnInspector = $('tab-btn-inspector');
+  const tabBtnLawGraph = $('tab-btn-law-graph');
+  const tabLawCount = $('tab-law-count');
+  const cardInspector = $('card-inspector');
+  const cardLawGraph = $('card-law-graph');
+  const lawGraphEntityBadge = $('law-graph-entity-badge');
+  const lawGraphSvg = $('law-graph-svg');
+  const lawGraphDetail = $('law-graph-detail');
   const rngSimDt = $('rng-sim-dt');
   const valSimDt = $('val-sim-dt');
   const dtPresets = $('dt-presets');
@@ -344,6 +359,7 @@ export async function mountUlgWorkshopDemo() {
   const hudScale = $('hud-scale');
   const hudPhysics = $('hud-physics');
   const hudFps = $('hud-fps');
+  const hudTrack = $('hud-track');
   const toastMsg = $('toast-msg');
 
   const telKe = $('tel-ke');
@@ -482,6 +498,8 @@ export async function mountUlgWorkshopDemo() {
   let selectionAnchorIdx = selectedIdx;
   let boxSelectToolActive = false;
   const multiSelected = new Set(selectedIdx >= 0 ? [selectedIdx] : []);
+  let simTrackTarget = null;
+  let simTrackDesiredDist = null;
   let savedTemplates = loadSavedTemplates();
   let toastTimer = null;
   let lastRenderTs = performance.now();
@@ -761,6 +779,23 @@ export async function mountUlgWorkshopDemo() {
   function frameCameraToAssembly() {
     if (!Number.isFinite(camera.yaw)) camera.yaw = 0.62;
     if (!Number.isFinite(camera.pitch)) camera.pitch = 0.42;
+    if (mode === 'simulate' && simTrackTarget) {
+      const live = resolveSimTrackWorldState(simTrackTarget);
+      if (live) {
+        simTrackTarget.lastPos = [...live.pos];
+        simTrackTarget.boundRSi = live.boundRSi;
+        simTrackDesiredDist = clampWorkshopCameraDistance(
+          Math.max(isLabScaleContext() ? 0.55 : (live.boundRSi * 3.8), live.boundRSi * 3.8),
+          WORKSHOP_CAMERA_ABS_MAX_DIST,
+          WORKSHOP_CAMERA_ABS_MIN_DIST
+        );
+        camera.target = [...live.pos];
+        camera.distance = simTrackDesiredDist;
+        simTrackDesiredDist = null;
+        sanitizeWorkshopCamera();
+        return;
+      }
+    }
     if (!assembly.parts.length) {
       camera.target = [0, 0.35 * workingScaleM, 0];
       camera.distance = 2.4 * workingScaleM;
@@ -1088,6 +1123,174 @@ export async function mountUlgWorkshopDemo() {
     if (mode === 'build') {
       resetTelemetryDomToBuildPreview();
     }
+    syncEnvControlsFromAssembly();
+    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+  }
+
+  let rightDockTab = 'inspector';
+  let selectedLawNodeId = 'neutronics-2g';
+  let lastLawGraphRenderMs = 0;
+
+  function syncEnvControlsFromAssembly() {
+    const resolvedEnv = resolveWorkshopEnvironmentSettings(assembly);
+    if (selEnv && selEnv.value !== resolvedEnv.id) selEnv.value = resolvedEnv.id;
+    if (chkEnvFloor) chkEnvFloor.checked = Boolean(resolvedEnv.floorEnabled);
+    if (chkEnvGravity) chkEnvGravity.checked = Boolean(resolvedEnv.gravityEnabled);
+  }
+
+  function setRightDockTab(nextTab) {
+    rightDockTab = nextTab === 'laws' ? 'laws' : 'inspector';
+    const isLaws = rightDockTab === 'laws';
+    tabBtnInspector?.classList.toggle('active', !isLaws);
+    tabBtnLawGraph?.classList.toggle('active', isLaws);
+    tabBtnInspector?.setAttribute('aria-selected', !isLaws ? 'true' : 'false');
+    tabBtnLawGraph?.setAttribute('aria-selected', isLaws ? 'true' : 'false');
+    cardInspector?.classList.toggle('hidden', isLaws);
+    cardLawGraph?.classList.toggle('hidden', !isLaws);
+    if (isLaws) {
+      renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+    }
+  }
+
+  function getActiveLawGraphPartIdx() {
+    if (mode === 'simulate' && simTrackTarget && Number.isInteger(simTrackTarget.partIdx) && simTrackTarget.partIdx >= 0 && simTrackTarget.partIdx < assembly.parts.length) {
+      return simTrackTarget.partIdx;
+    }
+    if (Number.isInteger(selectedIdx) && selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
+      return selectedIdx;
+    }
+    return -1;
+  }
+
+  function computeCurrentEntityLawGraph(partIdxOverride = null, telOverride = null) {
+    const comp = (mode === 'simulate' && session?.compiled) ? session.compiled : compiledPreview;
+    const pIdx = Number.isInteger(partIdxOverride) ? partIdxOverride : getActiveLawGraphPartIdx();
+    const tel = telOverride ?? (mode === 'simulate' && session ? session.getTelemetry() : null);
+    const envLive = (mode === 'simulate' && session && typeof session.getEnvironment === 'function')
+      ? {
+        floorEnabled: session.getEnvironment().floorEnabled,
+        gravityEnabled: session.getEnvironment().gravityEnabled
+      }
+      : {
+        floorEnabled: typeof assembly.floorEnabled === 'boolean' ? assembly.floorEnabled : undefined,
+        gravityEnabled: typeof assembly.gravityEnabled === 'boolean' ? assembly.gravityEnabled : undefined
+      };
+    return inspectWorkshopEntityLawGraph(comp, pIdx, tel, envLive);
+  }
+
+  function renderLawGraphDetailBox(graph) {
+    if (!lawGraphDetail || !graph?.nodes?.length) return;
+    let node = graph.nodes.find((n) => n.id === selectedLawNodeId) || null;
+    if (!node) {
+      node = graph.nodes.find((n) => n.activeForEntity && n.id !== 'gate1-mat' && n.id !== 'ss-atlas') || graph.nodes[0];
+      selectedLawNodeId = node.id;
+    }
+    lawGraphDetail.replaceChildren();
+    const hdr = el('div', { class: 'law-graph-detail-hdr' });
+    hdr.appendChild(el('span', {}, node.label));
+    const pillText = node.status === 'active' ? 'ACTIVE' : (node.status === 'scene' ? 'SCENE' : 'DORMANT');
+    hdr.appendChild(el('span', { class: `law-status-pill ${node.status}` }, pillText));
+    lawGraphDetail.appendChild(hdr);
+    lawGraphDetail.appendChild(el('div', { class: 'note-muted' }, node.reason));
+    if (Array.isArray(node.metrics) && node.metrics.length > 0) {
+      const mg = el('div', { class: 'law-metrics-grid' });
+      for (const m of node.metrics) {
+        const cell = el('div', { class: 'law-metric-cell' });
+        cell.appendChild(el('span', { class: 'tel-k' }, m.k));
+        cell.appendChild(el('span', { class: 'tel-v', style: 'font-size:10px;' }, m.v));
+        mg.appendChild(cell);
+      }
+      lawGraphDetail.appendChild(mg);
+    }
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs = {}, text = null) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+    }
+    if (text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function renderEntityLawGraph(tel = null, { force = false } = {}) {
+    const nowMs = performance.now();
+    if (!force && rightDockTab === 'laws' && (nowMs - lastLawGraphRenderMs) < 220) {
+      return;
+    }
+    const graph = computeCurrentEntityLawGraph(null, tel);
+    if (tabLawCount) {
+      tabLawCount.textContent = `${graph.activeCount}/${graph.totalCount}`;
+    }
+    if (lawGraphEntityBadge) {
+      lawGraphEntityBadge.textContent = String(graph.entityLabel || 'Scene').slice(0, 24);
+    }
+    if (rightDockTab !== 'laws' || !lawGraphSvg) return;
+    lastLawGraphRenderMs = nowMs;
+
+    if (!graph.nodes.some((n) => n.id === selectedLawNodeId)) {
+      const defNode = graph.nodes.find((n) => n.activeForEntity && n.id !== 'gate1-mat' && n.id !== 'ss-atlas') || graph.nodes[0];
+      if (defNode) selectedLawNodeId = defNode.id;
+    }
+
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const NODE_W = 82;
+    const NODE_H = 38;
+    lawGraphSvg.replaceChildren();
+
+    const edgeLayer = svgEl('g', { class: 'lg-edges' });
+    for (const edge of graph.edges) {
+      const src = byId.get(edge.from);
+      const dst = byId.get(edge.to);
+      if (!src || !dst) continue;
+      const sx = src.x;
+      const sy = src.y + (dst.y > src.y ? NODE_H * 0.5 : (dst.y < src.y ? -NODE_H * 0.5 : 0));
+      const tx = dst.x;
+      const ty = dst.y + (dst.y > src.y ? -NODE_H * 0.5 : (dst.y < src.y ? NODE_H * 0.5 : 0));
+      const cy = 0.5 * (sy + ty);
+      const d = Math.abs(src.y - dst.y) < 1
+        ? `M ${src.x + (dst.x > src.x ? NODE_W * 0.5 : -NODE_W * 0.5)} ${src.y} L ${dst.x + (dst.x > src.x ? -NODE_W * 0.5 : NODE_W * 0.5)} ${dst.y}`
+        : `M ${sx} ${sy} C ${sx} ${cy}, ${tx} ${cy}, ${tx} ${ty}`;
+      const cls = edge.active ? 'lg-edge active' : (edge.sceneActive ? 'lg-edge scene' : 'lg-edge');
+      edgeLayer.appendChild(svgEl('path', { class: cls, d }));
+    }
+    lawGraphSvg.appendChild(edgeLayer);
+
+    const nodeLayer = svgEl('g', { class: 'lg-nodes' });
+    for (const n of graph.nodes) {
+      const cls = `lg-node ${n.status}${n.id === selectedLawNodeId ? ' selected' : ''}`;
+      const g = svgEl('g', {
+        class: cls,
+        'data-law-node-id': n.id,
+        'data-law-status': n.status,
+        tabindex: '0',
+        role: 'button',
+        'aria-label': `${n.label}: ${n.status}`
+      });
+      g.appendChild(svgEl('rect', {
+        x: n.x - NODE_W * 0.5,
+        y: n.y - NODE_H * 0.5,
+        width: NODE_W,
+        height: NODE_H
+      }));
+      g.appendChild(svgEl('text', { class: 'lg-title', x: n.x, y: n.y - 3 }, n.shortLabel));
+      g.appendChild(svgEl('text', { class: 'lg-sub', x: n.x, y: n.y + 11 }, String(n.summary || '').slice(0, 14)));
+      g.addEventListener('click', () => {
+        selectedLawNodeId = n.id;
+        renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+      });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          selectedLawNodeId = n.id;
+          renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+        }
+      });
+      nodeLayer.appendChild(g);
+    }
+    lawGraphSvg.appendChild(nodeLayer);
+    renderLawGraphDetailBox(graph);
   }
 
   function markAssemblyMutated({ restartIfSim = false, refreshList = false, refreshInspector = true } = {}) {
@@ -1223,8 +1426,169 @@ export async function mountUlgWorkshopDemo() {
     return [cx * inv, cy * inv, cz * inv];
   }
 
+  function syncHudTrackChip() {
+    if (!hudTrack) return;
+    if (mode === 'simulate' && simTrackTarget) {
+      const lbl = String(simTrackTarget.label || `Part ${(simTrackTarget.partIdx ?? 0) + 1}`).slice(0, 28);
+      hudTrack.textContent = `LOCK: ${lbl} ×`;
+      hudTrack.classList.remove('hidden');
+    } else {
+      hudTrack.textContent = '';
+      hudTrack.classList.add('hidden');
+    }
+  }
+
+  function resolveSimTrackWorldState(track) {
+    if (!track || !session) return null;
+    const comp = session.compiled || compiledPreview;
+    const tel = session.getTelemetry?.();
+    if (!comp || !tel) return null;
+    if (track.kind === 'hydro') {
+      const hydroParts = Array.isArray(comp.selfGravitatingHydroParts) ? comp.selfGravitatingHydroParts : [];
+      const hi = Number.isInteger(track.hydroIdx) && track.hydroIdx >= 0 && track.hydroIdx < hydroParts.length
+        ? track.hydroIdx
+        : hydroParts.findIndex((gp) => gp.origPartIndex === track.partIdx);
+      const gp = hi >= 0 ? hydroParts[hi] : null;
+      if (!gp) return null;
+      const shTel = tel.stellarHydro || null;
+      const simTimeS = Number.isFinite(tel.simTimeS) ? tel.simTimeS : 0;
+      const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
+      const basePos = hydroParts.length === 1 && Array.isArray(shTel?.hydroOriginM) ? shTel.hydroOriginM : gp.pos;
+      const pos = [
+        (basePos?.[0] || 0) + (iv[0] || 0) * simTimeS,
+        (basePos?.[1] || 0) + (iv[1] || 0) * simTimeS,
+        (basePos?.[2] || 0) + (iv[2] || 0) * simTimeS
+      ];
+      const sc = assembly.parts[gp.origPartIndex]?.scale || gp.scale || [1e15, 1e15, 1e15];
+      const boundRSi = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+      return { pos, boundRSi, intact: true };
+    }
+    const subs = Array.isArray(comp.subPrims) ? comp.subPrims : [];
+    const sub = (Number.isInteger(track.subIdx) && track.subIdx >= 0 && track.subIdx < subs.length)
+      ? subs[track.subIdx]
+      : subs.find((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === track.partIdx);
+    if (!sub) return null;
+    const bSt = Array.isArray(tel.bodies) ? tel.bodies[sub.bodyIdx] : null;
+    if (!bSt) return null;
+    if (Number.isFinite(bSt.intactFrac) && bSt.intactFrac < 0.05) {
+      return { pos: [...(track.lastPos || bSt.pos)], boundRSi: track.boundRSi || 0.2, intact: false };
+    }
+    const chartScaleM = Number.isFinite(comp.scaleChart?.chartScaleM) && comp.scaleChart.chartScaleM > 0
+      ? comp.scaleChart.chartScaleM
+      : 1.0;
+    const pose = resolveSimulatedSubWorldPose(sub, bSt, { chartScaleM });
+    if (!pose) return null;
+    return { pos: pose.pos, boundRSi: pose.boundRSi, intact: true };
+  }
+
+  function clearSimTrackTarget({ silent = true } = {}) {
+    const had = Boolean(simTrackTarget);
+    simTrackTarget = null;
+    simTrackDesiredDist = null;
+    syncHudTrackChip();
+    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+    if (had && !silent) {
+      showToast('Camera unlocked', 1400);
+    }
+  }
+
+  function lockSimTrackOnTarget(hit, { frame = false, toast = true } = {}) {
+    if (!hit || mode !== 'simulate' || !session) return null;
+    if (Number.isInteger(hit.partIdx) && hit.partIdx >= 0 && hit.partIdx < assembly.parts.length) {
+      selectPartIndex(hit.partIdx, { mode: 'replace' });
+    }
+    const startPos = Array.isArray(hit.pos) ? [...hit.pos] : [...camera.target];
+    const boundRSi = Math.max(1e-16, Number(hit.boundRSi) || 0.25);
+    const label = hit.name || assembly.parts[hit.partIdx]?.name || `Part ${(hit.partIdx ?? 0) + 1}`;
+    simTrackTarget = {
+      kind: hit.kind || 'sub',
+      partIdx: Number.isInteger(hit.partIdx) ? hit.partIdx : -1,
+      bodyIdx: Number.isInteger(hit.bodyIdx) ? hit.bodyIdx : -1,
+      subIdx: Number.isInteger(hit.subIdx) ? hit.subIdx : -1,
+      hydroIdx: Number.isInteger(hit.hydroIdx) ? hit.hydroIdx : -1,
+      label,
+      lastPos: startPos,
+      smoothVel: [0, 0, 0],
+      boundRSi
+    };
+    if (frame) {
+      simTrackDesiredDist = clampWorkshopCameraDistance(
+        Math.max(isLabScaleContext() ? 0.55 : (boundRSi * 3.6), boundRSi * 3.6),
+        WORKSHOP_CAMERA_ABS_MAX_DIST,
+        WORKSHOP_CAMERA_ABS_MIN_DIST
+      );
+    } else {
+      simTrackDesiredDist = null;
+    }
+    syncHudTrackChip();
+    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+    if (toast) {
+      showToast(`Tracking "${label}" — wheel to zoom, Esc or pan to unlock`, 2200);
+    }
+    return {
+      kind: simTrackTarget.kind,
+      partIdx: simTrackTarget.partIdx,
+      bodyIdx: simTrackTarget.bodyIdx,
+      subIdx: simTrackTarget.subIdx,
+      label: simTrackTarget.label,
+      pos: [...startPos]
+    };
+  }
+
+  function trackPartIndex(partIdx, { frame = false, toast = true } = {}) {
+    if (mode !== 'simulate' || !session || !Number.isInteger(partIdx) || partIdx < 0 || partIdx >= assembly.parts.length) {
+      return null;
+    }
+    const comp = session.compiled || compiledPreview;
+    const part = assembly.parts[partIdx];
+    const subs = Array.isArray(comp?.subPrims) ? comp.subPrims : [];
+    const subIdx = subs.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === partIdx);
+    if (subIdx >= 0) {
+      const sub = subs[subIdx];
+      const probe = { kind: 'sub', partIdx, bodyIdx: sub.bodyIdx, subIdx, hydroIdx: -1, lastPos: [...part.pos], boundRSi: 0.25 };
+      const live = resolveSimTrackWorldState(probe);
+      if (!live) return null;
+      return lockSimTrackOnTarget({
+        kind: 'sub',
+        partIdx,
+        bodyIdx: sub.bodyIdx,
+        subIdx,
+        hydroIdx: -1,
+        pos: live.pos,
+        boundRSi: live.boundRSi,
+        name: part.name
+      }, { frame, toast });
+    }
+    const hydroParts = Array.isArray(comp?.selfGravitatingHydroParts) ? comp.selfGravitatingHydroParts : [];
+    const hi = hydroParts.findIndex((gp) => gp.origPartIndex === partIdx);
+    if (hi >= 0) {
+      const probe = { kind: 'hydro', partIdx, bodyIdx: -1, subIdx: subs.length + hi, hydroIdx: hi, lastPos: [...part.pos], boundRSi: 1e15 };
+      const live = resolveSimTrackWorldState(probe);
+      if (!live) return null;
+      return lockSimTrackOnTarget({
+        kind: 'hydro',
+        partIdx,
+        bodyIdx: -1,
+        subIdx: subs.length + hi,
+        hydroIdx: hi,
+        pos: live.pos,
+        boundRSi: live.boundRSi,
+        name: part.name
+      }, { frame, toast });
+    }
+    return null;
+  }
+
+  hudTrack?.addEventListener('click', () => clearSimTrackTarget({ silent: false }), { signal: sig });
+
   function getSelectedSubIndicesSet() {
     const out = new Set();
+    if (mode === 'simulate') {
+      if (simTrackTarget && Number.isInteger(simTrackTarget.subIdx) && simTrackTarget.subIdx >= 0) {
+        out.add(simTrackTarget.subIdx);
+      }
+      return out;
+    }
     if (mode !== 'build' || multiSelected.size === 0) return out;
     const subs = compiledPreview?.subPrims || [];
     for (let si = 0; si < subs.length; si += 1) {
@@ -1376,6 +1740,9 @@ export async function mountUlgWorkshopDemo() {
       selectPartIndex(idx, { mode: 'range' });
     } else {
       selectPartIndex(idx, { mode: 'replace' });
+      if (mode === 'simulate' && session) {
+        trackPartIndex(idx, { frame: false, toast: true });
+      }
     }
   }, { signal: sig });
 
@@ -1392,6 +1759,9 @@ export async function mountUlgWorkshopDemo() {
       selectPartIndex(idx, { mode: 'range' });
     } else {
       selectPartIndex(idx, { mode: 'replace' });
+      if (mode === 'simulate' && session) {
+        trackPartIndex(idx, { frame: false, toast: true });
+      }
     }
   }, { signal: sig });
 
@@ -1414,6 +1784,7 @@ export async function mountUlgWorkshopDemo() {
     if (!p) {
       noSelMsg.classList.remove('hidden');
       partForm.classList.add('hidden');
+      renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
       return;
     }
     noSelMsg.classList.add('hidden');
@@ -1497,6 +1868,7 @@ export async function mountUlgWorkshopDemo() {
         : (m.isotopeZ >= 90 ? ` · Fertile (Σf2=0, Σa2=${m.nuclear.macroSigA2.toFixed(1)}/m)` : ''))
       + (m.nuclear.macroSigA2 > 50 ? ` · Absorber Σa2=${m.nuclear.macroSigA2.toFixed(0)}/m` : '')
       + cloudSuffix;
+    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
   }
 
   // Exact typed inspector values (SI lengths across all 40 OOM + batch shared-field apply when multi-selected!)
@@ -1744,6 +2116,7 @@ export async function mountUlgWorkshopDemo() {
         ? (lSun >= 1e4 ? `${lSun.toExponential(2)} L☉` : `${lSun.toFixed(lSun >= 10 ? 1 : 2)} L☉`)
         : fmtSi(fusW, 'W');
       telNuc.textContent = `${fusLabel} · H ${(100 * (sh.meanXH || 0)).toFixed(1)}% He ${(100 * (sh.meanXHe || 0)).toFixed(1)}%`;
+      renderEntityLawGraph(tel);
       return;
     }
     telKe.textContent = fmtSi(tel.totalKeJ, 'J');
@@ -1775,6 +2148,7 @@ export async function mountUlgWorkshopDemo() {
     telNuc.textContent = (tel.nucPeakKInf || 0) > 0.01
       ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}`
       : `${fmtSi(nucW, 'W')}`;
+    renderEntityLawGraph(tel);
   }
 
   function setSimPlayingUi(playing) {
@@ -1785,6 +2159,7 @@ export async function mountUlgWorkshopDemo() {
 
   function stopSimulation() {
     clearDrag();
+    clearSimTrackTarget({ silent: true });
     if (session) {
       session.dispose();
       session = null;
@@ -1875,6 +2250,7 @@ export async function mountUlgWorkshopDemo() {
     const isKnownPreset = presets.some((p) => p.id === assembly.id);
     if (isKnownPreset) selPreset.value = assembly.id;
     selEnv.value = assembly.environment;
+    syncEnvControlsFromAssembly();
     inpTplName.value = assembly.name;
     selectedIdx = assembly.parts.length > 0 ? 0 : -1;
     prevSelectedIdx = -1;
@@ -3514,6 +3890,11 @@ export async function mountUlgWorkshopDemo() {
     if (!session || deviceLost) return;
     session.reset();
     updateTelemetryDom(session.getTelemetry());
+    if (simTrackTarget) {
+      const liveReset = resolveSimTrackWorldState(simTrackTarget);
+      simTrackTarget.smoothVel = [0, 0, 0];
+      if (liveReset) simTrackTarget.lastPos = [...liveReset.pos];
+    }
     showToast('Reset simulation state');
   }, { signal: sig });
 
@@ -3826,10 +4207,47 @@ export async function mountUlgWorkshopDemo() {
     ctrl.addEventListener('change', () => applyInspectorToSelected(ctrl), { signal: sig });
   }
 
+  tabBtnInspector?.addEventListener('click', () => setRightDockTab('inspector'), { signal: sig });
+  tabBtnLawGraph?.addEventListener('click', () => setRightDockTab('laws'), { signal: sig });
+
+  function setEnvironmentFlags({ floorEnabled, gravityEnabled } = {}) {
+    flushActiveInspectorEdit();
+    if (typeof floorEnabled === 'boolean') assembly.floorEnabled = floorEnabled;
+    if (typeof gravityEnabled === 'boolean') assembly.gravityEnabled = gravityEnabled;
+    const resolvedEnv = resolveWorkshopEnvironmentSettings(assembly);
+    syncEnvControlsFromAssembly();
+    compiledPreview = compileWorkshopAssembly(assembly);
+    if (mode === 'simulate' && session && typeof session.setEnvironment === 'function') {
+      session.setEnvironment({
+        floorEnabled: resolvedEnv.floorEnabled,
+        gravityEnabled: resolvedEnv.gravityEnabled,
+        gravityY: resolvedEnv.gravityY
+      });
+    }
+    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+    return {
+      environment: resolvedEnv.id,
+      floorEnabled: resolvedEnv.floorEnabled,
+      gravityEnabled: resolvedEnv.gravityEnabled,
+      gravityY: resolvedEnv.gravityY
+    };
+  }
+
   selEnv.addEventListener('change', () => {
     flushActiveInspectorEdit();
     assembly.environment = selEnv.value;
+    delete assembly.floorEnabled;
+    delete assembly.gravityEnabled;
+    syncEnvControlsFromAssembly();
     markAssemblyMutated({ restartIfSim: true, refreshInspector: false });
+  }, { signal: sig });
+
+  chkEnvFloor?.addEventListener('change', () => {
+    setEnvironmentFlags({ floorEnabled: Boolean(chkEnvFloor.checked) });
+  }, { signal: sig });
+
+  chkEnvGravity?.addEventListener('change', () => {
+    setEnvironmentFlags({ gravityEnabled: Boolean(chkEnvGravity.checked) });
   }, { signal: sig });
 
   selOverlay.addEventListener('change', () => {
@@ -3986,6 +4404,9 @@ export async function mountUlgWorkshopDemo() {
 
   function applyWorkshopScreenPan(dxPx, dyPx) {
     if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+    if (simTrackTarget && (Math.abs(dxPx) > 0.5 || Math.abs(dyPx) > 0.5)) {
+      clearSimTrackTarget({ silent: true });
+    }
     sanitizeWorkshopCamera();
     // Canonical ULG targetOrbitControls screen-space pan (matches Organic/Life/Locomotive/Nuclear/Dynamics/Studio!)
     const cp = Math.cos(camera.pitch);
@@ -4008,6 +4429,7 @@ export async function mountUlgWorkshopDemo() {
 
   function applyWorkshopZoomFactor(factor, { trackScale = true } = {}) {
     if (!Number.isFinite(factor) || factor <= 0) return;
+    simTrackDesiredDist = null;
     sanitizeWorkshopCamera();
     camera.distance = clampWorkshopCameraDistance(
       camera.distance * factor,
@@ -4275,12 +4697,14 @@ export async function mountUlgWorkshopDemo() {
     }
 
     const isPanGesture = ev.button === 2 || ev.button === 1 || ev.altKey || (mode === 'simulate' && ev.shiftKey);
+    const canSimSelect = Boolean(!isPanGesture && ev.button === 0 && mode === 'simulate' && session && activeTool === 'orbit');
     dragState = {
       pointerId: ev.pointerId,
       pointerType: ev.pointerType || 'mouse',
       kind: isPanGesture ? 'pan' : 'orbit',
       wasRmb: ev.button === 2,
       clearOnClick: !isPanGesture && ev.button === 0 && mode === 'build' && wingsCtrl.getSelectionMode() === 'body',
+      simClickNdc: canSimSelect ? { ndcX, ndcY, aspect } : null,
       clickedPartIdx: -1,
       movedPx: 0,
       startX: ev.clientX,
@@ -4292,6 +4716,20 @@ export async function mountUlgWorkshopDemo() {
       startTarget: [...camera.target]
     };
     updateCanvasCursor();
+  }, { signal: sig });
+
+  canvas.addEventListener('dblclick', (ev) => {
+    if (mode !== 'simulate' || !session || activeTool !== 'orbit') return;
+    const { ndcX, ndcY, aspect } = canvasNdc(ev);
+    const ray = cameraRayFromNdc(camera, aspect, ndcX, ndcY);
+    const hit = pickSimulatedObjectAtRay(ray, {
+      compiled: session.compiled || compiledPreview,
+      telemetry: session.getTelemetry?.(),
+      parts: assembly.parts
+    });
+    if (hit) {
+      lockSimTrackOnTarget(hit, { frame: true, toast: true });
+    }
   }, { signal: sig });
 
   canvas.addEventListener('pointermove', (ev) => {
@@ -4543,7 +4981,19 @@ export async function mountUlgWorkshopDemo() {
           wingsCtrl.onPartSelectionChanged();
         }
       } else if (finished?.kind === 'orbit' && ev.type === 'pointerup' && (finished.movedPx || 0) < 5) {
-        if (finished.clearOnClick) {
+        if (finished.simClickNdc && mode === 'simulate' && session && activeTool === 'orbit') {
+          const ray = cameraRayFromNdc(camera, finished.simClickNdc.aspect, finished.simClickNdc.ndcX, finished.simClickNdc.ndcY);
+          const hit = pickSimulatedObjectAtRay(ray, {
+            compiled: session.compiled || compiledPreview,
+            telemetry: session.getTelemetry?.(),
+            parts: assembly.parts
+          });
+          if (hit) {
+            lockSimTrackOnTarget(hit, { frame: false, toast: true });
+          } else if (simTrackTarget) {
+            clearSimTrackTarget({ silent: false });
+          }
+        } else if (finished.clearOnClick) {
           clearSelection();
           wingsCtrl.onPartSelectionChanged();
         } else if (Number.isInteger(finished.clickedPartIdx) && finished.clickedPartIdx >= 0 && multiSelected.size > 1) {
@@ -4606,6 +5056,10 @@ export async function mountUlgWorkshopDemo() {
       closeJsonIoBox({ restoreFocus: true });
       if (boxSelectToolActive) {
         setBoxSelectTool(false);
+        return;
+      }
+      if (mode === 'simulate' && simTrackTarget) {
+        clearSimTrackTarget({ silent: false });
         return;
       }
       if (mode === 'build' && wingsCtrl.getSelectionMode() === 'body' && multiSelected.size > 0) {
@@ -4686,6 +5140,7 @@ export async function mountUlgWorkshopDemo() {
   // Initial UI render
   selPreset.value = presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id;
   selEnv.value = assembly.environment;
+  syncEnvControlsFromAssembly();
   inpTplName.value = assembly.name;
   recompilePreview();
   renderPartsList();
@@ -4703,7 +5158,7 @@ export async function mountUlgWorkshopDemo() {
     }, 80);
   }
 
-  function renderCurrentFrame() {
+  function renderCurrentFrame(frameDtSec = 1 / 60) {
     if (disposed || deviceLost) return;
     let activeSubIdx = -1;
     if (mode === 'build' && selectedIdx >= 0) {
@@ -4712,6 +5167,8 @@ export async function mountUlgWorkshopDemo() {
         const hi = compiledPreview.selfGravitatingHydroParts.findIndex((gp) => gp.origPartIndex === selectedIdx);
         if (hi >= 0) activeSubIdx = compiledPreview.subPrims.length + hi;
       }
+    } else if (mode === 'simulate' && simTrackTarget && Number.isInteger(simTrackTarget.subIdx) && simTrackTarget.subIdx >= 0) {
+      activeSubIdx = simTrackTarget.subIdx;
     }
     const activeMultiSubIndices = getSelectedSubIndicesSet();
     const gizmoPos = mode === 'build' && wingsCtrl.getSelectionMode() === 'body'
@@ -4721,7 +5178,38 @@ export async function mountUlgWorkshopDemo() {
     const toolIndicator = mode === 'simulate' && dragState?.kind === 'interact' && Array.isArray(dragState.pos)
       ? { pos: dragState.pos, code: dragState.toolCode }
       : null;
-    if (mode === 'simulate' && !dragState && session) {
+    if (mode === 'simulate' && session && simTrackTarget && dragState?.kind !== 'pan') {
+      const live = resolveSimTrackWorldState(simTrackTarget);
+      if (live) {
+        const dtSafe = Math.max(1e-3, Math.min(0.1, Number.isFinite(frameDtSec) ? frameDtSec : (1 / 60)));
+        const floorOnNow = resolveWorkshopEnvironmentSettings(assembly).floorEnabled;
+        const tracked = stepSmoothOrbitTrackingTarget(camera.target, live.pos, dtSafe, {
+          prevDesiredTarget: simTrackTarget.lastPos,
+          smoothVel: simTrackTarget.smoothVel,
+          timeConstantS: 0.085,
+          velTimeConstantS: 0.075,
+          minY: (isLabScaleContext() && floorOnNow) ? 0.05 : null,
+          maxAbsCoord: WORKSHOP_MAX_POS_M
+        });
+        camera.target = tracked.target;
+        simTrackTarget.lastPos = [...live.pos];
+        simTrackTarget.smoothVel = tracked.smoothVel;
+        simTrackTarget.boundRSi = live.boundRSi;
+        if (simTrackDesiredDist !== null && Number.isFinite(simTrackDesiredDist)) {
+          const dAlpha = 1 - Math.exp(-dtSafe / 0.11);
+          const logCur = Math.log(Math.max(WORKSHOP_CAMERA_ABS_MIN_DIST, camera.distance));
+          const logDes = Math.log(Math.max(WORKSHOP_CAMERA_ABS_MIN_DIST, simTrackDesiredDist));
+          const nextD = Math.exp(logCur + (logDes - logCur) * dAlpha);
+          camera.distance = clampWorkshopCameraDistance(nextD, WORKSHOP_CAMERA_ABS_MAX_DIST, WORKSHOP_CAMERA_ABS_MIN_DIST);
+          if (Math.abs(logDes - logCur) < 0.008) {
+            camera.distance = simTrackDesiredDist;
+            simTrackDesiredDist = null;
+          }
+          syncWorkingScaleFromCamera({ syncUrl: false });
+        }
+        sanitizeWorkshopCamera();
+      }
+    } else if (mode === 'simulate' && !dragState && session) {
       const telNow = session.getTelemetry?.();
       const hasStatic = compiledPreview?.bodies?.some((b) => b.isStatic || b.mass <= 0);
       if (!hasStatic && telNow?.bodies?.length > 0) {
@@ -4822,13 +5310,14 @@ export async function mountUlgWorkshopDemo() {
     lastRenderTs = now;
     fpsAvg = fpsAvg * 0.92 + (1000 / dtMs) * 0.08;
 
-    renderCurrentFrame();
+    renderCurrentFrame(dtMs * 0.001);
 
     if (mode === 'simulate' && session && simPlaying && !gpuBusy && !distillInFlight && !deviceLost) {
       telemetryFrameMod = (telemetryFrameMod + 1) % 6;
       const prevTel = session.getTelemetry?.();
       const fastTrackDomain = Boolean(
-        session.compiled?.activePhysics?.neutronics
+        simTrackTarget
+        || session.compiled?.activePhysics?.neutronics
         || session.compiled?.activePhysics?.selfGravitatingHydro
         || (prevTel && (
           prevTel.fvmPeakPressurePa > 1.5e5
@@ -4933,6 +5422,32 @@ export async function mountUlgWorkshopDemo() {
     },
     getSelectedIndices: () => [...multiSelected].filter((i) => i >= 0 && i < assembly.parts.length).sort((a, b) => a - b),
     getPrimarySelectedIdx: () => selectedIdx,
+    getTrackedObject: () => (simTrackTarget
+      ? {
+        kind: simTrackTarget.kind,
+        partIdx: simTrackTarget.partIdx,
+        bodyIdx: simTrackTarget.bodyIdx,
+        subIdx: simTrackTarget.subIdx,
+        label: simTrackTarget.label,
+        pos: [...(simTrackTarget.lastPos || camera.target)]
+      }
+      : null),
+    trackPartIndex,
+    clearTrackedObject: () => clearSimTrackTarget({ silent: true }),
+    getEntityLawGraph: (partIdx = null) => computeCurrentEntityLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
+    setRightDockTab,
+    getRightDockTab: () => rightDockTab,
+    getEnvironmentFlags: () => {
+      const r = resolveWorkshopEnvironmentSettings(assembly);
+      const live = (mode === 'simulate' && session && typeof session.getEnvironment === 'function') ? session.getEnvironment() : null;
+      return {
+        environment: r.id,
+        floorEnabled: live ? live.floorEnabled : r.floorEnabled,
+        gravityEnabled: live ? live.gravityEnabled : r.gravityEnabled,
+        gravityY: r.gravityY
+      };
+    },
+    setEnvironmentFlags,
     selectPartIndices,
     clearSelection,
     applyMarqueeSelection,

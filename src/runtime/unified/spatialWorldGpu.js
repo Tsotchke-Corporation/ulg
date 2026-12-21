@@ -356,6 +356,7 @@ export function createSpatialWorldGpu(device, {
   maxSchroederTreeLevels = 16,
   globalBaseLevel = 0,         // Optional 40-OOM Schroeder Scale Atlas global dyadic base level (L in [-64, +96])
   chartScaleM = 1.0,           // Optional Buckingham-Pi chart length unit (2^L meters)
+  timeScaleS = 1.0,            // Optional Buckingham-Pi chart time unit (seconds)
   chartOriginM = [0, 0, 0],    // Optional floating SI f64 origin of the active chart
   solidBodyCount = 0,          // Optional rigid-body wrench accumulator count (32 B/body)
   tracerCount = 0
@@ -401,6 +402,8 @@ export function createSpatialWorldGpu(device, {
   // and SSE1 exact-near / coarse-body directories) anchors to this single Schroeder chart!
   const safeGlobalBaseLevel = Math.max(-64, Math.min(96, Math.trunc(Number(globalBaseLevel) || 0)));
   const safeChartScaleM = (Number.isFinite(Number(chartScaleM)) && Number(chartScaleM) > 0) ? Number(chartScaleM) : 1.0;
+  const safeTimeScaleS = (Number.isFinite(Number(timeScaleS)) && Number(timeScaleS) > 0) ? Number(timeScaleS) : 1.0;
+  let curGravityY = Number.isFinite(Number(gravityY)) ? Number(gravityY) : -9.81;
   const safeChartOriginM = [
     Number(chartOriginM?.[0]) || 0,
     Number(chartOriginM?.[1]) || 0,
@@ -469,7 +472,7 @@ export function createSpatialWorldGpu(device, {
   const gridHeaderAb = new ArrayBuffer(64);
   const writeGridHeader = (dtS, simTimeS, overrides = {}) => {
     if (fieldTree) {
-      fieldTree.writeAllLevelHeaders(dtS, simTimeS, overrides);
+      fieldTree.writeAllLevelHeaders(dtS, simTimeS, { gravityY: curGravityY, ...overrides });
       return;
     }
     const u32 = new Uint32Array(gridHeaderAb, 0, 4);
@@ -485,7 +488,7 @@ export function createSpatialWorldGpu(device, {
     f32[4] = dx;
     f32[5] = dy;
     f32[6] = dz;
-    f32[7] = Number.isFinite(overrides.gravityY) ? overrides.gravityY : gravityY;
+    f32[7] = Number.isFinite(overrides.gravityY) ? overrides.gravityY : curGravityY;
     f32[8] = Number.isFinite(overrides.eosMode) ? overrides.eosMode : eosMode;
     f32[9] = Number.isFinite(overrides.ambientPressurePa) ? overrides.ambientPressurePa : ambientPressurePa;
     f32[10] = Number.isFinite(overrides.ambientTempK) ? overrides.ambientTempK : ambientTempK;
@@ -924,16 +927,20 @@ export function createSpatialWorldGpu(device, {
     baseSpacingM = Math.max(1e-4, Math.min(dx, dy, dz));
     scaleChart = createSchroederScaleChartDescriptor({
       chartId: 0,
-      globalBaseLevel: 0,
+      globalBaseLevel: safeGlobalBaseLevel,
       localMinLevel: -2,
       localMaxLevel: 4,
-      referenceSpacingM: baseSpacingM,
-      localBaseSpacingM: baseSpacingM,
-      originInParentUnits: minM,
+      referenceSpacingM: baseSpacingM * safeChartScaleM,
+      localBaseSpacingM: baseSpacingM * safeChartScaleM,
+      originInParentUnits: [
+        safeChartOriginM[0] + minM[0] * safeChartScaleM,
+        safeChartOriginM[1] + minM[1] * safeChartScaleM,
+        safeChartOriginM[2] + minM[2] * safeChartScaleM
+      ],
       label: `${label}-ss-chart`
     });
     const nextPlan = createSchroederScaleAtlasPlan({
-      referenceSpacingM: baseSpacingM,
+      referenceSpacingM: baseSpacingM * safeChartScaleM,
       charts: [scaleChart]
     });
     device.queue.writeBuffer(scaleChartBuf, 0, packSchroederScaleAtlasChartTable(nextPlan));
@@ -982,7 +989,15 @@ export function createSpatialWorldGpu(device, {
     eosMode,
     ambientPressurePa,
     ambientTempK,
-    gravityY,
+    chartScaleM: safeChartScaleM,
+    timeScaleS: safeTimeScaleS,
+    get gravityY() { return curGravityY; },
+    setGravityY(nextG) {
+      if (Number.isFinite(Number(nextG))) {
+        curGravityY = Number(nextG);
+        writeGridHeader(1e-3, simTimeS, { gravityY: curGravityY });
+      }
+    },
     materialBank,
     eshkolClosureBank,
     hasFluid,

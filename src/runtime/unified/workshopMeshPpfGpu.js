@@ -800,6 +800,8 @@ fn emit_c(ba: f32, bb: f32, e_pair: f32, mu_pair: f32, restit: f32, ra_loc: vec3
 fn mesh_ppf_floor_verts(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vi = gid.x;
   if (vi >= arrayLength(&mesh_verts)) { return; }
+  // Explicit floor-plane disable (floorPlaneNormal = [0, 0, 0] -> zero floor collisions!)
+  if (dot(u.env_vec1.xyz, u.env_vec1.xyz) < 0.25) { return; }
   let v = mesh_verts[vi];
   let bi = u32(round(v.nrm_body.w));
   if (bi >= u.counts.x) { return; }

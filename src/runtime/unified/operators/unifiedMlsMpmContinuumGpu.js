@@ -1719,13 +1719,14 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Unilateral physical floor contact + Coulomb ground friction across unbounded arena
       if (pos_next.y <= y_lo) {
         pos_next.y = y_lo;
+        let g_norm = max(0.0, -mp.spacing_g.w);
         if (v_new.y < 0.0) {
           let dv_n = -v_new.y;
           v_new.y = 0.0;
           let mu_f = max(0.0, mp.scale_fric.z);
           let vt_len = length(vec2<f32>(v_new.x, v_new.z));
           if (vt_len > 1.0e-5) {
-            let s_t = max(0.0, 1.0 - mu_f * (dv_n + 9.81 * dt) / vt_len);
+            let s_t = max(0.0, 1.0 - mu_f * (dv_n + g_norm * dt) / vt_len);
             v_new.x *= s_t;
             v_new.z *= s_t;
           }
@@ -1733,7 +1734,7 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
           let mu_f = max(0.0, mp.scale_fric.z);
           let vt_len = length(vec2<f32>(v_new.x, v_new.z));
           if (vt_len > 1.0e-5) {
-            let s_t = max(0.0, 1.0 - mu_f * 9.81 * dt / vt_len);
+            let s_t = max(0.0, 1.0 - mu_f * g_norm * dt / vt_len);
             v_new.x *= s_t;
             v_new.z *= s_t;
           }

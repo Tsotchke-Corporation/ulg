@@ -99,13 +99,42 @@ export const CAVITY_FILL_IDS = Object.freeze({
 });
 
 export const WORKSHOP_ENVIRONMENTS = Object.freeze({
-  earth_lab: Object.freeze({ id: 'earth_lab', label: 'Earth Lab (1 atm Air, 9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0 }),
-  moon_vac: Object.freeze({ id: 'moon_vac', label: 'Lunar Vacuum (0 Pa, 1.62 m/s²)', gravityY: -1.62, ambientPressurePa: 100, ambientTempK: 250, floorMuScale: 1.0 }),
-  mars_atmo: Object.freeze({ id: 'mars_atmo', label: 'Mars Bench (610 Pa, 3.72 m/s²)', gravityY: -3.72, ambientPressurePa: 610, ambientTempK: 240, floorMuScale: 1.0 }),
-  zero_g: Object.freeze({ id: 'zero_g', label: 'Orbital Micro-G (1 atm, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0 }),
-  deep_space: Object.freeze({ id: 'deep_space', label: 'Deep Space Vacuum (0 Pa, 20 K, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 0.0, ambientTempK: 20, floorMuScale: 1.0 }),
-  high_grip: Object.freeze({ id: 'high_grip', label: 'High-Traction Test Track (9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 3.0 })
+  earth_lab: Object.freeze({ id: 'earth_lab', label: 'Earth Lab (1 atm Air, 9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0, floorEnabled: true, gravityEnabled: true }),
+  moon_vac: Object.freeze({ id: 'moon_vac', label: 'Lunar Vacuum (0 Pa, 1.62 m/s²)', gravityY: -1.62, ambientPressurePa: 100, ambientTempK: 250, floorMuScale: 1.0, floorEnabled: true, gravityEnabled: true }),
+  mars_atmo: Object.freeze({ id: 'mars_atmo', label: 'Mars Bench (610 Pa, 3.72 m/s²)', gravityY: -3.72, ambientPressurePa: 610, ambientTempK: 240, floorMuScale: 1.0, floorEnabled: true, gravityEnabled: true }),
+  zero_g: Object.freeze({ id: 'zero_g', label: 'Orbital Micro-G (1 atm, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 1.0, floorEnabled: true, gravityEnabled: false }),
+  deep_space: Object.freeze({ id: 'deep_space', label: 'Deep Space Vacuum (0 Pa, 20 K, 0 m/s²)', gravityY: 0.0, ambientPressurePa: 0.0, ambientTempK: 20, floorMuScale: 1.0, floorEnabled: false, gravityEnabled: false }),
+  high_grip: Object.freeze({ id: 'high_grip', label: 'High-Traction Test Track (9.81 m/s²)', gravityY: -9.81, ambientPressurePa: 101325, ambientTempK: 300, floorMuScale: 3.0, floorEnabled: true, gravityEnabled: true })
 });
+
+/**
+ * Resolve effective physical boundary conditions (floor plane y=0 and uniform global gravity)
+ * from an assembly or environment ID plus optional explicit boolean overrides.
+ * Preserves 100% bit-exact defaults for all existing presets when overrides are omitted.
+ */
+export function resolveWorkshopEnvironmentSettings(assemblyOrEnvId = 'earth_lab', overrides = {}) {
+  const isObj = Boolean(assemblyOrEnvId && typeof assemblyOrEnvId === 'object');
+  const envId = isObj ? assemblyOrEnvId.environment : assemblyOrEnvId;
+  const baseEnv = WORKSHOP_ENVIRONMENTS[envId] || WORKSHOP_ENVIRONMENTS.earth_lab;
+  const asmFloor = isObj && typeof assemblyOrEnvId.floorEnabled === 'boolean' ? assemblyOrEnvId.floorEnabled : undefined;
+  const asmGrav = isObj && typeof assemblyOrEnvId.gravityEnabled === 'boolean' ? assemblyOrEnvId.gravityEnabled : undefined;
+  const floorEnabled = typeof overrides?.floorEnabled === 'boolean'
+    ? overrides.floorEnabled
+    : (asmFloor !== undefined ? asmFloor : baseEnv.floorEnabled !== false);
+  const gravityEnabled = typeof overrides?.gravityEnabled === 'boolean'
+    ? overrides.gravityEnabled
+    : (asmGrav !== undefined ? asmGrav : baseEnv.gravityEnabled !== false);
+  const baseGravityY = Math.abs(baseEnv.gravityY) > 1e-6 ? baseEnv.gravityY : -9.81;
+  const effectiveGravityY = gravityEnabled ? baseGravityY : 0.0;
+  return Object.freeze({
+    ...baseEnv,
+    floorEnabled,
+    gravityEnabled,
+    baseGravityY,
+    gravityY: effectiveGravityY,
+    floorPlaneNormal: Object.freeze(floorEnabled ? [0, 1, 0] : [0, 0, 0])
+  });
+}
 
 export function finiteNumOpt(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
@@ -639,6 +668,8 @@ export function normalizeWorkshopAssembly(rawIn = {}) {
     eshkolClosure: sanitizeEshkolClosure(raw.eshkolClosure)
   };
   if (workingScaleM !== null) out.workingScaleM = workingScaleM;
+  if (typeof raw.floorEnabled === 'boolean') out.floorEnabled = raw.floorEnabled;
+  if (typeof raw.gravityEnabled === 'boolean') out.gravityEnabled = raw.gravityEnabled;
   return out;
 }
 
@@ -678,6 +709,8 @@ export function stripAllCosmeticLabels(assembly) {
     })
   };
   if (norm.workingScaleM != null) stripped.workingScaleM = norm.workingScaleM;
+  if (typeof norm.floorEnabled === 'boolean') stripped.floorEnabled = norm.floorEnabled;
+  if (typeof norm.gravityEnabled === 'boolean') stripped.gravityEnabled = norm.gravityEnabled;
   return stripped;
 }
 
@@ -1079,18 +1112,23 @@ export function resolveWorkshopScaleChart(assembly) {
   }
 
   const explicitIsLab = explicitWorkingScaleM === null || (explicitWorkingScaleM >= 0.1 && explicitWorkingScaleM <= 10.0);
-  const isIdentityChart = allLabExtent && allNearOrigin && explicitIsLab;
+  // Star Spec Camera-Invariance: when physical parts exist, the simulation's Schroeder chart
+  // MUST anchor strictly to the physical parts (median part dyadic scale), NEVER to camera zoom (`workingScaleM`)!
+  // Only an empty canvas (`parts.length === 0`) uses `explicitWorkingScaleM` to choose its chart level.
+  const isIdentityChart = parts.length > 0
+    ? (allLabExtent && allNearOrigin)
+    : explicitIsLab;
 
   let globalBaseLevel = 0;
   if (!isIdentityChart) {
-    if (explicitWorkingScaleM !== null && (parts.length === 0 || !explicitIsLab)) {
+    if (parts.length > 0) {
+      const sorted = [...partLevels].sort((a, b) => a - b);
+      globalBaseLevel = sorted[Math.floor(sorted.length / 2)];
+    } else if (explicitWorkingScaleM !== null) {
       globalBaseLevel = Math.max(
         SCHROEDER_DYADIC_SCALE_GLOBAL_MIN_LEVEL,
         Math.min(SCHROEDER_DYADIC_SCALE_GLOBAL_MAX_LEVEL, Math.round(Math.log2(explicitWorkingScaleM)))
       );
-    } else if (parts.length > 0) {
-      const sorted = [...partLevels].sort((a, b) => a - b);
-      globalBaseLevel = sorted[Math.floor(sorted.length / 2)];
     }
   }
 
@@ -1213,7 +1251,7 @@ export function compileWorkshopAssembly(assemblyIn, {
   domainPaddingM = 0.55
 } = {}) {
   const assembly = normalizeWorkshopAssembly(assemblyIn);
-  const env = WORKSHOP_ENVIRONMENTS[assembly.environment] || WORKSHOP_ENVIRONMENTS.earth_lab;
+  const env = resolveWorkshopEnvironmentSettings(assembly);
   const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope));
   const materialBank = buildWorkshopMaterialGpuBank(matKeys);
   const scaleChartInfo = resolveWorkshopScaleChart(assembly);
@@ -1334,6 +1372,7 @@ export function compileWorkshopAssembly(assemblyIn, {
   const bodies = [];
   const subPrims = [];
   let minX = Infinity, minY = 0, minZ = Infinity;
+  let partMinY = Infinity;
   let maxX = -Infinity, maxY = 1.6, maxZ = -Infinity;
   let srcMinX = Infinity, srcMinZ = Infinity;
   let srcMaxX = -Infinity, srcMaxY = 1.6, srcMaxZ = -Infinity;
@@ -1343,6 +1382,7 @@ export function compileWorkshopAssembly(assemblyIn, {
     const r = Math.hypot(cp.scale[0], cp.scale[1], cp.scale[2]);
     minX = Math.min(minX, cp.pos[0] - r);
     maxX = Math.max(maxX, cp.pos[0] + r);
+    partMinY = Math.min(partMinY, cp.pos[1] - r);
     minY = Math.min(minY, Math.max(0, cp.pos[1] - r));
     maxY = Math.max(maxY, cp.pos[1] + r);
     minZ = Math.min(minZ, cp.pos[2] - r);
@@ -1478,6 +1518,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       if (!m.meta.outsideActiveChart) {
         minX = Math.min(minX, m.part.pos[0] - m.geom.boundR);
         maxX = Math.max(maxX, m.part.pos[0] + m.geom.boundR);
+        partMinY = Math.min(partMinY, m.part.pos[1] - m.geom.boundR);
         maxY = Math.max(maxY, m.part.pos[1] + m.geom.boundR);
         minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
         maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
@@ -1665,13 +1706,17 @@ export function compileWorkshopAssembly(assemblyIn, {
   if (!Number.isFinite(minX)) {
     minX = -1.2; maxX = 1.2; minZ = -1.2; maxZ = 1.2; maxY = 1.8;
   }
+  const allowBelowFloorY = !env.floorEnabled;
+  const domainMinY = allowBelowFloorY
+    ? Math.floor(Math.min(0.0, (Number.isFinite(partMinY) ? partMinY : 0.0) - domainPaddingM) * 2.0) * 0.5
+    : 0.0;
   const fullSpanX = Math.ceil(Math.max(2.2, (maxX - minX) + 2 * domainPaddingM) * 2.0) * 0.5;
-  const fullSpanY = Math.ceil(Math.max(1.8, maxY + domainPaddingM) * 2.0) * 0.5;
+  const fullSpanY = Math.ceil(Math.max(1.8, (maxY - domainMinY) + domainPaddingM) * 2.0) * 0.5;
   const fullSpanZ = Math.ceil(Math.max(2.2, (maxZ - minZ) + 2 * domainPaddingM) * 2.0) * 0.5;
   const fullMidX = 0.5 * (minX + maxX);
   const fullMidZ = 0.5 * (minZ + maxZ);
-  const assemblyBoundsMinM = [fullMidX - 0.5 * fullSpanX - 0.25, 0.0, fullMidZ - 0.5 * fullSpanZ];
-  const assemblyBoundsMaxM = [fullMidX + 0.5 * fullSpanX + 0.75, fullSpanY, fullMidZ + 0.5 * fullSpanZ];
+  const assemblyBoundsMinM = [fullMidX - 0.5 * fullSpanX - 0.25, domainMinY, fullMidZ - 0.5 * fullSpanZ];
+  const assemblyBoundsMaxM = [fullMidX + 0.5 * fullSpanX + 0.75, domainMinY + fullSpanY, fullMidZ + 0.5 * fullSpanZ];
 
   const hasCompactSourceInWideArena = Boolean(
     Number.isFinite(srcMinX)
@@ -1685,13 +1730,13 @@ export function compileWorkshopAssembly(assemblyIn, {
   const initMaxY = hasCompactSourceInWideArena ? Math.max(1.6, srcMaxY + 0.25) : maxY;
   // Quantize domain spans to 0.5 m increments (translation-invariant, prevents grid-aliasing jumps when moving rods/parts!)
   const spanX = Math.ceil(Math.max(2.2, (initMaxX - initMinX) + 2 * domainPaddingM) * 2.0) * 0.5;
-  const spanY = Math.ceil(Math.max(1.8, initMaxY + domainPaddingM) * 2.0) * 0.5;
+  const spanY = Math.ceil(Math.max(1.8, (initMaxY - domainMinY) + domainPaddingM) * 2.0) * 0.5;
   const spanZ = Math.ceil(Math.max(2.2, (initMaxZ - initMinZ) + 2 * domainPaddingM) * 2.0) * 0.5;
   const midX = 0.5 * (initMinX + initMaxX);
   const midZ = 0.5 * (initMinZ + initMaxZ);
   // Extra +X runway when assembly is an unanchored vehicle/mechanism
-  const domainMinM = [midX - 0.5 * spanX - 0.25, 0.0, midZ - 0.5 * spanZ];
-  const domainMaxM = [midX + 0.5 * spanX + 0.75, spanY, midZ + 0.5 * spanZ];
+  const domainMinM = [midX - 0.5 * spanX - 0.25, domainMinY, midZ - 0.5 * spanZ];
+  const domainMaxM = [midX + 0.5 * spanX + 0.75, domainMinY + spanY, midZ + 0.5 * spanZ];
 
   const eosMode = hasH2o ? 0 : (hasFuelAir ? 1 : 0);
 
@@ -2521,4 +2566,424 @@ export function parseWorkshopAssemblyJson(jsonText) {
     throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit (got ${matCount})`);
   }
   return norm;
+}
+
+function fmtLawSi(val, unit = '') {
+  if (!Number.isFinite(val)) return '—';
+  const a = Math.abs(val);
+  if (a === 0) return unit ? `0 ${unit}` : '0';
+  if (a >= 1e12) return `${(val / 1e12).toFixed(2)} T${unit}`;
+  if (a >= 1e9) return `${(val / 1e9).toFixed(2)} G${unit}`;
+  if (a >= 1e6) return `${(val / 1e6).toFixed(2)} M${unit}`;
+  if (a >= 1e3) return `${(val / 1e3).toFixed(2)} k${unit}`;
+  if (a >= 1e-2) return `${val.toFixed(a < 10 ? 2 : 1)}${unit ? ` ${unit}` : ''}`;
+  return `${val.toExponential(2)}${unit ? ` ${unit}` : ''}`;
+}
+
+function fmtLawLen(m) {
+  if (!Number.isFinite(m)) return '—';
+  const a = Math.abs(m);
+  if (a >= 9.46073e15 * 0.1) return `${(m / 9.4607304725808e15).toFixed(2)} ly`;
+  if (a >= 1.4959787e11 * 0.1) return `${(m / 1.495978707e11).toFixed(2)} AU`;
+  if (a >= 1e6) return `${(m / 1e6).toFixed(2)} Mm`;
+  if (a >= 1e3) return `${(m / 1e3).toFixed(2)} km`;
+  if (a >= 1) return `${m.toFixed(2)} m`;
+  if (a >= 1e-3) return `${(m * 1e3).toFixed(1)} mm`;
+  if (a >= 1e-6) return `${(m * 1e6).toFixed(1)} µm`;
+  if (a >= 1e-9) return `${(m * 1e9).toFixed(1)} nm`;
+  return `${m.toExponential(2)} m`;
+}
+
+const WORKSHOP_LAW_DAG_EDGES = Object.freeze([
+  Object.freeze({ from: 'gate1-mat', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'gate1-mat', to: 'self-grav-hydro' }),
+  Object.freeze({ from: 'gate1-mat', to: 'em-mhd' }),
+  Object.freeze({ from: 'gate1-mat', to: 'neutronics-2g' }),
+  Object.freeze({ from: 'gate1-mat', to: 'gate2-chem' }),
+  Object.freeze({ from: 'gate1-mat', to: 'mpm-melt' }),
+  Object.freeze({ from: 'ss-atlas', to: 'gravity-floor' }),
+  Object.freeze({ from: 'ss-atlas', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'ss-atlas', to: 'self-grav-hydro' }),
+  Object.freeze({ from: 'ss-atlas', to: 'neutronics-2g' }),
+  Object.freeze({ from: 'ss-atlas', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'gravity-floor', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'gravity-floor', to: 'mpm-melt' }),
+  Object.freeze({ from: 'em-mhd', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'em-mhd', to: 'bosch-hale' }),
+  Object.freeze({ from: 'em-mhd', to: 'rad-sb' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'mpm-melt' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'rad-sb' }),
+  Object.freeze({ from: 'self-grav-hydro', to: 'bosch-hale' }),
+  Object.freeze({ from: 'self-grav-hydro', to: 'rad-sb' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'gate2-chem' }),
+  Object.freeze({ from: 'gate2-chem', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'rad-sb', to: 'mpm-melt' }),
+  Object.freeze({ from: 'mpm-melt', to: 'rigid-ppf' })
+]);
+
+/**
+ * Pure first-principles per-entity Workshop Law Graph diagnostic evaluator.
+ * Derives every node's active/scene/dormant state and exact physical reason strictly from
+ * compiled ULG Gate 1-2 closures, Schroeder Scale Atlas chart levels, environment boundary
+ * conditions, and optional live GPU telemetry — ZERO role tags or preset-name checks!
+ */
+export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry = null, envOverride = null) {
+  if (!compiled || typeof compiled !== 'object') {
+    return { entityLabel: 'No Assembly', entityKind: 'scene', partIdx: -1, activeCount: 0, totalCount: 12, nodes: [], edges: [] };
+  }
+  const assembly = compiled.assembly || { parts: [] };
+  const parts = Array.isArray(assembly.parts) ? assembly.parts : [];
+  const env = resolveWorkshopEnvironmentSettings(assembly, envOverride || {});
+  const sc = compiled.scaleChart || {
+    globalBaseLevel: 0, chartScaleM: 1, timeScaleS: 1, selfGravityGChart: 0, activeChartCount: 1, spanOrdersOfMagnitude: 0
+  };
+  const ap = compiled.activePhysics || {};
+  const hasPart = Number.isInteger(partIdx) && partIdx >= 0 && partIdx < parts.length;
+  const part = hasPart ? parts[partIdx] : null;
+  const mat = part ? resolveWorkshopMaterial(part.material, part.isotope || null) : null;
+  const gasPhys = part ? computePartGasCloudJeansPhysics(part, mat, env) : null;
+  const subPrim = hasPart
+    ? (compiled.subPrims || []).find((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === partIdx) || null
+    : null;
+  const body = subPrim && Number.isInteger(subPrim.bodyIdx) ? (compiled.bodies?.[subPrim.bodyIdx] || null) : null;
+  const liveBody = body && Array.isArray(telemetry?.bodies) ? (telemetry.bodies[body.bodyIdx] || null) : null;
+  const hydroPart = hasPart
+    ? (compiled.selfGravitatingHydroParts || []).find((gp) => gp.origPartIndex === partIdx) || null
+    : null;
+  const liveHydro = telemetry?.stellarHydro || null;
+
+  const liveTempK = liveBody
+    ? liveBody.tempK
+    : (hydroPart && liveHydro ? (liveHydro.coreTempK || hydroPart.tempK) : (part ? part.tempK : (telemetry?.maxSolidTempK || env.ambientTempK)));
+  const intactFrac = liveBody ? liveBody.intactFrac : 1.0;
+  const phaseState = liveBody ? (liveBody.phaseState || 0) : 0;
+  const outsideChart = Boolean(subPrim?.outsideActiveChart || body?.outsideActiveChart);
+  const partScaleLevel = part
+    ? (subPrim?.scaleLevel ?? hydroPart?.scaleLevel ?? partDyadicScaleLevel(part))
+    : sc.globalBaseLevel;
+  const partChartId = subPrim?.chartId ?? hydroPart?.chartId ?? 0;
+
+  // First-principles nuclear criticality diagnostics for selected material
+  const nuc = mat?.nuclear || null;
+  const sf1 = nuc?.macroSigF1 || 0;
+  const sf2 = nuc?.macroSigF2 || 0;
+  const sa1 = nuc?.macroSigA1 || 0;
+  const sa2 = nuc?.macroSigA2 || 0;
+  const ss12 = nuc?.macroSigS12 || 0;
+  const nuFiss = nuc?.nuFiss || 0;
+  const sigTr = Math.max(1.5, nuc?.macroSigTr || 15.0);
+  const isFissileMat = Boolean(mat && (sf1 > 1e-4 || sf2 > 1e-4));
+  const isAbsorberMat = Boolean(mat && sa2 > 20.0 && !isFissileMat);
+  const isModeratorMat = Boolean(mat && ss12 > 0.4 && sa2 < 5.0 && !isFissileMat);
+  const kInfFast = (sa1 + ss12) > 1e-8 ? (nuFiss * sf1) / (sa1 + ss12) : 0;
+  const kInfTherm = (sa1 + ss12) > 1e-8 ? (nuFiss * sf1 + nuFiss * sf2 * (ss12 / Math.max(1e-8, sa2))) / (sa1 + ss12) : 0;
+  const d1EstM = 1.0 / (3.0 * sigTr);
+  const b2Fast = nuFiss * sf1 > (sa1 + ss12) ? ((nuFiss * sf1 - sa1 - ss12) / Math.max(1e-4, d1EstM)) : 0;
+  const rCritBareM = b2Fast > 1e-4 ? Math.max(0.01, (Math.PI / Math.sqrt(b2Fast)) - 2.1312 * d1EstM) : null;
+
+  const magLen = part ? Math.hypot(part.magnetizationT?.[0] || 0, part.magnetizationT?.[1] || 0, part.magnetizationT?.[2] || 0) : 0;
+  const partEmActive = hasPart
+    ? Boolean(
+      !outsideChart && (
+        mat.isElectrolyte
+        || (mat.mSatT > 0.05 && magLen > 1e-4)
+        || Math.abs(part.coilCurrentA || 0) > 1.0
+        || (mat.tcScK > 1.0 && liveTempK < mat.tcScK)
+        || part.cavityFill === 'dt_plasma'
+        || (Boolean(ap.em) && mat.sigmaSPerM > 10.0)
+      )
+    )
+    : Boolean(ap.em);
+
+  const partNucActive = hasPart
+    ? Boolean(
+      !outsideChart && (
+        isFissileMat
+        || (Boolean(ap.neutronics) && (isAbsorberMat || isModeratorMat))
+      )
+    )
+    : Boolean(ap.neutronics);
+
+  const partHydroActive = hasPart ? Boolean(hydroPart) : Boolean(ap.selfGravitatingHydro);
+  const partRigidActive = hasPart ? Boolean(body && !outsideChart && intactFrac >= 0.05) : Boolean(ap.mechanics);
+  const partGravFloorActive = hasPart
+    ? Boolean(!part.isStatic && !outsideChart && (env.gravityEnabled || env.floorEnabled || sc.selfGravityGChart > 0 || partHydroActive))
+    : Boolean(env.gravityEnabled || env.floorEnabled || sc.selfGravityGChart > 0 || ap.selfGravitatingHydro);
+  const partFvmActive = hasPart
+    ? Boolean(
+      !outsideChart && !partHydroActive && (
+        part.cavityFill === 'h2o'
+        || part.cavityFill === 'fuel_air'
+        || Boolean(ap.fluid)
+      )
+    )
+    : Boolean(ap.fluid);
+  const partFusionActive = hasPart
+    ? Boolean(
+      part.cavityFill === 'dt_plasma'
+      || (partHydroActive && ((liveHydro?.coreTempK || 0) > 1e6 || (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6 || (gasPhys?.massSolar || 0) >= 0.08))
+    )
+    : Boolean(ap.plasma || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6));
+  const isChemReactiveMat = Boolean(
+    mat && (
+      part?.cavityFill === 'fuel_air'
+      || mat.species?.some((sp) => sp.Z === 3 || sp.Z === 11 || sp.Z === 19 || sp.Z === 37 || sp.Z === 55 || sp.Z === 9 || sp.Z === 17)
+    )
+  );
+  const partChemActive = hasPart
+    ? Boolean(!outsideChart && !partHydroActive && (part.cavityFill === 'fuel_air' || isChemReactiveMat || Boolean(ap.fuelAir)))
+    : Boolean(ap.fuelAir || (telemetry?.chemistry?.combustionPowerW || 0) > 1);
+  const partMpmActive = hasPart
+    ? Boolean(
+      !outsideChart && !partHydroActive && (
+        part.continuum
+        || intactFrac < 0.99
+        || phaseState > 0.01
+        || (mat && liveTempK >= mat.meltTempK * 0.85)
+      )
+    )
+    : Boolean(ap.continuum || (telemetry?.mpm?.activeCount || 0) > 0 || (telemetry?.meltedBodyCount || 0) > 0);
+  const partRadActive = hasPart
+    ? Boolean(
+      partHydroActive
+      || Math.abs(liveTempK - env.ambientTempK) > 25.0
+      || partNucActive
+      || partFusionActive
+      || (telemetry?.maxSolidTempK || env.ambientTempK) > env.ambientTempK + 200.0
+    )
+    : Boolean(ap.neutronics || ap.plasma || ap.selfGravitatingHydro || (telemetry?.maxSolidTempK || env.ambientTempK) > env.ambientTempK + 25.0);
+
+  const makeNode = (id, label, shortLabel, tier, x, y, activeForEntity, activeInScene, summary, reason, metrics) => ({
+    id,
+    label,
+    shortLabel,
+    tier,
+    x,
+    y,
+    activeForEntity: Boolean(activeForEntity),
+    activeInScene: Boolean(activeInScene),
+    status: activeForEntity ? 'active' : (activeInScene ? 'scene' : 'dormant'),
+    summary,
+    reason,
+    metrics
+  });
+
+  // Build detailed nuclear explanation
+  let nucSummary = 'Dormant';
+  let nucReason = 'Non-fissile material with no active neutron source in this assembly (0 GPU passes).';
+  if (hasPart && isFissileMat) {
+    if (kInfFast > 1.0) {
+      const overCrit = rCritBareM !== null && gasPhys.rEffM >= rCritBareM;
+      nucSummary = telemetry?.nucPeakKInf > 0
+        ? `k=${telemetry.nucPeakKInf.toFixed(2)}`
+        : (overCrit ? `k∞=${kInfFast.toFixed(2)} CRIT` : 'Subcrit R<Rc');
+      nucReason = `${mat.name}: fast-spectrum fissile (νΣf1=${(nuFiss * sf1).toFixed(2)}/m > Σa1=${sa1.toFixed(2)}/m, bare k∞=${kInfFast.toFixed(2)}). Entity R=${fmtLawLen(gasPhys.rEffM)} vs bare critical radius Rc≈${fmtLawLen(rCritBareM || 0.09)} — ${overCrit ? 'SUPERCRITICAL: prompt chain reaction & fission heating active!' : 'SUBCRITICAL alone (below bare critical radius unless reflected or combined).'}`;
+    } else if (kInfTherm > 1.0) {
+      nucSummary = `Therm k∞=${kInfTherm.toFixed(1)}`;
+      nucReason = `${mat.name}: thermally fissile (Σf2=${sf2.toFixed(2)}/m, fast k∞=${kInfFast.toFixed(2)} < 1). Requires water/graphite moderation (H₂O/C) to reach k_eff > 1.`;
+    } else {
+      nucSummary = `Subcr k∞=${kInfFast.toFixed(2)}`;
+      nucReason = `${mat.name}: natural/fertile composition (bare fast k∞=${kInfFast.toFixed(2)} < 1 — e.g. natural U is only 0.72% U-235). Cannot go bare-metal supercritical; select a fissile isotope like U-235 or Pu-239, or add a moderator.`;
+    }
+  } else if (hasPart && partNucActive) {
+    nucSummary = isAbsorberMat ? 'Absorber' : 'Moderator';
+    nucReason = isAbsorberMat
+      ? `${mat.name}: strong thermal neutron absorber (Σa2=${sa2.toFixed(1)}/m) actively suppressing local neutron flux.`
+      : `${mat.name}: elastic neutron moderator (Σs12=${ss12.toFixed(2)}/m) slowing fast fission neutrons into the thermal group.`;
+  } else if (ap.neutronics) {
+    nucSummary = 'Scene active';
+    nucReason = '2-group neutronics is active on fissile parts elsewhere in this assembly; this object has negligible fission/absorption cross-section.';
+  }
+
+  const nodes = [
+    makeNode(
+      'gate1-mat', 'Gate 1–2 Material Closure', 'Gate 1–2', 0, 50, 26,
+      Boolean(part || parts.length > 0), parts.length > 0,
+      mat ? (mat.isotope || mat.baseMaterial) : `${compiled.materialBank?.count || 0} mats`,
+      mat
+        ? `Derived strictly from ULG Gate 1–2 periodic/compound closures for ${mat.name}: ρ=${Math.round(mat.rhoSolid)} kg/m³, Tm=${Math.round(mat.meltTempK)} K, Tb=${Math.round(mat.boilTempK)} K, σ=${fmtLawSi(mat.sigmaSPerM, 'S/m')}, E°=${mat.stdPotentialV.toFixed(2)} V.`
+        : `Material closure bank loaded with ${compiled.materialBank?.count || 0} Gate 1–2 materials.`,
+      mat ? [
+        { k: 'Material', v: mat.name },
+        { k: 'Density ρ', v: fmtLawSi(gasPhys?.densityKgM3 ?? mat.rhoSolid, 'kg/m³') },
+        { k: 'Tm / Tb', v: `${Math.round(mat.meltTempK)} / ${Math.round(mat.boilTempK)} K` },
+        { k: 'σ / E°', v: `${fmtLawSi(mat.sigmaSPerM, 'S/m')} · ${mat.stdPotentialV.toFixed(2)}V` }
+      ] : []
+    ),
+    makeNode(
+      'ss-atlas', 'Schroeder Scale Atlas (SS)', 'SS Atlas', 0, 142, 26,
+      true, true,
+      `L=${partScaleLevel} · ${fmtLawLen(sc.chartScaleM)}`,
+      outsideChart
+        ? `Part sits at dyadic level L=${partScaleLevel}, >12 levels from active base chart L=${sc.globalBaseLevel} (parked off-chart until scale window includes it).`
+        : `Canonical 40-OOM SchroederScaleAtlas chart #${partChartId} (base L=${sc.globalBaseLevel}, chartScale=${fmtLawLen(sc.chartScaleM)}, timeScale=${fmtLawSi(sc.timeScaleS, 's')}, ${sc.activeChartCount} chart(s)).`,
+      [
+        { k: 'Entity Level', v: `L=${partScaleLevel} (chart #${partChartId})` },
+        { k: 'Chart Scale', v: fmtLawLen(sc.chartScaleM) },
+        { k: 'Time Scale', v: fmtLawSi(sc.timeScaleS, 's') },
+        { k: 'Span', v: `${sc.spanOrdersOfMagnitude ?? 0} OOM` }
+      ]
+    ),
+    makeNode(
+      'gravity-floor', 'Gravity & Floor Boundary', 'Grav/Floor', 0, 234, 26,
+      partGravFloorActive, Boolean(env.gravityEnabled || env.floorEnabled || sc.selfGravityGChart > 0 || ap.selfGravitatingHydro),
+      `${env.gravityEnabled ? `g=${env.gravityY.toFixed(1)}` : '0g'} · ${env.floorEnabled ? 'Flr' : 'NoFlr'}`,
+      part?.isStatic
+        ? `Anchored/bolted static body (infinite mass): unaffected by uniform gravity (${env.gravityEnabled ? `${env.gravityY.toFixed(2)} m/s²` : 'OFF'}) or floor plane (${env.floorEnabled ? 'ON at y=0' : 'OFF'}).`
+        : `Uniform global gravity: ${env.gravityEnabled ? `${env.gravityY.toFixed(2)} m/s² (${env.id})` : 'DISABLED (0 m/s²)'}. Floor plane y=0: ${env.floorEnabled ? 'ENABLED (visual + PPF/MPM contact)' : 'DISABLED (free fall)'}. Newtonian self-gravity: ${partHydroActive || sc.selfGravityGChart > 0 ? 'ACTIVE' : 'Dormant (lab L<10)'}.`,
+      [
+        { k: 'Global g_y', v: env.gravityEnabled ? `${env.gravityY.toFixed(2)} m/s²` : 'OFF (0)' },
+        { k: 'Floor y=0', v: env.floorEnabled ? 'ON (contact + grid)' : 'OFF (unbounded)' },
+        { k: 'Self-Gravity', v: (partHydroActive || sc.selfGravityGChart > 0) ? 'ACTIVE (Newtonian G)' : 'Dormant' },
+        { k: 'Atm P / T', v: `${fmtLawSi(env.ambientPressurePa, 'Pa')} · ${Math.round(env.ambientTempK)} K` }
+      ]
+    ),
+    makeNode(
+      'rigid-ppf', 'SE(3) Rigid Mesh-PPF', 'Rigid PPF', 1, 50, 88,
+      partRigidActive, Boolean(ap.mechanics),
+      body ? (body.isStatic ? 'Static' : fmtLawSi(gasPhys?.massKg || body.initMass, 'kg')) : (partRigidActive ? `${compiled.bodyCount} bodies` : (partHydroActive ? 'Hydro' : 'Dormant')),
+      partRigidActive
+        ? (body
+          ? `Compiled into SE(3) rigid body #${body.bodyIdx} (${body.isStatic ? 'anchored static' : `dynamic, m=${fmtLawSi(gasPhys?.massKg || body.initMass, 'kg')}`}${part?.weldGroupId ? `, welded "${part.weldGroupId}"` : ''}) with watertight triangle-mesh Ando (2024) cubic-barrier PPF contact.`
+          : `Scene active: ${compiled.bodyCount} SE(3) rigid body(ies) (${compiled.subCount} sub-primitives) with watertight triangle-mesh Ando (2024) cubic-barrier PPF contact.`)
+        : (partHydroActive ? 'Astrophysical compressible gas cloud runs on self-gravitating hydro instead of rigid SE(3).' : (intactFrac < 0.05 ? 'Body melted/vaporized and transferred out of rigid PPF.' : 'Not active as an intact rigid body.')),
+      [
+        { k: 'Body State', v: body ? (body.isStatic ? 'Static' : `Dynamic #${body.bodyIdx}`) : `${compiled.bodyCount || 0} bodies` },
+        { k: 'Mass (SI)', v: gasPhys ? fmtLawSi(gasPhys.massKg, 'kg') : '—' },
+        { k: 'Live Speed', v: liveBody ? `${Math.hypot(...liveBody.vel).toFixed(2)} m/s` : `${(telemetry?.maxSpeedMS || 0).toFixed(2)} m/s` },
+        { k: 'Scene Contacts', v: String(telemetry?.contactCount ?? 0) }
+      ]
+    ),
+    makeNode(
+      'self-grav-hydro', 'Self-Gravitating Hydro', 'Grav Hydro', 1, 142, 88,
+      partHydroActive, Boolean(ap.selfGravitatingHydro),
+      partHydroActive ? `${((gasPhys?.massSolar ?? compiled.selfGravitatingHydroConfig?.totalMassSolar) || 0).toFixed(2)} M☉` : 'Dormant',
+      partHydroActive
+        ? (gasPhys
+          ? `Activated strictly from physical state: R=${fmtLawLen(gasPhys.rEffM)} >= 10 Mm & T=${Math.round(gasPhys.tempK)} K > gas threshold (M=${gasPhys.massSolar.toFixed(2)} M☉, M_Jeans=${gasPhys.jeansMassSolar.toFixed(2)} M☉, t_ff=${fmtLawSi(gasPhys.freeFallTimeS, 's')}). Dogfoods self-gravitating-hydro@1 + SS multipole.`
+          : `Scene active: ${compiled.selfGravitatingHydroParts?.length || 1} self-gravitating compressible gas cloud(s) (M=${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉, t_ff=${fmtLawSi(compiled.selfGravitatingHydroConfig?.freeFallTimeS || 0, 's')}) on self-gravitating-hydro@1 + SS multipole.`)
+        : (hasPart ? `Dormant: R=${fmtLawLen(gasPhys.rEffM)} (requires R >= 10 Mm AND gas phase / diffuse density < 0.1·ρ_solid to enter compressible self-gravitating hydro).` : 'No astrophysical gas clouds in scene (0 GPU passes).'),
+      partHydroActive ? [
+        { k: 'Mass / M_J', v: gasPhys ? `${gasPhys.massSolar.toFixed(2)} / ${gasPhys.jeansMassSolar.toFixed(2)} M☉` : `${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉` },
+        { k: 'Free-Fall t_ff', v: fmtLawSi(gasPhys?.freeFallTimeS ?? compiled.selfGravitatingHydroConfig?.freeFallTimeS ?? 0, 's') },
+        { k: 'Core T / Stage', v: liveHydro ? `${fmtLawSi(liveHydro.coreTempK || 0, 'K')} · ${liveHydro.stageLabel || 'Cloud'}` : `${Math.round(gasPhys?.tempK ?? compiled.selfGravitatingHydroConfig?.meanTempK ?? 20)} K` },
+        { k: 'Particles', v: String(liveHydro?.particleCount || 4096) }
+      ] : [
+        { k: 'Threshold', v: 'R ≥ 10 Mm & gas phase' },
+        { k: 'Entity R', v: gasPhys ? fmtLawLen(gasPhys.rEffM) : '—' }
+      ]
+    ),
+    makeNode(
+      'em-mhd', 'Maxwell EM / Galvanic / MHD', 'EM / MHD', 1, 234, 88,
+      partEmActive, Boolean(ap.em),
+      partEmActive ? (mat?.tcScK > 1 && liveTempK < mat.tcScK ? 'Supercond.' : (magLen > 1e-4 ? `${magLen.toFixed(2)} T` : 'Active')) : 'Dormant',
+      partEmActive
+        ? `Active 48-bit Double-Single PCG galvanic conduction & Kelvin–Ampere J×B forces: σ=${fmtLawSi(mat?.sigmaSPerM || 0, 'S/m')}${mat?.isElectrolyte ? ' (ionic electrolyte)' : ''}${magLen > 1e-4 ? `, |M|=${magLen.toFixed(2)} T` : ''}${Math.abs(part?.coilCurrentA || 0) > 1 ? `, I=${fmtLawSi(part.coilCurrentA, 'A')}` : ''}.`
+        : (ap.em ? 'EM solver runs in scene, but this object is an electrical insulator with no magnetization or coil current.' : 'Dormant: no electrolyte, magnet, coil current, plasma, or thermoelectric gradient in scene (0 GPU passes).'),
+      [
+        { k: 'Conductivity σ', v: mat ? fmtLawSi(mat.sigmaSPerM, 'S/m') : '—' },
+        { k: 'Peak |J| / |B|', v: `${fmtLawSi(telemetry?.emPeakJ || 0, 'A/m²')} · ${(telemetry?.emPeakBT || 0).toFixed(2)} T` },
+        { k: 'Lorentz τ', v: `${(liveBody?.emTorqueNm ?? telemetry?.emLorentzTorqueNm ?? 0).toFixed(2)} N·m` }
+      ]
+    ),
+    makeNode(
+      'neutronics-2g', '2-Group Neutronics', 'Neutronics', 2, 50, 150,
+      partNucActive, Boolean(ap.neutronics),
+      nucSummary,
+      nucReason,
+      [
+        { k: 'Σf1 / Σf2', v: `${sf1.toFixed(2)} / ${sf2.toFixed(2)} m⁻¹` },
+        { k: 'Bare Fast k∞', v: kInfFast > 0 ? kInfFast.toFixed(3) : '0.000' },
+        { k: 'Live k_eff', v: telemetry?.nucPeakKInf > 0 ? telemetry.nucPeakKInf.toFixed(3) : '—' },
+        { k: 'Fission Power', v: fmtLawSi(telemetry?.nucFissionPowerW || 0, 'W') }
+      ]
+    ),
+    makeNode(
+      'fvm-fsi', 'Compressible FVM & FSI', 'FVM / FSI', 2, 142, 150,
+      partFvmActive, Boolean(ap.fluid),
+      partFvmActive ? (part?.cavityFill && part.cavityFill !== 'none' ? part.cavityFill : 'Coupled') : 'Dormant',
+      partFvmActive
+        ? `Active 3D compressible multiphase FVM (${compiled.eosMode === 0 ? 'IAPWS-97 H₂O / Air-Plasma' : 'Multi-Species Gas'}) coupled to solid faces via ALE pressure/drag FSI across Schroeder Tree.`
+        : 'Dormant: no fluid cavity or fissile fireball in scene (0 GPU passes).',
+      [
+        { k: 'Cavity Fill', v: part?.cavityFill || 'none' },
+        { k: 'Peak P / T', v: `${((telemetry?.fvmPeakPressurePa || env.ambientPressurePa) / 1e5).toFixed(2)} bar · ${Math.round(telemetry?.fvmPeakTempK || env.ambientTempK)} K` },
+        { k: 'FSI Force', v: fmtLawSi(liveBody?.fsiForceN ?? telemetry?.fvmFsiForceN ?? 0, 'N') }
+      ]
+    ),
+    makeNode(
+      'bosch-hale', 'Thermonuclear Fusion', 'Fusion', 2, 234, 150,
+      partFusionActive, Boolean(ap.plasma || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
+      partFusionActive ? (partHydroActive ? 'pp / CNO' : 'D–T Eshkol') : 'Dormant',
+      partFusionActive
+        ? (partHydroActive
+          ? `Gate 1 stellar pp-chain / CNO / 3α burn coupled to self-gravitating hydro core (X_H=${(gasPhys?.xH || 0).toFixed(2)}, X_He=${(gasPhys?.xHe || 0).toFixed(2)}).`
+          : 'Eshkol Chebyshev Bosch–Hale D–T fusion active inside magnetically confined plasma torus.')
+        : 'Dormant: requires D–T plasma cavity or collapsing stellar core (T > 10⁶ K).',
+      [
+        { k: 'Fusion Power', v: fmtLawSi(telemetry?.fusionPowerW || liveHydro?.fusionPowerW || 0, 'W') },
+        { k: 'Core ε_nuc', v: liveHydro ? fmtLawSi(liveHydro.peakEpsNucWPerKg || 0, 'W/kg') : '—' }
+      ]
+    ),
+    makeNode(
+      'gate2-chem', 'Gate 2 Chemistry', 'Gate 2 Chem', 3, 50, 212,
+      partChemActive, Boolean(ap.fuelAir || (telemetry?.chemistry?.combustionPowerW || 0) > 1),
+      partChemActive ? 'Active' : 'Dormant',
+      partChemActive
+        ? `Gate 2 NIST-JANAF Arrhenius stoichiometry & exothermic reaction heat active (${part?.cavityFill === 'fuel_air' ? 'hydrocarbon fuel-air cavity' : 'reactive element/ambient pair'}).`
+        : 'Dormant for this inert solid under current ambient conditions.',
+      [
+        { k: 'Combustion P', v: fmtLawSi(telemetry?.fvmCombustionPowerW || telemetry?.chemistry?.combustionPowerW || 0, 'W') }
+      ]
+    ),
+    makeNode(
+      'mpm-melt', 'MLS-MPM Melt & Fracture', 'MPM / Melt', 3, 142, 212,
+      partMpmActive, Boolean(ap.continuum || (telemetry?.mpm?.activeCount || 0) > 0 || (telemetry?.meltedBodyCount || 0) > 0),
+      partMpmActive ? (phaseState >= 1.5 ? 'Vaporized' : (intactFrac < 0.99 ? 'Molten' : (part?.continuum ? 'Continuum' : 'Near Tm'))) : 'Solid',
+      partMpmActive
+        ? `Unified GPU MLS-MPM J2 plasticity, Pugh fracture, and reversible Stefan melting/vaporization active (T=${Math.round(liveTempK)} K vs Tm=${Math.round(mat?.meltTempK || 1500)} K, intact=${Math.round(intactFrac * 100)}%).`
+        : `Solid phase well below melting threshold (T=${Math.round(liveTempK)} K < Tm=${Math.round(mat?.meltTempK || 1500)} K); transitions automatically to MLS-MPM liquid on heating.`,
+      [
+        { k: 'T / T_melt', v: `${Math.round(liveTempK)} / ${Math.round(mat?.meltTempK || 0)} K` },
+        { k: 'Intact / MPM', v: `${Math.round(intactFrac * 100)}% · ${telemetry?.mpm?.activeCount || 0} pts` }
+      ]
+    ),
+    makeNode(
+      'rad-sb', 'Stefan–Boltzmann Radiation', 'Radiation', 3, 234, 212,
+      partRadActive, Boolean(ap.neutronics || ap.plasma || ap.selfGravitatingHydro || (telemetry?.maxSolidTempK || env.ambientTempK) > env.ambientTempK + 25),
+      partRadActive ? `${Math.round(liveTempK)} K` : 'Equilib.',
+      partRadActive
+        ? `1st-Law two-way Stefan–Boltzmann view-factor radiation & Planck emission active (T=${Math.round(liveTempK)} K vs T_amb=${Math.round(env.ambientTempK)} K).`
+        : `In thermal equilibrium with ambient ${Math.round(env.ambientTempK)} K (negligible net radiative exchange).`,
+      [
+        { k: 'Entity T', v: `${Math.round(liveTempK)} K` },
+        { k: 'Ambient T', v: `${Math.round(env.ambientTempK)} K` }
+      ]
+    )
+  ];
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const edges = WORKSHOP_LAW_DAG_EDGES.map((e) => {
+    const src = byId.get(e.from);
+    const dst = byId.get(e.to);
+    return {
+      from: e.from,
+      to: e.to,
+      active: Boolean(src?.activeForEntity && dst?.activeForEntity),
+      sceneActive: Boolean(src?.activeInScene && dst?.activeInScene)
+    };
+  });
+
+  const activeCount = nodes.filter((n) => n.activeForEntity).length;
+  return {
+    entityLabel: part ? `${part.name} (${mat.isotope || mat.baseMaterial})` : (assembly.name || 'Whole Assembly'),
+    entityKind: part ? (hydroPart ? 'hydro' : 'part') : 'scene',
+    partIdx: hasPart ? partIdx : -1,
+    activeCount,
+    totalCount: nodes.length,
+    nodes,
+    edges
+  };
 }

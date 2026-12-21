@@ -43,3 +43,39 @@ User asked how to form a sphere of hydrogen `1 ly` across and watch it form a st
 - Native Vulkan regressions: `workshop40OomAndMultiSelect.native.test.mjs` PASS (`11.8 s`), `workshopCriticalMassExcursion.native.test.mjs` PASS (`43.15 s`, `162.3 GW`, `5` Schroeder levels, `camDistAfterZoomOut = 389.44 m`), and `workshopEmergentPhysics.native.test.mjs` all 8 emergent machines + 68 narrowphase + live UI verified green.
 - Full host `npm test` + `npm run build`: PASS (`0` fails, `53M dist/`, `0` `ort-wasm`/`onnx`/`wllama`, `0` stray headless Chrome, `0` NVIDIA Xid/OOM).
 - ICC v0.10.0 governance: 4 new incident invariants in `.icc/architecture-model.yaml` (`EVIDENCE-PRESENT (ast)`), completion oracle `ulg-workshop-continuous-zoom-dt-stellar` in `.icc/completion-oracles.yaml`, clean-HEAD `test-execution-oracle` receipts, `pre-commit-check --architecture-model`, `guard-diff`, `gate-semantics-audit`, `doc-typed-claims`, `production-audit`, and `reindex --full` + `build-git-history` + `freshness`.
+
+## 2026-12-21 — Simulate-mode object tracking, multi-scale U-235 criticality fix, visual Entity Law Graph inspector, & Floor/Gravity toggles
+
+### Prompt
+
+User asked for four follow-ups in ULG Workshop:
+1. Select objects in Simulate mode and zoom in on them, smoothly anchoring orbit controls to the moving object's center.
+2. Diagnose and fix why a large `R = 1,112 m` U-235 sphere failed to go supercritical on the first attempt.
+3. Add a visual inspector panel showing the full physical Law Graph and which nodes are active for the selected entity.
+4. Provide explicit controls to enable or disable the floor plane (`y = 0`) and uniform global gravity.
+
+### Response and strategy
+
+1. **Simulate-mode picking & smooth orbit tracking (`ulgWorkshopRenderer.js`, `workshop.html`, `ulgWorkshopDemo.js`):**
+   - Exported `resolveSimulatedSubWorldPose`, `pickSimulatedObjectAtRay`, and `stepSmoothOrbitTrackingTarget`.
+   - Clicking any live rigid body/sub-primitive or astrophysical gas cloud in Simulate mode locks orbit controls smoothly onto its live center, updates `#hud-track`, allows zooming/orbiting without unlocking, and unlocks via `Escape`, pan, empty click, or `#hud-track`.
+2. **Multi-scale 40-OOM neutronics chart-scale fix (`multigroupNeutronicsGpu.js`, `solidWorldRasterizerGpu.js`, `spatialWorldGpu.js`, `workshopAssemblyCompiler.js`, `workshopMultiphysicsGpu.js`):**
+   - Identified two root causes: (a) `VOXEL_NEUTRONICS_WGSL` computed `-D ∇²φ` neutron diffusion leakage using chart `grid.spacing_g` instead of SI `dx_si = dx * chartScaleM`, shrinking off-scale spheres by `1/chartScaleM`; (b) `resolveWorkshopScaleChart` allowed camera zoom `workingScaleM` to override physical `partLevels`.
+   - Added `p3 = vec4(chart_scale_m, time_scale_s, 0, 0)` (64 B uniform) to `VoxelNucParams`, scaled diffusion/kinetics/Marshak/heating/disassembly in SI while staying bit-exact at `L = 0`, anchored `globalBaseLevel` strictly to physical parts when non-empty, lowered rasterizer SDF floors from `0.015` to `1e-4`, and preserved `safeGlobalBaseLevel`/`safeChartScaleM` across `adaptGridDomain`.
+3. **Interactive Visual Entity Law Graph (`workshopAssemblyCompiler.js`, `workshop.html`, `ulgWorkshopDemo.js`):**
+   - Exported `inspectWorkshopEntityLawGraph(compiled, partIdx, telemetry, envOverride)` returning the 12-node, 26-edge physical Law DAG with Active / Scene / Dormant status, first-principles reasons, and live GPU metrics.
+   - Added right-dock `[Inspector | Law Graph]` tabs and strict SVG/DOM rendering (`0` `innerHTML`), visually inspected via screenshots (`law_graph_01_u235_active-page.png`, `law_graph_02_fe_ball_settled-page.png`).
+4. **Explicit Floor Plane (`y = 0`) & Global Gravity (`g_y`) toggles (`workshopAssemblyCompiler.js`, `workshopMeshPpfGpu.js`, `unifiedMlsMpmContinuumGpu.js`, `spatialWorldGpu.js`, `workshopMultiphysicsGpu.js`, `ulgWorkshopRenderer.js`, `workshop.html`, `ulgWorkshopDemo.js`):**
+   - Added `resolveWorkshopEnvironmentSettings`, persisted optional `floorEnabled`/`gravityEnabled` booleans in assembly JSON, gated `mesh_ppf_floor_verts` on `dot(env_vec1.xyz, env_vec1.xyz) >= 0.25`, replaced hardcoded `9.81` friction in `unifiedMlsMpmContinuumGpu.js` with `max(0.0, -mp.spacing_g.w)`, wired live `session.setEnvironment(...)` + `world.setGravityY(...)` + floor visibility, and added `#chk-env-floor` / `#chk-env-gravity`.
+
+### Attempts and pivots
+
+- **Pivot 1 (`partIdx = -1` null guard):** Initial `inspectWorkshopEntityLawGraph` assumed `body` was non-null whenever `partRigidActive` was true (crashed on `clearSelection()` whole-assembly view); guarded `body ? ... : ...` and `gasPhys ? ... : ...` with explicit unit tests.
+- **Pivot 2 (`allowBelowFloorY` bounding-sphere corner bug):** Checking `partMinY < -0.02` using 3D bounding-sphere `pos[1] - boundR` falsely triggered on floor-resting boxes (`boundR > sy`), lowering `domainMinY` below `y = 0` on `u235-critical-drop` and weakening outer-ring blast reflection (`2/6`). Scoping `allowBelowFloorY = !env.floorEnabled` restored bit-exact `domainMinY = 0.0` on all floor-on presets (`3/3` Vulkan suites PASS).
+- **Pivot 3 (SVG label fit):** Visual inspection of `law_graph_01_u235_active-page.png` caught `"Supercrit (k∞=2.20)"` clipping on the `76px` SVG node rect; shortened to `"k∞=2.20 CRIT"` and verified clean visual fit.
+
+### Verification
+
+- `tests/workshopContinuousZoomDtStellar.test.mjs`, `workshop40OomAndMultiSelect.test.mjs`, `workshopEmergentPhysics.test.mjs`, `webgpuBrowserCompatibilityAudit.test.mjs`: `21/21 PASS`.
+- Sequential native Vulkan suites (`3/3 PASS`): `workshop40OomAndMultiSelect` (`11.7 s`), `workshopContinuousZoomDtStellar` (`11.5 s`: exact 1,112 m U-235 JSON `peakKeff = 2.214`, `1.70e23 W`, `14,856 K`; 600 m U-235 `2.214`; U-238 control `0.224 / 300.0 K`; Law Graph `12` nodes / `26` edges; Floor OFF free-fall `y = -1.964 m`; Gravity OFF hover `0.450 m` -> live ON drop `0.140 m`), `workshopCriticalMassExcursion` (`32.7 s`).
+- Full host `npm test`: `6,340 pass / 0 fail`; `npm run build`: PASS (`3.66 s`, `0` bloat, `0` AI attr, `0` stray Chrome, `0` Xid/OOM).

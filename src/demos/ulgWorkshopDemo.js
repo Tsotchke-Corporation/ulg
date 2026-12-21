@@ -22,8 +22,16 @@ import {
   countDistinctWorkshopMaterials,
   listWorkshopIsotopesForMaterial,
   normalizeWorkshopIsotopeForMaterial,
+  normalizeWorkshopPolytopeId,
   resolveWorkshopMaterial
 } from '../runtime/unified/workshopMaterialPhysics.js';
+import {
+  listCustomCompounds,
+  listPolytopeOptionsForMaterial,
+  subscribeMaterialCatalogChanges,
+  suggestDefaultPolytopeForFormula
+} from '../runtime/material/materialCatalogStore.js';
+import { createUlgMaterialPolytopeSelector } from './ulgMaterialPolytopeSelector.js';
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
@@ -103,6 +111,7 @@ import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
 import {
   cloneWingsMesh,
   convertWorkshopPartToWingsMesh,
+  createWingsMeshFromIce9Polytope,
   wingsBodyFreezeVirtualMirror,
   wingsBodyHollow,
   wingsBodyPutOnGround,
@@ -284,6 +293,9 @@ export async function mountUlgWorkshopDemo() {
   const presetDesc = $('preset-desc');
   const selAddMat = $('sel-add-mat');
   const selAddIsotope = $('sel-add-isotope');
+  const selAddPolytope = $('sel-add-polytope');
+  const btnOpenAddMatSelector = $('btn-open-add-mat-selector');
+  const btnAddPolytopeMesh = $('btn-add-polytope-mesh');
   const chkGridSnap = $('chk-grid-snap');
   const lblGridSnap = $('lbl-grid-snap');
   const rngWorkingScale = $('rng-working-scale');
@@ -321,6 +333,9 @@ export async function mountUlgWorkshopDemo() {
   const selPartShape = $('sel-part-shape');
   const selPartMat = $('sel-part-mat');
   const selPartIsotope = $('sel-part-isotope');
+  const selPartPolytope = $('sel-part-polytope');
+  const btnOpenPartMatSelector = $('btn-open-part-mat-selector');
+  const btnApplyPolytopeHabit = $('btn-apply-polytope-habit');
   const matPhysicsReadout = $('mat-physics-readout');
   const chkPartStatic = $('chk-part-static');
   const inpPartWeld = $('inp-part-weld');
@@ -381,13 +396,24 @@ export async function mountUlgWorkshopDemo() {
   }
   function populateMaterialSelect(selectEl, { includeAuto = false } = {}) {
     if (!selectEl) return;
+    const prevVal = selectEl.value;
     selectEl.replaceChildren();
     if (includeAuto) {
       selectEl.appendChild(el('option', { value: '' }, 'Auto (By Shape)'));
     }
-    const optGroupCurated = el('optgroup', { label: 'Curated Engineering & Physics Materials' });
     const curatedKeys = new Set();
+    const customList = listCustomCompounds();
+    if (customList.length > 0) {
+      const optGroupCustom = el('optgroup', { label: 'Custom User Compounds & Molecules' });
+      for (const c of customList) {
+        curatedKeys.add(c.key);
+        optGroupCustom.appendChild(el('option', { value: c.key }, `${c.name} (${c.displayFormula})`));
+      }
+      selectEl.appendChild(optGroupCustom);
+    }
+    const optGroupCurated = el('optgroup', { label: 'Curated Engineering & Physics Materials' });
     for (const m of WORKSHOP_MATERIAL_CATALOG) {
+      if (curatedKeys.has(m.key)) continue;
       curatedKeys.add(m.key);
       optGroupCurated.appendChild(el('option', { value: m.key }, m.label));
     }
@@ -399,6 +425,38 @@ export async function mountUlgWorkshopDemo() {
       optGroupAll.appendChild(el('option', { value: sym }, `Z=${z} · ${sym}`));
     }
     selectEl.appendChild(optGroupAll);
+    if (prevVal && Array.from(selectEl.options).some((o) => o.value === prevVal)) {
+      selectEl.value = prevVal;
+    }
+  }
+
+  function populatePolytopeSelect(selectEl, materialKey, selectedPolytope = null) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+    if (!materialKey) {
+      selectEl.appendChild(el('option', { value: '' }, 'Auto (Default Crystal)'));
+      selectEl.value = '';
+      selectEl.disabled = true;
+      return;
+    }
+    selectEl.disabled = false;
+    const info = listPolytopeOptionsForMaterial(materialKey);
+    const defId = info.suggestedStructureId || 'fcc-A1';
+    selectEl.appendChild(el('option', { value: '' }, `Auto (${defId})`));
+    if (info.knownPolymorphs.length > 0) {
+      const grpKnown = el('optgroup', { label: `Known Polymorphs (${info.materialKey})` });
+      for (const p of info.knownPolymorphs) {
+        grpKnown.appendChild(el('option', { value: p.id }, `${p.label} [${p.structure.spaceGroup.symbol}]`));
+      }
+      selectEl.appendChild(grpKnown);
+    }
+    const grpWhatIf = el('optgroup', { label: 'All Ice9 Polytopes (What-If)' });
+    for (const p of info.whatIfPolytopes) {
+      grpWhatIf.appendChild(el('option', { value: p.id }, p.label));
+    }
+    selectEl.appendChild(grpWhatIf);
+    const normPoly = normalizeWorkshopPolytopeId(selectedPolytope);
+    selectEl.value = normPoly || '';
   }
 
   function populateIsotopeSelect(selectEl, materialKey, selectedIsotope = null) {
@@ -431,6 +489,7 @@ export async function mountUlgWorkshopDemo() {
   populateMaterialSelect(selPartMat, { includeAuto: false });
   populateMaterialSelect(selAddMat, { includeAuto: true });
   populateIsotopeSelect(selAddIsotope, selAddMat?.value || '', null);
+  populatePolytopeSelect(selAddPolytope, selAddMat?.value || '', null);
   selEnv.replaceChildren();
   for (const env of Object.values(WORKSHOP_ENVIRONMENTS)) {
     selEnv.appendChild(el('option', { value: env.id }, env.label));
@@ -1797,6 +1856,7 @@ export async function mountUlgWorkshopDemo() {
     }
     selPartMat.value = p.material;
     populateIsotopeSelect(selPartIsotope, p.material, p.isotope || null);
+    populatePolytopeSelect(selPartPolytope, p.material, p.polytopeId || null);
     chkPartStatic.checked = Boolean(p.isStatic);
     inpPartWeld.value = p.weldGroupId || '';
     inpPx.value = formatSiInputM(p.pos[0]);
@@ -1824,7 +1884,7 @@ export async function mountUlgWorkshopDemo() {
     inpCoil.value = String(Math.round(p.coilCurrentA || 0));
     selCavity.value = p.cavityFill || 'none';
 
-    const m = resolveWorkshopMaterial(p.material, p.isotope || null);
+    const m = resolveWorkshopMaterial(p.material, p.isotope || null, p.polytopeId || null);
     const isFerro = m.mSatT > 0.01;
     const hasMagVal = Math.hypot(p.magnetizationT?.[0] || 0, p.magnetizationT?.[1] || 0, p.magnetizationT?.[2] || 0) > 1e-4;
     inpMx.disabled = !isFerro;
@@ -1854,11 +1914,15 @@ export async function mountUlgWorkshopDemo() {
     const isoPrefix = m.isotope && m.nuclearClosure
       ? `${m.isotope} (${m.nuclearClosure.atomicMassU.toFixed(2)} u, B/A=${m.nuclearClosure.bindingPerNucleonMeV.toFixed(2)} MeV, ${m.nuclearClosure.dominantMode}) · `
       : '';
+    const polyPrefix = m.polytope
+      ? `Polytope ${m.polytope.id} [${m.polytope.spaceGroupSymbol}, ${m.polytope.bondingTopology}] · `
+      : '';
     const cloudSuffix = gasPhys.isSelfGravitatingGasCloud
       ? ` · Self-Grav Gas Cloud: ρ=${gasPhys.densityKgM3.toExponential(2)} kg/m³ · M=${gasPhys.massSolar.toFixed(2)} M☉ (M_J=${gasPhys.jeansMassSolar.toFixed(2)} M☉, t_ff=${formatSiTimeS(gasPhys.freeFallTimeS)})`
       : '';
     matPhysicsReadout.textContent =
       isoPrefix
+      + polyPrefix
       + `ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · Tb=${Math.round(m.boilTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')} · E°=${m.stdPotentialV >= 0 ? '+' : ''}${m.stdPotentialV.toFixed(2)}V`
       + (isFerro ? ` · Ferromagnet B_r≤${m.mSatT.toFixed(2)}T (Tc=${Math.round(m.curieTK)}K)` : '')
       + (m.isElectrolyte ? ' · Ionic Electrolyte' : '')
@@ -1878,6 +1942,7 @@ export async function mountUlgWorkshopDemo() {
     const prev = assembly.parts[selectedIdx];
     const nextMat = selPartMat.value;
     const nextIso = normalizeWorkshopIsotopeForMaterial(nextMat, selPartIsotope?.value || null);
+    const nextPoly = normalizeWorkshopPolytopeId(selPartPolytope?.value || null);
     const nextShape = selPartShape.value;
     const customMeshNext = nextShape === 'CustomMesh'
       ? (prev.customMesh || convertWorkshopPartToWingsMesh(prev))
@@ -1897,6 +1962,7 @@ export async function mountUlgWorkshopDemo() {
       customMesh: customMeshNext,
       material: nextMat,
       isotope: nextIso,
+      polytopeId: nextPoly,
       isStatic: chkPartStatic.checked,
       weldGroupId: inpPartWeld.value.trim() || null,
       pos: [
@@ -1938,6 +2004,7 @@ export async function mountUlgWorkshopDemo() {
     if (multiSelected.size > 1) {
       const matChanged = changedControl === selPartMat || updated.material !== prev.material;
       const isoChanged = changedControl === selPartIsotope || updated.isotope !== prev.isotope;
+      const polyChanged = changedControl === selPartPolytope || (updated.polytopeId || null) !== (prev.polytopeId || null);
       const staticChanged = changedControl === chkPartStatic || updated.isStatic !== prev.isStatic;
       const weldChanged = changedControl === inpPartWeld || updated.weldGroupId !== prev.weldGroupId;
       const tempChanged = changedControl === inpTemp || updated.tempK !== prev.tempK;
@@ -1956,8 +2023,14 @@ export async function mountUlgWorkshopDemo() {
         if (matChanged) {
           nextP.material = updated.material;
           nextP.isotope = normalizeWorkshopIsotopeForMaterial(updated.material, isoChanged ? updated.isotope : null);
-        } else if (isoChanged) {
-          nextP.isotope = normalizeWorkshopIsotopeForMaterial(nextP.material, updated.isotope);
+          nextP.polytopeId = polyChanged ? (updated.polytopeId || null) : null;
+        } else {
+          if (isoChanged) {
+            nextP.isotope = normalizeWorkshopIsotopeForMaterial(nextP.material, updated.isotope);
+          }
+          if (polyChanged) {
+            nextP.polytopeId = updated.polytopeId || null;
+          }
         }
         if (staticChanged) nextP.isStatic = updated.isStatic;
         if (weldChanged) nextP.weldGroupId = updated.weldGroupId;
@@ -2285,14 +2358,19 @@ export async function mountUlgWorkshopDemo() {
     const chosenAddIso = overrides.isotope !== undefined
       ? normalizeWorkshopIsotopeForMaterial(chosenAddMat, overrides.isotope)
       : (selAddMat?.value ? normalizeWorkshopIsotopeForMaterial(chosenAddMat, selAddIsotope?.value || null) : null);
+    const chosenAddPoly = overrides.polytopeId !== undefined
+      ? normalizeWorkshopPolytopeId(overrides.polytopeId)
+      : (selAddMat?.value ? normalizeWorkshopPolytopeId(selAddPolytope?.value || null) : null);
     setMode('build');
     const sMul = workingScaleM;
-    const scaledMesh = Math.abs(Math.log10(sMul)) > 0.05 && wingsMesh?.verts
-      ? {
-        ...wingsMesh,
-        verts: wingsMesh.verts.map((v) => [v[0] * sMul, v[1] * sMul, v[2] * sMul])
-      }
-      : wingsMesh;
+    const scaledMesh = overrides.alreadyScaled
+      ? wingsMesh
+      : (Math.abs(Math.log10(sMul)) > 0.05 && wingsMesh?.verts
+        ? {
+          ...wingsMesh,
+          verts: wingsMesh.verts.map((v) => [v[0] * sMul, v[1] * sMul, v[2] * sMul])
+        }
+        : wingsMesh);
     const refMatchesScale = refPart
       && Math.abs(Math.log10(Math.max(WORKSHOP_MIN_HALF_EXTENT_M, refPart.scale[0], refPart.scale[1], refPart.scale[2]) / (0.14 * sMul))) <= 2.5;
     const pos = Array.isArray(overrides.pos)
@@ -2312,6 +2390,7 @@ export async function mountUlgWorkshopDemo() {
       customMesh: scaledMesh,
       material: chosenAddMat,
       isotope: chosenAddIso,
+      polytopeId: chosenAddPoly,
       pos,
       rotDeg: Array.isArray(overrides.rotDeg) ? [...overrides.rotDeg] : [0, 0, 0]
     }, assembly.parts.length);
@@ -3761,9 +3840,12 @@ export async function mountUlgWorkshopDemo() {
     const chosenAddIso = chosenAddMat
       ? normalizeWorkshopIsotopeForMaterial(defaultMat, selAddIsotope?.value || null)
       : null;
+    const chosenAddPoly = chosenAddMat
+      ? normalizeWorkshopPolytopeId(selAddPolytope?.value || null)
+      : null;
     const candidateMatCount = countDistinctWorkshopMaterials([
       ...assembly.parts,
-      { material: defaultMat, isotope: chosenAddIso }
+      { material: defaultMat, isotope: chosenAddIso, polytopeId: chosenAddPoly }
     ]);
     if (candidateMatCount > MAX_WORKSHOP_MATERIALS) {
       showToast(`Cannot add ${chosenAddIso || defaultMat} ${shapeName}: exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit.`);
@@ -3772,7 +3854,7 @@ export async function mountUlgWorkshopDemo() {
     const wasSim = mode === 'simulate';
     setMode('build');
     const sMul = workingScaleM;
-    const matResolved = resolveWorkshopMaterial(defaultMat, chosenAddIso);
+    const matResolved = resolveWorkshopMaterial(defaultMat, chosenAddIso, chosenAddPoly);
     const isAstroGas = sMul >= 1e6 && matResolved.boilTempK < 120;
     if (assembly.parts.length === 0 && sMul >= 1e6 && assembly.environment === 'earth_lab') {
       assembly.environment = 'deep_space';
@@ -3810,10 +3892,11 @@ export async function mountUlgWorkshopDemo() {
       : (chosenAddIso || defaultMat);
     const nextPart = normalizeWorkshopPrimitive({
       id: `part-${seq}-${Date.now().toString(36).slice(-4)}`,
-      name: `${labelMat} ${shapeName} ${assembly.parts.length + 1}`,
+      name: `${labelMat}${chosenAddPoly ? ` (${chosenAddPoly})` : ''} ${shapeName} ${assembly.parts.length + 1}`,
       shape: shapeName,
       material: defaultMat,
       isotope: chosenAddIso,
+      polytopeId: chosenAddPoly,
       pos,
       scale: defaultScale,
       tempK: isAstroGas ? 12 : 300
@@ -4192,13 +4275,123 @@ export async function mountUlgWorkshopDemo() {
   btnDupPart.addEventListener('click', duplicateSelectedParts, { signal: sig });
   btnDelPart.addEventListener('click', deleteSelectedParts, { signal: sig });
 
+  function addPolytopePart({ material = null, isotope = undefined, polytopeId = undefined } = {}) {
+    const useMat = material || selAddMat?.value || 'C';
+    const useIso = isotope !== undefined
+      ? normalizeWorkshopIsotopeForMaterial(useMat, isotope)
+      : normalizeWorkshopIsotopeForMaterial(useMat, selAddIsotope?.value || null);
+    const usePoly = normalizeWorkshopPolytopeId(polytopeId !== undefined ? polytopeId : selAddPolytope?.value)
+      || suggestDefaultPolytopeForFormula(useMat);
+    const radiusM = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(WORKSHOP_MAX_HALF_EXTENT_M, 0.16 * workingScaleM));
+    const mesh = createWingsMeshFromIce9Polytope(usePoly, { radiusM });
+    const idx = addCustomMeshPart(usePoly, mesh, {
+      material: useMat,
+      isotope: useIso,
+      polytopeId: usePoly,
+      alreadyScaled: true
+    });
+    if (idx >= 0) {
+      wingsCtrl?.onPartSelectionChanged?.();
+      closeMobileDrawers();
+    }
+    return idx;
+  }
+
+  let materialSelectorTarget = 'add'; // 'add' | 'inspector'
+  const materialSelector = createUlgMaterialPolytopeSelector({
+    mode: 'modal',
+    title: 'ULG Periodic Table, Compounds & Material Polytope Selector',
+    allowSpawnPolytopeAction: true,
+    onSelect: (sel) => {
+      if (!sel || !sel.material) return;
+      populateMaterialSelect(selAddMat, { includeAuto: true });
+      populateMaterialSelect(selPartMat, { includeAuto: false });
+      const ensureOpt = (selectEl, val) => {
+        if (selectEl && !Array.from(selectEl.options).some((o) => o.value === val)) {
+          selectEl.appendChild(el('option', { value: val }, val));
+        }
+      };
+      if (sel.action === 'spawn-polytope') {
+        ensureOpt(selAddMat, sel.material);
+        if (selAddMat) selAddMat.value = sel.material;
+        populateIsotopeSelect(selAddIsotope, sel.material, sel.isotope || null);
+        populatePolytopeSelect(selAddPolytope, sel.material, sel.polytopeId || sel.effectivePolytopeId || null);
+        addPolytopePart({
+          material: sel.material,
+          isotope: sel.isotope || null,
+          polytopeId: sel.polytopeId || sel.effectivePolytopeId || null
+        });
+        return;
+      }
+      if (materialSelectorTarget === 'inspector' && selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
+        ensureOpt(selPartMat, sel.material);
+        if (selPartMat) selPartMat.value = sel.material;
+        populateIsotopeSelect(selPartIsotope, sel.material, sel.isotope || null);
+        populatePolytopeSelect(selPartPolytope, sel.material, sel.polytopeId || null);
+        applyInspectorToSelected(selPartMat);
+        if (sel.polytopeId) applyInspectorToSelected(selPartPolytope);
+        showToast(`Assigned ${sel.resolvedMaterial?.name || sel.material}`);
+      } else {
+        ensureOpt(selAddMat, sel.material);
+        if (selAddMat) selAddMat.value = sel.material;
+        populateIsotopeSelect(selAddIsotope, sel.material, sel.isotope || null);
+        populatePolytopeSelect(selAddPolytope, sel.material, sel.polytopeId || null);
+        showToast(`Selected ${sel.resolvedMaterial?.name || sel.material} for new primitives`);
+      }
+    }
+  });
+
+  function openMaterialSelector(target = 'add', opts = {}) {
+    materialSelectorTarget = target === 'inspector' ? 'inspector' : 'add';
+    const curPart = materialSelectorTarget === 'inspector' && selectedIdx >= 0 ? assembly.parts[selectedIdx] : null;
+    const initSel = curPart
+      ? { material: curPart.material, isotope: curPart.isotope || null, polytopeId: curPart.polytopeId || null }
+      : { material: selAddMat?.value || 'C', isotope: selAddIsotope?.value || null, polytopeId: selAddPolytope?.value || null };
+    materialSelector.open(initSel, opts);
+    return materialSelector;
+  }
+
+  const unsubMaterialCatalog = subscribeMaterialCatalogChanges(() => {
+    populateMaterialSelect(selAddMat, { includeAuto: true });
+    populateMaterialSelect(selPartMat, { includeAuto: false });
+    if (selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
+      const p = assembly.parts[selectedIdx];
+      if (selPartMat && Array.from(selPartMat.options).some((o) => o.value === p.material)) {
+        selPartMat.value = p.material;
+      }
+    }
+  });
+
+  btnOpenAddMatSelector?.addEventListener('click', () => openMaterialSelector('add'), { signal: sig });
+  btnOpenPartMatSelector?.addEventListener('click', () => openMaterialSelector('inspector'), { signal: sig });
+  btnAddPolytopeMesh?.addEventListener('click', () => addPolytopePart(), { signal: sig });
+  btnApplyPolytopeHabit?.addEventListener('click', () => {
+    flushActiveInspectorEdit();
+    if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) return;
+    const prev = assembly.parts[selectedIdx];
+    const polyId = normalizeWorkshopPolytopeId(selPartPolytope?.value || prev.polytopeId)
+      || suggestDefaultPolytopeForFormula(prev.material);
+    const radiusM = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.max(prev.scale[0], prev.scale[1], prev.scale[2]));
+    const mesh = createWingsMeshFromIce9Polytope(polyId, { radiusM });
+    assembly.parts[selectedIdx] = normalizeWorkshopPrimitive({
+      ...prev,
+      shape: 'CustomMesh',
+      customMesh: mesh,
+      polytopeId: polyId
+    }, selectedIdx);
+    markAssemblyMutated({ restartIfSim: true, refreshList: true, refreshInspector: true });
+    wingsCtrl?.onPartSelectionChanged?.();
+    showToast(`Applied Ice9 crystal habit mesh (${polyId}) to ${prev.name}`);
+  }, { signal: sig });
+
   selAddMat?.addEventListener('change', () => {
     populateIsotopeSelect(selAddIsotope, selAddMat.value, selAddIsotope?.value || null);
+    populatePolytopeSelect(selAddPolytope, selAddMat.value, selAddPolytope?.value || null);
   }, { signal: sig });
 
   // Inspector commit handlers (track dirty on `input`, commit on `change`)
   const inspectorControls = [
-    inpPartName, selPartShape, selPartMat, selPartIsotope, chkPartStatic, inpPartWeld,
+    inpPartName, selPartShape, selPartMat, selPartIsotope, selPartPolytope, chkPartStatic, inpPartWeld,
     inpPx, inpPy, inpPz, inpSx, inpSy, inpSz, inpRx, inpRy, inpRz,
     inpInner, inpTeeth, inpTemp, inpDensity, inpWz, inpMx, inpMy, inpMz, inpCoil, selCavity
   ].filter(Boolean);
@@ -5379,6 +5572,8 @@ export async function mountUlgWorkshopDemo() {
     }
     stopSimulation();
     void xrBridge.exitXr();
+    unsubMaterialCatalog();
+    materialSelector.destroy();
     wingsCtrl.dispose();
     astroBridge.dispose();
     renderer.dispose();
@@ -5448,6 +5643,10 @@ export async function mountUlgWorkshopDemo() {
       };
     },
     setEnvironmentFlags,
+    openMaterialSelector,
+    getMaterialSelector: () => materialSelector,
+    addPolytopePart,
+    getCustomCompounds: () => listCustomCompounds(),
     selectPartIndices,
     clearSelection,
     applyMarqueeSelection,

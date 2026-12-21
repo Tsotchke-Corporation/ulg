@@ -276,7 +276,8 @@ export function resolveIce9MaterialInput(rawInput) {
     });
   }
   const low = ascii.toLowerCase();
-  const polyAlias = ice9CatalogJson.polymorphAliases?.[low] || null;
+  const polyAliases = ice9CatalogJson.polymorphAliases;
+  const polyAlias = polyAliases && Object.hasOwn(polyAliases, low) ? polyAliases[low] : null;
   if (polyAlias) {
     return Object.freeze({
       asciiInput: ascii,
@@ -286,7 +287,8 @@ export function resolveIce9MaterialInput(rawInput) {
       isExpandedAlias: true
     });
   }
-  const aliasTarget = ice9CatalogJson.materialAliases?.[low] || null;
+  const matAliases = ice9CatalogJson.materialAliases;
+  const aliasTarget = matAliases && Object.hasOwn(matAliases, low) ? matAliases[low] : null;
   const key = aliasTarget || ascii;
   const expansions = ice9CatalogJson.formulaExpansions || {};
   let expanded = key;
@@ -394,7 +396,9 @@ export function createIce9RootNode({ closureRegistry = null } = {}) {
       if (zIso >= 1 && zIso <= 118) return symbolForZ(zIso);
     }
     const low = clean.toLowerCase();
-    if (ice9CatalogJson.materialAliases?.[low]) return ice9CatalogJson.materialAliases[low];
+    if (ice9CatalogJson.materialAliases && Object.hasOwn(ice9CatalogJson.materialAliases, low)) {
+      return ice9CatalogJson.materialAliases[low];
+    }
     if (polymorphsByMaterialLower.has(low)) return polymorphsByMaterialLower.get(low).materialKey;
     // Canonical Hill formula resolution (e.g. 'O2Si' -> 'SiO2', 'O3Al2' -> 'Al2O3', 'Al23N5O27' -> 'AlON')
     try {

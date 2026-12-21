@@ -484,10 +484,11 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
   const cavityFill = Object.prototype.hasOwnProperty.call(CAVITY_FILL_IDS, cavityRaw) ? cavityRaw : 'none';
   const rawId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64).trim() : '';
   const id = rawId || `part-${index + 1}`;
-  const rawMat = typeof raw.material === 'string' ? raw.material.trim().slice(0, 24).trim() : '';
-  const parsedMatSpec = parseWorkshopMaterialSpec(rawMat || 'Fe', raw.isotope ?? null);
+  const rawMat = typeof raw.material === 'string' ? raw.material.trim().slice(0, 48).trim() : '';
+  const parsedMatSpec = parseWorkshopMaterialSpec(rawMat || 'Fe', raw.isotope ?? null, raw.polytopeId ?? null);
   const material = parsedMatSpec.material;
   const isotope = normalizeWorkshopIsotopeForMaterial(material, parsedMatSpec.isotope);
+  const polytopeId = parsedMatSpec.polytopeId || null;
   const rawName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 64).trim() : '';
   const name = rawName || `${isotope || material} ${shape} ${index + 1}`;
   const rawWeld = typeof raw.weldGroupId === 'string' ? raw.weldGroupId.trim().slice(0, 48).trim() : '';
@@ -508,6 +509,7 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     shape,
     material,
     isotope,
+    ...(polytopeId ? { polytopeId } : {}),
     pos: [
       clamp(finiteNum(posArr[0], 0), -WORKSHOP_MAX_POS_M, WORKSHOP_MAX_POS_M),
       clamp(finiteNum(posArr[1], 0.3), -WORKSHOP_MAX_POS_M, WORKSHOP_MAX_POS_M),
@@ -566,7 +568,7 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
  * and density. Zero part-name, role-tag, or preset-ID checks!
  */
 export function computePartGasCloudJeansPhysics(part, matIn = null, envIn = null) {
-  const mat = matIn || resolveWorkshopMaterial(part?.material || 'Fe', part?.isotope || null);
+  const mat = matIn || resolveWorkshopMaterial(part?.material || 'Fe', part?.isotope || null, part?.polytopeId || null);
   const unitGeom = computePrimitiveVolumeAndInertia(part, 1.0);
   const volumeM3 = Math.max(1e-48, unitGeom.vol);
   const rEffM = Math.cbrt((3.0 * volumeM3) / (4.0 * Math.PI));
@@ -1252,7 +1254,7 @@ export function compileWorkshopAssembly(assemblyIn, {
 } = {}) {
   const assembly = normalizeWorkshopAssembly(assemblyIn);
   const env = resolveWorkshopEnvironmentSettings(assembly);
-  const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope));
+  const matKeys = assembly.parts.map((p) => formatWorkshopMaterialKey(p.material, p.isotope, p.polytopeId || null));
   const materialBank = buildWorkshopMaterialGpuBank(matKeys);
   const scaleChartInfo = resolveWorkshopScaleChart(assembly);
   const {
@@ -1281,7 +1283,7 @@ export function compileWorkshopAssembly(assemblyIn, {
     const partLv = partLevels[i];
     const outsideActiveChart = !isIdentityChart
       && Math.abs(partLv - globalBaseLevel) > WORKSHOP_ACTIVE_CHART_HALF_WINDOW_LEVELS;
-    const mKeySi = formatWorkshopMaterialKey(pSi.material, pSi.isotope);
+    const mKeySi = formatWorkshopMaterialKey(pSi.material, pSi.isotope, pSi.polytopeId || null);
     const matIdxSi = materialBank.keyToIndex.get(mKeySi) ?? 0;
     const matSi = materialBank.materials[matIdxSi];
     const gasPhys = computePartGasCloudJeansPhysics(pSi, matSi, env);
@@ -1403,7 +1405,7 @@ export function compileWorkshopAssembly(assemblyIn, {
     const members = grp.partIndices.map((idx) => {
       const part = rigidParts[idx];
       const meta = rigidMeta[idx];
-      const mKey = formatWorkshopMaterialKey(part.material, part.isotope);
+      const mKey = formatWorkshopMaterialKey(part.material, part.isotope, part.polytopeId || null);
       const matIdx = materialBank.keyToIndex.get(mKey) ?? 0;
       const mat = materialBank.materials[matIdx];
       const rhoEff = (part.densityKgM3 != null && part.densityKgM3 > 0) ? part.densityKgM3 : mat.rhoSolid;
@@ -2642,7 +2644,7 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
   const ap = compiled.activePhysics || {};
   const hasPart = Number.isInteger(partIdx) && partIdx >= 0 && partIdx < parts.length;
   const part = hasPart ? parts[partIdx] : null;
-  const mat = part ? resolveWorkshopMaterial(part.material, part.isotope || null) : null;
+  const mat = part ? resolveWorkshopMaterial(part.material, part.isotope || null, part.polytopeId || null) : null;
   const gasPhys = part ? computePartGasCloudJeansPhysics(part, mat, env) : null;
   const subPrim = hasPart
     ? (compiled.subPrims || []).find((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === partIdx) || null
@@ -2799,17 +2801,17 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
 
   const nodes = [
     makeNode(
-      'gate1-mat', 'Gate 1–2 Material Closure', 'Gate 1–2', 0, 50, 26,
+      'gate1-mat', 'Gate 1–2 Material & Polytope', 'Gate 1–2', 0, 50, 26,
       Boolean(part || parts.length > 0), parts.length > 0,
-      mat ? (mat.isotope || mat.baseMaterial) : `${compiled.materialBank?.count || 0} mats`,
+      mat ? (mat.polytopeId ? `${mat.isotope || mat.baseMaterial}·${mat.polytope?.strukturbericht || 'Ice9'}` : (mat.isotope || mat.baseMaterial)) : `${compiled.materialBank?.count || 0} mats`,
       mat
-        ? `Derived strictly from ULG Gate 1–2 periodic/compound closures for ${mat.name}: ρ=${Math.round(mat.rhoSolid)} kg/m³, Tm=${Math.round(mat.meltTempK)} K, Tb=${Math.round(mat.boilTempK)} K, σ=${fmtLawSi(mat.sigmaSPerM, 'S/m')}, E°=${mat.stdPotentialV.toFixed(2)} V.`
+        ? `Derived strictly from ULG Gate 1–2 periodic/compound & Ice9 crystal polytope closures for ${mat.name}: ρ=${Math.round(mat.rhoSolid)} kg/m³, Tm=${Math.round(mat.meltTempK)} K, Tb=${Math.round(mat.boilTempK)} K, σ=${fmtLawSi(mat.sigmaSPerM, 'S/m')}, E°=${mat.stdPotentialV.toFixed(2)} V${mat.polytope ? ` · Ice9 ${mat.polytope.id} [${mat.polytope.spaceGroupSymbol}, ${mat.polytope.bondingTopology}, pf=${mat.polytope.packingFactor.toFixed(2)}]` : ''}.`
         : `Material closure bank loaded with ${compiled.materialBank?.count || 0} Gate 1–2 materials.`,
       mat ? [
         { k: 'Material', v: mat.name },
+        { k: 'Polytope', v: mat.polytope ? `${mat.polytope.id} (${mat.polytope.spaceGroupSymbol})` : `Default (${mat.defaultPolytopeId || 'auto'})` },
         { k: 'Density ρ', v: fmtLawSi(gasPhys?.densityKgM3 ?? mat.rhoSolid, 'kg/m³') },
-        { k: 'Tm / Tb', v: `${Math.round(mat.meltTempK)} / ${Math.round(mat.boilTempK)} K` },
-        { k: 'σ / E°', v: `${fmtLawSi(mat.sigmaSPerM, 'S/m')} · ${mat.stdPotentialV.toFixed(2)}V` }
+        { k: 'σ / IOR', v: `${fmtLawSi(mat.sigmaSPerM, 'S/m')} · n=${mat.ior.toFixed(2)}` }
       ] : []
     ),
     makeNode(
@@ -2976,11 +2978,23 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     };
   });
 
+  const scaleRegimeNote = partScaleLevel <= -42
+    ? 'Nuclear (fm) — Gate 1 nuclear binding/fission & short-range strong-force scale'
+    : (partScaleLevel <= -30
+      ? 'Atomic / Molecular (Å) — Dirac–KS orbitals, RHF bonds & Wyckoff coordination'
+      : (partScaleLevel <= -20
+        ? 'Nanocrystal (nm) — Ice9 Wulff crystal polytope habit & surface-energy facets'
+        : (partScaleLevel <= -10
+          ? 'Microscale (µm) — Polycrystalline grains, thin-film optics & MEMS contact'
+          : (partScaleLevel >= 22
+            ? 'Planetary / Astrophysical — Self-gravity, Jeans hydro & nuclear burn'
+            : 'Macroscopic Continuum — SE(3) Mesh-PPF, EM/MHD, FVM & MLS-MPM'))));
   const activeCount = nodes.filter((n) => n.activeForEntity).length;
   return {
-    entityLabel: part ? `${part.name} (${mat.isotope || mat.baseMaterial})` : (assembly.name || 'Whole Assembly'),
+    entityLabel: part ? `${part.name} (${mat.isotope || mat.baseMaterial}${mat.polytopeId ? `·${mat.polytopeId}` : ''})` : (assembly.name || 'Whole Assembly'),
     entityKind: part ? (hydroPart ? 'hydro' : 'part') : 'scene',
     partIdx: hasPart ? partIdx : -1,
+    scaleRegimeNote,
     activeCount,
     totalCount: nodes.length,
     nodes,

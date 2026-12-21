@@ -1628,3 +1628,58 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Workshop continuous zoom, multi-scale dt, and self-gravitating hydro modules"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Reusable Periodic Table + Compounds/Molecules + Material Polytope Selector Oracle
+  # =========================================================================
+  - name: ulg-shared-material-polytope-selector
+    target: shared-material-polytope-selector
+    aliases: [material-polytope-selector, reusable-periodic-table-selector]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Single reusable ULG Periodic Table + Compounds/Molecules + Isotope + Material Polytope selector shared across Workshop, Material Physics Lab, and Dynamics Toychest, backed by an extensible Gate 1-2 custom compound catalog and nanoscale Ice9 Wulff crystal polytope meshes and polymorph physics"
+    assumes: >
+      Zero hardcoded physical constants or CPK tables in catalog/selector; zero innerHTML/outerHTML/insertAdjacentHTML;
+      Ice9 crystal polytopes derive distinct polymorph physics strictly from bondingTopology and packingFactor and compile
+      watertight 40-OOM Wings3D CustomMeshes; custom compounds added in Workshop persist and appear across Elements Lab
+      and Dynamics Toychest with live headless Vulkan E2E and visual screenshot verification.
+    authored: "2026-12-21"
+    review_by: "2027-03-21"
+    criteria:
+      - id: material-polytope-selector-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. shared-reusable-material-polytope-selector-zero-innerhtml, shared-material-catalog-store-dogfoods-gate12, workshop-ice9-polytope-wulff-mesh-and-physics, and Workstream A Workshop invariants) hold with zero blocking FAILs"
+        action: fix_material_polytope_selector_architecture_invariants
+
+      - id: material-polytope-selector-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [material-polytope-selector-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit receipt proves shared catalog CRUD/validation, Gate 1-2 polymorph physics (C/SiO2/H2O/BN/Sn), 27/27 Ice9 Wulff Wings3D meshes incl. nanoscale 5 nm compilation, and zero-innerHTML gate"
+        action: run_test_execution_oracle_material_polytope_selector_unit
+
+      - id: material-polytope-selector-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [material-polytope-selector-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves single reusable selector across Workshop (nanoscale Diamond Wulff mesh + custom TiB2 add), Elements Lab (118-cell IUPAC + custom TiB2), and Dynamics Toychest (custom TiB2 applied)"
+        action: run_test_execution_oracle_material_polytope_selector_vulkan
+
+      - id: material-polytope-selector-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/material/materialCatalogStore.js
+          - src/demos/ulgMaterialPolytopeSelector.js
+          - src/runtime/unified/workshopMaterialPhysics.js
+          - src/runtime/unified/workshopWingsMeshEngine.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under shared material catalog and reusable polytope selector modules"
+        action: replace_stubbed_paths_with_real_implementations

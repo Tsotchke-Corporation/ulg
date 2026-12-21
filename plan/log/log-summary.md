@@ -10,6 +10,18 @@ preserving.
 
 ## 2026-12-21
 
+- Built ONE reusable Periodic Table, Compound/Molecule, Isotope & Material
+  Polytope selector (`src/demos/ulgMaterialPolytopeSelector.js`, `0` HTML
+  string injection) backed by a shared Gate 1–2 extensible catalog
+  (`src/runtime/material/materialCatalogStore.js`: 118 elements, 55+ curated
+  compounds/molecules, user-defined custom formula creator persisted in
+  `localStorage`, Ice9 polymorphs, and Gate 2 4-phase convex polytope
+  envelopes) and wired it across **Workshop**, **Material Physics Lab**, and
+  **Dynamics Toychest**; added Ice9 polymorph-driven Gate 1–2 physics and
+  watertight 40-OOM Wulff/hopper crystal polytope mesh synthesis
+  (`createWingsMeshFromIce9Polytope`) for nanoscale/atomic/crystal construction
+  on `feat/workshop-continuous-zoom-dt-stellar` (local commit only).
+
 - Added Simulate-mode object picking & smooth orbit camera tracking, fixed
   multi-scale 40-OOM U-235 neutronics chart scaling (`R = 1,112 m` and `600 m`
   go prompt supercritical on first try while `U-238` stays subcritical), built

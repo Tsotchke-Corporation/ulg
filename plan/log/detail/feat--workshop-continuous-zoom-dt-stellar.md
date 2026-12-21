@@ -79,3 +79,29 @@ User asked for four follow-ups in ULG Workshop:
 - `tests/workshopContinuousZoomDtStellar.test.mjs`, `workshop40OomAndMultiSelect.test.mjs`, `workshopEmergentPhysics.test.mjs`, `webgpuBrowserCompatibilityAudit.test.mjs`: `21/21 PASS`.
 - Sequential native Vulkan suites (`3/3 PASS`): `workshop40OomAndMultiSelect` (`11.7 s`), `workshopContinuousZoomDtStellar` (`11.5 s`: exact 1,112 m U-235 JSON `peakKeff = 2.214`, `1.70e23 W`, `14,856 K`; 600 m U-235 `2.214`; U-238 control `0.224 / 300.0 K`; Law Graph `12` nodes / `26` edges; Floor OFF free-fall `y = -1.964 m`; Gravity OFF hover `0.450 m` -> live ON drop `0.140 m`), `workshopCriticalMassExcursion` (`32.7 s`).
 - Full host `npm test`: `6,340 pass / 0 fail`; `npm run build`: PASS (`3.66 s`, `0` bloat, `0` AI attr, `0` stray Chrome, `0` Xid/OOM).
+
+## 2026-12-21 — Reusable Periodic Table / Compounds / Isotope / Material Polytope Selector & Nanoscale Crystal Polytope Construction
+
+### Prompt
+
+User asked to consider constructing things at the smallest end of the scale ladder (where material polytopes play a central role) and requested a single reusable Periodic Table selector shared across ULG apps supporting:
+- Selecting Element (`Z = 1..118`), Isotope `(Z, A)`, and Material Polytope.
+- A second tab for Compounds & Molecules with a bank of common compounds/molecules and the ability to define and add new ones to the catalog.
+
+### Response and strategy
+
+1. **Shared First-Principles Material, Isotope, Polytope & Custom Compound Catalog (`src/runtime/material/materialCatalogStore.js`):**
+   - Built one zero-DOM pure-JS catalog combining all 118 Gate 1 elements, 55+ curated common compounds/molecules across 6 physical categories (plus `compounds.json` and `foundation-polytope-atlas.json` auto-merged), Gate 1 isotopes, Ice9 crystal polymorphs (`ice9CrystalCompendium.js`), and Gate 2 4-phase convex `(T, log10 P)` thermodynamic polytope summaries — storing zero hardcoded physical constants.
+   - Added `validateAndPreviewCustomCompound`, `addCustomCompoundToCatalog`, `removeCustomCompoundFromCatalog`, and `subscribeMaterialCatalogChanges` persisting sanitized custom definitions under `ulg_custom_material_catalog_v1` in `localStorage` across all ULG apps.
+   - Hardened `ice9CrystalCompendium.js` alias maps with `Object.hasOwn` to eliminate prototype-chain collisions (`constructor`/`toString`).
+2. **Polytope-Driven Gate 1–2 Physics & Watertight 40-OOM Wulff Crystal Meshes (`workshopMaterialPhysics.js`, `workshopWingsMeshEngine.js`, `workshopAssemblyCompiler.js`):**
+   - Extended `parseWorkshopMaterialSpec`, `formatWorkshopMaterialKey`, and `resolveWorkshopMaterial` with optional `polytopeId` (`C#diamond-A4`, `UO2@U-235#fluorite-C1`, bit-exact when null), deriving real polymorph physics strictly from Ice9 pure-geometry `bondingTopology` and `packingFactor` (e.g. Carbon `diamond-A4` transparent sp³ insulator `ρ=3507 kg/m³, σ=1e-11 S/m, IOR=2.40` vs `graphite-A9` opaque conductive sp² semimetal `σ=1.2e5 S/m, μ=0.015` vs `amorphous-coal`; Silica `alpha-quartz` vs `stishovite-C4`; H₂O `ice-Ih` vs `ice-VII`; BN `hexagonal-Bk` vs `zincblende-B3`; Sn `bct-A5` metallic vs `diamond-A4`).
+   - Added `createWingsMeshFromIce9Polytope` compiling all 27 Ice9 Wulff `{hkl}` / kinetic Bismuth hopper half-space polytopes into watertight closed-manifold Wings3D `CustomMesh` geometry (`χ = 2`, dihedral crystal hard edges) scaling accurately down to nanoscale/atomic/nuclear regimes (`10⁻¹⁵ m .. 10⁺²⁵ m`) and surfacing polymorph/scale-regime diagnostics in `inspectWorkshopEntityLawGraph`.
+3. **Single Reusable UI Component (`src/demos/ulgMaterialPolytopeSelector.js`) Wired Across All 3 Apps:**
+   - Built `createUlgMaterialPolytopeSelector` with strict DOM/SVG APIs (`0` HTML string injection), Dark Lab + Paper Light + mobile CSS, live 2D isometric SVG Wulff crystal wireframe compiled dynamically from `buildIce9WulffPolytopeMesh`, Tab 1 (18-col IUPAC Periodic Table with Gate 1 PBR swatch bars + filters + Isotope + Polytope), and Tab 2 (searchable/categorized Compounds & Molecules bank + inline "+ Define & Add Compound" form with live Gate 1–2 preview).
+   - Integrated this ONE component into **Workshop** (`workshop.html`, `ulgWorkshopDemo.js` — including direct `◇ Spawn Crystal Polytope` & Inspector `◇ Crystal Habit`), **Material Physics Lab** (`elements-lab.html`, `elementsLabDemo.js` — replacing duplicated `#pt-modal` markup/logic while preserving all legacy DOM IDs), and **Material Dynamics Toychest** (`dynamics.html`, `ulgDynamicsDemo.js`).
+
+### Attempts, visual inspection, and verification
+
+- Visually inspected all 4 live screenshots (`selector_01_pt_carbon_diamond.png`, `selector_02_nanoscale_diamond_wulff.png`, `selector_03_compounds_define_new.png`, `selector_04_compounds_custom_added.png`): verified crisp 118-tile Periodic Table, live WebGPU nanoscale `1 nm` Diamond Wulff crystal (`V:38 E:108 F:72 χ:2`), inline `TiB₂` Gate 1–2 preview, and polished metallic Wulff wireframe stroke contrast, duplicate `(A3)` label suppression, and `H₂SO₄` `ice-Ih` default polytope.
+- Unit + Vulkan E2E verification (`tests/ulgMaterialPolytopeSelector.{test,native.test}.mjs`, `elementsLabIce9Crystal.native.test.mjs`, `workshop40OomAndMultiSelect.native.test.mjs`, `workshopContinuousZoomDtStellar.native.test.mjs`, full `npm test`, `npm run build`, and ICC clean-HEAD receipts).

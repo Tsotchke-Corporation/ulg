@@ -10,6 +10,11 @@
 //     Loop/Ring/Grow/Shrink/Invert/Similar/Convert selection, and ear-clipping triangulation
 //     feeding ULG's shape-agnostic GPU Mesh-PPF contact solver & exact GPU voxelizer.
 
+import {
+  buildIce9WulffPolytopeMesh,
+  getSharedIce9RootNode
+} from '../material/ice9CrystalCompendium.js';
+
 export const ULG_WINGS_MESH_SCHEMA = 'ulg.workshop.wings-mesh.v1';
 export const MAX_WINGS_VERTS = 2048;
 export const MAX_WINGS_FACES = 2048;
@@ -1298,6 +1303,105 @@ export function createWingsPrimitive(kind = 'Cube', params = {}) {
     [4, 5, 1, 0]  // -Y bottom
   ];
   return wingsBodyAutoSmooth(createWingsMesh({ verts, faces }), 45).mesh;
+}
+
+/**
+ * Compile any canonical Ice9 Root-Node crystal polytope (Wulff `{hkl}` half-space
+ * intersection, kinetic Bismuth hopper terraces, hexagonal graphite platelets,
+ * quartz prisms, diamond octahedra, Ice Ih/IX/VII habits, rocksalt/fluorite/spinel)
+ * directly into a watertight closed-manifold Wings3D `CustomMesh` scaled cleanly to
+ * `radiusM` across the full 40-OOM Schroeder Scale Atlas (`10^-15 m .. 10^+25 m`).
+ */
+export function createWingsMeshFromIce9Polytope(structureOrId = 'diamond-A4', {
+  radiusM = 0.14
+} = {}) {
+  const root = getSharedIce9RootNode();
+  const structure = typeof structureOrId === 'string'
+    ? (root.getStructure(structureOrId) || root.getStructure('diamond-A4'))
+    : structureOrId;
+  const safeRadius = clamp(Number(radiusM) || 0.14, 1e-16, WINGS_MAX_COORD_M);
+  if (!structure) {
+    return createWingsPrimitive('Octahedron', { radius: safeRadius });
+  }
+  const raw = buildIce9WulffPolytopeMesh(structure, { scale: 1.0 });
+  const vData = raw.vertices;
+  const stride = raw.vertexStrideFloats || 12;
+  const vCount = raw.vertexCount || 0;
+  if (vCount < 12) {
+    return createWingsPrimitive('Octahedron', { radius: safeRadius });
+  }
+
+  // Weld coincident triangle vertices with spatial quantization so the Wulff/hopper
+  // polytope forms an exact shared-vertex watertight closed 2-manifold Wings3D B-rep!
+  const quant = 1e4;
+  const vertMap = new Map();
+  const weldedVerts = [];
+  const rawTris = [];
+  const triNormals = [];
+  let maxR = 1e-6;
+  const getOrAddVert = (x, y, z) => {
+    const key = `${Math.round(x * quant)},${Math.round(y * quant)},${Math.round(z * quant)}`;
+    const hit = vertMap.get(key);
+    if (hit !== undefined) return hit;
+    const idx = weldedVerts.length;
+    weldedVerts.push([x, y, z]);
+    const r = Math.hypot(x, y, z);
+    if (r > maxR) maxR = r;
+    vertMap.set(key, idx);
+    return idx;
+  };
+
+  for (let i = 0; i + 2 < vCount; i += 3) {
+    const o0 = i * stride;
+    const o1 = (i + 1) * stride;
+    const o2 = (i + 2) * stride;
+    const i0 = getOrAddVert(vData[o0], vData[o0 + 1], vData[o0 + 2]);
+    const i1 = getOrAddVert(vData[o1], vData[o1 + 1], vData[o1 + 2]);
+    const i2 = getOrAddVert(vData[o2], vData[o2 + 1], vData[o2 + 2]);
+    if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+    const p0 = weldedVerts[i0];
+    const p1 = weldedVerts[i1];
+    const p2 = weldedVerts[i2];
+    const c = vCross(vSub(p1, p0), vSub(p2, p0));
+    const cl = vLen(c);
+    if (cl < 1e-9) continue;
+    rawTris.push([i0, i1, i2]);
+    triNormals.push([c[0] / cl, c[1] / cl, c[2] / cl]);
+  }
+  if (weldedVerts.length < 4 || rawTris.length < 4) {
+    return createWingsPrimitive('Octahedron', { radius: safeRadius });
+  }
+
+  // Mark crisp crystallographic facet dihedral seams (angle > ~18 deg) as Wings3D hard edges
+  const edgeFaceNormals = new Map();
+  for (let fi = 0; fi < rawTris.length; fi += 1) {
+    const f = rawTris[fi];
+    const n = triNormals[fi];
+    for (let k = 0; k < 3; k += 1) {
+      const ek = makeEdgeKey(f[k], f[(k + 1) % 3]);
+      const arr = edgeFaceNormals.get(ek);
+      if (arr) arr.push(n);
+      else edgeFaceNormals.set(ek, [n]);
+    }
+  }
+  const hardEdges = [];
+  for (const [ek, ns] of edgeFaceNormals.entries()) {
+    if (ns.length === 2 && vDot(ns[0], ns[1]) < 0.95) {
+      hardEdges.push(ek);
+    }
+  }
+
+  const scaleToRadius = safeRadius / maxR;
+  const scaledVerts = weldedVerts.map((v) => [
+    v[0] * scaleToRadius,
+    v[1] * scaleToRadius,
+    v[2] * scaleToRadius
+  ]);
+  return compactUnusedVertices(createWingsMesh({
+    verts: scaledVerts,
+    faces: rawTris,
+    hardEdges
+  }));
 }
 
 export function convertWorkshopPartToWingsMesh(part) {

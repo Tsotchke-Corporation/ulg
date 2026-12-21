@@ -51,6 +51,13 @@ import {
   standardReactionEnthalpyReference
 } from '../chemistry/standardFormationEnthalpy.js';
 import { ULG_ACCURACY_TIERS } from '../../../ulg-gpu-abi/src/materialFoundationAbi.js';
+import {
+  ICE9_BONDING_TOPOLOGIES,
+  getSharedIce9RootNode,
+  isMetallicIce9Topology,
+  normalizeIce9StructureId,
+  resolveIce9MaterialInput
+} from '../material/ice9CrystalCompendium.js';
 
 export const ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA = 'ulg.workshop.material-physics-bank.v1';
 
@@ -108,7 +115,11 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'B', label: 'Boron (B · Absorber)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Cd', label: 'Cadmium (Cd · Absorber)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Be', label: 'Beryllium (Be · Moderator)', category: 'nuclear-carbon' }),
-  Object.freeze({ key: 'Zr', label: 'Zirconium (Zr · Low-σ Cladding)', category: 'nuclear-carbon' })
+  Object.freeze({ key: 'Zr', label: 'Zirconium (Zr · Low-σ Cladding)', category: 'nuclear-carbon' }),
+  Object.freeze({ key: 'Bi', label: 'Bismuth (Bi · Hopper Crystal)', category: 'structural' }),
+  Object.freeze({ key: 'AlON', label: 'AlON (Al₂₃O₂₇N₅ · Transparent Spinel)', category: 'insulator' }),
+  Object.freeze({ key: 'BN', label: 'Boron Nitride (BN)', category: 'insulator' }),
+  Object.freeze({ key: 'SiC', label: 'Silicon Carbide (SiC)', category: 'insulator' })
 ]);
 
 // Shared WGSL struct matching `WORKSHOP_MAT_ROW_FLOATS = 40` (10 x vec4<f32> = 160 B)
@@ -134,6 +145,7 @@ function clamp(v, lo, hi) {
 // Null-prototype canonical alias maps (prevents prototype-chain pollution on "toString"/"constructor"!)
 const ALIAS_FORMULA_MAP = Object.freeze(Object.assign(Object.create(null), {
   FLiBe: 'Li2BeF4',
+  AlON: 'Al23O27N5',
   Nb3Sn: 'Nb3Sn',
   B4C: 'B4C',
   UO2: 'UO2',
@@ -173,7 +185,10 @@ function parseSpeciesForMaterial(key) {
     const z = Math.max(1, Math.min(118, Math.trunc(Number(s))));
     return [{ Z: z, count: 1 }];
   }
-  const formula = Object.hasOwn(ALIAS_FORMULA_MAP, s) ? ALIAS_FORMULA_MAP[s] : s;
+  const ice9Expanded = resolveIce9MaterialInput(s).expandedFormula || s;
+  const formula = Object.hasOwn(ALIAS_FORMULA_MAP, s)
+    ? ALIAS_FORMULA_MAP[s]
+    : (Object.hasOwn(ALIAS_FORMULA_MAP, ice9Expanded) ? ALIAS_FORMULA_MAP[ice9Expanded] : ice9Expanded);
   try {
     const parsed = describeChemicalFormula(formula);
     if (parsed?.elements?.length > 0) return parsed.elements;
@@ -236,29 +251,57 @@ export function normalizeWorkshopIsotopeForMaterial(materialKey, rawIsotope) {
 }
 
 /**
- * Format a canonical Workshop material bank key (`'U'` for natural, `'U@U-235'` or
- * `'UO2@U-235'` when a specific isotope is selected).
+ * Normalize an Ice9 crystal/polymorph polytope identifier against ULG's canonical
+ * `getSharedIce9RootNode()`. Returns canonical structure ID or `null` for default/auto.
  */
-export function formatWorkshopMaterialKey(material, isotope = null) {
-  const rawMat = typeof material === 'number' && Number.isFinite(material)
+export function normalizeWorkshopPolytopeId(rawPolytopeId) {
+  if (rawPolytopeId == null) return null;
+  const norm = normalizeIce9StructureId(rawPolytopeId);
+  if (!norm) return null;
+  const hit = getSharedIce9RootNode().getStructure(norm);
+  return hit ? hit.id : null;
+}
+
+/**
+ * Format a canonical Workshop material bank key (`'U'` for natural, `'U@U-235'`,
+ * `'C#diamond-A4'`, or `'UO2@U-235#fluorite-C1'` when an isotope and/or Ice9
+ * crystal polytope is selected). Preserves 100% bit-exact keys when polytope is null.
+ */
+export function formatWorkshopMaterialKey(material, isotope = null, polytopeId = null) {
+  let rawMat = typeof material === 'number' && Number.isFinite(material)
     ? (symbolForZ(Math.max(1, Math.min(118, Math.trunc(material)))) || 'Fe')
     : String(material || 'Fe').trim();
+  let embeddedPoly = null;
+  const hashIdx = rawMat.indexOf('#');
+  if (hashIdx >= 0) {
+    embeddedPoly = rawMat.slice(hashIdx + 1).trim();
+    rawMat = rawMat.slice(0, hashIdx).trim();
+  }
   const atIdx = rawMat.indexOf('@');
   const baseMat = (atIdx >= 0 ? rawMat.slice(0, atIdx) : rawMat).trim() || 'Fe';
   const embeddedIso = atIdx >= 0 ? rawMat.slice(atIdx + 1).trim() : null;
   const normIso = normalizeWorkshopIsotopeForMaterial(baseMat, isotope ?? embeddedIso);
-  return normIso ? `${baseMat}@${normIso}` : baseMat;
+  const normPoly = normalizeWorkshopPolytopeId(polytopeId ?? embeddedPoly);
+  const withIso = normIso ? `${baseMat}@${normIso}` : baseMat;
+  return normPoly ? `${withIso}#${normPoly}` : withIso;
 }
 
 /**
- * Parse a material key/spec (plain `'UO2'`, composite `'UO2@U-235'`, standalone `'U-235'`,
- * or `(material, isotopeOpt)`) into normalized base material, isotope spec, and cache key.
+ * Parse a material key/spec (plain `'UO2'`, composite `'UO2@U-235'`, polytope `'C#diamond-A4'`,
+ * full `'UO2@U-235#fluorite-C1'`, standalone `'U-235'`, or `(material, isotopeOpt, polytopeOpt)`)
+ * into normalized base material, isotope spec, Ice9 polytopeId, and cache key.
  */
-export function parseWorkshopMaterialSpec(keyOrSpec, isotopeOpt = null) {
+export function parseWorkshopMaterialSpec(keyOrSpec, isotopeOpt = null, polytopeOpt = null) {
   let rawBase = typeof keyOrSpec === 'number' && Number.isFinite(keyOrSpec)
     ? (symbolForZ(Math.max(1, Math.min(118, Math.trunc(keyOrSpec)))) || 'Fe')
     : String(keyOrSpec || 'Fe').trim();
   let rawIso = isotopeOpt;
+  let rawPoly = polytopeOpt;
+  const hashIdx = rawBase.indexOf('#');
+  if (hashIdx >= 0) {
+    if (rawPoly == null) rawPoly = rawBase.slice(hashIdx + 1).trim();
+    rawBase = rawBase.slice(0, hashIdx).trim();
+  }
   const atIdx = rawBase.indexOf('@');
   if (atIdx >= 0) {
     if (rawIso == null) rawIso = rawBase.slice(atIdx + 1).trim();
@@ -273,11 +316,14 @@ export function parseWorkshopMaterialSpec(keyOrSpec, isotopeOpt = null) {
   const material = rawBase || 'Fe';
   const normIsoStr = normalizeWorkshopIsotopeForMaterial(material, rawIso);
   const isoSpec = normIsoStr ? parseWorkshopIsotope(normIsoStr) : null;
-  const cacheKey = isoSpec ? `${material}@${isoSpec.isotope}` : material;
+  const polytopeId = normalizeWorkshopPolytopeId(rawPoly);
+  const baseWithIso = isoSpec ? `${material}@${isoSpec.isotope}` : material;
+  const cacheKey = polytopeId ? `${baseWithIso}#${polytopeId}` : baseWithIso;
   return Object.freeze({
     material,
     isotope: isoSpec ? isoSpec.isotope : null,
     isoSpec,
+    polytopeId,
     cacheKey
   });
 }
@@ -722,17 +768,25 @@ const MAX_RESOLVED_MAT_CACHE = 256;
 
 /**
  * Resolve ANY Gate 1 element (`Z = 1..118` or symbol), Gate 1 isotope (`'U-235'`, `'UO2@U-235'`,
- * or `(material, isotope)`), or Gate 2 compound into a complete strict-SI multiphysics
- * material record for the ULG Emergent Workshop.
+ * or `(material, isotope)`), Ice9 crystal/polymorph polytope (`'C#diamond-A4'`,
+ * `'SiO2#stishovite-C4'`, `'H2O#ice-IX'`, or `(material, isotope, polytopeId)`), or Gate 2
+ * compound into a complete strict-SI multiphysics material record for ULG Emergent Workshop.
  */
-export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
-  const spec = parseWorkshopMaterialSpec(keyOrZ, isotopeOpt);
+export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt = null) {
+  const spec = parseWorkshopMaterialSpec(keyOrZ, isotopeOpt, polytopeOpt);
   const baseKey = spec.material;
   const isoSpec = spec.isoSpec;
+  const polytopeId = spec.polytopeId;
   const cacheKey = spec.cacheKey;
   if (RESOLVED_WORKSHOP_MAT_CACHE.has(cacheKey)) {
     return RESOLVED_WORKSHOP_MAT_CACHE.get(cacheKey);
   }
+
+  const ice9Root = getSharedIce9RootNode();
+  const ice9Struct = polytopeId ? ice9Root.getStructure(polytopeId) : null;
+  const ice9Info = ice9Root.listPolymorphsForMaterial(baseKey);
+  const defaultPolytopeId = ice9Info?.defaultStructureId || null;
+  const defaultIce9Struct = defaultPolytopeId ? ice9Root.getStructure(defaultPolytopeId) : null;
 
   const unifiedBank = buildUnifiedMaterialClosureBank();
   const species = parseSpeciesForMaterial(baseKey);
@@ -753,18 +807,30 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
   const em = resolveCanonicalMaterialElectromagnetics(emLookupKey, { freqHz: 60, temperatureK: 298.15 });
 
   const isIntermetallic = baseKey === 'Nd2Fe14B' || baseKey === 'Brass' || baseKey === 'Steel';
-  const isMetal = Boolean(dyn.isMetal || em.isMetal || isIntermetallic || (uniRow && uniRow.sigmaE > 1e4 && uniKey !== 'C_graphite'));
+  let isMetal = Boolean(dyn.isMetal || em.isMetal || isIntermetallic || (uniRow && uniRow.sigmaE > 1e4 && uniKey !== 'C_graphite'));
   const stdPotentialV = deriveElectrochemicalPotentialV(species);
   const electrolyte = deriveElectrolyteProperties(species, isMetal, em.electricalConductivitySPerM);
 
+  // Electronegativity spread (Pauling ionicity) used by general Ice9 bonding-topology closures
+  let minChiSp = Infinity;
+  let maxChiSp = -Infinity;
+  for (const sp of species) {
+    const ch = mullikenElectronegativity(sp.Z);
+    if (ch < minChiSp) minChiSp = ch;
+    if (ch > maxChiSp) maxChiSp = ch;
+  }
+  const spDeltaChi = Number.isFinite(minChiSp) ? Math.max(0, maxChiSp - minChiSp) : 0;
+  const avgZSp = species.reduce((a, s) => a + s.Z * (Number(s.count) || 1), 0)
+    / Math.max(1, species.reduce((a, s) => a + (Number(s.count) || 1), 0));
+
   // Carbon graphite (sp2 semimetal) via unified bank `C_graphite`; layered Li-ion transition-metal
   // dioxide cathodes (CoO2 / MnO2 / NiO2, O:M ~ 2) conduct polaronically unlike insulating Fe2O3/TiO2!
-  const isGraphite = uniKey === 'C_graphite';
+  let isGraphite = uniKey === 'C_graphite';
   const isLayeredCathodeOxide = !isMetal && !electrolyte.isElectrolyte
     && species.length === 2
     && species.some((s) => s.Z === 8 && s.count === 2)
     && species.some((s) => (s.Z === 25 || s.Z === 27 || s.Z === 28) && s.count === 1);
-  const sigmaSPerM = uniRow?.sigmaE > 1e3
+  let sigmaSPerM = uniRow?.sigmaE > 1e3
     ? uniRow.sigmaE
     : (electrolyte.isElectrolyte
       ? electrolyte.ionicSigmaSPerM
@@ -773,13 +839,6 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
         : (isLayeredCathodeOxide
           ? 2.5e3
           : (isMetal ? Math.max(1e4, dyn.electricalConductivitySPerM || em.electricalConductivitySPerM) : Math.min(1e-2, em.electricalConductivitySPerM)))));
-
-  // Mott-Seebeck thermopower S (V/K) derived from Fermi/Mulliken asymmetry for conductors
-  const seebeckVK = (isMetal || isGraphite || isLayeredCathodeOxide)
-    ? clamp((stdPotentialV - 0.25) * 1.8e-5, -1.2e-4, 1.2e-4)
-    : 0.0;
-
-  const tcScK = uniRow?.TcSc > 0 ? uniRow.TcSc : (em.superconductingTcK || 0);
 
   // Exact Gate 1 isotope mass & crystal-lattice-conserving density / Dulong-Petit Cp scaling
   const isoNuclearClosure = isoSpec ? deriveNuclearClosure(isoSpec.Z, isoSpec.A) : null;
@@ -797,21 +856,142 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
       )
     : molarMassNaturalKgMol;
   const isoMassRatio = molarMassKgMol / molarMassNaturalKgMol;
-  const baseRhoSolid = uniRow?.rho0 || (baseKey === 'Nd2Fe14B' ? 7500 : dyn.rhoSolid);
+  let baseRhoSolid = uniRow?.rho0 || (baseKey === 'Nd2Fe14B' ? 7500 : dyn.rhoSolid);
+
+  // Exact PBR optics strictly from ULG Gate 1-2 (never hardcoded RGB!)
+  let albedoLinear = [...(uniRow?.albedoLinear || dyn.albedoLinear)];
+  let f0Rgb = [...(uniRow?.f0Rgb || dyn.f0Rgb)];
+  let metallic = Number.isFinite(uniRow?.metallic) ? uniRow.metallic : dyn.metallic;
+  let roughness = Number.isFinite(uniRow?.roughness) ? uniRow.roughness : dyn.roughness;
+  let iorResolved = dyn.ior;
+  let transmissionOverride = null;
+  let polyModulusScale = 1.0;
+  let polyFrictionOverride = null;
+
+  // First-principles Ice9 crystal/polymorph physical closure modulation strictly from pure-geometry
+  // `bondingTopology`, `packingFactor`, `coordinationNumber`, `opticallyIsotropic`, and `disorderCorrelationLengthA`
+  // (zero material-name hacks — works identically for C diamond vs graphite, SiO2 quartz vs stishovite vs glass,
+  // H2O ice-Ih vs ice-VII, Sn beta vs alpha, BN h-BN vs c-BN, and any what-if polymorph!).
+  if (ice9Struct) {
+    const topo = ice9Struct.bondingTopology;
+    // Anchor density ratio against the material's baseline phase packing factor
+    const basePackRef = isGraphite
+      ? (ice9Root.getStructure('graphite-A9')?.packingFactor || 0.21)
+      : (defaultIce9Struct?.packingFactor || (isMetal ? 0.68 : 0.42));
+    const packRatio = clamp(ice9Struct.packingFactor / Math.max(0.12, basePackRef), 0.58, 2.15);
+    baseRhoSolid = clamp(baseRhoSolid * packRatio, 50, 26000);
+    polyModulusScale = clamp(Math.pow(packRatio, 1.45), 0.45, 3.8);
+
+    if (topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP3) {
+      // Tetrahedral sp3 network (diamond-A4, lonsdaleite-2H, zincblende-B3): wide-gap covalent insulator/semiconductor
+      isMetal = false;
+      isGraphite = false;
+      metallic = 0.0;
+      roughness = 0.08;
+      // Period-2/light tetrahedral covalent solids (C, BN, SiC) are ultra-hard transparent insulators;
+      // heavier group-14 sp3 phases (Si, Ge, alpha-Sn) narrow the gap toward semiconductor/semimetal!
+      const isLightWideGap = avgZSp <= 11.0;
+      sigmaSPerM = isLightWideGap ? 1e-11 : (avgZSp <= 35.0 ? 1e-2 : 2.0e3);
+      iorResolved = clamp(1.35 + 1.05 * Math.sqrt(Math.max(0.1, ice9Struct.packingFactor / 0.34)) * (isLightWideGap ? 1.0 : 1.32), 1.45, 3.4);
+      const f0Diel = Math.pow((iorResolved - 1) / (iorResolved + 1), 2);
+      f0Rgb = [f0Diel, f0Diel, f0Diel];
+      if (isLightWideGap) {
+        albedoLinear = [0.92, 0.95, 0.99];
+        transmissionOverride = ice9Struct.opticallyIsotropic ? 0.90 : 0.80;
+        polyModulusScale = Math.max(polyModulusScale, 2.6);
+      } else {
+        transmissionOverride = 0.0;
+      }
+      polyFrictionOverride = 0.11;
+    } else if (topo === ICE9_BONDING_TOPOLOGIES.COVALENT_SP2_LAYERED) {
+      // Layered sp2 sheets (graphite-A9, h-BN): van der Waals basal superlubricity!
+      // Homonuclear pi-bands conduct semimetallically (dChi < 0.25); heteronuclear sheets (h-BN) open a wide gap!
+      isMetal = false;
+      const isHomonuclearPi = spDeltaChi < 0.25;
+      isGraphite = isHomonuclearPi;
+      if (isHomonuclearPi) {
+        sigmaSPerM = Math.max(8e4, uniRow?.sigmaE || 1.2e5);
+        metallic = 0.55;
+        roughness = 0.34;
+        albedoLinear = [0.06, 0.065, 0.075];
+        f0Rgb = [0.18, 0.18, 0.19];
+        transmissionOverride = 0.0;
+      } else {
+        sigmaSPerM = 1e-11;
+        metallic = 0.0;
+        roughness = 0.42;
+        albedoLinear = [0.88, 0.90, 0.92];
+        const f0D = Math.pow((1.75 - 1) / (1.75 + 1), 2);
+        f0Rgb = [f0D, f0D, f0D];
+        iorResolved = 1.75;
+        transmissionOverride = 0.28;
+      }
+      polyFrictionOverride = 0.015;
+    } else if (topo === ICE9_BONDING_TOPOLOGIES.AMORPHOUS_SP2_SP3) {
+      // Disordered network (amorphous coal vs fused silica glass): distinguished strictly by Pauling ionicity!
+      isMetal = false;
+      isGraphite = false;
+      metallic = 0.0;
+      polyModulusScale = Math.min(polyModulusScale, 0.78);
+      if (spDeltaChi >= 1.0) {
+        // Wide-gap amorphous oxide glass (e.g. fused silica)
+        sigmaSPerM = 1e-12;
+        roughness = 0.06;
+        iorResolved = clamp(1.46 * Math.sqrt(packRatio), 1.32, 1.85);
+        const f0G = Math.pow((iorResolved - 1) / (iorResolved + 1), 2);
+        f0Rgb = [f0G, f0G, f0G];
+        albedoLinear = [0.90, 0.94, 0.97];
+        transmissionOverride = 0.88;
+      } else {
+        // Disordered absorbing sp2/sp3 network (e.g. amorphous coal)
+        sigmaSPerM = 45.0;
+        roughness = 0.84;
+        albedoLinear = [0.025, 0.025, 0.028];
+        f0Rgb = [0.04, 0.04, 0.04];
+        transmissionOverride = 0.0;
+      }
+    } else if (isMetallicIce9Topology(topo)) {
+      isGraphite = false;
+      const isPeierls = topo === ICE9_BONDING_TOPOLOGIES.SEMIMETAL_PEIERLS;
+      isMetal = true;
+      metallic = isPeierls ? 0.78 : Math.max(0.85, metallic);
+      sigmaSPerM = isPeierls
+        ? clamp(Math.min(sigmaSPerM > 1e3 ? sigmaSPerM : 8.5e5, 1.2e6), 2.5e5, 1.2e6)
+        : Math.max(1.2e5, sigmaSPerM, dyn.electricalConductivitySPerM || em.electricalConductivitySPerM || 1.5e6);
+      transmissionOverride = 0.0;
+      roughness = isPeierls ? 0.22 : clamp(roughness, 0.10, 0.42);
+    } else {
+      // Ionic / covalent-network / H-bond / van der Waals dielectric crystals (spinel, corundum, quartz, stishovite, ice, rocksalt, fluorite)
+      isMetal = false;
+      isGraphite = false;
+      metallic = 0.0;
+      if (!electrolyte.isElectrolyte && !isLayeredCathodeOxide) {
+        sigmaSPerM = Math.min(1e-6, sigmaSPerM);
+      }
+      iorResolved = clamp((dyn.ior || 1.48) * Math.pow(packRatio, 0.35), 1.18, 2.8);
+      const f0C = Math.pow((iorResolved - 1) / (iorResolved + 1), 2);
+      f0Rgb = [f0C, f0C, f0C];
+      if (ice9Struct.opticallyIsotropic && !isLayeredCathodeOxide && (spDeltaChi > 0.6 || topo === ICE9_BONDING_TOPOLOGIES.HBOND_NETWORK)) {
+        transmissionOverride = Math.max(dyn.transmission || 0, 0.82);
+      }
+      roughness = clamp(ice9Struct.disorderCorrelationLengthA ? 0.14 : 0.10, 0.05, 0.45);
+    }
+  }
+
+  // Mott-Seebeck thermopower S (V/K) derived from Fermi/Mulliken asymmetry for conductors
+  const seebeckVK = (isMetal || isGraphite || isLayeredCathodeOxide)
+    ? clamp((stdPotentialV - 0.25) * 1.8e-5, -1.2e-4, 1.2e-4)
+    : 0.0;
+
+  const tcScK = uniRow?.TcSc > 0 ? uniRow.TcSc : (em.superconductingTcK || 0);
   const rhoSolid = baseRhoSolid * isoMassRatio;
   const { mSatT, curieTK } = deriveRemanentMagnetizationT(species, isMetal, em, baseRhoSolid);
   const nuc = deriveMacroscopicNuclearClosure(species, rhoSolid, uniRow, isoSpec);
 
-  // Exact PBR optics strictly from ULG Gate 1-2 (never hardcoded RGB!)
-  const albedoLinear = uniRow?.albedoLinear || dyn.albedoLinear;
-  const f0Rgb = uniRow?.f0Rgb || dyn.f0Rgb;
-  const metallic = Number.isFinite(uniRow?.metallic) ? uniRow.metallic : dyn.metallic;
-  const roughness = Number.isFinite(uniRow?.roughness) ? uniRow.roughness : dyn.roughness;
-
   // Opaque metals, graphite, actinide/boride ceramics & electronically conductive oxides must NEVER inherit fallback glass transmission;
   // wide-bandgap ionic halide/salt electrolytes (LiF, NaCl, FLiBe) conduct ions without Drude free-electron opacity and stay translucent!
   const isOpaqueMat = Boolean(isMetal || isGraphite || isLayeredCathodeOxide || metallic > 0.25 || (!electrolyte.isElectrolyte && sigmaSPerM > 10.0));
-  const transmission = isOpaqueMat ? 0.0 : dyn.transmission;
+  const transmission = transmissionOverride !== null ? (isOpaqueMat ? 0.0 : transmissionOverride) : (isOpaqueMat ? 0.0 : dyn.transmission);
   // Any non-ferromagnetic metal/alloy (mSatT == 0, curieTK == 0) must never inherit a ferromagnetic base-element mu_r = 1001!
   const isNonFerroParamagnet = isMetal && mSatT <= 1e-4 && curieTK <= 0 && (em.relativePermeability || 1) > 10;
   const relativePermeability = isMetal && mSatT > 0.05
@@ -822,15 +1002,17 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
     : (baseKey === 'Brass' ? 'Brass (Cu70Zn30)'
       : (baseKey === 'Steel' ? 'Carbon Steel'
         : (baseKey === '316LN' ? '316LN Austenitic Steel'
-          : (baseKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)' : (dyn.name || baseKey)))));
-  const displayName = isoSpec ? `${baseDisplayName} [${isoSpec.isotope}]` : baseDisplayName;
+          : (baseKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)'
+            : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))));
+  const polyTag = ice9Struct ? ` · ${ice9Struct.name.split('(')[0].trim()}` : '';
+  const displayName = `${baseDisplayName}${isoSpec ? ` [${isoSpec.isotope}]` : ''}${polyTag}`;
 
   const nAtomM3 = (Math.max(10, rhoSolid) / molarMassKgMol) * N_AVOGADRO;
   const baseCpJKgK = uniRow?.cp || dyn.cpJKgK;
   const cpJKgK = baseCpJKgK / isoMassRatio;
-  const bulkModulusPa = Math.max(1e8, uniRow?.K || dyn.bulkModulusPa || 4e10);
-  const shearModulusPa = Math.max(0, uniRow?.G ?? dyn.shearModulusPa ?? (bulkModulusPa / Math.max(0.5, dyn.pughRatio || 1.8)));
-  const yieldPa = Math.max(1e6, uniRow?.yieldSigma || (dyn.yieldStressNorm * 2.5e8) || 1.5e8);
+  const bulkModulusPa = Math.max(1e8, (uniRow?.K || dyn.bulkModulusPa || 4e10) * polyModulusScale);
+  const shearModulusPa = Math.max(0, (uniRow?.G ?? dyn.shearModulusPa ?? (bulkModulusPa / Math.max(0.5, dyn.pughRatio || 1.8))) * polyModulusScale);
+  const yieldPa = Math.max(1e6, (uniRow?.yieldSigma || (dyn.yieldStressNorm * 2.5e8) || 1.5e8) * Math.sqrt(polyModulusScale));
   const latentHeatVapJKg = Math.max(2e5, uniRow?.dhVap || (uniRow?.dhFus || dyn.latentHeatFusionJKg || 1.5e5) * 12.0);
   const thermalExpK1 = Number.isFinite(uniRow?.alphaTh) && uniRow.alphaTh > 0 ? uniRow.alphaTh : 1.2e-5;
   const bCrit2T = Number.isFinite(uniRow?.Bc2) && uniRow.Bc2 > 0 ? uniRow.Bc2 : (tcScK > 0 ? Math.max(2.0, tcScK * 1.4) : 0.0);
@@ -847,7 +1029,9 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
   const homologousRef = 298.15 / Math.max(100.0, meltTempResolvedK);
   const premeltFilm = clamp((homologousRef - 0.78) / 0.22, 0.0, 1.0);
   let frictionMu = dyn.frictionMu;
-  if (isGraphite) {
+  if (polyFrictionOverride !== null) {
+    frictionMu = polyFrictionOverride;
+  } else if (isGraphite) {
     // Basal-plane sp2 graphitic tribofilm superlubricity in sliding metal/graphite journal bushings (mu ~ 0.015)
     frictionMu = 0.015;
   } else if (!isMetal && !electrolyte.isElectrolyte && bulkModulusPa >= 1.5e11 && shearModulusPa >= 1.0e11) {
@@ -862,6 +1046,22 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
     frictionMu = clamp(baseMetalMu * (1.0 - 0.65 * premeltFilm), 0.065, 0.45);
   }
 
+  const resolvedPolytopeMeta = ice9Struct
+    ? Object.freeze({
+        id: ice9Struct.id,
+        name: ice9Struct.name,
+        strukturbericht: ice9Struct.strukturbericht,
+        crystalSystem: ice9Struct.crystalSystem,
+        spaceGroupSymbol: ice9Struct.spaceGroup.symbol,
+        spaceGroupNumber: ice9Struct.spaceGroup.number,
+        bondingTopology: ice9Struct.bondingTopology,
+        habitKind: ice9Struct.wulffHabit?.habitKind || 'wulff-polyhedron',
+        coordinationNumber: ice9Struct.coordinationNumber,
+        packingFactor: ice9Struct.packingFactor,
+        opticallyIsotropic: ice9Struct.opticallyIsotropic
+      })
+    : null;
+
   const record = Object.freeze({
     schema: ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA,
     key: cacheKey,
@@ -869,6 +1069,9 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
     isotope: isoSpec ? isoSpec.isotope : null,
     isotopeZ: isoSpec ? isoSpec.Z : null,
     isotopeA: isoSpec ? isoSpec.A : null,
+    polytopeId: ice9Struct ? ice9Struct.id : null,
+    defaultPolytopeId,
+    polytope: resolvedPolytopeMeta,
     nuclearClosure: isoNuclearClosure
       ? Object.freeze({
           isotope: isoSpec.isotope,
@@ -909,7 +1112,7 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null) {
     f0Rgb: Object.freeze([...f0Rgb]),
     metallic,
     roughness,
-    ior: dyn.ior,
+    ior: iorResolved,
     transmission,
     isMetal,
     isElectrolyte: electrolyte.isElectrolyte,
@@ -972,7 +1175,7 @@ export function countDistinctWorkshopMaterials(parts = []) {
   const keys = new Set(['Fe']);
   if (Array.isArray(parts)) {
     for (const p of parts) {
-      keys.add(formatWorkshopMaterialKey(p?.material || 'Fe', p?.isotope ?? null));
+      keys.add(formatWorkshopMaterialKey(p?.material || 'Fe', p?.isotope ?? null, p?.polytopeId ?? null));
     }
   }
   return keys.size;

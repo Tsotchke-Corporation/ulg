@@ -1419,3 +1419,32 @@ invariants:
       path: "src/demos/ulgWorkshopDemo.js"
     forbidden_override:
       pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: shared-reusable-material-polytope-selector-zero-innerhtml
+    kind: authority
+    severity: high
+    incident: "Periodic Table and material pickers were previously duplicated per app without unified element+isotope+polytope selection or a shared extensible compound/molecule catalog. Must provide ONE reusable createUlgMaterialPolytopeSelector component shared across Workshop, Elements Lab, and Dynamics Toychest using strict DOM/SVG APIs with zero innerHTML."
+    config:
+      name: "createUlgMaterialPolytopeSelector"
+    decision:
+      path: "src/demos/ulgMaterialPolytopeSelector.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: shared-material-catalog-store-dogfoods-gate12
+    kind: authority
+    severity: high
+    incident: "Built-in and user-defined custom compounds in the cross-app catalog must never hardcode densities, band gaps, or colors. Must validate chemical formulas via Gate 1-2 describeChemicalFormula, derive all physical properties via resolveWorkshopMaterial and ice9CrystalCompendium, and persist sanitized custom entries in materialCatalogStore.js."
+    config:
+      name: "validateAndPreviewCustomCompound"
+    decision:
+      path: "src/runtime/material/materialCatalogStore.js"
+
+  - id: workshop-ice9-polytope-wulff-mesh-and-physics
+    kind: authority
+    severity: high
+    incident: "Constructing materials at atomic, molecular, and nanoscale regimes requires true crystallographic material polytopes rather than generic lab boxes/spheres. Must dogfood Ice9 buildIce9WulffPolytopeMesh into watertight 40-OOM Wings3D CustomMesh geometry (createWingsMeshFromIce9Polytope) and derive polymorph physical differences strictly from Ice9 bondingTopology and packingFactor in workshopMaterialPhysics.js."
+    config:
+      name: "createWingsMeshFromIce9Polytope"
+    decision:
+      path: "src/runtime/unified/workshopWingsMeshEngine.js"

@@ -736,6 +736,7 @@
 
           <section class="card">
             <h3><span>Add Pure Material Primitive</span></h3>
+            <button id="btn-open-add-mat-selector" class="btn cyan" type="button" title="Open reusable ULG Periodic Table, Compounds &amp; Material Polytope selector (define custom compounds, pick isotope &amp; crystal habit)">⚛ Periodic Table / Compounds / Polytope…</button>
             <div class="grid-2">
               <div class="field-row">
                 <label for="sel-add-mat">Material</label>
@@ -745,6 +746,10 @@
                 <label for="sel-add-isotope">Isotope (Z, A)</label>
                 <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
               </div>
+            </div>
+            <div class="field-row">
+              <label for="sel-add-polytope">Material Polytope (Ice9 Crystal)</label>
+              <select id="sel-add-polytope" aria-label="New Primitive Material Polytope"></select>
             </div>
             <div class="grid-4" id="shape-palette">
               <button class="btn" type="button" data-add-shape="Box">Box</button>
@@ -756,6 +761,7 @@
               <button class="btn" type="button" data-add-shape="Gear">Gear</button>
               <button class="btn" type="button" data-add-shape="Blade">Blade</button>
             </div>
+            <button id="btn-add-polytope-mesh" class="btn primary" type="button" title="Spawn exact watertight 3D Ice9 Wulff/Hopper crystal polytope mesh for the chosen material at the active Schroeder scale (ideal for nanoscale / atomic / crystal construction)">◇ Spawn Crystal Polytope Mesh</button>
             <div class="row">
               <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
                 <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
@@ -886,9 +892,19 @@
                   <select id="sel-part-mat"></select>
                 </div>
               </div>
-              <div class="field-row">
-                <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
-                <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+              <div class="grid-2">
+                <div class="field-row">
+                  <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
+                  <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+                </div>
+                <div class="field-row">
+                  <label for="sel-part-polytope">Polytope (Ice9)</label>
+                  <select id="sel-part-polytope" aria-label="Selected Part Material Polytope"></select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <button id="btn-open-part-mat-selector" class="btn cyan" type="button" title="Pick Element, Isotope, Compound/Molecule, or Material Polytope via shared selector">⚛ Pick Material…</button>
+                <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part's shape with its exact watertight Ice9 Wulff crystal polytope mesh">◇ Crystal Habit</button>
               </div>
               <div id="mat-physics-readout" class="mat-readout"></div>
               <div class="grid-2">

@@ -35,6 +35,7 @@ import {
 import {
   buildFloraTemplateMeshFloats
 } from '../src/runtime/astrophysics/surfaceFloraPlacementGpu.js';
+import { EM_SENSOR_WGSL } from '../src/visualization/ulgEmSpectrumWgsl.js';
 
 function makeMockSolarEngine(catalog, positionsAuByIndex = {}) {
   return {
@@ -279,8 +280,9 @@ test('P4 & P3 Structural Invariants: Reversed-Z, Bit-Exact EM Bypass, 3-vec4 CFD
   assert.match(rendererSrc, /depthCompare:\s*'greater-equal'/);
   assert.match(demoSrc, /m\[10\]\s*=\s*0\.0;[\s\S]*m\[11\]\s*=\s*-1\.0;[\s\S]*m\[14\]\s*=\s*near;/);
 
-  // Bit-exact EM sensor passthrough when inactive
-  assert.match(rendererSrc, /if\s*\(\s*cam\.em_sensor\.z\s*<\s*0\.5\s*\)\s*\{\s*return\s+vis_rgb;\s*\}/);
+  // Bit-exact EM sensor passthrough when inactive (shared canonical EM_SENSOR_WGSL dogfooded by Universes & Workshop)
+  assert.match(rendererSrc, /import\s*\{\s*EM_SENSOR_WGSL\s*\}\s*from\s*['"]\.\.\/visualization\/ulgEmSpectrumWgsl\.js['"]/);
+  assert.match(EM_SENSOR_WGSL, /if\s*\(\s*cam\.em_sensor\.z\s*<\s*0\.5\s*\)\s*\{\s*return\s+vis_rgb;\s*\}/);
 
   // Dedicated spaceMeshCamBuf fixing neon-yellow UFO nose + 2-pass Kawase HDR Bloom
   assert.match(rendererSrc, /spaceMeshCamBuf/);

@@ -8,6 +8,242 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-22
+
+- Added **Lithium-6 Deuteride (`⁶LiD` / `Li6D`, IUPAC formula `6LiD`)** as a
+  peaceful Gate 1–2 derived ionic hydride / breeder-salt prefab material across
+  ULG's shared catalog (`src/runtime/material/materialCatalogStore.js`,
+  `src/runtime/unified/workshopMaterialPhysics.js`,
+  `src/runtime/sph/materialDynamicsBank.js`,
+  `src/demos/ulgMaterialPolytopeSelector.js`, `src/demos/elementsLabDemo.js`,
+  `tests/ulgMaterialPolytopeSelector.test.mjs`): derives exact compound-intrinsic
+  `Li-6` + `H-2` isotopic molar mass (`8.029 g/mol`), lattice-conserving solid
+  density (`909.2 kg/m³` from Gate 1–2 `LiH`), `rocksalt-B1` crystal habit, and
+  Gate 1 `Li-6` (`940 b`) thermal capture + `H-2` moderation with zero fission
+  or hardcoded constants, and added a general `describeIsotopologueFormula`
+  lattice-conserving bridge in `materialDynamicsBank.js` (so `Li6D`/`6LiD`,
+  `D2O`, `T2O`, and `235UF6` resolve cleanly across Workshop, Material Dynamics
+  Toychest, and Material Physics Lab).
+
+- Shared ULG's Full-Spectrum Dual-Caret EM Sensor Stack (`10⁻¹³ m` Gamma →
+  `10¹ m` Radio) across ULG Universes, Unified MPM/Isosurface renderers, and
+  ULG Workshop (`src/visualization/ulgEmSpectrumWgsl.js`,
+  `src/demos/ulgEmSpectrumSensor.js`, `ulgUniversesRenderer.js`,
+  `ulgUniversesDemo.js`, `unifiedWorldRenderer.js`, `workshopUrlState.js`,
+  `workshop.html`, `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js` — local
+  commit only): extracted ONE canonical Planck + multi-band WGSL mapper
+  (`buildEmSensorWgsl`, `0.00` bit-exact Visible passthrough) and ONE
+  strict-DOM dual-caret widget (`7` presets + exposure gain + `?em=` URL
+  deep-linking + clickable `#hud-em` badge), wired live GPU physical channels
+  across Workshop solids, MPM rubble/melt, Schroeder volumetric raymarching
+  (JWST/Thermal IR smoke-piercing & Stefan–Boltzmann `T`-contrast, 21 cm Radio
+  `|J|/|B|` & coils, X-Ray/γ radiographic penetration through solid steel
+  reactor vessels), and all 5 astrophysical modes (`T_CMB(z)`, dark matter EM
+  silence).
+
+- Fixed supercritical energy release & `dt`-consistent multi-km expansion cloud in
+  `u235-critical-drop` (and any open-air prompt-supercritical metallic core) on
+  `feat/workshop-continuous-zoom-dt-stellar` (local commit only): replaced the
+  accidental `dt = 25 ms` FVM CFL diamond blowup with a bit-symmetric per-face
+  3D explicit CFL flux limiter (`cfl_face_lim`, exact `F(L->R) == -F(R->L)`,
+  `1.000` on subsonic flows), added conserved vaporized-core mass/aerosol
+  conservation in `multigroupNeutronicsGpu.js` plus a conserved Gate-1 `eFissJ`
+  Bethe–Tait radiative plasma reservoir (`radFireballState`) depositing
+  isotropically across outer Schroeder levels (`L2..L_k`) with Berger–Colella
+  buffer-ring continuity and Mach-stem ground-scour dust entrainment, removed
+  the `56 m` (`activeLevelCount < 6`) plume cap, locked `getEffectiveDtScaleM`
+  camera-invariant on `L=0` assemblies, added Jiménez IGN volumetric raymarch
+  jitter & richer multi-km `vol_scale` (`0.12`) optics + `E=` HUD readout
+  (`114.75 TJ` bit-matched across default `16.7 ms` and `25.0 ms`, `11–12L`
+  `3.58–7.17 km` span, `plumeYM = 553–669 m`, `0` activation on all
+  subcritical/U-238/contained controls); wired live multi-level Schroeder FVM
+  sub-voxel FSI and Rankine–Hugoniot + Gibson–Ashby/Kirchhoff structural
+  fracture (`schroeder_body_blast_fsi`, `mpm_spawn_fractured_subs`, tumbling
+  multi-km 3D MPM rubble and glass shards across `solidWorldRasterizerGpu.js`,
+  `unifiedMlsMpmContinuumGpu.js`, and `ulgWorkshopRenderer.js`) so `100 m–1 km`
+  buildings shatter and collapse causally on shock arrival while the `2 km`
+  tower stands with blown-out glass facades; and brought `plan/STATUS.md` up to
+  date alongside branch logs.
+
+- Added 8 default machines across the 40-OOM scale ladder (`10..17`: 15 nm
+  `nano-atp-synthase`, 6 nm `nano-diamondoid-gears`, 220 m `hoover-dam-hydro`,
+  9 AU `protoplanetary-disk-planet`, 1 ly `stellar-nebula-star`, 1 AU
+  `stellar-dyson-ring`, 100 kly `galactic-nebula-spiral`, 200 Mpc
+  `big-bang-cosmic-web`) dogfooding ULG's canonical PPF, hydrostatic FVM
+  (`chartScaleM`), Faraday EM, protoplanetary disk, self-gravitating hydro,
+  galactic `SS`+NFW, and FLRW 3D-FFT TreePM engines; added 14 realistic-material
+  downrange buildings & sedans at `100 m..2 km` to `u235-critical-drop` while
+  fixing camera-invariant `L=0` chart preservation (`14` Schroeder levels /
+  `28.7 km` multi-km blast expansion at `dt = 25 ms`); and fixed protoplanetary
+  disk N-body drift by binding `rigidSession.getResidentBodiesBuffer()` directly
+  into `step_protoplanetary_pebbles` with zero-momentum barycentric ICs, zero
+  lab-frame orbital drag, and world-frame-aligned star/embryo/pebble rendering
+  (local commit only).
+
+## 2026-12-21
+
+- Fixed Simulate-mode picking, orbit tracking, and zoom-in on evolved/collapsed
+  self-gravitating astrophysical clouds & distant objects (exact `H-2` `29 AU`
+  `46.5 yr` collapse case): added live GPU COM, density-weighted core centroid,
+  and 7-bin log-radial `r50`/`r90` quantile reductions in
+  `selfGravitatingHydroGpu.js` (`0 B` particle readback), live evolved hydro
+  state + front-surface-only + `22 px` screen-space cone picking + 3D cyan
+  tracking reticle + adaptive close-up star sprite scaling in
+  `ulgWorkshopRenderer.js`, and live-bounds `frameCameraToAssembly` + HUD
+  `⌖ Zoom` (`F`/`0`) + Parts-list double-click zoom in `ulgWorkshopDemo.js`
+  (local commit only).
+
+- Built ONE reusable Periodic Table, Compound/Molecule, Isotope & Material
+  Polytope selector (`src/demos/ulgMaterialPolytopeSelector.js`, `0` HTML
+  string injection) backed by a shared Gate 1–2 extensible catalog
+  (`src/runtime/material/materialCatalogStore.js`: 118 elements, 55+ curated
+  compounds/molecules, user-defined custom formula creator persisted in
+  `localStorage`, Ice9 polymorphs, and Gate 2 4-phase convex polytope
+  envelopes) and wired it across **Workshop**, **Material Physics Lab**, and
+  **Dynamics Toychest**; added Ice9 polymorph-driven Gate 1–2 physics and
+  watertight 40-OOM Wulff/hopper crystal polytope mesh synthesis
+  (`createWingsMeshFromIce9Polytope`) for nanoscale/atomic/crystal construction
+  on `feat/workshop-continuous-zoom-dt-stellar` (local commit only).
+
+- Added Simulate-mode object picking & smooth orbit camera tracking, fixed
+  multi-scale 40-OOM U-235 neutronics chart scaling (`R = 1,112 m` and `600 m`
+  go prompt supercritical on first try while `U-238` stays subcritical), built
+  an interactive right-dock 12-node/26-edge SVG Entity Law Graph inspector
+  (`0` `innerHTML`), and added explicit `Floor Plane (y=0)` and
+  `Global Gravity` toggles across GPU PPF, MLS-MPM, FVM, and WebGPU rendering
+  on `feat/workshop-continuous-zoom-dt-stellar` (`3/3` Vulkan Workshop suites +
+  `6,340/6,340` `npm test` + `npm run build` PASS, local commit only).
+
+- Enabled continuous 40-OOM mousewheel/pinch zoom, multi-scale physical `dt`
+  (`0.1 ms` through `days`, `years`, `kyr`, and `100 Myr`), and pure
+  first-principles self-gravitating astrophysical cloud collapse to emergent
+  star formation in ULG Workshop on `feat/workshop-continuous-zoom-dt-stellar`
+  (strict publication hold active):
+  - Removed discrete camera zoom clamps (`[0.6 m, 48 m]` / `charS * 5000`) in
+    `ulgWorkshopDemo.js` and added `syncWorkingScaleFromCamera` + sustained
+    logarithmic wheel ramp (`zoomBase = 1.085` for lab precision ticks `1..22`,
+    ramping to `2.35` on ticks `23+`, `3.50` on `Shift+Wheel`), crossing
+    `1 m -> 2.35 ly` in `67` wheel ticks and down to `0.39 pm` in `92` ticks
+    with zero scale button clicks while keeping lab `L=0` (`[0.45 m, 48 m]`)
+    bit-exact.
+  - Extended `workshopUrlState.js`, `workshop.html`, and `ulgWorkshopDemo.js`
+    with scale-adaptive `dt` bounds/presets (`0.2ms/1ms/5ms/1×` lab,
+    `1d/1yr/5kyr/50kyr` interstellar, `1kyr/100kyr/1Myr/10Myr` cosmic), direct
+    SI `#inp-sim-dt` input, and `?dt=` URL round-trip (`0.1 ms .. 100 Myr`).
+  - Added Gate 1 `H`/`He` catalog entries, `deriveMaterialElementalMassFractions`,
+    `deep_space` (`0 Pa, 20 K, 0 m/s²`), optional `#inp-density`, and Bonnor–Ebert
+    `computePartGasCloudJeansPhysics` in `workshopMaterialPhysics.js` and
+    `workshopAssemblyCompiler.js`, dogfooding ULG's canonical
+    `createSelfGravitatingHydroEngine` (`self-gravitating-hydro@1` +
+    `SchroederScaleAtlas` multipole gravity + quantum CAS(2,2)/KS-PBE 2D plasma
+    EOS + Gate 1 Gamow nuclear burn) inside `workshopMultiphysicsGpu.js` with
+    zero-copy WebGPU `WORKSHOP_STELLAR_HYDRO_WGSL` rendering in
+    `ulgWorkshopRenderer.js` and live stellar `L☉` / `H→He` telemetry.
+  - Verified with `tests/workshopContinuousZoomDtStellar.{test,native.test}.mjs`
+    (sequential 5-frame WebGPU visual proof: `37.4 K` cold molecular H₂ nebula →
+    `3.78 MK` ionized protostar → `Main-Sequence Fusion Star` with `2,932/4,096`
+    fusing particles, `H 45.7% / He 54.2%`, `nucleonSum = 0.999162`, and
+    bit-exact `relT = 0` off-origin `(+12 ly, -5 ly, +8 ly)` + Strip-All-Labels
+    invariance), `workshop40OomAndMultiSelect.native.test.mjs`,
+    `workshopCriticalMassExcursion.native.test.mjs` (`162.3 GW`, `5` Schroeder
+    levels, `camDistAfterZoomOut = 389.44 m`), full host `npm test`,
+    `npm run build`, and ICC v0.10.0 gates
+    (`plan/log/detail/feat--workshop-continuous-zoom-dt-stellar.md`).
+
+## 2026-12-19
+
+- Enabled the full 40-OOM Schroeder Scale Atlas (`10⁻¹⁵ m` nuclear → `10⁺²⁵ m`
+  cosmic web, `L ∈ [-64, +96]`) and multi-part selection (marquee rectangle
+  drag, `Shift` additive/range, `Ctrl`/`Cmd` individual toggle, centroid group
+  gizmo, batch Inspector/Duplicate/Delete/Weld) in ULG Workshop on
+  `feat/workshop-40oom-ss-multiselect` (strict publication hold active):
+  - Wired canonical `SchroederScaleAtlas` (`createDynamicSchroederScaleAtlasRuntime`,
+    `packSchroederScaleAtlasChartTable`, `splitFloat64ToDoubleFloat`) and
+    Buckingham-$\Pi$ chart rebasing across `workshopUrlState.js`,
+    `workshopWingsMeshEngine.js`, `workshopAssemblyCompiler.js`,
+    `workshopMeshPpfGpu.js`, `schroederFieldTreeGpu.js`, `spatialWorldGpu.js`,
+    and `workshopMultiphysicsGpu.js` with 100% bit-exact lab-scale (`L=0`)
+    identity and emergent pairwise Newtonian self-gravity (`G_chart`) at
+    astrophysical scales (`L >= 10`).
+  - Added floating-origin f64 camera-chart rendering, adaptive SI-decade floor
+    grid, and 384-bit `sel_mask` multi-part GPU highlighting in
+    `ulgWorkshopRenderer.js`, plus the 40-OOM Scale Selector card, SI/scientific
+    Inspector inputs, `Box Sel` marquee overlay, `Shift`/`Ctrl` viewport & Parts
+    list selection, and centroid group gizmo transforms in `workshop.html` and
+    `ulgWorkshopDemo.js`.
+  - Verified with `tests/workshop40OomAndMultiSelect.{test,native.test}.mjs`
+    (`13/13` unit + real Vulkan GPU physics across `1 fm .. 10²⁵ m` + live
+    Playwright multi-select + visual WebGPU framebuffer inspection),
+    `workshopEmergentPhysics.native.test.mjs` (`8/8` machines bit-exact,
+    `gearShift` diff `0.032`), `workshopCriticalMassExcursion.native.test.mjs`
+    (`162.3 GW`, `5` Schroeder levels `3.5 -> 56 m`), full host `npm test`
+    (`6,336 pass / 0 fail`), `npm run build`, and ICC v0.10.0 gates
+    (`plan/log/detail/feat--workshop-40oom-ss-multiselect.md`).
+
+- Fixed volumetric steam opacity/realism and lumpy "gnocchi" liquid rendering on
+  `fix/sse1-first-principles-liquid-mechanics` (strict publication hold active):
+  - Replaced the `0.45 um` Mie resonance opacity spike and tight Wendland cap in
+    `sphRenderWgsl.js` & `sphRenderFieldSpatialGridGpu.js` with a soft Poly6
+    `(1 - r^2)^3` cloud kernel (`support_cells <= 6.0`), smooth `1.5`-cell
+    container `wall_fade`, `6.5 um` (`Q_sca = 2.0`, `g = 0.84`) cloud droplets,
+    and Kessler autoconversion/sedimentation LWC saturation (`mist_mass_sat_kg`).
+  - Added 6-step Beer–Lambert 3D directional self-shadowing
+    (`shadow_ray_optical_depth`), `albedo^3`-weighted Wrenninge dual-octave
+    multiple scattering (`albedo_ms`), ray-start IGN jitter, and highlight
+    compression in `sphParticipatingMediumGpu.js` (strictly material-agnostic).
+  - Added canonical GPU smooth liquid isosurface reconstruction
+    (`src/runtime/sph/sphLiquidSurfaceSmoothGpu.js`, wired into
+    `workerOwnedIsosurfacePresenter.js` and
+    `sphSceneResidentRenderRowAndStateRunner.js`) analytically inverting the
+    $1/r^2$ metaball pole into a bounded linear SDF followed by SO(3)-isotropic
+    Euclidean morphological closing + separable Gaussian smoothing with thermal
+    glow preservation.
+  - Verified visually across all `6/6` Studio water/steam presets on live
+    headless Vulkan video (`iron-ice-quench`, `sodium-water`, `water-cycle`,
+    `water-realtime`, `mercury-water-drop`, `cherenkov-pool`, `0/0/0` errors),
+    plus `tests/sphLiquidSurfaceSmoothGpu.test.mjs`, spatial/medium Vulkan
+    parity proofs, full host `npm test`, `npm run build`, and ICC v0.10.0 gates.
+
+## 2026-12-18
+
+- Fixed Eshkol SSE1 first-principles liquid mechanics, vapor-air equilibrium, and
+  rigid–fluid lockstep coupling across all Studio MLS-MPM water demos on
+  `fix/sse1-first-principles-liquid-mechanics` (strict publication hold active):
+  - Fixed `3.25×` (`H2O`) / `1.82×` (`Hg`) / `1.64×` (`Fe`) solid-shear dilution
+    of liquid bulk stiffness in `eshkol_mpm_emitter.c` using phase-active `g_cfl`,
+    gated CFL-certified Tait liquid EOS `(B = 0.20 k_num, gamma = 3)` on `law_eos`,
+    and added acoustic-hydrostatic Mach CFL internal substepping
+    (`internalSubstepsPerStep`) in `studioSse1Adapter.js` (`water-realtime` runs
+    at `2.67× RT` with full-depth waves and Worthington splash jet instead of
+    zero-pressure pancake collapse).
+  - Eliminated `5 MPa` Step-1 room-air explosions, `373 K` boiling steam bombs,
+    and giant `44 cm` ceiling ice diamonds / wall blobs in `water-cycle` and
+    `sodium-water` via Amagat multi-level gas control volumes, Clausius–Clapeyron
+    `P_sat(T)` saturation caps, Newton's 2nd Law parcel inertia `rho_inertia`,
+    CIPM-2007 dry-air molar mass, Dalton partial-pressure dewpoint `p_v_dew` for
+    sub-boiling ambient humidity, and physical condensed droplet radius conservation.
+  - Restored strict `1:1` lockstep `solidCouplingChunkSubsteps = 1` in
+    `studioSse1Adapter.js` so dense Co-60 plunges deeply into water in
+    `cherenkov-pool` instead of bouncing on a surface trampoline.
+  - Fixed Eshkol SSE1 steam boiling, volumetric expansion, and canonical white
+    cloud rendering: added exact First-Law conservative Smagorinsky sub-grid
+    convective eddy diffusivity, smooth `(vol0, J)` gas expansion, and
+    headspace Archimedes buoyancy in `eshkol_mpm_emitter.c`; dogfooded ULG's
+    canonical Lorenz–Mie `dispersedMediumOptics` producer + topology-stable
+    ownership carry-forward and `is_sub_boil_unexp` ambient-humidity wake guard
+    in `studioSse1Adapter.js`; enabled zero-count gas continuity and alias-safe
+    resolution in `sphPhaseSceneContracts.js`; and upgraded suspended mist to a
+    3D $SO(3)$-invariant Wendland $C^2$ spherical cloud kernel confined inside
+    container walls (`sphRenderWgsl.js`, `sphRenderFieldSpatialGridGpu.js`).
+  - Verified visually across all post-fix headless Vulkan `.mp4` captures
+    (`water-realtime`, `water-cycle`, `sodium-water`, `cherenkov-pool`,
+    `mercury-water-drop`, and billowing `iron-ice-quench` steam eruption,
+    `0/0/0` errors), all native Vulkan suites, host `npm test`, `npm run build`,
+    and 12 new ICC incident invariants + clean-HEAD oracle
+    `ulg-sse1-first-principles-liquid-mechanics`.
+    Detailed branch log:
+    [`detail/fix--sse1-first-principles-liquid-mechanics.md`](detail/fix--sse1-first-principles-liquid-mechanics.md).
+
 ## 2026-12-16
 
 - Landed `feat/workshop-dynamic-schroeder-tree` (`02b4b118`, authorized merge

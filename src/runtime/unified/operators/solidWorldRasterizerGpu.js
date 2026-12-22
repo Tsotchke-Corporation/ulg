@@ -136,7 +136,7 @@ fn rot_y_blade_inv(v: vec3<f32>) -> vec3<f32> {
 
 fn sub_solid_sdf_local(lp: vec3<f32>, shape_id: u32, sc: vec3<f32>, inner_ratio: f32) -> f32 {
   if (shape_id == 2u) {
-    let r = max(0.015, (sc.x + sc.y + sc.z) * 0.333333);
+    let r = max(1.0e-4, (sc.x + sc.y + sc.z) * 0.333333);
     return length(lp) - r;
   }
   if (shape_id == 1u || shape_id == 6u) {
@@ -155,7 +155,7 @@ fn sub_solid_sdf_local(lp: vec3<f32>, shape_id: u32, sc: vec3<f32>, inner_ratio:
   }
   if (shape_id == 4u) {
     let r = 0.5 * (sc.x + sc.z);
-    let h = max(0.02, 2.0 * sc.y);
+    let h = max(1.0e-4, 2.0 * sc.y);
     let qx = length(lp.xz);
     let qy = lp.y - sc.y;
     let k1 = vec2<f32>(r, -h);
@@ -168,8 +168,8 @@ fn sub_solid_sdf_local(lp: vec3<f32>, shape_id: u32, sc: vec3<f32>, inner_ratio:
   }
   if (shape_id == 5u) {
     let r_out = 0.5 * (sc.x + sc.z);
-    let R = max(0.02, r_out * 0.72);
-    let r_min = max(0.012, min(sc.y, r_out * 0.28));
+    let R = max(1.0e-4, r_out * 0.72);
+    let r_min = max(1.0e-4, min(sc.y, r_out * 0.28));
     let q = vec2<f32>(length(lp.xz) - R, lp.y);
     return length(q) - r_min;
   }
@@ -380,7 +380,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    if (b.thermo.y < 0.05) { continue; }
+    if (b.thermo.y < 0.05 || s.state.z >= 0.999) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
     let r_bound = length(s.scale_inner.xyz) + max_ds + 0.08;
@@ -409,8 +409,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    // Fully melted rigid body whose mass transferred to MLS-MPM continuum no longer occupies rigid solid voxels!
-    if (b.thermo.y < 0.05) { continue; }
+    // Fully melted/fractured rigid body or shattered sub-primitive no longer occupies rigid solid voxels!
+    if (b.thermo.y < 0.05 || s.state.z >= 0.999) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
     let r_bound = length(s.scale_inner.xyz) + max_ds + 0.06;

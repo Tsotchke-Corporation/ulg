@@ -175,12 +175,13 @@ test('Gate 1-2 Workshop material bank derives Mulliken E°, electrolytes, ferrom
   assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C6H6') - lhvMethane) < 1e3, 'Aromatic C6H6 must not enter saturated alkane homologous series');
 });
 
-test('Workshop compiler: all 9 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
+test('Workshop compiler: all 17 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 9);
+  assert.equal(presets.length, 17);
 
-  for (const preset of presets) {
-    assert.ok(preset.parts.length >= 4, `Preset ${preset.id} should have multiple primitives`);
+  for (let pi = 0; pi < presets.length; pi += 1) {
+    const preset = presets[pi];
+    assert.ok(preset.parts.length >= (pi < 9 ? 4 : 1), `Preset ${preset.id} should have physical primitives`);
     assert.equal('joints' in preset, false, `Preset ${preset.id} must have zero abstract joints`);
     for (const part of preset.parts) {
       assert.equal('role' in part, false, `Part ${part.id} in ${preset.id} must have zero role tag`);
@@ -192,8 +193,8 @@ test('Workshop compiler: all 9 presets pass Strip-All-Labels invariance, EM dorm
     assert.equal(origCompiled.bodyCount, strippedCompiled.bodyCount, `Body count diverged on ${preset.id}`);
     assert.equal(origCompiled.subCount, strippedCompiled.subCount, `Sub count diverged on ${preset.id}`);
     assert.deepEqual(origCompiled.activePhysics, strippedCompiled.activePhysics, `Active laws diverged on ${preset.id}`);
-    assert.equal(origCompiled.bodiesPacked.length, origCompiled.bodyCount * WORKSHOP_BODY_FLOATS);
-    assert.equal(origCompiled.subsPacked.length, origCompiled.subCount * WORKSHOP_SUB_FLOATS);
+    assert.equal(origCompiled.bodiesPacked.length, Math.max(1, origCompiled.bodyCount) * WORKSHOP_BODY_FLOATS);
+    assert.equal(origCompiled.subsPacked.length, Math.max(1, origCompiled.subCount) * WORKSHOP_SUB_FLOATS);
     assert.deepEqual(Array.from(origCompiled.bodiesPacked), Array.from(strippedCompiled.bodiesPacked), `bodiesPacked not bit-identical on ${preset.id}`);
     assert.deepEqual(Array.from(origCompiled.subsPacked), Array.from(strippedCompiled.subsPacked), `subsPacked not bit-identical on ${preset.id}`);
     assert.deepEqual(Array.from(origCompiled.materialBank.packed), Array.from(strippedCompiled.materialBank.packed), `materialBank not bit-identical on ${preset.id}`);
@@ -649,6 +650,7 @@ test('Unified Mesh PPF compiler: all 8 shapes produce watertight closed manifold
   // AND exact matProps parity with WorkshopMatRow (stride = 40 floats, zero shifted material properties!).
   for (const preset of buildWorkshopPresets()) {
     const compiled = compileWorkshopAssembly(preset);
+    if (compiled.bodyCount === 0) continue;
     const meshes = compileWorkshopCollisionMeshes(compiled);
     assert.equal(meshes.subCount, compiled.subCount);
     assert.ok(meshes.vertCount > 0 && meshes.triCount > 0 && meshes.edgeCount > 0);
@@ -683,7 +685,7 @@ test('Unified Mesh PPF compiler: all 8 shapes produce watertight closed manifold
   }
 });
 
-test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 9 presets & hanger removal physically detaches front cart bearings', () => {
+test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across all 17 presets & hanger removal physically detaches front cart bearings', () => {
   const presets = buildWorkshopPresets();
   for (const preset of presets) {
     const compiled = compileWorkshopAssembly(preset);
@@ -692,7 +694,11 @@ test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across
       0,
       `${preset.id}: contains floating air-gap welded parts: ${JSON.stringify(compiled.disconnectedWeldSplits)}`
     );
-    // Every structural static weld group must either touch the floor (y <= 0.02 m) OR be physically seated/supported inside another floor-grounded static body (e.g., B4C rod inside guide bore or spark electrode inside ceramic insulator)!
+    if (compiled.environment?.floorEnabled === false) continue;
+    const scM = compiled.scaleChart?.chartScaleM || 1.0;
+    const floorTolM = 0.02 * Math.max(1.0, scM);
+    const supportTolM = 0.01 * Math.max(1.0, scM);
+    // Every structural static weld group must either touch the floor (y <= 0.02 * chartScaleM) OR be physically seated/supported inside another floor-grounded static body (e.g., B4C rod inside guide bore or spark electrode inside ceramic insulator)!
     const staticBounds = new Map();
     for (const b of compiled.bodies) {
       if (!b.isStatic) continue;
@@ -700,13 +706,13 @@ test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across
       const lo = [Infinity, Infinity, Infinity];
       const hi = [-Infinity, -Infinity, -Infinity];
       for (const s of bSubPrims) {
-        const part = preset.parts[s.partIndex];
+        const part = preset.parts[s.origPartIndex ?? s.partIndex];
         const raw = buildRawSubPrimitiveMesh(s);
         const q = eulerDegToQuat(part.rotDeg);
         for (const v of raw.verts) {
           const r = quatRotateVec(q, v);
           for (let k = 0; k < 3; k += 1) {
-            const c = r[k] + part.pos[k];
+            const c = r[k] * scM + part.pos[k];
             if (c < lo[k]) lo[k] = c;
             if (c > hi[k]) hi[k] = c;
           }
@@ -714,14 +720,14 @@ test('Anti-telekinesis physical weld law: zero disconnected air-gap welds across
       }
       staticBounds.set(b.bodyIdx, { b, lo, hi });
     }
-    const groundedIds = new Set([...staticBounds.values()].filter((e) => e.lo[1] <= 0.02).map((e) => e.b.bodyIdx));
+    const groundedIds = new Set([...staticBounds.values()].filter((e) => e.lo[1] <= floorTolM).map((e) => e.b.bodyIdx));
     for (const entry of staticBounds.values()) {
       if (groundedIds.has(entry.b.bodyIdx)) continue;
       const supportedByGrounded = [...groundedIds].some((gid) => {
         const g = staticBounds.get(gid);
-        return entry.lo[0] <= g.hi[0] + 0.01 && entry.hi[0] >= g.lo[0] - 0.01
-          && entry.lo[1] <= g.hi[1] + 0.01 && entry.hi[1] >= g.lo[1] - 0.01
-          && entry.lo[2] <= g.hi[2] + 0.01 && entry.hi[2] >= g.lo[2] - 0.01;
+        return entry.lo[0] <= g.hi[0] + supportTolM && entry.hi[0] >= g.lo[0] - supportTolM
+          && entry.lo[1] <= g.hi[1] + supportTolM && entry.hi[1] >= g.lo[1] - supportTolM
+          && entry.lo[2] <= g.hi[2] + supportTolM && entry.hi[2] >= g.lo[2] - supportTolM;
       });
       assert.ok(supportedByGrounded, `${preset.id}: static body "${entry.b.key}" floats in mid-air without floor or grounded support (minY=${entry.lo[1].toFixed(3)} m)`);
     }
@@ -840,9 +846,9 @@ test('Workshop Gate 1 isotope selector: first-principles mass/density, fission v
   assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(roundTrip.materialBank.packed), 'JSON round-trip must preserve isotope GPU material bank');
 });
 
-test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
+test('Workshop direct preset URL linking across all 17 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 9);
+  assert.equal(presets.length, 17);
 
   // 1. Every single Workshop preset resolves via exact ID, uppercase ID, 1-based number, and hash
   for (let i = 0; i < presets.length; i += 1) {
@@ -919,10 +925,12 @@ test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-st
   }));
   assert.equal(builtDefaultDt.searchParams.get('dt'), null, 'Default 1/60s dt should omit ?dt from clean URLs');
 
-  // 4. u235-critical-drop blast arena: 28 pure-material parts (inner + outer blast ring), zero initial dynamic-dynamic
-  //    overlaps, tight initial 3.5x2.5m core voxel domain around energetic U-235 core + wide full assemblyBounds!
+  // 4. u235-critical-drop blast arena: 28 core inner/outer blast-ring parts PLUS realistic buildings & cars at
+  //    100 m, 250 m, 500 m, 1 km & 2 km, zero initial overlaps between independent rigid bodies, tight initial
+  //    3.5x2.5m core voxel domain around energetic U-235 core + wide full assemblyBounds!
   const crit = presets.find((p) => p.id === 'u235-critical-drop');
-  assert.ok(crit && crit.parts.length === 28, `Expected 28 blast-range parts (inner + outer ring) in u235-critical-drop, got ${crit?.parts?.length}`);
+  const nearCritParts = (crit?.parts || []).filter((p) => Math.hypot(p.pos[0], p.pos[2]) <= 5.0);
+  assert.ok(crit && nearCritParts.length === 28 && crit.parts.length >= 100, `Expected 28 core arena parts + downrange buildings/cars in u235-critical-drop, got near=${nearCritParts.length}, total=${crit?.parts?.length}`);
   const compiledCrit = compileWorkshopAssembly(crit);
   assert.ok(
     Math.abs((compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]) - 3.5) < 1e-5
@@ -930,16 +938,17 @@ test('Workshop direct preset URL linking across all 9 presets, ?sim=true auto-st
     `Initial t=0 neutronics domain must stay tightly focused 3.5x2.5m around U-235 core (got ${(compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]).toFixed(2)}x${(compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]).toFixed(2)})`
   );
   assert.ok(
-    (compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]) >= 3.5
-      && (compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]) >= 3.5,
-    `Full assemblyBounds must span outer blast ring (>= 3.5m), got ${(compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]).toFixed(2)}x${(compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]).toFixed(2)}`
+    (compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]) >= 2000.0
+      && (compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]) >= 40.0,
+    `Full assemblyBounds must span 100m..2km test range, got ${(compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]).toFixed(2)}x${(compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]).toFixed(2)}`
   );
-  // Check no two independent dynamic parts deeply overlap at t=0 (touching vertical stacks allowed!)
+  // Check no two independent dynamic rigid bodies deeply overlap at t=0 (intra-weld sub-parts & touching vertical stacks allowed!)
   const dynParts = crit.parts.filter((p) => !p.isStatic);
   for (let i = 0; i < dynParts.length; i += 1) {
     for (let j = i + 1; j < dynParts.length; j += 1) {
       const a = dynParts[i];
       const b = dynParts[j];
+      if (a.weldGroupId && a.weldGroupId === b.weldGroupId) continue;
       const ox = Math.min(a.pos[0] + a.scale[0], b.pos[0] + b.scale[0]) - Math.max(a.pos[0] - a.scale[0], b.pos[0] - b.scale[0]);
       const oy = Math.min(a.pos[1] + a.scale[1], b.pos[1] + b.scale[1]) - Math.max(a.pos[1] - a.scale[1], b.pos[1] - b.scale[1]);
       const oz = Math.min(a.pos[2] + a.scale[2], b.pos[2] + b.scale[2]) - Math.max(a.pos[2] - a.scale[2], b.pos[2] - b.scale[2]);

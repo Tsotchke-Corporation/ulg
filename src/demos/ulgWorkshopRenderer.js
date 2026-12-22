@@ -17,6 +17,10 @@
 //   - Strictly <= 5 storage buffers/stage, Apple Metal & Vulkan WGSL safe.
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
+import {
+  buildEmSensorWgsl,
+  packEmSensorUniformVec4
+} from '../visualization/ulgEmSpectrumWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import {
   UNIFIED_FLUID_ABI_WGSL,
@@ -46,6 +50,8 @@ import {
   WORKSHOP_BODY_BYTES,
   WORKSHOP_SUB_BYTES,
   eulerDegToQuat,
+  quatMul,
+  quatNorm,
   quatRotateVec
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 
@@ -94,22 +100,57 @@ function invertMat4(m) {
   return inv;
 }
 
-export function buildCameraViewProj(camera, aspect) {
-  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera?.pitch) ? camera.pitch : 0.42));
-  const yaw = Number.isFinite(camera?.yaw) ? camera.yaw : 0.62;
-  const dist = Math.max(0.25, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
+export function computeCameraRenderChart(camera) {
+  const dist = Math.max(1e-16, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
   const tx = Number.isFinite(camera?.target?.[0]) ? camera.target[0] : 0;
   const ty = Number.isFinite(camera?.target?.[1]) ? camera.target[1] : 0.55;
   const tz = Number.isFinite(camera?.target?.[2]) ? camera.target[2] : 0;
+  const maxTargetAbs = Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz));
+  // Preserve 100% bit-exact lab-scale world space when camera is within standard meter bench bounds!
+  if (dist >= 0.25 && dist <= 250.0 && maxTargetAbs <= 250.0) {
+    return {
+      isFloatingOrigin: false,
+      renderOrigin: [0, 0, 0],
+      renderScale: 1.0,
+      distSi: dist,
+      targetSi: [tx, ty, tz]
+    };
+  }
+  const lv = Math.max(-64, Math.min(96, Math.round(Math.log2(dist))));
+  const renderScale = Math.pow(2, lv);
+  return {
+    isFloatingOrigin: true,
+    renderOrigin: [tx, ty, tz],
+    renderScale,
+    distSi: dist,
+    targetSi: [tx, ty, tz]
+  };
+}
+
+export function buildCameraViewProj(camera, aspect) {
+  const pitch = Math.max(-1.52, Math.min(1.52, Number.isFinite(camera?.pitch) ? camera.pitch : 0.42));
+  const yaw = Number.isFinite(camera?.yaw) ? camera.yaw : 0.62;
+  const chart = computeCameraRenderChart(camera);
+  const { isFloatingOrigin, renderOrigin, renderScale, distSi, targetSi } = chart;
   const safeAspect = Number.isFinite(aspect) && aspect > 0.05 ? aspect : 1.0;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const eye = [
-    tx + dist * cp * sy,
-    ty + dist * sp,
-    tz + dist * cp * cy
+
+  const eyeSi = [
+    targetSi[0] + distSi * cp * sy,
+    targetSi[1] + distSi * sp,
+    targetSi[2] + distSi * cp * cy
   ];
-  const f = normalize3([tx - eye[0], ty - eye[1], tz - eye[2]]);
+  const distRender = distSi / renderScale;
+  const txR = isFloatingOrigin ? 0 : targetSi[0];
+  const tyR = isFloatingOrigin ? 0 : targetSi[1];
+  const tzR = isFloatingOrigin ? 0 : targetSi[2];
+  const eye = [
+    txR + distRender * cp * sy,
+    tyR + distRender * sp,
+    tzR + distRender * cp * cy
+  ];
+  const f = normalize3([txR - eye[0], tyR - eye[1], tzR - eye[2]]);
   const rawR = cross3(f, [0, 1, 0]);
   const r = Math.hypot(rawR[0], rawR[1], rawR[2]) > 1e-5
     ? normalize3(rawR)
@@ -122,8 +163,8 @@ export function buildCameraViewProj(camera, aspect) {
     -dot3(r, eye), -dot3(u, eye), dot3(f, eye), 1
   ]);
   const fovRad = 0.72;
-  const near = 0.05;
-  const far = 2000.0;
+  const near = isFloatingOrigin ? Math.max(1e-4, distRender * 0.0025) : 0.05;
+  const far = isFloatingOrigin ? Math.max(400.0, distRender * 4000.0) : 6000.0;
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -143,11 +184,11 @@ export function buildCameraViewProj(camera, aspect) {
     }
   }
   const invVp = invertMat4(vp);
-  return { eye, vp, invVp, right: r, up: u, forward: f };
+  return { eye, eyeSi, vp, invVp, right: r, up: u, forward: f, renderOrigin, renderScale, isFloatingOrigin };
 }
 
 export function cameraRayFromNdc(camera, aspect, ndcX, ndcY) {
-  const { eye, invVp } = buildCameraViewProj(camera, aspect);
+  const { eyeSi, invVp } = buildCameraViewProj(camera, aspect);
   const unproj = (z) => {
     const x = invVp[0] * ndcX + invVp[4] * ndcY + invVp[8] * z + invVp[12];
     const y = invVp[1] * ndcX + invVp[5] * ndcY + invVp[9] * z + invVp[13];
@@ -157,7 +198,72 @@ export function cameraRayFromNdc(camera, aspect, ndcX, ndcY) {
   };
   const pNear = unproj(0.0);
   const pFar = unproj(1.0);
-  return { origin: eye, dir: normalize3([pFar[0] - pNear[0], pFar[1] - pNear[1], pFar[2] - pNear[2]]) };
+  return { origin: eyeSi, dir: normalize3([pFar[0] - pNear[0], pFar[1] - pNear[1], pFar[2] - pNear[2]]) };
+}
+
+/**
+ * Project a part's 3D world-space OBB (8 corners + center) into 2D viewport pixel bounds
+ * using exact floating-origin f64 camera-chart rebasing — works across all 40 OOM (1e-15 m .. 1e25 m)!
+ */
+export function projectPartScreenBounds(part, camera, aspect, viewportW, viewportH, precomputedCam = null) {
+  if (!part || !Array.isArray(part.pos) || !Array.isArray(part.scale)) return null;
+  const cam = precomputedCam || buildCameraViewProj(camera, aspect);
+  const { vp, renderOrigin, renderScale } = cam;
+  const invS = 1.0 / renderScale;
+  const cx = (part.pos[0] - renderOrigin[0]) * invS;
+  const cy = (part.pos[1] - renderOrigin[1]) * invS;
+  const cz = (part.pos[2] - renderOrigin[2]) * invS;
+  const q = eulerDegToQuat(part.rotDeg);
+  const sx = Math.abs(part.scale[0] || 0) * invS;
+  const sy = Math.abs(part.scale[1] || 0) * invS;
+  const sz = Math.abs(part.scale[2] || 0) * invS;
+
+  const projectPt = (px, py, pz) => {
+    const clipX = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+    const clipY = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+    const clipZ = vp[2] * px + vp[6] * py + vp[10] * pz + vp[14];
+    const clipW = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+    if (!(clipW > 1e-7) || clipZ < -clipW || clipZ > clipW * 1.0001) return null;
+    const ndcX = clipX / clipW;
+    const ndcY = clipY / clipW;
+    return [
+      (ndcX * 0.5 + 0.5) * viewportW,
+      (0.5 - ndcY * 0.5) * viewportH
+    ];
+  };
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let visiblePts = 0;
+  const cProj = projectPt(cx, cy, cz);
+  if (cProj) {
+    minX = maxX = cProj[0];
+    minY = maxY = cProj[1];
+    visiblePts += 1;
+  }
+  for (const ax of [-1, 1]) {
+    for (const ay of [-1, 1]) {
+      for (const az of [-1, 1]) {
+        const rv = quatRotateVec(q, [ax * sx, ay * sy, az * sz]);
+        const sp = projectPt(cx + rv[0], cy + rv[1], cz + rv[2]);
+        if (!sp) continue;
+        if (sp[0] < minX) minX = sp[0];
+        if (sp[0] > maxX) maxX = sp[0];
+        if (sp[1] < minY) minY = sp[1];
+        if (sp[1] > maxY) maxY = sp[1];
+        visiblePts += 1;
+      }
+    }
+  }
+  if (visiblePts === 0) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    centerX: cProj ? cProj[0] : 0.5 * (minX + maxX),
+    centerY: cProj ? cProj[1] : 0.5 * (minY + maxY),
+    inFront: true
+  };
 }
 
 // ---- Unit Procedural Mesh Builders (`pos.xyz, norm.xyz, uv_tag.xy` = 8 floats/vert) ----
@@ -561,18 +667,27 @@ function buildToolReticleMesh() {
 
 // ---- WGSL Shaders ----
 
+const FRAME_UNIFORMS_BYTES = 368;
+
+const WORKSHOP_EM_SENSOR_WGSL = buildEmSensorWgsl('fr.em_sensor');
+
 const WORKSHOP_RENDER_UNIFORMS_WGSL = /* wgsl */ `
 struct FrameUniforms {
   vp: mat4x4<f32>,
   inv_vp: mat4x4<f32>,
-  eye_time: vec4<f32>,     // xyz = eye, w = sim_time
-  light_dir: vec4<f32>,    // xyz = sun dir, w = light_theme (0 dark, 1 paper light)
-  grid_dims: vec4<u32>,    // xyz = nx, ny, nz, w = cell_count
-  domain_min: vec4<f32>,   // xyz = minM, w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
-  domain_max: vec4<f32>,   // xyz = maxM, w = selected_sub_idx (-1 none)
-  gizmo_pos: vec4<f32>,    // xyz = selected part world pos, w = gizmo_visible (0/1)
-  cam_target: vec4<f32>,   // xyz = camera target world pos (translation-invariant floor center), w = gizmo_hover_axis (-1 none, 0/1/2)
-  tool_ind: vec4<f32>,     // xyz = interactive tool world pos, w = tool_code (0 none, 1 grab, 2 torch, 3 cryo)
+  eye_time: vec4<f32>,         // xyz = eye (render-chart), w = sim_time
+  light_dir: vec4<f32>,        // xyz = sun dir, w = light_theme (0 dark, 1 paper light)
+  grid_dims: vec4<u32>,        // xyz = nx, ny, nz, w = cell_count
+  domain_min: vec4<f32>,       // xyz = minM (sim-chart), w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
+  domain_max: vec4<f32>,       // xyz = maxM (sim-chart), w = primary selected_sub_idx (-1 none)
+  gizmo_pos: vec4<f32>,        // xyz = gizmo anchor (render-chart), w = gizmo_scale_render (0 hidden)
+  cam_target: vec4<f32>,       // xyz = camera target (render-chart), w = gizmo_hover_axis (-1 none, 0/1/2)
+  tool_ind: vec4<f32>,         // xyz = interactive tool pos (render-chart), w = tool_code (0 none, 1 grab, 2 torch, 3 cryo)
+  sel_mask: array<vec4<u32>, 3>, // 384-bit multi-part selection bitmask (1 bit per sub_idx in 0..383)
+  sim_xform: vec4<f32>,        // xyz = (simOrigin - renderOrigin) / renderScale, w = simScale / renderScale
+  grid_params: vec4<f32>,      // x = floor_y_render, y = grid_minor_render, z = grid_major_render, w = grid_extent_render
+  grid_origin: vec4<f32>,      // x = phase_minor_x, y = phase_minor_z, z = phase_major_x, w = phase_major_z
+  em_sensor: vec4<f32>,        // x = log10LambdaMin [-13..+1], y = log10LambdaMax, z = sensorActive (0|1), w = gain
 };
 `;
 
@@ -580,6 +695,7 @@ const WORKSHOP_PBR_SOLID_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${WORKSHOP_MAT_ROW_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 struct WorkshopBody {
   pos_m: vec4<f32>,
@@ -628,6 +744,8 @@ struct VsOut {
   @location(2) @interpolate(flat) mat_idx: u32,
   @location(3) @interpolate(flat) temp_k: f32,
   @location(4) @interpolate(flat) selected: f32,
+  @location(5) @interpolate(flat) damage: f32,
+  @location(6) @interpolate(flat) em_mag_curr: vec2<f32>, // x = |M| (T), y = |I_coil| (A)
 };
 
 @vertex
@@ -637,8 +755,9 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   let s = subs[sub_idx];
   let bi = min(u32(max(0.0, round(s.sub_meta.x))), max(1u, arrayLength(&bodies)) - 1u);
   let b = bodies[bi];
-  // Rigid bodies whose mass transferred to MLS-MPM molten continuum (intactFrac < 0.05) render strictly via UNIFIED_MELT_ISO_RENDER_WGSL!
-  if (b.thermo.y < 0.05) {
+  // Rigid bodies whose mass transferred to MLS-MPM continuum (intactFrac < 0.05) or individually shattered
+  // sub-primitives (state.z >= 0.999) render strictly via ULG's MPM rubble/droplet/isosurface pipelines!
+  if (b.thermo.y < 0.05 || s.state.z >= 0.999) {
     var hidden: VsOut;
     hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     hidden.wpos = vec3<f32>(0.0);
@@ -646,26 +765,28 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     hidden.mat_idx = 0u;
     hidden.temp_k = 300.0;
     hidden.selected = 0.0;
+    hidden.damage = 0.0;
+    hidden.em_mag_curr = vec2<f32>(0.0);
     return hidden;
   }
   let wp_sub = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
   let wq_sub = normalize(q_mul(b.quat, s.lquat));
   let sid = u32(round(s.lpos_shape.w));
 
-  var wpos = wp_sub;
+  var wpos_sim = wp_sub;
   var wnorm = vec3<f32>(0.0, 1.0, 0.0);
 
   if (sid == 8u) {
-    // Exact local metric custom Wings3D closed-manifold mesh (vertices already in meters with crease normals!)
-    wpos = wp_sub + q_rot(wq_sub, in.pos);
+    // Exact local metric custom Wings3D closed-manifold mesh (vertices in sim/render chart units with crease normals!)
+    wpos_sim = wp_sub + q_rot(wq_sub, in.pos);
     wnorm = normalize(q_rot(wq_sub, in.norm));
   } else if (sid == 5u) {
     // Exact parametric Torus matching sub_solid_sdf_local (R = 0.72*r_out, r_min = min(sc.y, 0.28*r_out))
     let r_out = 0.5 * (s.scale_inner.x + s.scale_inner.z);
-    let r_maj = max(0.02, r_out * 0.72);
-    let r_min = max(0.012, min(s.scale_inner.y, r_out * 0.28));
+    let r_maj = max(1.0e-5, r_out * 0.72);
+    let r_min = max(1.0e-5, min(s.scale_inner.y, r_out * 0.28));
     let torus_p = in.pos * r_maj + in.norm * r_min;
-    wpos = wp_sub + q_rot(wq_sub, torus_p);
+    wpos_sim = wp_sub + q_rot(wq_sub, torus_p);
     wnorm = normalize(q_rot(wq_sub, in.norm));
   } else {
     var lp = in.pos;
@@ -677,14 +798,14 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     // Match exact isotropic physics radii (Sphere mean r; Cylinder/Tube/Cone/Gear mean XZ r) so visuals === SDF/inertia!
     var eff_sc = s.scale_inner.xyz;
     if (sid == 2u) {
-      let r_sph = max(0.015, (eff_sc.x + eff_sc.y + eff_sc.z) * 0.333333);
+      let r_sph = max(1.0e-5, (eff_sc.x + eff_sc.y + eff_sc.z) * 0.333333);
       eff_sc = vec3<f32>(r_sph, r_sph, r_sph);
     } else if (sid == 1u || sid == 3u || sid == 4u || sid == 6u) {
       let r_xz = 0.5 * (eff_sc.x + eff_sc.z);
       eff_sc = vec3<f32>(r_xz, eff_sc.y, r_xz);
     }
     var scaled = lp * eff_sc;
-    let inv_s = vec3<f32>(1.0) / max(eff_sc, vec3<f32>(1.0e-4));
+    let inv_s = vec3<f32>(1.0) / max(eff_sc, vec3<f32>(1.0e-6));
     var n_loc = normalize(in.norm * inv_s);
     if (sid == 7u) {
       let cb = cos(0.45);
@@ -692,9 +813,23 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
       scaled = vec3<f32>(scaled.x * cb - scaled.z * sb, scaled.y, scaled.x * sb + scaled.z * cb);
       n_loc = vec3<f32>(n_loc.x * cb - n_loc.z * sb, n_loc.y, n_loc.x * sb + n_loc.z * cb);
     }
-    wpos = wp_sub + q_rot(wq_sub, scaled);
+    wpos_sim = wp_sub + q_rot(wq_sub, scaled);
     wnorm = normalize(q_rot(wq_sub, n_loc));
   }
+
+  let wpos = fr.sim_xform.xyz + wpos_sim * fr.sim_xform.w;
+
+  // 384-bit multi-part selection bitmask lookup (primary = 1.0, secondary multi-selected = 0.7)
+  let word_idx = sub_idx >> 5u;
+  let bit_mask = 1u << (sub_idx & 31u);
+  let vec_idx = word_idx >> 2u;
+  let comp_idx = word_idx & 3u;
+  var mask_word = 0u;
+  if (vec_idx == 0u) { mask_word = fr.sel_mask[0][comp_idx]; }
+  else if (vec_idx == 1u) { mask_word = fr.sel_mask[1][comp_idx]; }
+  else if (vec_idx == 2u) { mask_word = fr.sel_mask[2][comp_idx]; }
+  let is_primary = i32(sub_idx) == i32(round(fr.domain_max.w));
+  let is_multi = (mask_word & bit_mask) != 0u;
 
   var out: VsOut;
   out.clip = fr.vp * vec4<f32>(wpos, 1.0);
@@ -703,7 +838,9 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   out.mat_idx = u32(max(0.0, round(s.sub_meta.y)));
   // Honest per-sub temperature tracking (preserves cryo Nb3Sn 4.2 K vs hot W vessel on same welded body!)
   out.temp_k = max(1.8, s.state.x + (b.thermo.x - s.state.y));
-  out.selected = select(0.0, 1.0, i32(sub_idx) == i32(round(fr.domain_max.w)));
+  out.selected = select(select(0.0, 0.7, is_multi), 1.0, is_primary);
+  out.damage = clamp(max(s.state.z, 1.0 - b.thermo.y), 0.0, 1.0);
+  out.em_mag_curr = vec2<f32>(length(s.mag_curr.xyz), abs(s.mag_curr.w));
   return out;
 }
 
@@ -721,18 +858,64 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   let sky_hor = select(vec3<f32>(0.08, 0.11, 0.16), vec3<f32>(0.46, 0.48, 0.48), is_light);
   let ground = select(vec3<f32>(0.04, 0.05, 0.06), vec3<f32>(0.16, 0.16, 0.15), is_light);
 
-  let direct1 = ulg_pbr_direct(n, v, l1, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(2.85, 2.75, 2.55));
-  let direct2 = ulg_pbr_direct(n, v, l2, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(0.95, 1.05, 1.25));
-  let env = ulg_pbr_env_hemi(n, v, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, sky_zen, sky_hor, ground);
+  var albedo_m = m.pbr0.xyz;
+  var rough_m = m.pbr1.w;
+  if (in.damage > 0.05) {
+    albedo_m = albedo_m * mix(1.0, 0.44, in.damage);
+    rough_m = clamp(rough_m + in.damage * 0.42, 0.08, 0.96);
+  }
+  let direct1 = ulg_pbr_direct(n, v, l1, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(2.85, 2.75, 2.55));
+  let direct2 = ulg_pbr_direct(n, v, l2, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(0.95, 1.05, 1.25));
+  let env = ulg_pbr_env_hemi(n, v, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, sky_zen, sky_hor, ground);
   let thermal_em = ulg_thermal_emission_lin(in.temp_k, m.optics.y);
 
   var col = direct1 + direct2 + env + thermal_em;
-  if (in.selected > 0.5) {
+  if (fr.em_sensor.z > 0.5) {
+    let t_solid = max(2.7, in.temp_k);
+    let ndv_em = clamp(max(0.0, dot(n, v)), 0.0, 1.0);
+    let rim_em = pow(max(0.0, 1.0 - ndv_em), 1.8);
+    let l_min_em = min(fr.em_sensor.x, fr.em_sensor.y);
+    let l_max_em = max(l_min_em + 0.12, max(fr.em_sensor.x, fr.em_sensor.y));
+    let l_mid_em = 0.5 * (l_min_em + l_max_em);
+    let is_xray_band = l_max_em < -7.8;
+    let is_ir_band = l_mid_em > -6.0 && l_mid_em < -3.6;
+    // Physical UV/X-ray thermal tails + Gate 1-2 electromagnetic/magnetic/superconducting Radio + nuclear Gamma
+    let uv_s = smoothstep(2400.0, 8500.0, t_solid) * 1.15;
+    let xr_s = smoothstep(8000.0, 24000.0, t_solid) * 1.35;
+    let mag_sig = clamp(in.em_mag_curr.x * 0.65 + m.em1.x * 0.22, 0.0, 1.15);
+    let coil_sig = clamp(log(1.0 + in.em_mag_curr.y * 0.005) * 0.35, 0.0, 1.35);
+    let sc_sig = select(0.0, 0.45, m.em0.w > 0.5);
+    let rad_s = clamp(mag_sig + coil_sig + sc_sig, 0.0, 1.65);
+    let is_fissile = (m.nuc0.x + m.nuc0.y) > 1.0e-4 && m.nuc1.y > 1.0;
+    let gam_s = select(0.0, 0.42 + 1.65 * smoothstep(320.0, 2200.0, t_solid), is_fissile);
+    col = em_sensor_map_rgb(col, t_solid, uv_s, xr_s, rad_s, gam_s);
+    // Physical Stefan-Boltzmann dynamic range compression in IR bands (300 K room-temp solids read dim/cool
+    // while 450-3000 K heated vessels, flames & cores blaze brightly instead of saturating uniformly at 300 K!)
+    if (is_ir_band) {
+      let t_dyn = clamp(pow(t_solid / 540.0, 2.35), 0.14, 3.6);
+      let hot_shift = smoothstep(380.0, 1400.0, t_solid);
+      let ir_tint = mix(vec3<f32>(0.72, 0.24, 0.48), vec3<f32>(1.15, 0.98, 0.72), hot_shift);
+      col = col * t_dyn * ir_tint;
+    }
+    // Crisp Beer-Lambert radiographic silhouette on non-emitting structural housings in X-Ray / Gamma mode
+    if (is_xray_band) {
+      let rho_norm = clamp(m.mech.x / 18500.0, 0.05, 1.0);
+      let xray_shell = vec3<f32>(0.06, 0.18, 0.30) * (0.18 + 0.82 * rho_norm) * (0.24 + 0.95 * rim_em);
+      col = col + xray_shell;
+    }
+    // Preserve readable 3D shading across non-visible EM bands
+    let lam_n = 0.48 + 0.52 * clamp(dot(n, l1) * 0.5 + 0.5, 0.0, 1.0);
+    col = col * mix(1.0, lam_n, select(0.45, 0.20, is_xray_band));
+  }
+  if (in.selected > 0.35) {
     let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.0);
-    if (is_light) {
-      col = mix(col, vec3<f32>(0.02, 0.36, 0.78), 0.28 + 0.52 * rim);
+    let is_primary = in.selected > 0.85;
+    if (is_light && fr.em_sensor.z < 0.5) {
+      let tint = select(vec3<f32>(0.02, 0.52, 0.46), vec3<f32>(0.02, 0.36, 0.78), is_primary);
+      col = mix(col, tint, 0.28 + 0.52 * rim);
     } else {
-      col = col + vec3<f32>(0.22, 0.65, 1.0) * (0.28 + 1.15 * rim);
+      let glow = select(vec3<f32>(0.12, 0.92, 0.68), vec3<f32>(0.22, 0.65, 1.0), is_primary);
+      col = col + glow * (0.28 + 1.15 * rim);
     }
   }
   let mapped = ulg_linear_to_srgb(ulg_aces_filmic(col));
@@ -744,6 +927,7 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
 const WORKSHOP_FLOOR_BACKDROP_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
 
@@ -773,7 +957,13 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
   let t = clamp(rd.y * 0.95 + 0.45, 0.0, 1.0);
   let bot = select(vec3<f32>(0.035, 0.045, 0.065), vec3<f32>(0.86, 0.84, 0.80), is_light);
   let top = select(vec3<f32>(0.085, 0.12, 0.19), vec3<f32>(0.96, 0.95, 0.92), is_light);
-  return vec4<f32>(mix(bot, top, t), 1.0);
+  var sky = mix(bot, top, t);
+  if (fr.em_sensor.z > 0.5) {
+    // True 2.725 K Cosmic Microwave Background sky response (glows softly in CMB mm band, dark observatory sky elsewhere!)
+    let sky_em = em_sensor_map_rgb(sky * 0.15, 2.725, 0.0, 0.0, 0.0, 0.0) * 0.24;
+    sky = ulg_linear_to_srgb(ulg_aces_filmic(sky_em + vec3<f32>(0.002, 0.004, 0.008)));
+  }
+  return vec4<f32>(sky, 1.0);
 }
 
 struct FlOut {
@@ -784,11 +974,12 @@ struct FlOut {
 @vertex
 fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
   let pts = array<vec2<f32>, 6>(
-    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, -240.0), vec2<f32>(240.0, 240.0),
-    vec2<f32>(-240.0, -240.0), vec2<f32>(240.0, 240.0), vec2<f32>(-240.0, 240.0)
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
-  // Translation-invariant floor centered beneath active camera target!
-  let p = vec3<f32>(pts[vid].x + fr.cam_target.x, 0.0, pts[vid].y + fr.cam_target.z);
+  // Translation-invariant, 40-OOM adaptive SI-decade floor centered beneath active camera target!
+  let ext = max(20.0, fr.grid_params.w);
+  let p = vec3<f32>(pts[vid].x * ext + fr.cam_target.x, fr.grid_params.x, pts[vid].y * ext + fr.cam_target.z);
   var out: FlOut;
   out.clip = fr.vp * vec4<f32>(p, 1.0);
   out.wpos = p;
@@ -798,15 +989,24 @@ fn vs_floor(@builtin(vertex_index) vid: u32) -> FlOut {
 @fragment
 fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let is_light = fr.light_dir.w > 0.5;
+  let cam_dist = max(1e-4, length(fr.eye_time.xyz - fr.cam_target.xyz));
+  let floor_y = fr.grid_params.x;
+  let alt_fade = 1.0 - smoothstep(cam_dist * 4.5, cam_dist * 12.0, abs(fr.eye_time.y - floor_y));
+  if (alt_fade < 0.01) { discard; }
+
   let p = in.wpos.xz;
-  let cam_dist = length(fr.eye_time.xyz - fr.cam_target.xyz);
-  let fade_r = max(52.0, cam_dist * 3.8);
+  let g_min_step = max(1e-5, fr.grid_params.y);
+  let g_maj_step = max(1e-5, fr.grid_params.z);
+  let fade_r = max(g_maj_step * 52.0, cam_dist * 3.8);
   let dist = length(p - fr.cam_target.xz);
-  let fade = clamp(1.0 - dist / fade_r, 0.0, 1.0);
-  // Crisp anti-aliased metric lab grid (0.20 m minor, 1.0 m major)
-  let g_min = abs(fract(p * 5.0 - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p * 5.0));
+  let fade = clamp(1.0 - dist / fade_r, 0.0, 1.0) * alt_fade;
+
+  // Crisp anti-aliased adaptive SI decade grid (0.2x minor, 1.0x major — bit-exact 0.2m/1.0m at L=0!)
+  let u_min = (p + fr.grid_origin.xy) / g_min_step;
+  let g_min = abs(fract(u_min - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_min));
   let line_min = 1.0 - clamp(min(g_min.x, g_min.y), 0.0, 1.0);
-  let g_maj = abs(fract(p - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(p));
+  let u_maj = (p + fr.grid_origin.zw) / g_maj_step;
+  let g_maj = abs(fract(u_maj - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_maj));
   let line_maj = 1.0 - clamp(min(g_maj.x, g_maj.y), 0.0, 1.0);
 
   let base_lin = select(vec3<f32>(0.008, 0.011, 0.017), vec3<f32>(0.68, 0.66, 0.60), is_light);
@@ -814,10 +1014,21 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let major_lin = select(vec3<f32>(0.065, 0.13, 0.24), vec3<f32>(0.22, 0.27, 0.34), is_light);
   var col_lin = mix(base_lin, minor_lin, line_min * 0.48 * fade);
   col_lin = mix(col_lin, major_lin, line_maj * 0.78 * fade);
-  let ax_x = 1.0 - smoothstep(0.008, 0.025, abs(p.y));
-  let ax_z = 1.0 - smoothstep(0.008, 0.025, abs(p.x));
+  let ax_w0 = g_maj_step * 0.008;
+  let ax_w1 = g_maj_step * 0.025;
+  let ax_x = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.y + fr.grid_origin.w));
+  let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x + fr.grid_origin.z));
   col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * 0.45 * fade);
   col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * 0.45 * fade);
+  if (fr.em_sensor.z > 0.5) {
+    // 300 K laboratory bench baseline under active EM passband: dim dark-indigo/cool baseline so heated parts pop!
+    let l_mid_f = 0.5 * (fr.em_sensor.x + fr.em_sensor.y);
+    let is_ir_f = l_mid_f > -6.0 && l_mid_f < -3.6;
+    let floor_base_scale = select(0.08, 0.035, is_ir_f);
+    let floor_em = em_sensor_map_rgb(col_lin * 0.15, 300.0, 0.0, 0.0, 0.0, 0.0) * floor_base_scale;
+    let grid_hint = vec3<f32>(0.025, 0.055, 0.095) * ((line_min * 0.25 + line_maj * 0.65) * fade);
+    col_lin = floor_em + grid_hint;
+  }
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col_lin)), 1.0);
 }
 `;
@@ -829,6 +1040,7 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
 const WORKSHOP_VOLUMETRIC_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_NEUTRON_ABI_WGSL}
@@ -883,7 +1095,7 @@ fn schroeder_find_finest_level(p: vec3<f32>, active_levels: u32) -> u32 {
   return active_levels - 1u;
 }
 
-fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
+fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: bool) -> VolSample {
   let ld = ss_tree.levels[lv_idx];
   let nx = ss_tree.dims.x;
   let ny = ss_tree.dims.y;
@@ -907,6 +1119,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   var q_comb = 0.0;
   var rho_aer = 0.0;
   var rho_h2o = 0.0;
+  var spd_fl = 0.0;
   var phi1 = 0.0;
   var phi2 = 0.0;
   var j_mag = 0.0;
@@ -935,6 +1148,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
           q_comb = q_comb + max(0.0, fc.aux.w) * wt;
           rho_aer = rho_aer + max(0.0, fc.aux.y) * wt;
           rho_h2o = rho_h2o + max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w) * wt;
+          spd_fl = spd_fl + (length(fc.cons0.yzw) / max(0.05, fc.cons0.x)) * wt;
         }
         if (mode == 0u || mode == 3u) {
           let nc = n_cells[idx];
@@ -960,10 +1174,141 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     q_comb = q_comb * inv_wf;
     rho_aer = rho_aer * inv_wf;
     rho_h2o = rho_h2o * inv_wf;
+    spd_fl = spd_fl * inv_wf;
   }
 
   var emit = vec3<f32>(0.0);
   var sigma_t = 0.0;
+
+  let em_active = fr.em_sensor.z > 0.5;
+  if (em_active) {
+    // Full-Spectrum Volumetric EM Sensor Mode (10^-13 m Gamma -> 10^1 m Radio):
+    //   - JWST / Thermal IR pierces Mie smoke/dust (mie_vis_atten -> 0.18) and reveals live 3D thermal plumes >= 315 K!
+    //   - 21 cm Radio / Synchrotron reveals live 3D EM current |J| and magnetic field |B|!
+    //   - UV reveals live Cherenkov, N2+ air fluorescence, fusion plasma, and hot ionized fireballs!
+    //   - X-Ray / Gamma reveals live 3D fission flux (phi1 + phi2), fusion Bremsstrahlung, and > 8,000 K plasma,
+    //     penetrating solid steel containment walls with physical radiographic attenuation (behind_wall -> 0.55)!
+    let l_min_v = min(fr.em_sensor.x, fr.em_sensor.y);
+    let l_max_v = max(l_min_v + 0.12, max(fr.em_sensor.x, fr.em_sensor.y));
+    let l_mid_v = 0.5 * (l_min_v + l_max_v);
+    let is_xray_band_v = l_max_v < -7.8;
+    let wall_atten = select(1.0, 0.55, behind_wall);
+    let t_amb_v = max(200.0, ss_tree.ambient.y);
+    let vol_scale_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
+
+    var vis_v = vec3<f32>(0.0);
+    var uv_v = 0.0;
+    var xr_v = 0.0;
+    var rad_v = 0.0;
+    var gam_v = 0.0;
+    var t_emit_v = 2.7;
+    var sigma_v = 0.0;
+
+    if (!behind_wall) {
+      // 1. Live 3D EM |J|, |B| -> Radio / Synchrotron + Plasma UV/X-Ray/Gamma
+      if (mode == 0u || mode == 1u) {
+        if (j_mag > 10.0) {
+          let jf_v = clamp(log(1.0 + j_mag * 0.004) * 0.58, 0.0, 1.5);
+          rad_v += jf_v;
+          vis_v += vec3<f32>(0.06, 0.72, 1.35) * jf_v * 0.5;
+          sigma_v += jf_v * 0.42;
+        }
+        if (b_mag > 0.015) {
+          let bf_v = clamp(b_mag * 0.82, 0.0, 1.35);
+          rad_v += bf_v;
+          sigma_v += bf_v * 0.28;
+        }
+      }
+      // 2. Live 3D Fluid Temperature (even invisible warm air/steam plumes > T_amb + 14 K glow in Thermal/JWST IR!)
+      if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
+        let dt_fl = max(0.0, t_fl - t_amb_v);
+        if (dt_fl > 14.0) {
+          t_emit_v = max(t_emit_v, t_fl);
+          let hot_w = clamp(dt_fl / 240.0, 0.06, 1.85);
+          sigma_v += hot_w * 0.55 * w_fl * vol_scale_v;
+          if (t_fl > 680.0) {
+            vis_v += blackbody_plasma_lin(t_fl) * clamp((t_fl - 650.0) / 2000.0, 0.0, 2.0);
+          }
+          if (t_fl > 3600.0) {
+            uv_v += clamp((t_fl - 3600.0) / 7000.0, 0.0, 1.6);
+          }
+          if (t_fl > 9500.0) {
+            xr_v += clamp((t_fl - 9500.0) / 18000.0, 0.0, 1.8);
+          }
+        }
+        // Mie smoke/dust veil: optically thick in Visible, pierces smoothly in JWST IR / Thermal IR / Radio / X-Ray!
+        if (rho_aer > 0.0006) {
+          let mie_vis_atten = clamp(1.0 - smoothstep(-6.0, -4.4, l_mid_v) * 0.80 - smoothstep(-4.4, -2.0, l_mid_v) * 0.18, 0.03, 1.0)
+            * select(1.0, 0.03, is_xray_band_v);
+          let aer_n_v = smoothstep(0.0006, 0.006, rho_aer);
+          let s_sm_v = clamp(aer_n_v * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale_v * mie_vis_atten;
+          t_emit_v = max(t_emit_v, max(t_amb_v, t_fl));
+          vis_v += vec3<f32>(0.55, 0.52, 0.48) * mie_vis_atten;
+          sigma_v += s_sm_v;
+        }
+        // Compressible blast shockwave front compression heating & synchrotron ionization
+        if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
+          let p_ov_v = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.6);
+          t_emit_v = max(t_emit_v, max(t_fl, 420.0));
+          rad_v += p_ov_v * 0.35;
+          sigma_v += p_ov_v * 0.24 * w_fl * vol_scale_v;
+        }
+      }
+    }
+
+    // 3. Penetrating High-Energy Emitters (visible both in open air AND radiographically through opaque walls in X-Ray/Gamma!)
+    if ((mode == 0u || mode == 1u) && p_ne > 1.0e18 && p_ti > 500.0) {
+      let pf_v = clamp(p_ti / 10000.0, 0.15, 1.8);
+      t_emit_v = max(t_emit_v, max(20000.0, p_ti * 11604.0));
+      uv_v += pf_v * 1.15;
+      xr_v += pf_v * 1.85;
+      gam_v += pf_v * 1.35;
+      if (!behind_wall) { rad_v += pf_v * 0.65; }
+      sigma_v += pf_v * 0.85 * wall_atten;
+    }
+    if (behind_wall && (mode == 0u || mode == 2u) && w_fl > 0.08 && t_fl > 8000.0) {
+      let xhot = clamp((t_fl - 8000.0) / 18000.0, 0.0, 1.6);
+      xr_v += xhot * 1.4;
+      sigma_v += xhot * 0.45 * vol_scale_v * wall_atten;
+    }
+    if (mode == 0u || mode == 3u) {
+      let phi_tot = phi1 + phi2;
+      let in_water_v = (eos_mode == 0u) && (w_fl > 0.05) && (rho_h2o >= 5.0);
+      // Localize prompt Gamma & X-Ray emission tightly to the active high-flux core (water moderator / fuel core
+      // phi > 4e15 or prompt open-air core phi > 1e18) with steep power-law HDR falloff so ambient room air stays crystal-clear!
+      let phi_thresh = select(1.0e18, 4.0e15, in_water_v || behind_wall);
+      if (phi_tot > phi_thresh) {
+        let log_n = clamp(log(phi_tot / phi_thresh) / 9.5, 0.0, 1.0);
+        let nf_g = pow(log_n, 2.2) * 1.95;
+        gam_v += nf_g * 1.75;
+        xr_v += nf_g * 1.20;
+        if (!behind_wall) {
+          if (in_water_v) {
+            uv_v += nf_g * 1.45;
+          } else if (phi_tot > 2.0e17) {
+            uv_v += pow(clamp((phi_tot - 2.0e17) / 4.0e20, 0.0, 1.0), 0.55) * 1.8;
+          }
+        }
+        sigma_v += nf_g * 0.62 * wall_atten;
+      }
+    }
+
+    if (sigma_v <= 1.0e-4) {
+      return VolSample(vec3<f32>(0.0), 0.0);
+    }
+    var mapped_v = em_sensor_map_rgb(vis_v, t_emit_v, uv_v, xr_v, rad_v, gam_v) * wall_atten;
+    if (l_mid_v > -6.0 && l_mid_v < -3.6 && t_emit_v > 10.0) {
+      let t_dyn_v = clamp(pow(t_emit_v / 520.0, 2.0), 0.16, 3.2);
+      let hot_v = smoothstep(360.0, 1400.0, t_emit_v);
+      mapped_v = mapped_v * t_dyn_v * mix(vec3<f32>(0.85, 0.30, 0.45), vec3<f32>(1.15, 0.96, 0.70), hot_v);
+    }
+    let lum_v = dot(mapped_v, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if (lum_v < 0.008) {
+      return VolSample(vec3<f32>(0.0), 0.0);
+    }
+    let eff_sigma = sigma_v * clamp(lum_v * 1.15, 0.04, 1.45);
+    return VolSample(mapped_v * eff_sigma, eff_sigma);
+  }
 
   // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance, m^-1 Beer-Lambert extinction)
   if (mode == 0u || mode == 1u) {
@@ -988,17 +1333,21 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   }
 
   // 2. Fluid Fireball Plasma, Billowing Smoke/Aerosol Mushroom Plume, Shockwave Front, Combustion & Steam
+  //    Preserve rich, opaque, 3D-sculpted column optical depth across coarse multi-km Schroeder levels
+  //    (strictly 1.0 for all L0..L3 lab levels dx <= 1.0 m; gentle 0.12 column attenuation at multi-km scales
+  //    so giant cumulus mushroom clouds stay crisp, luminous, and self-shadowed with zero floor-grid bleed!)
   let t_amb = max(200.0, ss_tree.ambient.y);
+  let vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
   if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
     if (t_fl > 680.0) {
       // Incandescent blackbody fireball / hot rising plasma torus
       let tf = clamp((t_fl - 650.0) / 2000.0, 0.0, 2.4);
-      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl;
+      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl * vol_scale;
       emit += blackbody_plasma_lin(t_fl) * (0.95 + 0.70 * tf) * s_fb;
       sigma_t += s_fb;
     } else if (q_comb > 5.0e3 || (t_fl > 620.0 && eos_mode == 1u)) {
       let ff = clamp((t_fl - 560.0) / 1400.0, 0.0, 1.2);
-      let s_f = ff * 0.72 * w_fl;
+      let s_f = ff * 0.72 * w_fl * vol_scale;
       emit += vec3<f32>(1.90, 0.48, 0.05) * ff * s_f;
       sigma_t += s_f;
     }
@@ -1009,7 +1358,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
     if (rho_aer > 0.0006) {
       let aer_n = smoothstep(0.0006, 0.006, rho_aer);
-      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl;
+      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale;
       let is_light_bg = fr.light_dir.w > 0.5;
       let sun_dir = normalize(fr.light_dir.xyz);
       let step_b = max(0.22, ld.domain_max.w);
@@ -1031,7 +1380,8 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
           let sfc = fluid_cells[sidx];
           if (sfc.prim.w > 0.5) {
             let ra_s = max(0.0, sfc.aux.y);
-            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * tap_ds[st];
+            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.12);
+            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * s_vol * tap_ds[st];
           }
         }
       }
@@ -1039,9 +1389,10 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
       let stem_col = select(vec3<f32>(0.07, 0.07, 0.08), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
       let cap_col = select(vec3<f32>(0.95, 0.90, 0.83), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
       let lit_smoke = mix(stem_col, cap_col, clamp(0.06 + 0.94 * sun_trans, 0.0, 1.0));
-      let ember_f = smoothstep(580.0, 1400.0, t_fl);
-      let bb_ember = blackbody_plasma_lin(max(850.0, t_fl)) * (1.35 + 0.85 * ember_f);
-      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92);
+      // Warm incandescent orange-gold inner glow when heated by the core fireball (600-6000 K) without bleaching to chalk!
+      let ember_f = smoothstep(520.0, 2600.0, t_fl);
+      let bb_ember = blackbody_plasma_lin(clamp(t_fl, 950.0, 4600.0)) * (1.10 + 0.85 * ember_f);
+      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.88);
       emit += smoke_rad * s_sm;
       sigma_t += s_sm;
     }
@@ -1050,23 +1401,31 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     let is_wilson = (eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0);
     if (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0) {
       let sf = clamp(z_fl * 0.75, 0.0, 0.85);
-      let s_s = sf * 0.42 * w_fl;
+      let s_s = sf * 0.42 * w_fl * vol_scale;
       emit += vec3<f32>(0.74, 0.85, 0.96) * sf * s_s;
       sigma_t += s_s;
     } else if (is_wilson) {
       let wf = clamp((p_amb * 0.82 - p_fl) / (0.28 * p_amb), 0.0, 1.0);
-      let s_w = wf * 0.42 * w_fl;
+      let s_w = wf * 0.42 * w_fl * vol_scale;
       emit += vec3<f32>(0.90, 0.95, 1.00) * s_w;
       sigma_t += s_w;
+    } else if (eos_mode == 0u && rho_h2o > 25.0 && z_fl <= 0.25 && t_fl <= 370.0) {
+      // Physical liquid H2O optical scattering & high-speed whitewater froth aeration (e.g. hydro reservoir & penstock jet!)
+      let liq_f = clamp(rho_h2o / 420.0, 0.0, 1.0);
+      let foam_f = clamp((spd_fl - 4.0) / 28.0, 0.0, 1.0);
+      let water_col = mix(vec3<f32>(0.05, 0.36, 0.68), vec3<f32>(0.84, 0.94, 1.00), foam_f * 0.80);
+      let s_liq = liq_f * (0.48 + 0.95 * foam_f) * w_fl;
+      emit += water_col * (0.76 + 0.62 * foam_f) * s_liq;
+      sigma_t += s_liq;
     }
 
-    // Translucent compressible blast shockwave shell (P > 1.45 * P_amb in open air!)
-    if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.45) {
-      let p_over = clamp(log(p_fl / p_amb) * 0.48, 0.0, 1.6);
-      let warm = clamp((t_fl - 380.0) / 680.0, 0.0, 1.0);
-      let sh_col = mix(vec3<f32>(0.76, 0.90, 1.18), vec3<f32>(2.25, 1.15, 0.34), warm);
-      let s_sh = p_over * 0.18 * w_fl;
-      emit += sh_col * (0.75 + 0.75 * p_over) * s_sh;
+    // Translucent compressible blast shockwave shell (P > 1.25 * P_amb in open air!)
+    if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
+      let p_over = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.8);
+      let warm = clamp((t_fl - 360.0) / 720.0, 0.0, 1.0);
+      let sh_col = mix(vec3<f32>(0.78, 0.92, 1.22), vec3<f32>(2.40, 1.28, 0.42), warm);
+      let s_sh = p_over * 0.24 * w_fl * vol_scale;
+      emit += sh_col * (0.85 + 0.85 * p_over) * s_sh;
       sigma_t += s_sh;
     }
   }
@@ -1108,7 +1467,10 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
   let outer_ld = ss_tree.levels[active_levels - 1u];
 
-  let ro = fr.eye_time.xyz;
+  let sim_s = max(1.0e-20, fr.sim_xform.w);
+  let inv_sim_s = 1.0 / sim_s;
+  let ro_render = fr.eye_time.xyz;
+  let ro = (ro_render - fr.sim_xform.xyz) * inv_sim_s;
   let p_near = unproj(in.ndc, 0.0);
   let p_far = unproj(in.ndc, 1.0);
   let rd = normalize(p_far - p_near);
@@ -1121,19 +1483,30 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let tmin = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.02));
   var tmax = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
 
-  // Clip ray against opaque solid & floor depth buffer so volumetric fields NEVER X-ray through opaque walls!
+  // Clip ray against opaque solid & floor depth buffer so volumetric fields NEVER X-ray through opaque walls
+  // in Human Visible / IR / UV / Radio modes — while in X-Ray / Gamma mode (em_sensor active & lambda_max < 16 nm),
+  // allow penetrating nuclear & fusion gamma/X-ray emission to shine radiographically through opaque vessels!
   let dims = textureDimensions(depth_tex);
   let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
   let scene_z = textureLoad(depth_tex, pix, 0);
+  let is_xray_pen = (fr.em_sensor.z > 0.5) && (max(fr.em_sensor.x, fr.em_sensor.y) < -7.8);
+  var t_scene_hit = tmax + 1.0;
   if (scene_z < 0.9998) {
     let p_hit = unproj(in.ndc, scene_z);
-    let t_scene = dot(p_hit - ro, rd);
-    tmax = min(tmax, t_scene + 0.015);
+    let t_scene = dot(p_hit - ro_render, rd) * inv_sim_s;
+    t_scene_hit = t_scene + 0.015;
+    if (!is_xray_pen) {
+      tmax = min(tmax, t_scene_hit);
+    }
   }
   if (tmax <= tmin) { discard; }
 
   let ray_len = tmax - tmin;
-  var t = tmin;
+  // Jiménez (2014) per-pixel interleaved gradient noise start jitter eliminates coarse-voxel raymarch slicing bands!
+  let ign = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+  let lv_init = schroeder_find_finest_level(ro + rd * tmin, active_levels);
+  let ds_init = min(max(0.05, ss_tree.levels[lv_init].domain_max.w * 0.75), ray_len);
+  var t = min(tmax, tmin + ds_init * ign * 0.85);
   var accum = vec3<f32>(0.0);
   var trans = 1.0;
 
@@ -1150,8 +1523,9 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
     let ds_level = max(0.05, ld.domain_max.w * 0.75);
     let ds = min(select(ds_level, max(ds_level, ds_cover), lv >= 3u), tmax - t);
     let p = ro + rd * (t + 0.5 * ds);
+    let behind_wall = is_xray_pen && ((t + 0.5 * ds) > t_scene_hit);
 
-    var smp = schroeder_sample_level(p, lv, mode);
+    var smp = schroeder_sample_level(p, lv, mode, behind_wall);
     let d_x = min(p.x - ld.domain_min.x, ld.domain_max.x - p.x) / max(1.0e-4, ld.spacing.x);
     let d_z = min(p.z - ld.domain_min.z, ld.domain_max.z - p.z) / max(1.0e-4, ld.spacing.z);
     let d_y = (ld.domain_max.y - p.y) / max(1.0e-4, ld.spacing.y);
@@ -1159,7 +1533,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 
     if (lv + 1u < active_levels && d_edge < 2.0) {
       // Seamless 2-cell cross-fade into parent Schroeder level (ZERO visible level seams!)
-      let parent_smp = schroeder_sample_level(p, lv + 1u, mode);
+      let parent_smp = schroeder_sample_level(p, lv + 1u, mode, behind_wall);
       let w_fine = smoothstep(0.0, 2.0, d_edge);
       smp.emit = mix(parent_smp.emit, smp.emit, w_fine);
       smp.sigma_t = mix(parent_smp.sigma_t, smp.sigma_t, w_fine);
@@ -1192,6 +1566,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 // Live GPU-Advected Guiding-Center Plasma Tracer Filaments (reads `world.tracerBuf` directly — zero fake sin(t)!)
 const WORKSHOP_TRACER_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 struct UnifiedTracer {
   pos_t: vec4<f32>,
@@ -1226,12 +1601,18 @@ fn vs_tracer(@builtin(vertex_index) vid: u32) -> TrOut {
   else if (corner == 3u) { q = vec2<f32>(-1.0, -1.0); }
   else if (corner == 4u) { q = vec2<f32>(1.0, 1.0); }
   else { q = vec2<f32>(-1.0, 1.0); }
-  let clip = fr.vp * vec4<f32>(tr.pos_t.xyz, 1.0);
+  let tr_render = fr.sim_xform.xyz + tr.pos_t.xyz * fr.sim_xform.w;
+  let clip = fr.vp * vec4<f32>(tr_render, 1.0);
   let sz = 0.022 * clip.w;
   out.clip = vec4<f32>(clip.x + q.x * sz, clip.y + q.y * sz, clip.z, clip.w);
   out.uv = q;
   let hot = clamp(tr.pos_t.w / 14000.0, 0.0, 1.0);
-  out.col = vec4<f32>(mix(vec3<f32>(0.55, 0.88, 1.0), vec3<f32>(1.0, 0.96, 0.72), hot), 0.92);
+  var tr_col = mix(vec3<f32>(0.55, 0.88, 1.0), vec3<f32>(1.0, 0.96, 0.72), hot);
+  if (fr.em_sensor.z > 0.5) {
+    let t_tr = max(1000.0, tr.pos_t.w * 11604.0);
+    tr_col = em_sensor_map_rgb(tr_col, t_tr, 0.9 + hot * 0.8, 1.1 + hot * 1.2, 0.65, 0.5 + hot * 1.1);
+  }
+  out.col = vec4<f32>(tr_col, 0.92);
   return out;
 }
 
@@ -1241,6 +1622,296 @@ fn fs_tracer(in: TrOut) -> @location(0) vec4<f32> {
   if (r2 > 1.0) { discard; }
   let a = exp(-r2 * 3.0) * in.col.a;
   return vec4<f32>(in.col.rgb * a, a);
+}
+`;
+
+// Zero-Copy Self-Gravitating Hydro / Nebula-to-Star WebGPU Particle Renderer
+// Directly consumes `selfGravitatingHydroEngine.getResidentBuffer()` (`HydroParticle` 64 B = 4 x vec4<f32>)
+// in floating-origin 40-OOM render-chart coordinates using physical Planck blackbody & fusion radiance
+// (dogfooding ULG Universes' canonical L3 stellar blackbody shading!).
+const WORKSHOP_STELLAR_HYDRO_WGSL = /* wgsl */ `
+${WORKSHOP_RENDER_UNIFORMS_WGSL}
+${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
+
+struct StellarHydroRenderUniforms {
+  hydro_xform: vec4<f32>, // xyz = (hydroOriginM - renderOrigin) / renderScale, w = hydroScaleM / renderScale
+  params: vec4<f32>,      // x = pt_size_world, y = alpha_gain, z = teff_log10_or_param, w = particle_count
+  extra: vec4<f32>,       // x = astroMode (0=stellar-hydro, 1=proto-disk, 2=galactic-pm, 3=cosmo-treepm, 4=embryo-spheres), y = scaleParam, z = boxHalf, w = reserved
+};
+
+@group(0) @binding(0) var<uniform> fr: FrameUniforms;
+@group(0) @binding(1) var<uniform> sh: StellarHydroRenderUniforms;
+@group(0) @binding(2) var<storage, read> hydro_raw: array<vec4<f32>>;
+
+struct ShOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) col: vec4<f32>,
+  @location(2) core_w: f32,
+};
+
+fn stellar_blackbody_rgb(log10_t: f32) -> vec3<f32> {
+  if (log10_t < 2.2) { return vec3<f32>(0.42, 0.24, 0.82); }
+  if (log10_t < 3.45) {
+    let f = clamp((log10_t - 2.2) / 1.25, 0.0, 1.0);
+    return mix(vec3<f32>(0.82, 0.26, 0.14), vec3<f32>(1.0, 0.58, 0.20), f);
+  }
+  if (log10_t < 4.1) {
+    let f = clamp((log10_t - 3.45) / 0.65, 0.0, 1.0);
+    return mix(vec3<f32>(1.0, 0.62, 0.24), vec3<f32>(1.0, 0.96, 0.84), f);
+  }
+  let f = clamp((log10_t - 4.1) / 2.2, 0.0, 1.0);
+  return mix(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.44, 0.80, 1.0), f);
+}
+
+@vertex
+fn vs_stellar_hydro(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32
+) -> ShOut {
+  var out: ShOut;
+  let astro_mode = u32(round(sh.extra.x));
+  let stride_v4 = select(4u, 2u, astro_mode == 2u || astro_mode == 4u);
+  let max_p = arrayLength(&hydro_raw) / stride_v4;
+  if (iid >= max_p || f32(iid) >= sh.params.w) {
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.col = vec4<f32>(0.0);
+    out.core_w = 0.0;
+    return out;
+  }
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let uv = corners[vid % 6u];
+  let base = iid * stride_v4;
+  let pm = hydro_raw[base + 0u];
+  var p_render = sh.hydro_xform.xyz + pm.xyz * sh.hydro_xform.w;
+  var col = vec3<f32>(1.0);
+  var alpha_out = sh.params.y;
+  var world_r = sh.params.x;
+  var min_ndc = 0.009;
+  var max_ndc = 0.060;
+  var core_w = 0.35;
+  var em_temp_k = 5778.0;
+  var em_uv = 0.0;
+  var em_xr = 0.0;
+  var em_rad = 0.0;
+  var em_gam = 0.0;
+  var is_dark_matter = false;
+
+  if (astro_mode == 0u) {
+    // Self-Gravitating Stellar Hydro (64 B = 4 vec4s)
+    let th = hydro_raw[base + 2u];
+    let st = hydro_raw[base + 3u];
+    let log_t = th.x;
+    let log_rho = th.y;
+    let log_eps = th.w;
+    let f_mol = clamp(st.x, 0.0, 1.0);
+    let x_ion = clamp(st.y, 0.0, 1.0);
+
+    let fusion_glow = smoothstep(-0.8, 4.2, log_eps);
+    let dens_w = clamp((log_rho + 18.0) / 22.0, 0.12, 1.0);
+    let thick_star = smoothstep(3.05, 3.85, log_t);
+    let teff_log = select(3.76, sh.params.z, sh.params.z > 2.5);
+    let t_phot = clamp(mix(teff_log, clamp(log_t - 2.35, 3.0, 4.7), 0.36), 3.0, 4.65);
+
+    let c_bd = vec3<f32>(0.76, 0.16, 0.28);
+    let c_rsg = vec3<f32>(1.00, 0.22, 0.06);
+    let c_sun = vec3<f32>(1.00, 0.74, 0.26);
+    let c_ob = vec3<f32>(0.40, 0.76, 1.00);
+    var phot_col = mix(c_bd, c_rsg, smoothstep(3.05, 3.48, t_phot));
+    phot_col = mix(phot_col, c_sun, smoothstep(3.52, 3.82, t_phot));
+    phot_col = mix(phot_col, c_ob, smoothstep(3.88, 4.38, t_phot));
+
+    let env_t = clamp((log_t - 4.6) / 2.6, 0.0, 1.0);
+    let core_tint = mix(vec3<f32>(1.0, 0.90, 0.66), vec3<f32>(0.80, 0.95, 1.0), smoothstep(3.85, 4.30, teff_log));
+    let solar_mid = mix(phot_col * (0.76 + 0.55 * env_t), core_tint, smoothstep(0.50, 0.98, env_t) * 0.75);
+    let sn_flash = smoothstep(7.7, 8.6, log_t);
+    let star_col = mix(solar_mid, vec3<f32>(0.76, 0.94, 1.0), clamp(fusion_glow * 0.45 + sn_flash * 0.85, 0.0, 1.0));
+    let cold_neb = mix(vec3<f32>(0.28, 0.38, 0.96), vec3<f32>(0.74, 0.34, 0.92), 1.0 - f_mol * 0.55);
+    let cloud_base = mix(cold_neb, stellar_blackbody_rgb(log_t), smoothstep(2.05, 2.85, log_t));
+    let cloud_col = mix(cloud_base, vec3<f32>(0.54, 0.90, 1.0), clamp(fusion_glow * 0.48 + x_ion * 0.20, 0.0, 0.74));
+    col = mix(cloud_col, star_col, thick_star) * (0.86 + 0.78 * fusion_glow + 0.40 * sn_flash);
+
+    let compact_fac = mix(1.25, 0.56, smoothstep(0.35, 0.92, dens_w));
+    world_r = sh.params.x * compact_fac * (1.0 + 0.34 * fusion_glow);
+    min_ndc = select(0.009, 0.015, thick_star > 0.35 || fusion_glow > 0.15);
+    max_ndc = select(0.060, 0.088, fusion_glow > 0.25);
+    let crowd_atten = mix(1.0, 0.42, smoothstep(0.45, 0.95, dens_w));
+    alpha_out = clamp(sh.params.y * crowd_atten * (0.48 + 0.58 * dens_w + 0.40 * fusion_glow), 0.025, 0.60);
+    core_w = clamp(thick_star * 0.58 + fusion_glow * 0.42, 0.0, 1.0);
+    em_temp_k = pow(10.0, clamp(log_t, 0.5, 8.8));
+    em_uv = x_ion * 0.85 + smoothstep(3.8, 5.2, log_t) * 0.95;
+    em_xr = smoothstep(5.5, 7.6, log_t) * 1.45 + fusion_glow * 0.90;
+    em_rad = f_mol * 0.95 + (1.0 - x_ion) * 0.55;
+    em_gam = fusion_glow * 1.65 + sn_flash * 2.00;
+  } else if (astro_mode == 1u) {
+    // Protoplanetary Disk Gas-Drag Pebbles (64 B = 4 vec4s: p0=pos/m, p2=[tempK, iceFrac, dragHeat, rAu], p3=[accBody, clump, seed, active])
+    let th = hydro_raw[base + 2u];
+    let info = hydro_raw[base + 3u];
+    if (info.w < 0.5 || pm.w <= 0.0) {
+      out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.uv = vec2<f32>(0.0);
+      out.col = vec4<f32>(0.0);
+      out.core_w = 0.0;
+      return out;
+    }
+    let temp_k = th.x;
+    let ice_f = clamp(th.y, 0.0, 1.0);
+    let hot_inner = smoothstep(240.0, 950.0, temp_k);
+    let rocky_col = mix(vec3<f32>(0.96, 0.54, 0.20), vec3<f32>(1.00, 0.90, 0.55), hot_inner);
+    let icy_col = mix(vec3<f32>(0.36, 0.72, 1.00), vec3<f32>(0.72, 0.90, 1.00), smoothstep(45.0, 165.0, temp_k));
+    col = mix(rocky_col, icy_col, ice_f) * (0.95 + 0.45 * hot_inner);
+    world_r = sh.params.x * mix(0.85, 1.15, ice_f);
+    min_ndc = 0.008;
+    max_ndc = 0.036;
+    alpha_out = clamp(sh.params.y * (0.72 + 0.40 * hot_inner), 0.10, 0.68);
+    core_w = 0.45 + 0.35 * hot_inner;
+    em_temp_k = max(20.0, temp_k);
+    em_rad = 0.18 + ice_f * 0.62;
+  } else if (astro_mode == 2u) {
+    // Galactic Particle-Mesh (32 B = 2 vec4s: p0=[x,y,z,m], p1=[vx,vy,vz,popTag])
+    let vp = hydro_raw[base + 1u];
+    let pop = vp.w;
+    if (iid == 0u) {
+      // Blazing central SMBH galactic nucleus
+      col = vec3<f32>(1.00, 0.94, 0.78) * 2.2;
+      world_r = sh.params.x * 3.8;
+      min_ndc = 0.022;
+      max_ndc = 0.095;
+      alpha_out = 0.88;
+      core_w = 0.95;
+      em_temp_k = 1.5e6;
+      em_uv = 1.6;
+      em_xr = 2.2;
+      em_rad = 1.9;
+      em_gam = 1.8;
+    } else if (pop < -0.5) {
+      // Subtle translucent dark-matter halo tracer (strictly electromagnetically dark under real EM bands!)
+      col = vec3<f32>(0.24, 0.22, 0.62);
+      world_r = sh.params.x * 1.45;
+      min_ndc = 0.007;
+      max_ndc = 0.032;
+      alpha_out = 0.09;
+      core_w = 0.12;
+      is_dark_matter = true;
+    } else if (pop < 0.28) {
+      // Warm golden central bulge stars
+      col = mix(vec3<f32>(1.00, 0.72, 0.32), vec3<f32>(1.00, 0.92, 0.70), clamp(pop / 0.28, 0.0, 1.0)) * 1.25;
+      world_r = sh.params.x * 1.05;
+      min_ndc = 0.009;
+      max_ndc = 0.044;
+      alpha_out = 0.34;
+      core_w = 0.68;
+      em_temp_k = 4200.0;
+    } else if (pop > 0.80) {
+      // Star-forming magenta-pink H-II emission knots along spiral arms
+      col = mix(vec3<f32>(1.00, 0.32, 0.68), vec3<f32>(0.64, 0.86, 1.00), clamp((pop - 0.80) / 0.20, 0.0, 1.0)) * 1.38;
+      world_r = sh.params.x * 1.28;
+      min_ndc = 0.010;
+      max_ndc = 0.052;
+      alpha_out = 0.42;
+      core_w = 0.72;
+      em_temp_k = 340.0;
+      em_uv = 1.65;
+      em_xr = 0.35;
+      em_rad = 1.15;
+    } else {
+      // Young sapphire-blue / ivory OB spiral-arm disk stars
+      let t_arm = clamp((pop - 0.28) / 0.52, 0.0, 1.0);
+      col = mix(vec3<f32>(0.92, 0.90, 0.98), vec3<f32>(0.38, 0.74, 1.00), t_arm) * 1.18;
+      world_r = sh.params.x * 0.98;
+      min_ndc = 0.008;
+      max_ndc = 0.042;
+      alpha_out = 0.32;
+      core_w = 0.58;
+      em_temp_k = mix(5800.0, 16000.0, t_arm);
+      em_uv = 0.45 + 0.75 * t_arm;
+      em_rad = 0.88;
+    }
+  } else if (astro_mode == 3u) {
+    // Supergalactic FLRW 3D-FFT TreePM Cosmic Web (64 B = 4 vec4s: p0=[x,y,z,m] in Mpc, p1=[vx,vy,vz,overdensity])
+    let vp = hydro_raw[base + 1u];
+    let delta = max(0.05, vp.w);
+    let log_d = clamp(log(delta + 0.15) * 0.42 + 0.35, 0.0, 1.0);
+    // Physical FLRW comoving box centered on hydro_xform.xyz
+    let box_half = max(1.0, sh.extra.z);
+    let rel_mpc = pm.xyz - vec3<f32>(box_half);
+    p_render = sh.hydro_xform.xyz + rel_mpc * sh.hydro_xform.w;
+    let c_void = vec3<f32>(0.16, 0.18, 0.58);
+    let c_fil = vec3<f32>(0.36, 0.68, 1.00);
+    let c_web = vec3<f32>(0.86, 0.44, 0.96);
+    let c_node = vec3<f32>(1.00, 0.92, 0.64);
+    var web_c = mix(c_void, c_fil, smoothstep(0.10, 0.48, log_d));
+    web_c = mix(web_c, c_web, smoothstep(0.45, 0.74, log_d));
+    web_c = mix(web_c, c_node, smoothstep(0.72, 0.98, log_d));
+    col = web_c * (0.75 + 1.25 * log_d);
+    world_r = sh.params.x * mix(1.15, 0.72, log_d);
+    min_ndc = 0.008;
+    max_ndc = 0.048;
+    alpha_out = clamp(sh.params.y * (0.28 + 0.92 * log_d), 0.05, 0.72);
+    core_w = 0.25 + 0.68 * log_d;
+    // Live FLRW CMB T(z) = 2.7255 / aScale + virial ICM cluster X-rays + 21 cm H I cosmic filaments!
+    em_temp_k = 2.7255 / max(0.02, sh.extra.y);
+    em_xr = pow(log_d, 2.2) * 1.85;
+    em_rad = 0.25 + log_d * 0.95;
+    em_uv = smoothstep(0.65, 0.98, log_d) * 0.75;
+    em_gam = smoothstep(0.82, 0.99, log_d) * 1.10;
+  } else {
+    // Mode 4: Protoplanetary Protostar & Orbiting Rigid Planetesimal Embryo Spheres (32 B = 2 vec4s: [x,y,z,r], [r,g,b,kind])
+    let cinfo = hydro_raw[base + 1u];
+    col = cinfo.xyz * select(1.35, 2.25, cinfo.w < 0.5);
+    world_r = max(sh.params.x, pm.w * sh.hydro_xform.w * select(1.4, 1.8, cinfo.w < 0.5));
+    min_ndc = select(0.016, 0.036, cinfo.w < 0.5);
+    max_ndc = select(0.075, 0.140, cinfo.w < 0.5);
+    alpha_out = select(0.85, 0.96, cinfo.w < 0.5);
+    core_w = select(0.72, 0.98, cinfo.w < 0.5);
+    let is_star_e = cinfo.w < 0.5;
+    em_temp_k = select(mix(110.0, 580.0, clamp(cinfo.x, 0.0, 1.0)), 4800.0, is_star_e);
+    em_uv = select(0.0, 0.68, is_star_e);
+    em_xr = select(0.0, 0.45, is_star_e);
+  }
+
+  if (fr.em_sensor.z > 0.5) {
+    if (is_dark_matter) {
+      col = vec3<f32>(0.0);
+      alpha_out = 0.0;
+    } else {
+      col = em_sensor_map_rgb(col, em_temp_k, em_uv, em_xr, em_rad, em_gam);
+    }
+  }
+
+  let clip_c = fr.vp * vec4<f32>(p_render, 1.0);
+  if (clip_c.w <= 1.0e-5) {
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.col = vec4<f32>(0.0);
+    out.core_w = 0.0;
+    return out;
+  }
+  let focal_x = length(vec3<f32>(fr.vp[0][0], fr.vp[1][0], fr.vp[2][0]));
+  let focal_y = length(vec3<f32>(fr.vp[0][1], fr.vp[1][1], fr.vp[2][1]));
+  let sx = clamp((world_r * focal_x) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
+  let sy = clamp((world_r * focal_y) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
+  out.clip = vec4<f32>(clip_c.x + uv.x * sx, clip_c.y + uv.y * sy, clip_c.z, clip_c.w);
+  out.uv = uv;
+  out.col = vec4<f32>(col, alpha_out);
+  out.core_w = core_w;
+  return out;
+}
+
+@fragment
+fn fs_stellar_hydro(in: ShOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let soft_halo = exp(-r2 * mix(2.8, 4.8, in.core_w));
+  let hot_core = exp(-r2 * 13.0) * in.core_w;
+  let rad = in.col.rgb * (soft_halo * 0.52 + hot_core * 1.05) * in.col.a;
+  let a = clamp((soft_halo * 0.45 + hot_core * 0.72) * in.col.a, 0.0, 0.78);
+  return vec4<f32>(rad, a);
 }
 `;
 
@@ -1265,7 +1936,8 @@ struct GOut {
 @vertex
 fn vs_gizmo(in: GIn) -> GOut {
   var out: GOut;
-  out.clip = fr.vp * vec4<f32>(fr.gizmo_pos.xyz + in.pos, 1.0);
+  let g_scale = max(1.0e-4, fr.gizmo_pos.w);
+  out.clip = fr.vp * vec4<f32>(fr.gizmo_pos.xyz + in.pos * g_scale, 1.0);
   out.wnorm = in.norm;
   out.tag_x = in.tag.x;
   return out;
@@ -1298,8 +1970,9 @@ fn vs_reticle(in: GIn) -> GOut {
   let t = fr.eye_time.w;
   let is_core = in.tag.x > 0.5;
   let pulse = select(1.0 + 0.08 * sin(t * 14.0), 1.0 + 0.15 * sin(t * 18.0), is_core);
+  let r_scale = max(1.0e-4, fr.gizmo_pos.w);
   var out: GOut;
-  out.clip = fr.vp * vec4<f32>(fr.tool_ind.xyz + in.pos * pulse, 1.0);
+  out.clip = fr.vp * vec4<f32>(fr.tool_ind.xyz + in.pos * (pulse * r_scale), 1.0);
   out.wnorm = in.norm;
   out.tag_x = in.tag.x;
   return out;
@@ -1621,12 +2294,45 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedTracerBg = null;
   let cachedTracerBuf = null;
 
+  const stellarHydroMod = device.createShaderModule({ label: 'workshop-stellar-hydro-wgsl', code: WORKSHOP_STELLAR_HYDRO_WGSL });
+  const stellarHydroPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: stellarHydroMod, entryPoint: 'vs_stellar_hydro' },
+    fragment: {
+      module: stellarHydroMod,
+      entryPoint: 'fs_stellar_hydro',
+      targets: [{
+        format,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }
+      }]
+    },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const stellarHydroUniformBuf = device.createBuffer({
+    size: 48,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const protoEmbryoUniformBuf = device.createBuffer({
+    size: 48,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const protoEmbryoSpheresBuf = device.createBuffer({
+    size: 64 * 32, // Up to 64 protostar + planetesimal embryo spheres (2 vec4s each)
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+  });
+  let cachedStellarHydroBg = null;
+  let cachedStellarHydroBuf = null;
+
   const frameUniformBuf = device.createBuffer({
-    size: 256,
+    size: FRAME_UNIFORMS_BYTES,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const mpmRenderUniformBuf = device.createBuffer({
-    size: 224,
+    size: 256,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const meltGridUniformBuf = device.createBuffer({
@@ -1664,6 +2370,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgFloor = device.createBindGroup({ layout: floorPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgGizmo = device.createBindGroup({ layout: gizmoPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgReticle = device.createBindGroup({ layout: toolReticlePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
+  const protoEmbryoBg = device.createBindGroup({
+    layout: stellarHydroPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: frameUniformBuf } },
+      { binding: 1, resource: { buffer: protoEmbryoUniformBuf } },
+      { binding: 2, resource: { buffer: protoEmbryoSpheresBuf } }
+    ]
+  });
 
   // Wings3D Sub-Element & WebXR 3D Overlay Pipelines (Lines + Translucent Faces)
   const overlayMod = device.createShaderModule({ label: 'ulg-ws-overlay-wgsl', code: WORKSHOP_OVERLAY_WGSL });
@@ -1902,10 +2616,13 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     compiled = null,
     session = null,
     selectedSubIdx = -1,
+    selectedSubIndices = null,
     gizmoPos = null,
     gizmoHoverAxis = -1,
     toolIndicator = null,
+    trackedOverlay = null,
     overlayMode = 0,
+    emSensor = null,
     lightTheme = false,
     wingsOverlay = null,
     xrOverlay = null,
@@ -1942,22 +2659,144 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const dTex = ensureDepth(targetW, targetH);
     const offColorTex = useXrOffscreenBlit ? ensureXrEyeColor(eyeW, eyeH) : null;
     const camMatrices = isXr && xrEyeView.vp && xrEyeView.invVp && xrEyeView.eye
-      ? { eye: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp }
+      ? { eye: xrEyeView.eye, eyeSi: xrEyeView.eye, vp: xrEyeView.vp, invVp: xrEyeView.invVp, right: [1, 0, 0], up: [0, 1, 0], renderOrigin: [0, 0, 0], renderScale: 1.0, isFloatingOrigin: false }
       : buildCameraViewProj(camera, eyeW / eyeH);
-    const { eye, vp, invVp } = camMatrices;
+    const { eye, vp, invVp, right, up, renderOrigin, renderScale, isFloatingOrigin } = camMatrices;
+    const invRenderScale = 1.0 / renderScale;
 
     const activeCompiled = session?.compiled || compiled;
     const bodiesBuf = session ? session.bodiesBuf : buildBodiesBuf;
     const subsBuf = session ? session.subsBuf : buildSubsBuf;
     const matBuf = session ? session.matBuf : buildMatBuf;
+    const activeScaleChart = session?.scaleChart || activeCompiled?.scaleChart || {
+      chartOriginM: [0, 0, 0],
+      chartScaleM: 1.0,
+      isIdentityChart: true
+    };
+    const simOrigin = activeScaleChart.chartOriginM || [0, 0, 0];
+    const simScale = activeScaleChart.chartScaleM || 1.0;
+
+    // Determine whether Build mode should pack parts directly into floating-origin render-chart space
+    // (required for 40-OOM assemblies, multi-scale scenes spanning > 12 dyadic levels, and gas-cloud previews!)
+    const buildHydroParts = (!session && Array.isArray(compiled?.selfGravitatingHydroParts))
+      ? compiled.selfGravitatingHydroParts
+      : [];
+    const useDirectRenderChartBuild = Boolean(
+      !session && compiled && (!activeScaleChart.isIdentityChart || isFloatingOrigin || buildHydroParts.length > 0)
+    );
+    const skippedBuildSubSet = useDirectRenderChartBuild ? new Set() : null;
+    const buildExtraSubs = [];
 
     if (!session && compiled) {
-      const bBytes = Math.min(compiled.bodiesPacked.byteLength, MAX_WORKSHOP_BODIES * WORKSHOP_BODY_BYTES);
-      const sBytes = Math.min(compiled.subsPacked.byteLength, MAX_WORKSHOP_SUB_PRIMS * WORKSHOP_SUB_BYTES);
       const mBytes = Math.min(compiled.materialBank.packed.byteLength, 64 * 160);
-      if (bBytes > 0) device.queue.writeBuffer(buildBodiesBuf, 0, compiled.bodiesPacked.buffer, compiled.bodiesPacked.byteOffset, bBytes);
-      if (sBytes > 0) device.queue.writeBuffer(buildSubsBuf, 0, compiled.subsPacked.buffer, compiled.subsPacked.byteOffset, sBytes);
       if (mBytes > 0) device.queue.writeBuffer(buildMatBuf, 0, compiled.materialBank.packed.buffer, compiled.materialBank.packed.byteOffset, mBytes);
+      if (!useDirectRenderChartBuild) {
+        const bBytes = Math.min(compiled.bodiesPacked.byteLength, MAX_WORKSHOP_BODIES * WORKSHOP_BODY_BYTES);
+        const sBytes = Math.min(compiled.subsPacked.byteLength, MAX_WORKSHOP_SUB_PRIMS * WORKSHOP_SUB_BYTES);
+        if (bBytes > 0) device.queue.writeBuffer(buildBodiesBuf, 0, compiled.bodiesPacked.buffer, compiled.bodiesPacked.byteOffset, bBytes);
+        if (sBytes > 0) device.queue.writeBuffer(buildSubsBuf, 0, compiled.subsPacked.buffer, compiled.subsPacked.byteOffset, sBytes);
+      } else {
+        // Pack each rigid body & sub-prim (+ translucent Build-CAD preview of self-gravitating gas clouds!)
+        // directly into render-chart space in f64 (handles simultaneous 1e-15 m + 1e25 m parts cleanly!)
+        const bCount = Math.min(MAX_WORKSHOP_BODIES, compiled.bodyCount || 0);
+        const sCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, compiled.subCount || 0);
+        const totalBCount = Math.min(MAX_WORKSHOP_BODIES, bCount + buildHydroParts.length);
+        const totalSCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, sCount + buildHydroParts.length);
+        const bPack = new Float32Array(Math.max(1, totalBCount) * 32);
+        const sPack = new Float32Array(Math.max(1, totalSCount) * 24);
+        if (compiled.bodiesPacked.length > 0) bPack.set(compiled.bodiesPacked.subarray(0, bCount * 32), 0);
+        if (compiled.subsPacked.length > 0) sPack.set(compiled.subsPacked.subarray(0, sCount * 24), 0);
+        const asmParts = compiled.assembly?.parts || [];
+        for (let bi = 0; bi < bCount; bi += 1) {
+          const b = compiled.bodies[bi];
+          const bo = bi * 32;
+          const pSi = b.posSi || [
+            simOrigin[0] + b.pos[0] * simScale,
+            simOrigin[1] + b.pos[1] * simScale,
+            simOrigin[2] + b.pos[2] * simScale
+          ];
+          const rx = (pSi[0] - renderOrigin[0]) * invRenderScale;
+          const ry = (pSi[1] - renderOrigin[1]) * invRenderScale;
+          const rz = (pSi[2] - renderOrigin[2]) * invRenderScale;
+          const boundRender = (b.boundRSi || (b.boundR * simScale)) * invRenderScale;
+          const distRender = Math.hypot(rx, ry, rz);
+          const visibleAtScale = Number.isFinite(boundRender) && boundRender >= 1e-5 && boundRender <= 1e5 && distRender <= 1e5;
+          if (!visibleAtScale) {
+            bPack[bo + 25] = 0.0; // hide cleanly at this camera scale; reappears when zooming to its scale!
+          } else {
+            bPack[bo + 0] = rx;
+            bPack[bo + 1] = ry;
+            bPack[bo + 2] = rz;
+            bPack[bo + 19] = boundRender;
+            bPack[bo + 25] = 1.0;
+          }
+        }
+        const simToRenderRatio = simScale * invRenderScale;
+        for (let si = 0; si < sCount; si += 1) {
+          const sub = compiled.subPrims[si];
+          const so = si * 24;
+          const b = compiled.bodies[sub.bodyIdx];
+          if (!b || bPack[sub.bodyIdx * 32 + 25] < 0.5) {
+            skippedBuildSubSet.add(si);
+            continue;
+          }
+          const origPart = Number.isInteger(sub.origPartIndex) ? asmParts[sub.origPartIndex] : null;
+          if (sub.outsideActiveChart && origPart) {
+            sPack[so + 0] = 0;
+            sPack[so + 1] = 0;
+            sPack[so + 2] = 0;
+            sPack[so + 8] = origPart.scale[0] * invRenderScale;
+            sPack[so + 9] = origPart.scale[1] * invRenderScale;
+            sPack[so + 10] = origPart.scale[2] * invRenderScale;
+          } else {
+            sPack[so + 0] = sub.localPos[0] * simToRenderRatio;
+            sPack[so + 1] = sub.localPos[1] * simToRenderRatio;
+            sPack[so + 2] = sub.localPos[2] * simToRenderRatio;
+            sPack[so + 8] = sub.scale[0] * simToRenderRatio;
+            sPack[so + 9] = sub.scale[1] * simToRenderRatio;
+            sPack[so + 10] = sub.scale[2] * simToRenderRatio;
+          }
+        }
+        // Append translucent Build-CAD previews of self-gravitating gas/nebula clouds!
+        for (let hi = 0; hi < buildHydroParts.length && (bCount + hi) < MAX_WORKSHOP_BODIES && (sCount + hi) < MAX_WORKSHOP_SUB_PRIMS; hi += 1) {
+          const gp = buildHydroParts[hi];
+          const bi = bCount + hi;
+          const si = sCount + hi;
+          const bo = bi * 32;
+          const so = si * 24;
+          const rx = (gp.pos[0] - renderOrigin[0]) * invRenderScale;
+          const ry = (gp.pos[1] - renderOrigin[1]) * invRenderScale;
+          const rz = (gp.pos[2] - renderOrigin[2]) * invRenderScale;
+          const boundRender = gp.boundRSi * invRenderScale;
+          const distRender = Math.hypot(rx, ry, rz);
+          const visible = Number.isFinite(boundRender) && boundRender >= 1e-5 && boundRender <= 1e5 && distRender <= 1e5;
+          if (!visible) continue;
+          const q = eulerDegToQuat(gp.rotDeg);
+          bPack[bo + 0] = rx; bPack[bo + 1] = ry; bPack[bo + 2] = rz; bPack[bo + 3] = 1.0;
+          bPack[bo + 4] = q[0]; bPack[bo + 5] = q[1]; bPack[bo + 6] = q[2]; bPack[bo + 7] = q[3];
+          bPack[bo + 19] = boundRender;
+          bPack[bo + 20] = si; bPack[bo + 21] = 1; bPack[bo + 22] = gp.matIdx; bPack[bo + 23] = 0;
+          bPack[bo + 24] = gp.tempK; bPack[bo + 25] = 1.0; bPack[bo + 26] = 1.0; bPack[bo + 27] = 0;
+          sPack[so + 0] = 0; sPack[so + 1] = 0; sPack[so + 2] = 0; sPack[so + 3] = gp.shapeId;
+          sPack[so + 4] = 0; sPack[so + 5] = 0; sPack[so + 6] = 0; sPack[so + 7] = 1;
+          sPack[so + 8] = gp.scale[0] * invRenderScale;
+          sPack[so + 9] = gp.scale[1] * invRenderScale;
+          sPack[so + 10] = gp.scale[2] * invRenderScale;
+          sPack[so + 11] = gp.innerRadiusRatio || 0.68;
+          sPack[so + 12] = bi; sPack[so + 13] = gp.matIdx; sPack[so + 14] = gp.teeth || 12; sPack[so + 15] = 0;
+          sPack[so + 20] = gp.tempK; sPack[so + 21] = gp.tempK;
+          buildExtraSubs.push({
+            si,
+            shapeId: gp.shapeId,
+            teeth: gp.teeth || 12,
+            customMesh: gp.customMesh || null,
+            matIdx: gp.matIdx,
+            forceTranslucent: true
+          });
+        }
+        if (bPack.byteLength > 0) device.queue.writeBuffer(buildBodiesBuf, 0, bPack);
+        if (sPack.byteLength > 0) device.queue.writeBuffer(buildSubsBuf, 0, sPack);
+      }
     }
 
     // Partition sub-primitives into opaque vs translucent buckets keyed by exact mesh (including CustomMesh & Gear!)
@@ -1966,38 +2805,54 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const subCount = Math.min(MAX_WORKSHOP_SUB_PRIMS, activeCompiled?.subCount || 0);
     const matList = activeCompiled?.materialBank?.materials || [];
 
-    for (let si = 0; si < subCount; si += 1) {
-      const sub = activeCompiled.subPrims[si];
-      const sid = Math.max(0, Math.min(8, Math.round(sub.shapeId || 0)));
-      const mat = matList[sub.matIdx];
-      const isTrans = (mat?.transmission || 0) > 0.05;
+    const addSubToBucket = (si, sidRaw, teeth, customMeshArg, matIdx, forceTranslucent = false) => {
+      const sid = Math.max(0, Math.min(8, Math.round(sidRaw || 0)));
+      const mat = matList[matIdx];
+      const isTrans = forceTranslucent || (mat?.transmission || 0) > 0.05;
       const map = isTrans ? transGroups : opaqueGroups;
       let meshKey;
       let customMesh = null;
-      if (sid === 8 && sub.customMesh) {
+      if (sid === 8 && customMeshArg) {
         meshKey = `cm:${si}`;
-        customMesh = sub.customMesh;
+        customMesh = customMeshArg;
       } else if (sid === 6) {
-        meshKey = `g:${Math.max(6, Math.min(24, Math.round(sub.teeth || 12)))}`;
+        meshKey = `g:${Math.max(6, Math.min(24, Math.round(teeth || 12)))}`;
       } else {
         meshKey = `s:${Math.min(baseMeshes.length - 1, sid)}`;
       }
       let list = map.get(meshKey);
       if (!list) {
-        list = { sid, teeth: sub.teeth || 12, customMesh, indices: [] };
+        list = { sid, teeth: teeth || 12, customMesh, indices: [] };
         map.set(meshKey, list);
       }
       list.indices.push(si);
+    };
+
+    for (let si = 0; si < subCount; si += 1) {
+      if (skippedBuildSubSet && skippedBuildSubSet.has(si)) continue;
+      const sub = activeCompiled.subPrims[si];
+      addSubToBucket(si, sub.shapeId, sub.teeth, sub.customMesh, sub.matIdx, false);
+    }
+    for (const ex of buildExtraSubs) {
+      addSubToBucket(ex.si, ex.shapeId, ex.teeth, ex.customMesh, ex.matIdx, ex.forceTranslucent);
     }
 
     // Compact opaque draws first, then translucent draws into one `drawOrderScratch`
     let writeOff = 0;
+    const customMeshScaleFactor = useDirectRenderChartBuild ? (simScale * invRenderScale) : 1.0;
+    const getScaledCustomMeshGpu = (cm) => {
+      if (Math.abs(customMeshScaleFactor - 1.0) <= 1e-6) return getCustomMeshGpu(cm);
+      return getCustomMeshGpu({
+        ...cm,
+        verts: cm.verts.map((v) => [v[0] * customMeshScaleFactor, v[1] * customMeshScaleFactor, v[2] * customMeshScaleFactor])
+      });
+    };
     const opaqueDraws = [];
     for (const grp of opaqueGroups.values()) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
       const mesh = grp.customMesh
-        ? getCustomMeshGpu(grp.customMesh)
+        ? getScaledCustomMeshGpu(grp.customMesh)
         : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       opaqueDraws.push({ mesh, first, count: grp.indices.length });
     }
@@ -2006,7 +2861,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const first = writeOff;
       for (const si of grp.indices) drawOrderScratch[writeOff++] = si;
       const mesh = grp.customMesh
-        ? getCustomMeshGpu(grp.customMesh)
+        ? getScaledCustomMeshGpu(grp.customMesh)
         : (grp.sid === 6 ? getGearMeshGpu(grp.teeth) : baseMeshes[Math.min(baseMeshes.length - 1, grp.sid)]);
       transDraws.push({ mesh, first, count: grp.indices.length });
     }
@@ -2017,8 +2872,76 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     // Keep depth-tested Wings3D mesh overlays (wireframe/faces/edges/verts) separate from
     // post-scene XR UI overlays (controller shells + hit-clamped lasers) so the VR tablet
     // is never occluded behind gears/carts and lasers always render crisply IN FRONT OF the tablet!
-    const wLines = wingsOverlay?.lines || null;
-    const wTris = wingsOverlay?.tris || null;
+    const rebaseOverlayData = (arr) => {
+      if (!arr || !isFloatingOrigin || isXr) return arr;
+      const out = new Float32Array(arr.length);
+      for (let i = 0; i < arr.length; i += 7) {
+        out[i + 0] = (arr[i + 0] - renderOrigin[0]) * invRenderScale;
+        out[i + 1] = (arr[i + 1] - renderOrigin[1]) * invRenderScale;
+        out[i + 2] = (arr[i + 2] - renderOrigin[2]) * invRenderScale;
+        out[i + 3] = arr[i + 3];
+        out[i + 4] = arr[i + 4];
+        out[i + 5] = arr[i + 5];
+        out[i + 6] = arr[i + 6];
+      }
+      return out;
+    };
+    const buildTrackedReticleLines = (ov) => {
+      if (!ov || !Array.isArray(ov.pos) || ov.pos.length < 3 || isXr) return null;
+      const cx = (ov.pos[0] - renderOrigin[0]) * invRenderScale;
+      const cy = (ov.pos[1] - renderOrigin[1]) * invRenderScale;
+      const cz = (ov.pos[2] - renderOrigin[2]) * invRenderScale;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) return null;
+      const distFromEye = Math.hypot(cx - eye[0], cy - eye[1], cz - eye[2]);
+      const rObjRender = Math.max(0, Number(ov.radiusSi) || 0) * invRenderScale;
+      const rRing = Math.max(rObjRender * 1.25, distFromEye * 0.044);
+      if (!(rRing > 0) || !Number.isFinite(rRing)) return null;
+      const segs = 28;
+      const out = new Float32Array((segs + 4) * 2 * 7);
+      const colR = lightTheme ? 0.05 : 0.24;
+      const colG = lightTheme ? 0.44 : 0.88;
+      const colB = lightTheme ? 0.56 : 0.98;
+      const colA = lightTheme ? 0.92 : 0.88;
+      let o = 0;
+      const pushSeg = (ax, ay, az, bx, by, bz) => {
+        out[o++] = ax; out[o++] = ay; out[o++] = az; out[o++] = colR; out[o++] = colG; out[o++] = colB; out[o++] = colA;
+        out[o++] = bx; out[o++] = by; out[o++] = bz; out[o++] = colR; out[o++] = colG; out[o++] = colB; out[o++] = colA;
+      };
+      for (let i = 0; i < segs; i += 1) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        const c0 = Math.cos(a0) * rRing;
+        const s0 = Math.sin(a0) * rRing;
+        const c1 = Math.cos(a1) * rRing;
+        const s1 = Math.sin(a1) * rRing;
+        pushSeg(
+          cx + right[0] * c0 + up[0] * s0, cy + right[1] * c0 + up[1] * s0, cz + right[2] * c0 + up[2] * s0,
+          cx + right[0] * c1 + up[0] * s1, cy + right[1] * c1 + up[1] * s1, cz + right[2] * c1 + up[2] * s1
+        );
+      }
+      const rTickIn = rRing * 1.08;
+      const rTickOut = rRing * 1.38;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        pushSeg(
+          cx + (right[0] * dx + up[0] * dy) * rTickIn, cy + (right[1] * dx + up[1] * dy) * rTickIn, cz + (right[2] * dx + up[2] * dy) * rTickIn,
+          cx + (right[0] * dx + up[0] * dy) * rTickOut, cy + (right[1] * dx + up[1] * dy) * rTickOut, cz + (right[2] * dx + up[2] * dy) * rTickOut
+        );
+      }
+      return out;
+    };
+    const wLinesBase = rebaseOverlayData(wingsOverlay?.lines || null);
+    const trackLines = session ? buildTrackedReticleLines(trackedOverlay) : null;
+    let wLines = wLinesBase;
+    if (trackLines && trackLines.length > 0) {
+      if (wLinesBase && wLinesBase.length > 0) {
+        wLines = new Float32Array(wLinesBase.length + trackLines.length);
+        wLines.set(wLinesBase, 0);
+        wLines.set(trackLines, wLinesBase.length);
+      } else {
+        wLines = trackLines;
+      }
+    }
+    const wTris = rebaseOverlayData(wingsOverlay?.tris || null);
     const xLines = xrOverlay?.lines || null;
     const xTris = xrOverlay?.tris || null;
     const ovLineGpu = uploadOverlayBuf('wings-line', wLines);
@@ -2030,8 +2953,55 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const xrOvLineVertCount = xLines ? (xLines.length / 7) : 0;
     const xrOvFaceVertCount = xTris ? (xTris.length / 7) : 0;
 
-    // Pack FrameUniforms (256 B)
-    const ab = new ArrayBuffer(256);
+    // Build 384-bit multi-part selection mask (12 x u32 = 3 x vec4<u32>)
+    const selMaskWords = new Uint32Array(12);
+    if (selectedSubIdx >= 0 && selectedSubIdx < MAX_WORKSHOP_SUB_PRIMS) {
+      selMaskWords[selectedSubIdx >> 5] |= (1 << (selectedSubIdx & 31)) >>> 0;
+    }
+    if (selectedSubIndices) {
+      for (const idx of selectedSubIndices) {
+        const si = idx | 0;
+        if (si >= 0 && si < MAX_WORKSHOP_SUB_PRIMS) {
+          selMaskWords[si >> 5] |= (1 << (si & 31)) >>> 0;
+        }
+      }
+    }
+
+    // Scale-adaptive gizmo & reticle size + adaptive SI decade floor grid!
+    const camDistSi = Math.max(1e-16, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
+    const camDistRender = camDistSi * invRenderScale;
+    const gizmoScaleRender = isXr
+      ? 1.0
+      : (isFloatingOrigin ? (camDistRender * 0.36) : Math.max(0.45, Math.min(18.0, camDistSi * 0.38)));
+
+    // Adaptive base-10 SI decade floor spacing (exact 0.2 m / 1.0 m at standard lab zoom!)
+    const floorMajorSi = (!isFloatingOrigin && camDistSi <= 30.0)
+      ? 1.0
+      : Math.pow(10, Math.floor(Math.log10(Math.max(1e-16, camDistSi * 0.45))));
+    const floorMinorSi = floorMajorSi * 0.2;
+    const floorYRender = (0.0 - renderOrigin[1]) * invRenderScale;
+    const floorMinorRender = floorMinorSi * invRenderScale;
+    const floorMajorRender = floorMajorSi * invRenderScale;
+    const floorExtentRender = isFloatingOrigin ? Math.max(60.0, camDistRender * 90.0) : 2600.0;
+    const modPos = (v, m) => ((v % m) + m) % m;
+    const phaseMinX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMinorSi) * invRenderScale) : 0.0;
+    const phaseMinZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMinorSi) * invRenderScale) : 0.0;
+    const phaseMajX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMajorSi) * invRenderScale) : 0.0;
+    const phaseMajZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMajorSi) * invRenderScale) : 0.0;
+
+    // Sim-chart -> render-chart transform (`(0,0,0,1)` at L=0 or when Build mode pre-rebased into render-chart!)
+    const simXform = useDirectRenderChartBuild
+      ? [0.0, 0.0, 0.0, 1.0]
+      : [
+        (simOrigin[0] - renderOrigin[0]) * invRenderScale,
+        (simOrigin[1] - renderOrigin[1]) * invRenderScale,
+        (simOrigin[2] - renderOrigin[2]) * invRenderScale,
+        simScale * invRenderScale
+      ];
+
+    // Pack FrameUniforms (368 B = 92 words)
+    const emVec = packEmSensorUniformVec4(emSensor);
+    const ab = new ArrayBuffer(FRAME_UNIFORMS_BYTES);
     const f32 = new Float32Array(ab);
     const u32 = new Uint32Array(ab);
     f32.set(vp, 0);
@@ -2042,19 +3012,24 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     u32[40] = g.nx >>> 0; u32[41] = g.ny >>> 0; u32[42] = g.nz >>> 0; u32[43] = g.cellCount >>> 0;
     f32[44] = g.domainMinM[0]; f32[45] = g.domainMinM[1]; f32[46] = g.domainMinM[2]; f32[47] = session ? overlayMode : 4;
     f32[48] = g.domainMaxM[0]; f32[49] = g.domainMaxM[1]; f32[50] = g.domainMaxM[2]; f32[51] = selectedSubIdx;
-    f32[52] = gizmoPos ? gizmoPos[0] : 0;
-    f32[53] = gizmoPos ? gizmoPos[1] : 0;
-    f32[54] = gizmoPos ? gizmoPos[2] : 0;
-    f32[55] = gizmoPos ? 1.0 : 0.0;
-    f32[56] = isXr ? Math.round(eye[0]) : (camera.target[0] || 0);
-    f32[57] = isXr ? 0 : (camera.target[1] || 0);
-    f32[58] = isXr ? Math.round(eye[2]) : (camera.target[2] || 0);
+    f32[52] = gizmoPos ? ((gizmoPos[0] - renderOrigin[0]) * invRenderScale) : 0;
+    f32[53] = gizmoPos ? ((gizmoPos[1] - renderOrigin[1]) * invRenderScale) : 0;
+    f32[54] = gizmoPos ? ((gizmoPos[2] - renderOrigin[2]) * invRenderScale) : 0;
+    f32[55] = gizmoPos ? gizmoScaleRender : 0.0;
+    f32[56] = isXr ? Math.round(eye[0]) : (isFloatingOrigin ? 0 : (camera.target[0] || 0));
+    f32[57] = isXr ? 0 : (isFloatingOrigin ? 0 : (camera.target[1] || 0));
+    f32[58] = isXr ? Math.round(eye[2]) : (isFloatingOrigin ? 0 : (camera.target[2] || 0));
     f32[59] = Number.isInteger(gizmoHoverAxis) ? gizmoHoverAxis : -1;
     const showTool = Boolean(session && toolIndicator && toolIndicator.code > 0 && Array.isArray(toolIndicator.pos));
-    f32[60] = showTool ? toolIndicator.pos[0] : 0;
-    f32[61] = showTool ? toolIndicator.pos[1] : 0;
-    f32[62] = showTool ? toolIndicator.pos[2] : 0;
+    f32[60] = showTool ? ((toolIndicator.pos[0] - renderOrigin[0]) * invRenderScale) : 0;
+    f32[61] = showTool ? ((toolIndicator.pos[1] - renderOrigin[1]) * invRenderScale) : 0;
+    f32[62] = showTool ? ((toolIndicator.pos[2] - renderOrigin[2]) * invRenderScale) : 0;
     f32[63] = showTool ? toolIndicator.code : 0;
+    for (let wi = 0; wi < 12; wi += 1) u32[64 + wi] = selMaskWords[wi];
+    f32[76] = simXform[0]; f32[77] = simXform[1]; f32[78] = simXform[2]; f32[79] = simXform[3];
+    f32[80] = floorYRender; f32[81] = floorMinorRender; f32[82] = floorMajorRender; f32[83] = floorExtentRender;
+    f32[84] = phaseMinX; f32[85] = phaseMinZ; f32[86] = phaseMajX; f32[87] = phaseMajZ;
+    f32[88] = emVec[0]; f32[89] = emVec[1]; f32[90] = emVec[2]; f32[91] = emVec[3];
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 
     if (!cachedSolidBg || cachedSolidKey?.b !== bodiesBuf || cachedSolidKey?.s !== subsBuf || cachedSolidKey?.m !== matBuf) {
@@ -2108,9 +3083,18 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass1.setBindGroup(0, bgBg);
       pass1.draw(3);
     }
-    pass1.setPipeline(floorPipe);
-    pass1.setBindGroup(0, bgFloor);
-    pass1.draw(6);
+    const envFloorEnabled = typeof session?.getEnvironment === 'function'
+      ? (session.getEnvironment().floorEnabled !== false)
+      : (activeCompiled?.environment?.floorEnabled !== false);
+    const hideFloor = Boolean(
+      !envFloorEnabled
+      || (session && session.selfGravitatingHydro)
+    );
+    if (!hideFloor) {
+      pass1.setPipeline(floorPipe);
+      pass1.setBindGroup(0, bgFloor);
+      pass1.draw(6);
+    }
 
     if (opaqueDraws.length > 0) {
       pass1.setPipeline(solidOpaquePipe);
@@ -2125,10 +3109,27 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     // Canonical ULG MLS-MPM Deforming/Fracturing Solids + Depth-Writing 3D Molten Isosurface!
     const wld = session?.world;
     if (wld?.hasMpm && wld.mpmCapacity > 0) {
-      const mru = new Float32Array(56);
-      mru.set(vp, 0);
-      mru.set(invVp, 16);
-      mru[32] = eye[0]; mru[33] = eye[1]; mru[34] = eye[2]; mru[35] = 0;
+      const mru = new Float32Array(64);
+      // Compose sim-chart -> render-chart transform into VP for MPM shaders when rendering off-lab scale!
+      let mpmVp = vp;
+      let mpmInvVp = invVp;
+      let mpmEye = eye;
+      if (Math.abs(simXform[3] - 1.0) > 1e-6 || Math.hypot(simXform[0], simXform[1], simXform[2]) > 1e-6) {
+        const sx = simXform[0], sy = simXform[1], sz = simXform[2], sw = simXform[3];
+        mpmVp = new Float32Array(16);
+        for (let r = 0; r < 4; r += 1) {
+          mpmVp[0 + r] = vp[0 + r] * sw;
+          mpmVp[4 + r] = vp[4 + r] * sw;
+          mpmVp[8 + r] = vp[8 + r] * sw;
+          mpmVp[12 + r] = vp[0 + r] * sx + vp[4 + r] * sy + vp[8 + r] * sz + vp[12 + r];
+        }
+        mpmInvVp = invertMat4(mpmVp);
+        const invSw = 1.0 / Math.max(1e-20, sw);
+        mpmEye = [(eye[0] - sx) * invSw, (eye[1] - sy) * invSw, (eye[2] - sz) * invSw];
+      }
+      mru.set(mpmVp, 0);
+      mru.set(mpmInvVp, 16);
+      mru[32] = mpmEye[0]; mru[33] = mpmEye[1]; mru[34] = mpmEye[2]; mru[35] = 0;
       mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = 1.0; // cutaway disabled, li=1.0
       const envZen = lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36];
       const envHor = lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16];
@@ -2136,6 +3137,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       mru[40] = envZen[0]; mru[41] = envZen[1]; mru[42] = envZen[2]; mru[43] = 0;
       mru[44] = envHor[0]; mru[45] = envHor[1]; mru[46] = envHor[2]; mru[47] = 0;
       mru[48] = envGnd[0]; mru[49] = envGnd[1]; mru[50] = envGnd[2]; mru[51] = 0;
+      mru[56] = emVec[0]; mru[57] = emVec[1]; mru[58] = emVec[2]; mru[59] = emVec[3];
       device.queue.writeBuffer(mpmRenderUniformBuf, 0, mru);
 
       const mg = wld.mpmMeltGrid;
@@ -2200,7 +3202,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     pass1.end();
 
     // Render Pass 2: Depth-Occluded 3D Multi-Level Schroeder Tree Volumetric Multiphysics Overlay (Simulate Mode)
-    if (session && overlayMode < 4) {
+    const hasActiveLabVolume = Boolean(session && overlayMode < 4 && (session.compiled?.bodyCount > 0 || session.compiled?.continuumParts?.length > 0));
+    if (hasActiveLabVolume) {
       const treeMetaBuf = session.schroederTreeMetaBuf || fallbackTreeMetaBuf;
       if (!session.schroederTreeMetaBuf) {
         const fb = new ArrayBuffer(SCHROEDER_TREE_META_BYTES);
@@ -2245,12 +3248,15 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       pass2.end();
     }
 
-    // Render Pass 3: Translucent Dielectric Solids + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Depth-Tested Wings3D Overlays
+    // Render Pass 3: Translucent Dielectric Solids + Live Self-Gravitating Stellar Hydro + Live GPU Plasma Tracers + Solid 3D Axis Gizmo / Tool Reticle + Depth-Tested Wings3D Overlays
+    const shObj = session?.selfGravitatingHydro || null;
+    const shBuf = shObj ? shObj.getResidentBuffer() : null;
+    const hasStellarHydro = Boolean(shObj && shBuf && shObj.count > 0);
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
     const hasWingsOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
     const hasXrOverlays = xrOvLineVertCount > 0 || xrOvFaceVertCount > 0;
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
-    if (transDraws.length > 0 || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
+    if (transDraws.length > 0 || hasStellarHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -2260,6 +3266,107 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         }
       });
       applyVpRect(pass3);
+      if (hasStellarHydro) {
+        const shCfg = shObj.config;
+        const shTel = shObj.getTelemetry();
+        const regime = shObj.astroRegime || shCfg.astroRegime || 'stellar-hydro';
+        const astroModeNum = regime === 'protoplanetary-disk' ? 1
+          : (regime === 'galactic-pm' ? 2
+            : (regime === 'cosmology-treepm' ? 3 : 0));
+        const unitScaleM = Number.isFinite(shTel?.hydroScaleM) && shTel.hydroScaleM > 0
+          ? shTel.hydroScaleM
+          : shCfg.hydroScaleM;
+        const hScaleRender = unitScaleM * invRenderScale;
+        const teffLog = Math.log10(Math.max(1200, Math.min(40000, shTel?.photosphereTempK || 5778)));
+        const liveR90Sim = Number.isFinite(shTel?.r90Sim) && shTel.r90Sim > 0 ? shTel.r90Sim : 7.5;
+        const compactSimScale = Math.max(0.016, Math.min(1.0, liveR90Sim / 4.2));
+        let ptWorld = Math.max(1e-5, hScaleRender * 0.42 * compactSimScale);
+        let alphaGain = 0.28;
+        let extraY = 1.0;
+        let extraZ = 0.0;
+        if (astroModeNum === 1) {
+          ptWorld = Math.max(1e-5, hScaleRender * 0.20);
+          alphaGain = 0.34;
+          extraY = shTel?.snowLineAu || 2.7;
+        } else if (astroModeNum === 2) {
+          ptWorld = Math.max(1e-5, hScaleRender * 0.34);
+          alphaGain = 0.34;
+        } else if (astroModeNum === 3) {
+          const boxMpc = shTel?.boxLengthMpc || shCfg.boxLengthMpc || 200.0;
+          ptWorld = Math.max(1e-5, hScaleRender * (boxMpc / 26.0));
+          alphaGain = 0.42;
+          extraY = shTel?.scaleFactorA || 0.08;
+          extraZ = boxMpc * 0.5;
+        }
+        const shUniforms = new Float32Array([
+          (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
+          (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
+          (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
+          hScaleRender,
+          ptWorld,
+          alphaGain,
+          teffLog,
+          shObj.count,
+          astroModeNum,
+          extraY,
+          extraZ,
+          0.0
+        ]);
+        device.queue.writeBuffer(stellarHydroUniformBuf, 0, shUniforms);
+        if (cachedStellarHydroBuf !== shBuf) {
+          cachedStellarHydroBuf = shBuf;
+          cachedStellarHydroBg = device.createBindGroup({
+            layout: stellarHydroPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: frameUniformBuf } },
+              { binding: 1, resource: { buffer: stellarHydroUniformBuf } },
+              { binding: 2, resource: { buffer: shBuf } }
+            ]
+          });
+        }
+        pass3.setPipeline(stellarHydroPipe);
+        pass3.setBindGroup(0, cachedStellarHydroBg);
+        pass3.draw(6, shObj.count);
+
+        // Draw young T-Tauri protostar + 18 orbiting rocky/icy planetesimal embryos in protoplanetary disk mode!
+        if (astroModeNum === 1 && typeof shObj.getEmbryoRenderSpheres === 'function') {
+          const spheres = shObj.getEmbryoRenderSpheres(1.0);
+          const nSph = Math.min(64, Array.isArray(spheres) ? spheres.length : 0);
+          if (nSph > 0) {
+            const embData = new Float32Array(nSph * 8);
+            for (let ei = 0; ei < nSph; ei += 1) {
+              const sp = spheres[ei];
+              const o = ei * 8;
+              embData[o + 0] = sp.pos?.[0] || 0;
+              embData[o + 1] = sp.pos?.[1] || 0;
+              embData[o + 2] = sp.pos?.[2] || 0;
+              embData[o + 3] = sp.radius || 0.16;
+              embData[o + 4] = sp.color0?.[0] ?? 1.0;
+              embData[o + 5] = sp.color0?.[1] ?? 0.8;
+              embData[o + 6] = sp.color0?.[2] ?? 0.5;
+              embData[o + 7] = sp.kind ?? 1;
+            }
+            device.queue.writeBuffer(protoEmbryoSpheresBuf, 0, embData);
+            const embUni = new Float32Array([
+              (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
+              (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
+              (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
+              hScaleRender,
+              Math.max(1e-5, hScaleRender * 0.28),
+              0.92,
+              3.76,
+              nSph,
+              4.0,
+              1.0,
+              0.0,
+              0.0
+            ]);
+            device.queue.writeBuffer(protoEmbryoUniformBuf, 0, embUni);
+            pass3.setBindGroup(0, protoEmbryoBg);
+            pass3.draw(6, nSph);
+          }
+        }
+      }
       if (hasLiveTracers) {
         if (cachedTracerBuf !== session.tracerBuf) {
           cachedTracerBuf = session.tracerBuf;
@@ -2372,6 +3479,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     cachedMpmSolidBg = null;
     cachedMpmDropBg = null;
     cachedMeltIsoBg = null;
+    cachedStellarHydroBg = null;
+    cachedStellarHydroBuf = null;
     try { depthTex?.destroy(); } catch {}
     try { xrEyeColorTex?.destroy(); } catch {}
     try { xrBlitUniformBuf?.destroy(); } catch {}
@@ -2390,7 +3499,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }
@@ -2405,7 +3514,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
 // ---- Exact Ray-Primitive & Ray-Gizmo Picking Helpers ----
 
-export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
+export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08, gizmoLength = 0.44) {
   if (!gizmoPos) return null;
   const axes = [
     { axis: 0, dir: [1, 0, 0] },
@@ -2414,7 +3523,8 @@ export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
   ];
   let bestAxis = null;
   let bestDist = threshold;
-  const L = 0.44;
+  const L = Math.max(1e-16, Number(gizmoLength) || 0.44);
+  const minT = L * (0.05 / 0.44);
   for (const a of axes) {
     const w0 = [ray.origin[0] - gizmoPos[0], ray.origin[1] - gizmoPos[1], ray.origin[2] - gizmoPos[2]];
     const b = dot3(ray.dir, a.dir);
@@ -2423,7 +3533,7 @@ export function pickGizmoAxis(ray, gizmoPos, threshold = 0.08) {
     const denom = 1 - b * b;
     if (denom < 1e-6) continue;
     const sc = Math.max(0, (b * e - d) / denom);
-    const tc = Math.max(0.05, Math.min(L, (e - b * d) / denom));
+    const tc = Math.max(minT, Math.min(L, (e - b * d) / denom));
     const pR = [ray.origin[0] + ray.dir[0] * sc, ray.origin[1] + ray.dir[1] * sc, ray.origin[2] + ray.dir[2] * sc];
     const pA = [gizmoPos[0] + a.dir[0] * tc, gizmoPos[1] + a.dir[1] * tc, gizmoPos[2] + a.dir[2] * tc];
     const dist = Math.hypot(pR[0] - pA[0], pR[1] - pA[1], pR[2] - pA[2]);
@@ -2451,6 +3561,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   const rOut = 0.5 * (sc[0] + sc[2]);
   const rIn = rOut * Math.max(0.15, Math.min(0.92, innerRatio || 0.65));
   const hy = sc[1];
+  const epsT = Math.max(1e-18, Math.max(rOut, hy) * 1e-4);
   let bestT = Infinity;
 
   const checkCyl = (r) => {
@@ -2462,7 +3573,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
     if (disc < 0) return;
     const s = Math.sqrt(disc);
     for (const t of [(-b - s) / (2 * a), (-b + s) / (2 * a)]) {
-      if (t > 0.01 && t < bestT) {
+      if (t > epsT && t < bestT) {
         const y = ro[1] + rd[1] * t;
         if (Math.abs(y) <= hy) bestT = t;
       }
@@ -2474,7 +3585,7 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   if (Math.abs(rd[1]) > 1e-6) {
     for (const capY of [-hy, hy]) {
       const t = (capY - ro[1]) / rd[1];
-      if (t > 0.01 && t < bestT) {
+      if (t > epsT && t < bestT) {
         const x = ro[0] + rd[0] * t;
         const z = ro[2] + rd[2] * t;
         const r = Math.hypot(x, z);
@@ -2485,71 +3596,90 @@ function intersectHollowTubeLocal(ro, rd, sc, innerRatio) {
   return bestT;
 }
 
+function intersectPrimitivePoseAtRay(ray, { pos, quat, scale, shape, innerRadiusRatio = 0.65, customMesh = null }) {
+  const q = quatNorm(quat || [0, 0, 0, 1]);
+  const invQ = [-q[0], -q[1], -q[2], q[3]];
+  let ro = quatRotateVec(invQ, [ray.origin[0] - pos[0], ray.origin[1] - pos[1], ray.origin[2] - pos[2]]);
+  let rd = quatRotateVec(invQ, ray.dir);
+  const sc = scale || [0.1, 0.1, 0.1];
+  const charExt = Math.max(Math.abs(sc[0] || 0), Math.abs(sc[1] || 0), Math.abs(sc[2] || 0), 1e-16);
+  const labScale = charExt >= 0.015;
+
+  if (shape === 'CustomMesh' && customMesh) {
+    const hit = raycastWingsMeshLocal(customMesh, ro, rd, 'body');
+    return hit && Number.isFinite(hit.t) ? hit.t : Infinity;
+  }
+
+  if (shape === 'Tube') {
+    return intersectHollowTubeLocal(ro, rd, sc, innerRadiusRatio);
+  }
+
+  if (shape === 'Blade') {
+    // Exact inverse -0.45 rad Y twist matching vs_solid & sub_solid_sdf_local!
+    const c = Math.cos(-0.45);
+    const s = Math.sin(-0.45);
+    ro = [ro[0] * c - ro[2] * s, ro[1], ro[0] * s + ro[2] * c];
+    rd = [rd[0] * c - rd[2] * s, rd[1], rd[0] * s + rd[2] * c];
+  }
+
+  if (shape === 'Sphere') {
+    const r = labScale
+      ? Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3)
+      : Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+    const epsT = Math.max(1e-18, r * 1e-4);
+    const bDot = ro[0] * rd[0] + ro[1] * rd[1] + ro[2] * rd[2];
+    const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - r * r;
+    const disc = bDot * bDot - cDot;
+    if (disc < 0) return Infinity;
+    const sq = Math.sqrt(disc);
+    const t0 = -bDot - sq;
+    if (t0 > epsT) return t0;
+    const t1 = -bDot + sq;
+    return t1 > epsT ? t1 : Infinity;
+  }
+
+  // Exact local OBB slab intersection using physics-matched isotropic bounds across all 40 OOM!
+  const effSc = shape === 'Torus'
+    ? (() => {
+        const rOut = 0.5 * (sc[0] + sc[2]);
+        const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(1e-16, rOut * 0.72);
+        const rMin = labScale ? Math.max(0.012, Math.min(sc[1], rOut * 0.28)) : Math.max(1e-16, Math.min(sc[1], rOut * 0.28));
+        return [R + rMin, rMin, R + rMin];
+      })()
+    : (shape === 'Cylinder' || shape === 'Cone' || shape === 'Gear'
+      ? [0.5 * (sc[0] + sc[2]), sc[1], 0.5 * (sc[0] + sc[2])]
+      : sc);
+  let tmin = Math.max(1e-18, charExt * 1e-4);
+  let tmax = Math.max(1e6, charExt * 1e8);
+  for (let k = 0; k < 3; k += 1) {
+    if (Math.abs(rd[k]) < 1e-6) {
+      if (Math.abs(ro[k]) > effSc[k]) { tmin = Infinity; break; }
+    } else {
+      let t1 = (-effSc[k] - ro[k]) / rd[k];
+      let t2 = (effSc[k] - ro[k]) / rd[k];
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+    }
+  }
+  return tmin <= tmax ? tmin : Infinity;
+}
+
 export function pickPartHitAtRay(ray, parts = []) {
   let bestIdx = -1;
   let bestT = Infinity;
   for (let i = 0; i < parts.length; i += 1) {
     const p = parts[i];
-    const q = eulerDegToQuat(p.rotDeg);
-    const invQ = [-q[0], -q[1], -q[2], q[3]];
-    let ro = quatRotateVec(invQ, [ray.origin[0] - p.pos[0], ray.origin[1] - p.pos[1], ray.origin[2] - p.pos[2]]);
-    let rd = quatRotateVec(invQ, ray.dir);
-    const sc = p.scale;
-
-    if (p.shape === 'CustomMesh' && p.customMesh) {
-      const hit = raycastWingsMeshLocal(p.customMesh, ro, rd, 'body');
-      if (hit && hit.t < bestT) {
-        bestT = hit.t;
-        bestIdx = i;
-      }
-      continue;
-    }
-
-    if (p.shape === 'Tube') {
-      const tTube = intersectHollowTubeLocal(ro, rd, sc, p.innerRadiusRatio);
-      if (tTube < bestT) {
-        bestT = tTube;
-        bestIdx = i;
-      }
-      continue;
-    }
-
-    if (p.shape === 'Blade') {
-      // Exact inverse -0.45 rad Y twist matching vs_solid & sub_solid_sdf_local!
-      const c = Math.cos(-0.45);
-      const s = Math.sin(-0.45);
-      ro = [ro[0] * c - ro[2] * s, ro[1], ro[0] * s + ro[2] * c];
-      rd = [rd[0] * c - rd[2] * s, rd[1], rd[0] * s + rd[2] * c];
-    }
-
-    // Exact local OBB slab intersection using physics-matched isotropic bounds!
-    let effSc = p.shape === 'Sphere'
-      ? (() => { const r = Math.max(0.015, (sc[0] + sc[1] + sc[2]) / 3); return [r, r, r]; })()
-      : (p.shape === 'Torus'
-        ? (() => {
-            const rOut = 0.5 * (sc[0] + sc[2]);
-            const R = Math.max(0.02, rOut * 0.72);
-            const rMin = Math.max(0.012, Math.min(sc[1], rOut * 0.28));
-            return [R + rMin, rMin, R + rMin];
-          })()
-        : (p.shape === 'Cylinder' || p.shape === 'Cone' || p.shape === 'Gear'
-          ? [0.5 * (sc[0] + sc[2]), sc[1], 0.5 * (sc[0] + sc[2])]
-          : sc));
-    let tmin = 0.01;
-    let tmax = 1e6;
-    for (let k = 0; k < 3; k += 1) {
-      if (Math.abs(rd[k]) < 1e-6) {
-        if (Math.abs(ro[k]) > effSc[k]) { tmin = Infinity; break; }
-      } else {
-        let t1 = (-effSc[k] - ro[k]) / rd[k];
-        let t2 = (effSc[k] - ro[k]) / rd[k];
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tmin = Math.max(tmin, t1);
-        tmax = Math.min(tmax, t2);
-      }
-    }
-    if (tmin <= tmax && tmin < bestT) {
-      bestT = tmin;
+    const tHit = intersectPrimitivePoseAtRay(ray, {
+      pos: p.pos,
+      quat: eulerDegToQuat(p.rotDeg),
+      scale: p.scale,
+      shape: p.shape,
+      innerRadiusRatio: p.innerRadiusRatio,
+      customMesh: p.customMesh
+    });
+    if (tHit < bestT) {
+      bestT = tHit;
       bestIdx = i;
     }
   }
@@ -2569,4 +3699,308 @@ export function pickPartHitAtRay(ray, parts = []) {
 
 export function pickPartAtRay(ray, parts = []) {
   return pickPartHitAtRay(ray, parts).index;
+}
+
+/**
+ * Compute the exact live 3D SI world pose of one compiled sub-primitive from its parent GPU body state.
+ * Strictly 40-OOM & translation-invariant (works identically at 1 fm, 1 m, and 1e25 m!).
+ */
+export function resolveSimulatedSubWorldPose(sub, bodyState, { chartScaleM = 1.0 } = {}) {
+  if (!sub || !bodyState || !Array.isArray(bodyState.pos)) return null;
+  const scM = Number.isFinite(chartScaleM) && chartScaleM > 0 ? chartScaleM : 1.0;
+  const lp = sub.localPos || [0, 0, 0];
+  const offSi = [lp[0] * scM, lp[1] * scM, lp[2] * scM];
+  const bq = quatNorm(bodyState.quat || [0, 0, 0, 1]);
+  const rotOff = quatRotateVec(bq, offSi);
+  const pos = [
+    bodyState.pos[0] + rotOff[0],
+    bodyState.pos[1] + rotOff[1],
+    bodyState.pos[2] + rotOff[2]
+  ];
+  const quat = quatNorm(quatMul(bq, sub.localQuat || [0, 0, 0, 1]));
+  const scale = Array.isArray(sub.scaleSi)
+    ? [...sub.scaleSi]
+    : [
+      (sub.scale?.[0] || 0.1) * scM,
+      (sub.scale?.[1] || 0.1) * scM,
+      (sub.scale?.[2] || 0.1) * scM
+    ];
+  const boundRSi = Math.max(1e-16, Math.hypot(scale[0], scale[1], scale[2]));
+  return {
+    pos,
+    quat,
+    scale,
+    boundRSi,
+    bodyPos: [bodyState.pos[0], bodyState.pos[1], bodyState.pos[2]],
+    intactFrac: Number.isFinite(bodyState.intactFrac) ? bodyState.intactFrac : 1.0
+  };
+}
+
+/**
+ * Resolve the live evolved SI world center and physical radius of a self-gravitating
+ * astrophysical cloud/star strictly from GPU telemetry (`liveCorePosSiM` / `liveComSiM`
+ * and collapsed `liveRadiusM`) across all 40 orders of magnitude.
+ */
+export function resolveSimulatedHydroCloudState(gp, hi, hydroParts, shTel, simTimeS = 0, parts = []) {
+  if (!gp) return null;
+  const origIdx = Number.isInteger(gp.origPartIndex) ? gp.origPartIndex : hi;
+  const part = parts[origIdx] || gp;
+  const sc = part?.scale || gp.scale || [1e15, 1e15, 1e15];
+  const initR = Math.max(1e-16, (sc[0] + sc[1] + sc[2]) / 3);
+  const iv = Array.isArray(gp.initVel) ? gp.initVel : [0, 0, 0];
+  const tS = Number.isFinite(simTimeS) ? simTimeS : 0;
+
+  if (Array.isArray(hydroParts) && hydroParts.length === 1 && shTel) {
+    const hasLiveCore = Array.isArray(shTel.liveCorePosSiM) && shTel.liveCorePosSiM.length >= 3
+      && Number.isFinite(shTel.liveCorePosSiM[0]) && Number.isFinite(shTel.liveCorePosSiM[1]) && Number.isFinite(shTel.liveCorePosSiM[2]);
+    const hasLiveCom = Array.isArray(shTel.liveComSiM) && shTel.liveComSiM.length >= 3
+      && Number.isFinite(shTel.liveComSiM[0]) && Number.isFinite(shTel.liveComSiM[1]) && Number.isFinite(shTel.liveComSiM[2]);
+    const livePos = hasLiveCore
+      ? [...shTel.liveCorePosSiM]
+      : (hasLiveCom
+        ? [...shTel.liveComSiM]
+        : [
+          (shTel.hydroOriginM?.[0] ?? gp.pos?.[0] ?? 0) + (iv[0] || 0) * tS,
+          (shTel.hydroOriginM?.[1] ?? gp.pos?.[1] ?? 0) + (iv[1] || 0) * tS,
+          (shTel.hydroOriginM?.[2] ?? gp.pos?.[2] ?? 0) + (iv[2] || 0) * tS
+        ]);
+    const liveR = Number.isFinite(shTel.liveRadiusM) && shTel.liveRadiusM > 0
+      ? Math.max(1e-16, shTel.liveRadiusM)
+      : initR;
+    return {
+      pos: livePos,
+      boundRSi: liveR,
+      initRSi: initR,
+      partIdx: origIdx,
+      name: part?.name || gp.name || `Cloud ${hi + 1}`
+    };
+  }
+
+  const comShift = (Array.isArray(shTel?.liveComSiM) && Array.isArray(shTel?.hydroOriginM))
+    ? [
+      (shTel.liveComSiM[0] - shTel.hydroOriginM[0]) || 0,
+      (shTel.liveComSiM[1] - shTel.hydroOriginM[1]) || 0,
+      (shTel.liveComSiM[2] - shTel.hydroOriginM[2]) || 0
+    ]
+    : [0, 0, 0];
+  const basePos = Array.isArray(gp.pos) ? gp.pos : [0, 0, 0];
+  const livePos = [
+    basePos[0] + comShift[0] + (iv[0] || 0) * tS,
+    basePos[1] + comShift[1] + (iv[1] || 0) * tS,
+    basePos[2] + comShift[2] + (iv[2] || 0) * tS
+  ];
+  return {
+    pos: livePos,
+    boundRSi: initR,
+    initRSi: initR,
+    partIdx: origIdx,
+    name: part?.name || gp.name || `Cloud ${hi + 1}`
+  };
+}
+
+/**
+ * Ray-pick live simulated rigid/welded sub-primitives AND self-gravitating astrophysical clouds
+ * at their true live GPU world poses across all 40 orders of magnitude!
+ * Combines exact 3D surface hits (front-surface only for clouds so interior zoom never traps
+ * clicks on a stale ghost sphere) with a screen-space angular pick cone for distant/collapsed
+ * glowing objects whose rendered sprite exceeds their geometric radius.
+ */
+export function pickSimulatedObjectAtRay(ray, {
+  compiled,
+  telemetry,
+  parts = [],
+  viewportH = 720,
+  minPickPx = 22
+} = {}) {
+  if (!ray || !compiled) return null;
+  const chartScaleM = Number.isFinite(compiled.scaleChart?.chartScaleM) && compiled.scaleChart.chartScaleM > 0
+    ? compiled.scaleChart.chartScaleM
+    : 1.0;
+  const telBodies = Array.isArray(telemetry?.bodies) ? telemetry.bodies : [];
+  const subs = Array.isArray(compiled.subPrims) ? compiled.subPrims : [];
+  const halfFovTan = Math.tan(0.72 * 0.5);
+  const safeVpH = Math.max(160, Number(viewportH) || 720);
+  const maxConePx = Math.max(4, Number(minPickPx) || 22);
+  const pxPerRad = (safeVpH * 0.5) / halfFovTan;
+
+  let best = null;
+  let bestT = Infinity;
+  let bestCone = null;
+  let bestConePx = Infinity;
+  let bestConeT = Infinity;
+
+  const considerCone = (candidate) => {
+    const ocx = candidate.pos[0] - ray.origin[0];
+    const ocy = candidate.pos[1] - ray.origin[1];
+    const ocz = candidate.pos[2] - ray.origin[2];
+    const along = ocx * ray.dir[0] + ocy * ray.dir[1] + ocz * ray.dir[2];
+    if (!(along > Math.max(1e-18, candidate.boundRSi * 0.15))) return;
+    const px = ocx - ray.dir[0] * along;
+    const py = ocy - ray.dir[1] * along;
+    const pz = ocz - ray.dir[2] * along;
+    const perp = Math.hypot(px, py, pz);
+    const screenPx = (perp / along) * pxPerRad;
+    if (screenPx <= maxConePx && (screenPx < bestConePx - 1.5 || (Math.abs(screenPx - bestConePx) <= 1.5 && along < bestConeT))) {
+      bestConePx = screenPx;
+      bestConeT = along;
+      bestCone = {
+        ...candidate,
+        dist: along,
+        point: [
+          ray.origin[0] + ray.dir[0] * along,
+          ray.origin[1] + ray.dir[1] * along,
+          ray.origin[2] + ray.dir[2] * along
+        ]
+      };
+    }
+  };
+
+  // 1. Live moving GPU rigid / welded sub-primitives
+  for (let si = 0; si < subs.length; si += 1) {
+    const sub = subs[si];
+    const bSt = telBodies[sub.bodyIdx];
+    if (!bSt || (Number.isFinite(bSt.intactFrac) && bSt.intactFrac < 0.05)) continue;
+    const pose = resolveSimulatedSubWorldPose(sub, bSt, { chartScaleM });
+    if (!pose) continue;
+    const origIdx = Number.isInteger(sub.origPartIndex) ? sub.origPartIndex : sub.partIndex;
+    const part = parts[origIdx] || null;
+    const candBase = {
+      kind: 'sub',
+      partIdx: origIdx,
+      bodyIdx: sub.bodyIdx,
+      subIdx: si,
+      hydroIdx: -1,
+      pos: pose.pos,
+      bodyPos: pose.bodyPos,
+      boundRSi: pose.boundRSi,
+      name: part?.name || sub.partId || `Part ${origIdx + 1}`
+    };
+    const tHit = intersectPrimitivePoseAtRay(ray, {
+      pos: pose.pos,
+      quat: pose.quat,
+      scale: pose.scale,
+      shape: part?.shape || 'Box',
+      innerRadiusRatio: part?.innerRadiusRatio ?? sub.innerRatio ?? 0.65,
+      customMesh: part?.customMesh || null
+    });
+    if (tHit < bestT) {
+      bestT = tHit;
+      best = {
+        ...candBase,
+        dist: tHit,
+        point: [
+          ray.origin[0] + ray.dir[0] * tHit,
+          ray.origin[1] + ray.dir[1] * tHit,
+          ray.origin[2] + ray.dir[2] * tHit
+        ]
+      };
+    } else {
+      considerCone(candBase);
+    }
+  }
+
+  // 2. Live self-gravitating astrophysical clouds / collapsed stars (live GPU COM + collapsed radius!)
+  const hydroParts = Array.isArray(compiled.selfGravitatingHydroParts) ? compiled.selfGravitatingHydroParts : [];
+  const shTel = telemetry?.stellarHydro || null;
+  const simTimeS = Number.isFinite(telemetry?.simTimeS) ? telemetry.simTimeS : 0;
+  for (let hi = 0; hi < hydroParts.length; hi += 1) {
+    const gp = hydroParts[hi];
+    const cloud = resolveSimulatedHydroCloudState(gp, hi, hydroParts, shTel, simTimeS, parts);
+    if (!cloud) continue;
+    const candBase = {
+      kind: 'hydro',
+      partIdx: cloud.partIdx,
+      bodyIdx: -1,
+      subIdx: subs.length + hi,
+      hydroIdx: hi,
+      pos: cloud.pos,
+      bodyPos: [...cloud.pos],
+      boundRSi: cloud.boundRSi,
+      name: cloud.name
+    };
+    // Front-surface sphere intersection ONLY (never hit back wall t1 when camera is inside a translucent cloud!)
+    const ro = [ray.origin[0] - cloud.pos[0], ray.origin[1] - cloud.pos[1], ray.origin[2] - cloud.pos[2]];
+    const bDot = ro[0] * ray.dir[0] + ro[1] * ray.dir[1] + ro[2] * ray.dir[2];
+    const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - cloud.boundRSi * cloud.boundRSi;
+    const disc = bDot * bDot - cDot;
+    const epsT = Math.max(1e-18, cloud.boundRSi * 1e-4);
+    const tFront = disc >= 0 ? (-bDot - Math.sqrt(disc)) : Infinity;
+    if (tFront > epsT && tFront < bestT) {
+      bestT = tFront;
+      best = {
+        ...candBase,
+        dist: tFront,
+        point: [
+          ray.origin[0] + ray.dir[0] * tFront,
+          ray.origin[1] + ray.dir[1] * tFront,
+          ray.origin[2] + ray.dir[2] * tFront
+        ]
+      };
+    } else {
+      considerCone(candBase);
+    }
+  }
+
+  return best || bestCone;
+}
+
+/**
+ * Scale-invariant, frame-rate-independent smooth orbit camera tracking step with
+ * critically damped velocity feedforward so the camera glides smoothly onto a newly
+ * selected simulated object and follows moving objects cleanly with zero steady-state lag!
+ */
+export function stepSmoothOrbitTrackingTarget(currentTarget, desiredTarget, dtSec, {
+  prevDesiredTarget = null,
+  smoothVel = null,
+  timeConstantS = 0.085,
+  velTimeConstantS = 0.075,
+  minY = null,
+  maxAbsCoord = 1e26
+} = {}) {
+  const dt = Math.max(1e-3, Math.min(0.1, Number.isFinite(dtSec) ? dtSec : (1 / 60)));
+  const tau = Math.max(0.015, Number(timeConstantS) || 0.085);
+  const vTau = Math.max(0.015, Number(velTimeConstantS) || 0.075);
+  const alpha = 1 - Math.exp(-dt / tau);
+  const vAlpha = 1 - Math.exp(-dt / vTau);
+
+  const cur = [
+    Number.isFinite(currentTarget?.[0]) ? currentTarget[0] : 0,
+    Number.isFinite(currentTarget?.[1]) ? currentTarget[1] : 0,
+    Number.isFinite(currentTarget?.[2]) ? currentTarget[2] : 0
+  ];
+  const des = [
+    Number.isFinite(desiredTarget?.[0]) ? desiredTarget[0] : cur[0],
+    Number.isFinite(desiredTarget?.[1]) ? desiredTarget[1] : cur[1],
+    Number.isFinite(desiredTarget?.[2]) ? desiredTarget[2] : cur[2]
+  ];
+  const vel = [
+    Number.isFinite(smoothVel?.[0]) ? smoothVel[0] : 0,
+    Number.isFinite(smoothVel?.[1]) ? smoothVel[1] : 0,
+    Number.isFinite(smoothVel?.[2]) ? smoothVel[2] : 0
+  ];
+  if (Array.isArray(prevDesiredTarget) && prevDesiredTarget.length >= 3) {
+    for (let k = 0; k < 3; k += 1) {
+      const instV = (des[k] - prevDesiredTarget[k]) / dt;
+      if (Number.isFinite(instV)) {
+        vel[k] += (instV - vel[k]) * vAlpha;
+      }
+    }
+  } else {
+    vel[0] *= (1 - vAlpha);
+    vel[1] *= (1 - vAlpha);
+    vel[2] *= (1 - vAlpha);
+  }
+
+  const next = [0, 0, 0];
+  for (let k = 0; k < 3; k += 1) {
+    const predicted = cur[k] + vel[k] * dt;
+    let v = predicted + (des[k] - predicted) * alpha;
+    if (!Number.isFinite(v)) v = des[k];
+    v = Math.max(-maxAbsCoord, Math.min(maxAbsCoord, v));
+    next[k] = v;
+  }
+  if (minY !== null && Number.isFinite(minY)) {
+    next[1] = Math.max(minY, next[1]);
+  }
+  return { target: next, smoothVel: vel };
 }

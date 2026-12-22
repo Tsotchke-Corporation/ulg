@@ -139,6 +139,8 @@ import { defaultSimulationModuleRegistry } from '../runtime/simulationModuleRegi
 import { createTargetOrbitControls } from '../runtime/shared/targetOrbitControls.js';
 import { createElementsLabWebGpuRenderer } from './elementsLabWebGpuRenderer.js';
 import { ABOUT_ULG_DOC, ULG_LINKS, getSimulationDoc } from './elementsLabSimDocs.js';
+import { createUlgMaterialPolytopeSelector } from './ulgMaterialPolytopeSelector.js';
+import { parseWorkshopIsotope } from '../runtime/unified/workshopMaterialPhysics.js';
 
 // Register ALL reusable canonical ULG simulation modules on boot (shared with Studio & Triad!)
 try {
@@ -233,16 +235,7 @@ const webgpuFallbackEl = document.getElementById('webgpu-fallback');
 const webgpuFallbackTitle = document.getElementById('webgpu-fallback-title');
 const webgpuFallbackMsg = document.getElementById('webgpu-fallback-msg');
 const webgpuReloadBtn = document.getElementById('webgpu-reload-btn');
-// Real 18-Column IUPAC Periodic Table Modal & Accordion Refs
-const ptModal = document.getElementById('pt-modal');
-const iupacPtGrid = document.getElementById('iupac-pt-grid');
-const ptSearchInput = document.getElementById('pt-search');
-const ptActionMode = document.getElementById('pt-action-mode');
-const ptModalClose = document.getElementById('pt-modal-close');
-const ptFilterChips = document.getElementById('pt-filter-chips');
-const ptHoverText = document.getElementById('pt-hover-text');
-const ptModalAInput = document.getElementById('pt-modal-a');
-const ptLegendEl = document.getElementById('pt-legend');
+// Reusable 18-Column IUPAC Periodic Table, Compounds & Material Polytope Modal Triggers
 const openPtBtn = document.getElementById('open-pt-btn');
 const elementTileBtn = document.getElementById('element-tile-btn');
 const barOpenPtBtn = document.getElementById('bar-open-pt-btn');
@@ -1001,131 +994,96 @@ function attachCanvasInteractions() {
 
 const IUPAC_ENTRIES = buildIupacPeriodicTableEntries();
 
-function openPeriodicTableModal(open = true, { actionMode = null } = {}) {
-  if (!ptModal) return;
-  if (actionMode && ptActionMode) ptActionMode.value = actionMode;
-  ptModal.classList.toggle('open', Boolean(open));
+let sharedMaterialSelector = null;
+
+function openPeriodicTableModal(open = true, { actionMode = null, tab = null } = {}) {
+  if (!sharedMaterialSelector) return;
   if (open) {
-    if (ptModalAInput) ptModalAInput.value = selectedA ? String(selectedA) : '';
-    ptSearchInput?.focus?.();
-    applyPeriodicTableFilters();
-  }
-}
-
-function applyPeriodicTableFilters() {
-  if (!iupacPtGrid) return;
-  const q = String(ptSearchInput?.value || '').trim().toLowerCase();
-  for (const cell of iupacPtGrid.querySelectorAll('.pt-cell')) {
-    const z = Number(cell.dataset.z);
-    const entry = IUPAC_ENTRIES[z - 1];
-    let matchFilter = true;
-    if (activePtFilter === 'ferromagnet') matchFilter = entry.isFerromagnet;
-    else if (activePtFilter === 'superconductor') matchFilter = entry.isSuperconductor;
-    else if (activePtFilter === 'reactive-metal') matchFilter = entry.isReactiveMetal;
-    else if (activePtFilter !== 'all') matchFilter = entry.family === activePtFilter;
-
-    let matchSearch = true;
-    if (q) {
-      matchSearch = String(z) === q
-        || entry.symbol.toLowerCase().includes(q)
-        || entry.name.toLowerCase().includes(q)
-        || entry.family.includes(q);
-    }
-    cell.classList.toggle('dimmed', !(matchFilter && matchSearch));
+    const activeMat = activeSpecimenKind === 'compound'
+      ? (currentCompoundRes?.bundle?.formula || currentCompoundRes?.bundle?.materialKey || 'H2O')
+      : symbolForZ(selectedZ);
+    const activeIso = activeSpecimenKind === 'element' && selectedA
+      ? `${symbolForZ(selectedZ)}-${selectedA}`
+      : null;
+    sharedMaterialSelector.open(
+      {
+        kind: activeSpecimenKind === 'compound' ? 'compound' : 'element',
+        material: activeMat,
+        isotope: activeIso,
+        polytopeId: resolveKnownIce9Id(uiState.ice9CrystalId) || null
+      },
+      { tab, actionMode }
+    );
+  } else {
+    sharedMaterialSelector.close();
   }
 }
 
 function buildPeriodicTableButtons() {
-  if (!iupacPtGrid) return;
-  iupacPtGrid.innerHTML = '';
-
-  // Detached Lanthanide (57-71) and Actinide (89-103) range indicators in Group 3 rows 6 & 7
-  const makePlaceholder = (row, col, title, range) => {
-    const el = document.createElement('div');
-    el.className = 'pt-placeholder';
-    el.style.gridRow = String(row);
-    el.style.gridColumn = String(col);
-    el.innerHTML = `<span>${range}</span><span style="font-size:7.5px;opacity:0.8;">${title}</span>`;
-    return el;
-  };
-  iupacPtGrid.appendChild(makePlaceholder(6, 3, 'La–Lu', '57–71'));
-  iupacPtGrid.appendChild(makePlaceholder(7, 3, 'Ac–Lr', '89–103'));
-
-  for (const entry of IUPAC_ENTRIES) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `pt-cell pt-fam-${entry.family}${entry.Z === selectedZ && activeSpecimenKind === 'element' ? ' active' : ''}`;
-    btn.dataset.z = String(entry.Z);
-    // Row 8 & 9 sit below the 10px spacer (CSS grid rows 9 & 10!)
-    const cssRow = entry.row >= 8 ? entry.row + 1 : entry.row;
-    btn.style.gridRow = String(cssRow);
-    btn.style.gridColumn = String(entry.col);
-    btn.innerHTML = `<span class="c-z">${entry.Z}</span><span class="c-sym">${entry.symbol}</span><span class="c-name">${entry.name}</span>`;
-    btn.title = `${entry.name} (${entry.symbol}, Z=${entry.Z}) · ${ELEMENT_FAMILIES[entry.family]?.label || entry.family} · ${entry.massU} u`;
-
-    btn.addEventListener('mouseenter', () => {
-      if (ptHoverText) {
-        const famLabel = ELEMENT_FAMILIES[entry.family]?.label || entry.family;
-        const tags = [
-          entry.isFerromagnet ? 'Ferromagnet' : null,
-          entry.isSuperconductor ? 'BCS Superconductor' : null,
-          entry.isReactiveMetal ? 'Water/Acid Reactive' : null
-        ].filter(Boolean).join(' · ');
-        ptHoverText.innerHTML = `<b>${entry.symbol} (Z=${entry.Z}) · ${entry.name}</b> — ${famLabel} · ${entry.massU} u · A*=${mostStableMassNumberForZ(entry.Z)}${tags ? ` · <span style="color:#facc15">${tags}</span>` : ''}`;
+  if (!sharedMaterialSelector) {
+    sharedMaterialSelector = createUlgMaterialPolytopeSelector({
+      mode: 'modal',
+      title: 'IUPAC Periodic Table, Compounds & Material Polytopes',
+      ids: {
+        modalId: 'pt-modal',
+        titleId: 'pt-modal-title',
+        closeBtnId: 'pt-modal-close',
+        gridId: 'iupac-pt-grid',
+        searchId: 'pt-search',
+        filterChipsId: 'pt-filter-chips',
+        hoverTextId: 'pt-hover-text',
+        isotopeInputId: 'pt-modal-a',
+        legendId: 'pt-legend',
+        actionModeId: 'pt-action-mode'
+      },
+      actionModes: [
+        { value: 'select', label: 'Click Action: Solve on GPU' },
+        { value: 'reactant-a', label: 'Click Action: Set Reactant A' },
+        { value: 'reactant-b', label: 'Click Action: Set Reactant B' }
+      ],
+      onSelect: (sel) => {
+        if (!sel || !sel.material) return;
+        if (sel.action === 'reactant-a') {
+          if (reactantAInput) reactantAInput.value = sel.material;
+          setActiveTab('compound');
+          return;
+        }
+        if (sel.action === 'reactant-b') {
+          if (reactantBInput) reactantBInput.value = sel.material;
+          setActiveTab('compound');
+          return;
+        }
+        setMobileDrawerOpen(false);
+        const requestedCrystalId = sel.polytopeId || null;
+        if (sel.kind === 'compound') {
+          const compoundFormula = sel.formula || sel.material;
+          if (compoundInput) compoundInput.value = compoundFormula;
+          void runCompoundDerivation(compoundFormula, {
+            backfeedAllTabs: true,
+            preserveCrystalSelection: Boolean(requestedCrystalId),
+            requestedCrystalId
+          });
+          return;
+        }
+        const zSel = zForSymbol(sel.material) || selectedZ;
+        const parsedIso = sel.isotope ? parseWorkshopIsotope(sel.isotope) : null;
+        const useA = parsedIso && parsedIso.Z === zSel ? parsedIso.A : null;
+        void runElementDerivation(zSel, useA, {
+          preserveCrystalSelection: Boolean(requestedCrystalId),
+          requestedCrystalId
+        });
       }
     });
-
-    btn.addEventListener('click', () => {
-      const mode = ptActionMode?.value || 'solve';
-      if (mode === 'reactant-a') {
-        if (reactantAInput) reactantAInput.value = entry.symbol;
-        openPeriodicTableModal(false);
-        setActiveTab('compound');
-        return;
-      }
-      if (mode === 'reactant-b') {
-        if (reactantBInput) reactantBInput.value = entry.symbol;
-        openPeriodicTableModal(false);
-        setActiveTab('compound');
-        return;
-      }
-      const rawA = ptModalAInput?.value?.trim();
-      const parsedA = rawA ? Math.trunc(Number(rawA)) : null;
-      const useA = parsedA && parsedA >= entry.Z && parsedA <= 310 ? parsedA : null;
-      openPeriodicTableModal(false);
-      setMobileDrawerOpen(false);
-      runElementDerivation(entry.Z, useA);
-    });
-    iupacPtGrid.appendChild(btn);
+    if (typeof window !== 'undefined') {
+      window.__ulgElementsLabSelector = sharedMaterialSelector;
+    }
   }
 
-  // Render 10-family IUPAC color legend
-  if (ptLegendEl) {
-    ptLegendEl.innerHTML = Object.entries(ELEMENT_FAMILIES).map(([, info]) =>
-      `<span><i style="background:${info.color};"></i>${info.label}</span>`
-    ).join('');
-  }
-
-  // Wire modal search, filters, open/close triggers
-  ptSearchInput?.addEventListener('input', applyPeriodicTableFilters);
-  for (const chip of (ptFilterChips?.querySelectorAll('[data-pt-filter]') || [])) {
-    chip.addEventListener('click', () => {
-      activePtFilter = chip.dataset.ptFilter || 'all';
-      for (const c of ptFilterChips.querySelectorAll('[data-pt-filter]')) {
-        c.classList.toggle('gold', c === chip);
-      }
-      applyPeriodicTableFilters();
-    });
-  }
   openPtBtn?.addEventListener('click', () => openPeriodicTableModal(true));
   elementTileBtn?.addEventListener('click', () => openPeriodicTableModal(true));
   activeSpecimenPill?.addEventListener('click', () => openPeriodicTableModal(true));
   barOpenPtBtn?.addEventListener('click', () => openPeriodicTableModal(true));
   mobileOpenPtBtn?.addEventListener('click', () => openPeriodicTableModal(true));
-  ptModalClose?.addEventListener('click', () => openPeriodicTableModal(false));
-  ptModal?.addEventListener('click', (ev) => {
-    if (ev.target === ptModal) openPeriodicTableModal(false);
-  });
 
   // Wire Hierarchical Left-Side Accordion headers & nested sub-simulation items
   if (accordionNav) {
@@ -1203,8 +1161,9 @@ function buildPeriodicTableButtons() {
 }
 
 function updateActiveElementButton() {
-  if (iupacPtGrid) {
-    for (const btn of iupacPtGrid.querySelectorAll('.pt-cell')) {
+  const ptGridNow = document.getElementById('iupac-pt-grid');
+  if (ptGridNow) {
+    for (const btn of ptGridNow.querySelectorAll('.pt-cell')) {
       btn.classList.toggle('active', activeSpecimenKind === 'element' && Number(btn.dataset.z) === selectedZ);
     }
   }

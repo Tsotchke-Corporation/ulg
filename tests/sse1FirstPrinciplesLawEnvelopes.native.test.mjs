@@ -41,6 +41,14 @@ test(
       await page.goto(`${BASE_URL}pages.html`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
 
       const result = await page.evaluate(async () => {
+        const {
+          SPH_DISPERSED_MEDIUM_OPTICAL_MORPHOLOGY_MODEL,
+          SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS,
+          SPH_DISPERSED_MEDIUM_OPTICS_STATUS
+        } = await import('/ulg-gpu-abi/src/index.js');
+        const {
+          buildSphDispersedMediumOpticalClosureTable
+        } = await import('/src/runtime/sph/sphDispersedMediumOpticalClosure.js');
         const { runMlsMpmResidentStepsWithOptionalWebGpu } = await import('/src/runtime/sph/sphMlsMpmGpuStep.js');
         const {
           disposeStudioSse1ResidentCaches,
@@ -668,6 +676,429 @@ test(
         const rodAspectStOn = await runCsfRod(true);
         const rodAspectStOff = await runCsfRod(false);
 
+        // =====================================================================
+        // 7. SSE1 LIQUID EOS, PHASE-ACTIVE BULK STIFFNESS (g_cfl), DALTON /
+        //    CLAUSIUS-CLAPEYRON VAPOR-AIR EQUILIBRIUM & 1:1 LOCKSTEP COUPLING
+        // =====================================================================
+
+        // 7a. Large-dt water-realtime dam-break (lawp=0, lawt=0, dt=0.008, 6 m tank)
+        //     + (+15, 0, -11) m off-origin translation invariance + A/B eos=false control
+        const runDamBreak = async (shift, laneId, eosOn = true) => {
+          const dx = 0.2;
+          const sp = [];
+          for (let ix = 0; ix < 6; ix += 1) {
+            for (let iy = 0; iy < 6; iy += 1) {
+              for (let iz = 0; iz < 6; iz += 1) {
+                sp.push({
+                  x: shift[0] + 0.5 + (ix + 0.5) * dx,
+                  y: shift[1] + 0.1 + (iy + 0.5) * dx,
+                  z: shift[2] + 0.5 + (iz + 0.5) * dx,
+                  mass: 1000.0 * (dx ** 3),
+                  optId: h2oMat.opticalMaterialId,
+                  phaseId: 2,
+                  tempK: 293.15,
+                  rho0: 1000.0,
+                  cp: 4184.0,
+                  dx
+                });
+              }
+            }
+          }
+          const grid = {
+            nx: 34, ny: 34, nz: 34, dx, dy: dx, dz: dx,
+            domainMinM: [shift[0] - 0.23, shift[1] - 0.23, shift[2] - 0.23]
+          };
+          const seeded = seedParticles(sp);
+          let sSph = seeded.sphUpload;
+          let sMls = seeded.mlsUpload;
+          let acousticSubsteps = 0;
+          let internalSubstepMatch = true;
+          for (let b = 0; b < 10; b += 1) {
+            const r = await runMlsMpmResidentStepsWithOptionalWebGpu({
+              device,
+              stepCount: 8,
+              dt: 0.008,
+              gravityMPerS2: [0, -9.81, 0],
+              boxDimsM: [6.0, 6.0, 6.0],
+              physicalLawGroups: { eos: eosOn, pressure: false, thermal: false, radiation: false, surfaceTension: false },
+              environment: { mode: 'vacuum', pressurePa: 0, temperatureK: 293.15 },
+              sphParticleUpload: sSph,
+              mlsMpmParticleUpload: sMls,
+              backend: 'eshkol-sse1',
+              eshkolSse1Options: {
+                wgslSource,
+                laneId,
+                gate12Bundle: h2oBun,
+                mpmGrid: grid,
+                domainOriginM: shift,
+                floorYM: shift[1],
+                updateThermoBuffer: true,
+                persistResidentArena: true
+              }
+            });
+            acousticSubsteps = r.fusedResidentSequence.acousticSubstepsPerStep;
+            if (r.fusedResidentSequence.internalPositionSubstepCount !== 8) {
+              internalSubstepMatch = false;
+            }
+            sSph = r.nextParticleUploads.sphParticleUpload;
+            sMls = r.nextParticleUploads.mlsMpmParticleUpload;
+          }
+          await device.queue.onSubmittedWorkDone();
+          const st = await readF32(sSph.stateBuffer, sp.length * 32);
+          let minX = 1e9, maxX = -1e9, meanY = 0, nanCnt = 0;
+          for (let i = 0; i < sp.length; i += 1) {
+            const x = st[i * 8 + 0] - shift[0];
+            const y = st[i * 8 + 1] - shift[1];
+            const z = st[i * 8 + 2] - shift[2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) { nanCnt += 1; continue; }
+            minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+            meanY += y;
+          }
+          return {
+            spanX: maxX - minX,
+            meanY: meanY / sp.length,
+            acousticSubsteps,
+            internalSubstepMatch,
+            nanCnt
+          };
+        };
+        const damOrigin = await runDamBreak([0, 0, 0], 'dam-origin', true);
+        const damShifted = await runDamBreak([15, 0, -11], 'dam-shifted', true);
+        const damNoEos = await runDamBreak([0, 0, 0], 'dam-no-eos', false);
+
+        // 7b. Phase-active liquid bulk stiffness (g_cfl) across BOTH H2O and non-water Hg
+        const runLiqColumn = async (formula, laneId) => {
+          const bun = buildSse1Gate12Bundle({ materialKeys: [formula], refTempK: 293.15, enableReactions: false });
+          const mat = bun.materials[0];
+          const dx = 0.04;
+          const sp = [];
+          for (let ix = 0; ix < 4; ix += 1) {
+            for (let iy = 0; iy < 6; iy += 1) {
+              for (let iz = 0; iz < 4; iz += 1) {
+                sp.push({
+                  x: -0.08 + (ix + 0.5) * dx,
+                  y: 0.02 + (iy + 0.5) * dx,
+                  z: -0.08 + (iz + 0.5) * dx,
+                  mass: mat.rhoLiq * (dx ** 3),
+                  optId: mat.opticalMaterialId,
+                  phaseId: 2,
+                  tempK: 293.15,
+                  rho0: mat.rhoLiq,
+                  cp: mat.cpLiq,
+                  dx
+                });
+              }
+            }
+          }
+          const grid = { nx: 20, ny: 20, nz: 20, dx, dy: dx, dz: dx, domainMinM: [-0.40, -0.046, -0.40] };
+          const out = await runBursts({
+            seed: seedParticles(sp),
+            bursts: 3,
+            stepCount: 24,
+            dt: 1 / 400,
+            sseOpts: { laneId, gate12Bundle: bun, mpmGrid: grid, enableRadiation: false, floorYM: 0.0 }
+          });
+          let minX = 99, maxX = -99, minY = 99, maxY = -99;
+          for (let i = 0; i < sp.length; i += 1) {
+            minX = Math.min(minX, out.st[i * 8 + 0]); maxX = Math.max(maxX, out.st[i * 8 + 0]);
+            minY = Math.min(minY, out.st[i * 8 + 1]); maxY = Math.max(maxY, out.st[i * 8 + 1]);
+          }
+          return { spanX: maxX - minX, spanY: maxY - minY, initSpanX: 3 * dx, initSpanY: 5 * dx };
+        };
+        const liqH2o = await runLiqColumn('H2O', 'liq-col-h2o');
+        const liqHg = await runLiqColumn('Hg', 'liq-col-hg');
+
+        // 7c. Multi-level L2 air + 50% RH Dalton humidity + 373.15 K boiling water + 200 K ceiling condensation radius
+        const airHumBun = buildSse1Gate12Bundle({ materialKeys: ['H2O', 'air'], refTempK: 293.15, enableReactions: false });
+        const humH2o = airHumBun.materials[0];
+        const humAir = airHumBun.materials[1];
+        const ahDx = 0.2;
+        const ahSpecs = [
+          // [0] L2 coarse room-air parcel (vol0 = 3.375 m^3, mass = 4.05 kg) at center of tank
+          {
+            x: 1.5, y: 1.5, z: 1.5,
+            mass: 4.05, optId: humAir.opticalMaterialId, phaseId: 3,
+            tempK: 293.15, rho0: 1.2, cp: humAir.cpGas, dx: ahDx
+          },
+          // [1] 293.15 K 50% RH ambient humidity H2O vapor parcel in center of tank (r_init = 0.22 m)
+          {
+            x: 1.5, y: 1.5, z: 1.5,
+            mass: 0.029, optId: humH2o.opticalMaterialId, phaseId: 3,
+            tempK: 293.15, rho0: 0.598, cp: humH2o.cpGas, dx: 0.44
+          },
+          // [2] Coarse 8 kg boiling H2O parcel at 373.15 K on 400 K floor
+          {
+            x: 1.5, y: 0.1, z: 1.5,
+            mass: 8.0, optId: humH2o.opticalMaterialId, phaseId: 2,
+            tempK: 373.15, rho0: 1000.0, cp: humH2o.cpLiq, dx: ahDx
+          },
+          // [3] Fine humidity parcel touching 200 K ceiling -> condenses & shrinks visual radius from 0.216 m -> < 0.02 m
+          {
+            x: 0.8, y: 2.95, z: 0.8,
+            mass: 0.0004, optId: humH2o.opticalMaterialId, phaseId: 3,
+            tempK: 210.0, rho0: 0.598, cp: humH2o.cpGas, dx: 0.48
+          }
+        ];
+        const ahSeed = seedParticles(ahSpecs);
+        const ahGrid = { nx: 18, ny: 18, nz: 18, dx: ahDx, dy: ahDx, dz: ahDx, domainMinM: [-0.23, -0.23, -0.23] };
+        const ahOut = await runBursts({
+          seed: ahSeed,
+          bursts: 4,
+          stepCount: 32,
+          dt: 0.001,
+          gravity: [0, -9.81, 0],
+          extra: {
+            boxDimsM: [3.0, 3.0, 3.0],
+            environment: { mode: 'air', temperatureK: 293.15, pressurePa: 101325.0, relativeHumidity: 0.5 },
+            thermalStepOptions: {
+              wallModel: 'infinite-fixed-temperature-reservoir',
+              wallTemperaturesK: { xMin: 300, xMax: 300, yMin: 400, yMax: 200, zMin: 300, zMax: 300 }
+            }
+          },
+          sseOpts: { laneId: 'air-hum-boil', gate12Bundle: airHumBun, mpmGrid: ahGrid, floorYM: 0.0 }
+        });
+        const speedOf = (st, idx) => Math.hypot(st[idx * 8 + 4], st[idx * 8 + 5], st[idx * 8 + 6]);
+        const airHumBoil = {
+          airSpeed: speedOf(ahOut.st, 0),
+          humSpeed: speedOf(ahOut.st, 1),
+          humPhase: ahOut.th[1 * 12 + 1],
+          humTempK: ahOut.th[1 * 12 + 2],
+          boilSpeed: speedOf(ahOut.st, 2),
+          ceilPhase: ahOut.th[3 * 12 + 1],
+          ceilTempK: ahOut.th[3 * 12 + 2],
+          ceilVap: ahOut.th[3 * 12 + 6],
+          ceilY: ahOut.st[3 * 8 + 1],
+          ceilRadiusM: ahOut.th[3 * 12 + 11]
+        };
+
+        // 7d. 1:1 lockstep onPostFluidChunk coupling default (no double-step chunk=2)
+        const lockSeed = seedParticles([{ x: 0.0, y: 0.25, z: 0.0, mass: 0.015, optId: h2oMat.opticalMaterialId, phaseId: 2, tempK: 293.15, rho0: 1000, cp: 4184, dx: mDx }]);
+        const lockChunkSteps = [];
+        await runMlsMpmResidentStepsWithOptionalWebGpu({
+          device,
+          stepCount: 4,
+          dt: 1 / 400,
+          gravityMPerS2: [0, -9.81, 0],
+          sphParticleUpload: lockSeed.sphUpload,
+          mlsMpmParticleUpload: lockSeed.mlsUpload,
+          backend: 'eshkol-sse1',
+          onPostFluidChunk: (info) => { lockChunkSteps.push(info.stepCount); },
+          eshkolSse1Options: { wgslSource, laneId: 'lockstep-1to1', gate12Bundle: h2oBun, mpmGrid: mGrid, updateThermoBuffer: true, persistResidentArena: false, floorYM: 0.0 }
+        });
+
+        // 7e. Conservative Smagorinsky boiling steam expansion, canonical Lorenz-Mie
+        // dispersedMediumOptics producer dogfooding, and zero-wake-fog 50% RH ambient humidity
+        const qBun = buildSse1Gate12Bundle({ materialKeys: ['H2O', 'Fe'], refTempK: 300.0, enableReactions: false });
+        const qH2o = qBun.materials[0];
+        const qFe = qBun.materials[1];
+        const qDx = 0.025;
+        const qPrimary = [];
+        // 3x3x2 liquid H2O pool at 360 K on floor
+        for (let ix = 0; ix < 3; ix += 1) {
+          for (let iy = 0; iy < 2; iy += 1) {
+            for (let iz = 0; iz < 3; iz += 1) {
+              qPrimary.push({
+                x: 0.12 + ix * qDx * 0.55, y: 0.04 + iy * qDx * 0.55, z: 0.12 + iz * qDx * 0.55,
+                mass: 1000.0 * (qDx * 0.55) ** 3, optId: qH2o.opticalMaterialId, phaseId: 2,
+                tempK: 360.0, rho0: 1000.0, cp: qH2o.cpLiq, dx: qDx
+              });
+            }
+          }
+        }
+        const qWaterCount = qPrimary.length;
+        // 3x3x2 molten Fe dropping at vy = -1.6 m/s onto liquid water
+        for (let ix = 0; ix < 3; ix += 1) {
+          for (let iy = 0; iy < 2; iy += 1) {
+            for (let iz = 0; iz < 3; iz += 1) {
+              qPrimary.push({
+                x: 0.12 + ix * qDx * 0.55, y: 0.08 + iy * qDx * 0.55, z: 0.12 + iz * qDx * 0.55,
+                vy: -1.6, mass: 7000.0 * (qDx * 0.55) ** 3, optId: qFe.opticalMaterialId, phaseId: 2,
+                tempK: 1850.0, rho0: 7000.0, cp: qFe.cpLiq, dx: qDx
+              });
+            }
+          }
+        }
+        const qLinCap = qPrimary.length;
+        // 4-lane phase carrier layout so canonical dispersedMediumOptics producer runs in-submit
+        const qSpecs = [];
+        for (let lane = 0; lane < 4; lane += 1) {
+          for (let k = 0; k < qLinCap; k += 1) {
+            const p = qPrimary[k];
+            if (lane === 0) {
+              qSpecs.push(p);
+            } else {
+              qSpecs.push({
+                ...p,
+                mass: 0.0,
+                phaseId: lane + 1
+              });
+            }
+          }
+        }
+        const qSeed = seedParticles(qSpecs);
+        // 4-uint32 identity layout (lineageIndex, phaseLane, flags, materialId) for dispersed optics producer
+        const qIdU32 = new Uint32Array(qSeed.N * 4);
+        for (let lane = 0; lane < 4; lane += 1) {
+          for (let k = 0; k < qLinCap; k += 1) {
+            const idx = lane * qLinCap + k;
+            qIdU32[idx * 4 + 0] = k;
+            qIdU32[idx * 4 + 1] = lane;
+            qIdU32[idx * 4 + 2] = 0;
+            qIdU32[idx * 4 + 3] = Math.trunc(qPrimary[k].optId);
+          }
+        }
+        const qPhasePlan = {
+          schema: 'peercompute.ulg.sph-phase-carrier-plan.v2',
+          status: 'phase-lane-capacity-ready',
+          lineageCapacity: qLinCap,
+          primaryCapacity: qLinCap,
+          phaseLaneCount: 4,
+          phaseLaneStride: qLinCap,
+          companionStart: qLinCap,
+          companionCapacity: qLinCap * 3,
+          particleCapacity: qLinCap * 4,
+          stableLaneAddress: 'phaseLane*phaseLaneStride+lineageIndex',
+          phaseCompanionLanesRequired: true
+        };
+        const qClosureTable = buildSphDispersedMediumOpticalClosureTable([
+          {
+            dispersedMaterialId: qH2o.opticalMaterialId,
+            vaporPhaseId: 3,
+            condensedPhaseId: 2,
+            opticalStateId: 101,
+            morphologyModelId: SPH_DISPERSED_MEDIUM_OPTICAL_MORPHOLOGY_MODEL.monodisperseRadius,
+            condensedDensityKgPerM3: 1000,
+            scatteringEfficiencyQsca: 3.8,
+            absorptionEfficiencyQabs: 0.01,
+            asymmetryFactorG: 0.72,
+            effectiveRadiusM: 0.45e-6
+          }
+        ]);
+        const qSeedRows = new Float32Array(qSeed.N * SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS);
+        for (let idx = 0; idx < qSeed.N; idx += 1) {
+          qSeedRows[idx * SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS + 3] = SPH_DISPERSED_MEDIUM_OPTICS_STATUS.blocked;
+        }
+        for (let k = 0; k < qWaterCount; k += 1) {
+          const pIdx = (2 - 1) * qLinCap + k; // condensedPhaseId = 2 (liquid companion lane)
+          qSeedRows.set([qH2o.opticalMaterialId, 2, 101, SPH_DISPERSED_MEDIUM_OPTICS_STATUS.ready, 0, 0, 0, 0], pIdx * SPH_DISPERSED_MEDIUM_OPTICS_ROW_FLOATS);
+        }
+        qSeed.sphUpload.status = 'webgpu-uploaded';
+        qSeed.sphUpload.identityBuffer = mkBuf(qIdU32, 'steam-id-4u');
+        qSeed.sphUpload.identityRevision = 'steam-7e-id-rev-1';
+        qSeed.sphUpload.identityStrideUints = 4;
+        qSeed.sphUpload.topologyEpoch = 1;
+        qSeed.sphUpload.phaseCarrierPlan = qPhasePlan;
+        qSeed.mlsUpload.status = 'webgpu-uploaded';
+        qSeed.mlsUpload.topologyEpoch = 1;
+        qSeed.mlsUpload.phaseCarrierPlan = qPhasePlan;
+        const qGrid = { nx: 16, ny: 16, nz: 16, dx: qDx, dy: qDx, dz: qDx, domainMinM: [0.0, 0.0, 0.0] };
+        let qSph = qSeed.sphUpload;
+        let qMls = qSeed.mlsUpload;
+        const qDispersedStates = [];
+        for (let b = 0; b < 3; b += 1) {
+          const qr = await runMlsMpmResidentStepsWithOptionalWebGpu({
+            device,
+            stepCount: 64,
+            dt: 0.001,
+            gravityMPerS2: [0, -9.81, 0],
+            boxDimsM: [0.35, 0.35, 0.35],
+            sphParticleUpload: qSph,
+            mlsMpmParticleUpload: qMls,
+            dispersedMediumOpticalClosureTable: qClosureTable,
+            dispersedMediumOpticsSeedRows: qSeedRows,
+            backend: 'eshkol-sse1',
+            eshkolSse1Options: {
+              wgslSource,
+              laneId: 'steam-boil-optics-7e',
+              gate12Bundle: qBun,
+              mpmGrid: qGrid,
+              updateThermoBuffer: true,
+              persistResidentArena: true,
+              floorYM: 0.0
+            }
+          });
+          qSph = qr.nextParticleUploads.sphParticleUpload;
+          qMls = qr.nextParticleUploads.mlsMpmParticleUpload;
+          qDispersedStates.push({
+            hasBuffer: Boolean(qSph.dispersedMediumOpticsBuffer),
+            status: qSph.dispersedMediumOptics?.status || null,
+            owns: Boolean(qSph.ownsDispersedMediumOpticsBuffer)
+          });
+        }
+        await device.queue.onSubmittedWorkDone();
+        const qThOut = await readF32(qSph.thermoBuffer, qSeed.N * 48);
+        const qMechOut = await readF32(qMls.mechanicsBuffer, qSeed.N * 128);
+        let boilSteamCount = 0;
+        let maxSteamJExp = 0;
+        let maxSteamVap = 0;
+        let maxSteamBaseR = 0;
+        let minFeQuenchT = 9999;
+        let minFeMeltF = 1.0;
+        for (let i = 0; i < qWaterCount; i += 1) {
+          const phase = qThOut[i * 12 + 1];
+          const vap = qThOut[i * 12 + 6];
+          const jExp = qMechOut[i * 32 + 18];
+          const rBase = qThOut[i * 12 + 11];
+          maxSteamVap = Math.max(maxSteamVap, vap);
+          if (phase >= 2.5 && vap > 0.5) {
+            boilSteamCount += 1;
+            maxSteamJExp = Math.max(maxSteamJExp, jExp);
+            maxSteamBaseR = Math.max(maxSteamBaseR, rBase);
+          }
+        }
+        for (let i = qWaterCount; i < qLinCap; i += 1) {
+          minFeQuenchT = Math.min(minFeQuenchT, qThOut[i * 12 + 2]);
+          minFeMeltF = Math.min(minFeMeltF, qThOut[i * 12 + 5]);
+        }
+
+        // Sub-boiling 50% RH ambient humidity next to splashing 300 K water must keep J_exp === 1.0 (zero wake fog)
+        const wakeDx = 0.08;
+        const wakeSpecs = [];
+        for (let ix = 0; ix < 3; ix += 1) {
+          for (let iy = 0; iy < 3; iy += 1) {
+            for (let iz = 0; iz < 3; iz += 1) {
+              wakeSpecs.push({
+                x: 0.45 + ix * wakeDx * 0.55, y: 0.35 + iy * wakeDx * 0.55, z: 0.45 + iz * wakeDx * 0.55,
+                vy: -2.5, mass: 1000.0 * (wakeDx * 0.55) ** 3, optId: humH2o.opticalMaterialId, phaseId: 2,
+                tempK: 300.0, rho0: 1000.0, cp: humH2o.cpLiq, dx: wakeDx
+              });
+            }
+          }
+        }
+        const wakeHumIdx = wakeSpecs.length;
+        // Sub-boiling 293.15 K 50% RH ambient humidity parcel directly adjacent to splash wake
+        wakeSpecs.push({
+          x: 0.45 + 2.1 * wakeDx * 0.55, y: 0.25, z: 0.45 + wakeDx * 0.55,
+          mass: 0.00012, optId: humH2o.opticalMaterialId, phaseId: 3,
+          tempK: 293.15, rho0: 0.015, cp: humH2o.cpGas, dx: 0.20
+        });
+        const wakeSeed = seedParticles(wakeSpecs);
+        const wakeGrid = { nx: 16, ny: 16, nz: 16, dx: wakeDx, dy: wakeDx, dz: wakeDx, domainMinM: [0.0, 0.0, 0.0] };
+        const wakeOut = await runBursts({
+          seed: wakeSeed,
+          bursts: 2,
+          stepCount: 24,
+          dt: 0.001,
+          gravity: [0, -9.81, 0],
+          extra: {
+            boxDimsM: [1.1, 1.1, 1.1],
+            environment: { mode: 'air', temperatureK: 293.15, pressurePa: 101325.0, relativeHumidity: 0.5 }
+          },
+          sseOpts: { laneId: 'wake-humidity-zero-fog-7e', gate12Bundle: airHumBun, mpmGrid: wakeGrid, floorYM: 0.0 }
+        });
+        const steamBoilAndOptics = {
+          boilSteamCount,
+          maxSteamJExp,
+          maxSteamVap,
+          maxSteamBaseR,
+          minFeQuenchT,
+          minFeMeltF,
+          dispersedStates: qDispersedStates,
+          wakeHumPhase: wakeOut.th[wakeHumIdx * 12 + 1],
+          wakeHumTempK: wakeOut.th[wakeHumIdx * 12 + 2],
+          wakeHumJExp: wakeOut.mc[wakeHumIdx * 32 + 18]
+        };
+
         disposeStudioSse1ResidentCaches(device);
         return {
           gpuErrors,
@@ -690,7 +1121,8 @@ test(
             step100Done: step100Res.completedStepCount,
             fMaxErr, cMaxErr,
             rodAspectStOn, rodAspectStOff
-          }
+          },
+          liquidMechanics: { damOrigin, damShifted, damNoEos, liqH2o, liqHg, airHumBoil, lockChunkSteps, steamBoilAndOptics }
         };
       });
 
@@ -745,6 +1177,41 @@ test(
       assert.equal(result.mechanics.step100Done, 100, 'stepCount=100 (>64) completes cleanly');
       assert.ok(result.mechanics.fMaxErr < 1e-6 && result.mechanics.cMaxErr < 1e-6, `F/C transpose round-trip exact (fErr=${result.mechanics.fMaxErr}, cErr=${result.mechanics.cMaxErr})`);
       assert.ok(result.mechanics.rodAspectStOn < result.mechanics.rodAspectStOff, `0g 3D CSF surface tension contracts elongated water rod (${result.mechanics.rodAspectStOn} < ${result.mechanics.rodAspectStOff})`);
+
+      // 7. SSE1 first-principles liquid mechanics, Dalton/Clausius-Clapeyron & 1:1 lockstep coupling
+      const lm = result.liquidMechanics;
+      assert.equal(lm.damOrigin.nanCnt, 0, 'Large-dt dam-break has 0 NaNs');
+      assert.equal(lm.damOrigin.internalSubstepMatch, true, 'internalPositionSubstepCount strictly matches logical stepCount');
+      assert.ok(lm.damOrigin.acousticSubsteps >= 3, `Acoustic-hydrostatic CFL subdivides 8 ms / 6 m tank (${lm.damOrigin.acousticSubsteps}x)`);
+      assert.ok(lm.damOrigin.spanX > 2.4 && lm.damOrigin.spanX > lm.damNoEos.spanX * 2.0, `lawp=0 water-realtime dam-break spreads laterally via law_eos Tait EOS vs eos=false dust (spanX=${lm.damOrigin.spanX} vs noEos=${lm.damNoEos.spanX})`);
+      assert.ok(lm.damOrigin.meanY > 0.08 && lm.damOrigin.meanY > lm.damNoEos.meanY * 1.4, `Dam-break preserves physical pool height vs pressureless pancake collapse (meanY=${lm.damOrigin.meanY} vs noEos=${lm.damNoEos.meanY})`);
+      const damSpanDrift = Math.abs(lm.damOrigin.spanX - lm.damShifted.spanX) / Math.max(0.1, lm.damOrigin.spanX);
+      const damYDrift = Math.abs(lm.damOrigin.meanY - lm.damShifted.meanY) / Math.max(0.1, lm.damOrigin.meanY);
+      assert.ok(damSpanDrift < 0.02 && damYDrift < 0.02, `(+15,0,-11) m off-origin dam-break translation invariance (spanDrift=${damSpanDrift}, yDrift=${damYDrift})`);
+
+      assert.ok(lm.liqH2o.spanX > lm.liqH2o.initSpanX * 1.15, `H2O column spreads laterally under gravity (${lm.liqH2o.spanX} vs ${lm.liqH2o.initSpanX})`);
+      assert.ok(lm.liqHg.spanX > lm.liqHg.initSpanX * 1.15, `Hg non-water liquid column spreads laterally under gravity (${lm.liqHg.spanX} vs ${lm.liqHg.initSpanX})`);
+
+      assert.ok(lm.airHumBoil.airSpeed < 5.0, `L2 coarse room-air parcel remains calm without 5 MPa explosion (speed=${lm.airHumBoil.airSpeed} m/s)`);
+      assert.equal(lm.airHumBoil.humPhase, 3.0, `293.15 K 50% RH ambient humidity remains vapor via Dalton dewpoint (phase=${lm.airHumBoil.humPhase})`);
+      assert.ok(lm.airHumBoil.humTempK < 310.0, `293.15 K 50% RH ambient humidity does not jump to 373 K (T=${lm.airHumBoil.humTempK} K)`);
+      assert.ok(lm.airHumBoil.boilSpeed < 8.0, `8 kg 373.15 K boiling parcel obeys Clausius-Clapeyron & Newton-2 inertia (speed=${lm.airHumBoil.boilSpeed} m/s)`);
+      assert.ok(lm.airHumBoil.ceilPhase < 3.0 && lm.airHumBoil.ceilRadiusM < 0.03, `Condensed 29 g vapor at 200 K ceiling shrinks visual radius from 0.22 m to physical droplet (${lm.airHumBoil.ceilRadiusM} m, phase=${lm.airHumBoil.ceilPhase})`);
+
+      assert.deepEqual(lm.lockChunkSteps, [1, 1, 1, 1], `1:1 lockstep rigid-fluid onPostFluidChunk default (${JSON.stringify(lm.lockChunkSteps)})`);
+
+      const sb = lm.steamBoilAndOptics;
+      assert.ok(sb.boilSteamCount > 0 && sb.maxSteamVap > 0.5, `Molten Fe shearing into liquid H2O boils real steam via conservative Smagorinsky convective diffusivity (count=${sb.boilSteamCount}, maxVap=${sb.maxSteamVap})`);
+      assert.ok(sb.minFeQuenchT <= 1815.0 && sb.minFeMeltF < 0.99, `Molten Fe quenches from 1850 K to 1811 K solidification plateau while boiling H2O (minFeT=${sb.minFeQuenchT} K, minFeMeltF=${sb.minFeMeltF})`);
+      assert.ok(sb.maxSteamJExp > 10.0, `Boiled steam expands volumetrically and preserves J_exp > 10 in mechanics slot 18 (maxJExp=${sb.maxSteamJExp})`);
+      assert.ok(sb.maxSteamBaseR > 0 && sb.maxSteamBaseR < 0.02, `Boiled steam preserves rest base radius in thermo slot 11 (${sb.maxSteamBaseR} m)`);
+      assert.equal(sb.dispersedStates.length, 3, '3 bursts recorded for dispersedMediumOptics lifecycle');
+      assert.equal(sb.dispersedStates[0].hasBuffer, true, `Burst 0 produces canonical Lorenz-Mie dispersedMediumOptics sidecar in-submit (${JSON.stringify(sb.dispersedStates[0])})`);
+      assert.equal(sb.dispersedStates[1].hasBuffer, true, `Burst 1 carries dispersedMediumOptics sidecar forward via topology-stable ownership transfer (${JSON.stringify(sb.dispersedStates[1])})`);
+      assert.equal(sb.dispersedStates[2].hasBuffer, true, `Burst 2 keeps dispersedMediumOptics live without re-creation (${JSON.stringify(sb.dispersedStates[2])})`);
+      assert.equal(sb.wakeHumPhase, 3.0, `Sub-boiling 50% RH humidity stays vapor next to 300 K splash (phase=${sb.wakeHumPhase})`);
+      assert.ok(sb.wakeHumTempK < 310.0, `Sub-boiling 50% RH humidity stays cool next to 300 K splash (T=${sb.wakeHumTempK} K)`);
+      assert.ok(sb.wakeHumJExp <= 1.02 && sb.wakeHumJExp >= 0.98, `Sub-boiling 50% RH humidity keeps J_exp === 1.0 under splash wake without false Wilson fog (J_exp=${sb.wakeHumJExp})`);
 
       await ctx.close();
     } finally {

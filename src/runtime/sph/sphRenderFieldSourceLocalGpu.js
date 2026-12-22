@@ -348,9 +348,18 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     sqrt(0.75 * inv_resolution * inv_resolution + 0.000001),
     particle_radius_scale > 0.0
   );
+  let gas_exp_gain = select(1.0, clamp(pow(row3.z, 1.0 / 3.0), 1.0, 4.0), phase_id == 3.0 && row3.z > 1.02);
+  let gas_support_ratio = sqrt((s1.y + subtract) / subtract);
+  let max_gas_exp_r_norm = min(0.092 * span, 5.8 * inv_resolution / max(gas_support_ratio, 1.0));
+  let base_p_r_norm = row3.y * particle_radius_norm_scale;
+  let eff_p_r_norm = select(
+    base_p_r_norm,
+    max(base_p_r_norm, min(base_p_r_norm * gas_exp_gain, max_gas_exp_r_norm)),
+    phase_id == 3.0 && row3.z > 1.02
+  );
   let particle_radius_norm = select(
     0.0,
-    max(row3.y * particle_radius_norm_scale, particle_radius_floor_norm),
+    max(eff_p_r_norm, particle_radius_floor_norm),
     particle_radius_scale > 0.0 && row3.y > 0.0
   );
   let full_particle_strength = select(

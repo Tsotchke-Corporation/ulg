@@ -1437,3 +1437,249 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Path A SSE1 convergence operators"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Eshkol SSE1 First-Principles Liquid Mechanics, Dalton/Clausius-Clapeyron
+  # Vapor-Air Equilibrium & 1:1 Lockstep Rigid-Fluid Coupling Oracle
+  # =========================================================================
+  - name: ulg-sse1-first-principles-liquid-mechanics
+    target: sse1-first-principles-liquid-mechanics
+    aliases: [sse1-liquid-mechanics, sse1-water-mechanics]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "First-principles Eshkol SSE1 liquid bulk stiffness (phase-active g_cfl), law_eos-gated CFL-certified Tait EOS with acoustic-hydrostatic internal substepping, Amagat/Dalton/Clausius-Clapeyron vapor-air equilibrium & Newton's 2nd Law inertia, phase-conserving condensed droplet visual radius, and 1:1 lockstep rigid-fluid coupling across all Studio water demos"
+    assumes: >
+      All fixes remain 100% general across Z=1..118 and compounds with zero per-material or
+      per-preset hacks; regenerated WGSL/WASM artifacts match eshkol_mpm_emitter.c cleanly;
+      live headless Vulkan videos and clean-HEAD Vulkan test receipts verify dam-break,
+      water-cycle, sodium-water, cherenkov-pool, mercury-water-drop, and iron-ice-quench.
+    authored: "2026-12-18"
+    review_by: "2027-03-18"
+    criteria:
+      - id: sse1-liquid-mechanics-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. SSE1 phase-active g_cfl, Dalton dewpoint, Clausius-Clapeyron + Newton-2 inertia, acoustic CFL substeps, and 1:1 lockstep rigid coupling) hold with zero blocking FAILs"
+        action: fix_sse1_liquid_mechanics_architecture_invariants
+
+      - id: sse1-liquid-mechanics-envelopes-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [sse1-liquid-mechanics-envelopes-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves Wave A law envelopes + large-dt lawp=0 dam-break (+15,0,-11m invariance), H2O/Hg g_cfl liquid stiffness, L2 air + 50% RH Dalton humidity + 373 K Clausius-Clapeyron boiling stability, condensed droplet radius conservation, and 1:1 lockstep onPostFluidChunk coupling"
+        action: run_test_execution_oracle_sse1_liquid_mechanics_envelopes_vulkan
+
+      - id: sse1-liquid-mechanics-path-a-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [path-a-sse1-gate12-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves Path A SSE1 Gate 1-2 direct physics, live Studio E2E across all 7 MLS-MPM presets, and 10 random periodic-table element pairings"
+        action: run_test_execution_oracle_path_a_sse1_vulkan
+
+      - id: sse1-liquid-mechanics-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - ulg-core/operators/sse1Gate12Bridge.js
+          - ulg-core/operators/sse1Gate2ReactionGpu.js
+          - ulg-core/operators/studioSse1Adapter.js
+          - ulg-core/compiler/eshkol_mpm_emitter.c
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under SSE1 liquid mechanics emitter or operators"
+        action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Workshop 40-OOM Schroeder Scale Atlas & Multi-Part Selection Oracle
+  # =========================================================================
+  - name: ulg-workshop-40oom-ss-multiselect
+    target: workshop-40oom-ss-multiselect
+    aliases: [workshop-40oom, workshop-multiselect, workshop-40oom-multiselect]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Full 40-OOM Schroeder Scale Atlas (1e-15 m nuclear to 1e25 m supergalactic, L in [-64, +96]) shape definition, chart-rebased floating-origin WebGPU rendering, and Buckingham-Pi GPU multiphysics in ULG Workshop, plus multi-part selection (marquee rectangle drag, Shift additive/range, Ctrl individual toggle select/deselect, group gizmo Move/Rotate/Scale, and batch Duplicate/Delete/Weld/Inspector operations)"
+    assumes: >
+      All existing 1m-scale Workshop presets (L=0) remain bit-exact and pass all regression
+      suites; multi-scale assemblies across 40 OOM compile cleanly via canonical SchroederScaleAtlas
+      with zero f32 underflow/overflow NaNs; live headless Vulkan tests prove multi-scale GPU
+      simulation and interactive marquee/Shift/Ctrl selection in workshop.html.
+    authored: "2026-12-19"
+    review_by: "2027-03-19"
+    criteria:
+      - id: workshop-40oom-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. Workshop 40-OOM SchroederScaleAtlas, chart-rebased GPU solver, floating-origin + sel_mask renderer, and marquee/Shift/Ctrl multi-selection) hold with zero blocking FAILs"
+        action: fix_workshop_40oom_architecture_invariants
+
+      - id: workshop-40oom-multiselect-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-40oom-multiselect-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit test receipt proves 40-OOM SchroederScaleAtlas compilation (1e-15 m .. 1e25 m), SI/scientific formatting/parsing, multi-scale chart assignment, JSON round-trip, and marquee/Shift/Ctrl selection logic"
+        action: run_test_execution_oracle_workshop_40oom_unit
+
+      - id: workshop-40oom-multiselect-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-40oom-multiselect-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves live GPU simulation across 40 OOM (1e-15 m nuclear, 1e-9 m nano, 1 m lab, 1e7 m planetary, 1e24 m cosmic) plus live browser marquee rectangle, Shift+click, Ctrl+click toggle, and group gizmo/batch actions in workshop.html"
+        action: run_test_execution_oracle_workshop_40oom_vulkan
+
+      - id: workshop-regression-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-regression-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves zero regression on existing Workshop emergent machines and criticality excursion suites"
+        action: run_test_execution_oracle_workshop_regression_vulkan
+
+      - id: workshop-40oom-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/runtime/unified/schroederFieldTreeGpu.js
+          - src/demos/ulgWorkshopRenderer.js
+          - src/demos/ulgWorkshopDemo.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop 40-OOM Schroeder and multi-selection modules"
+        action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Workshop Continuous 40-OOM Zoom, Multi-Scale dt, & First-Principles Star Formation Oracle
+  # =========================================================================
+  - name: ulg-workshop-continuous-zoom-dt-stellar
+    target: workshop-continuous-zoom-dt-stellar
+    aliases: [workshop-continuous-zoom, workshop-stellar-collapse, workshop-multiscale-dt]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Continuous 40-OOM mousewheel/pinch zoom with live Schroeder scale tracking (zero discrete scale walls), scale-spanning dt controls from sub-millisecond through days/years/kyr/Myr, and pure first-principles self-gravitating astrophysical cloud collapse to thermonuclear star formation in ULG Workshop strictly dogfooding createSelfGravitatingHydroEngine, SchroederScaleAtlas multipole gravity, quantum hydrogen plasma EOS, and Gate 1 nuclear burn"
+    assumes: >
+      All existing lab-scale L=0 Workshop presets and 40-OOM rigid-body tests remain green;
+      self-gravitating hydro activates strictly from physical material/thermodynamic/scale state
+      with zero role tags or preset-name hacks and passes Strip-All-Labels and off-origin
+      translation invariance; live headless Vulkan tests prove continuous wheel zoom to 1 ly,
+      days/years/kyr dt stepping, and emergent 1 ly hydrogen sphere gravitational collapse into
+      a fusing Main-Sequence Star with visual verification.
+    authored: "2026-12-21"
+    review_by: "2027-03-21"
+    criteria:
+      - id: workshop-continuous-zoom-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. continuous 40-OOM wheel zoom, multi-scale dt bounds, canonical createSelfGravitatingHydroEngine dogfooding, and zero-copy WORKSHOP_STELLAR_HYDRO_WGSL rendering) hold with zero blocking FAILs"
+        action: fix_workshop_continuous_zoom_architecture_invariants
+
+      - id: workshop-continuous-zoom-dt-stellar-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuous-zoom-dt-stellar-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit test receipt proves multi-scale dt bounds/parsing/formatting (ms through Myr), Jeans gas cloud compiler & Strip-All-Labels invariance, and floating-origin hydro seed projection"
+        action: run_test_execution_oracle_workshop_continuous_zoom_unit
+
+      - id: workshop-continuous-zoom-dt-stellar-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-continuous-zoom-dt-stellar-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves continuous mousewheel zoom across 40 OOM (1 m -> 1 ly and 1 m -> 1 fm without scale buttons), days/years/kyr/Myr dt control, and hand-driven 1 ly Hydrogen sphere collapse into an igniting >10^7 K fusing star with translation invariance and visual screenshots"
+        action: run_test_execution_oracle_workshop_continuous_zoom_vulkan
+
+      - id: workshop-regression-vulkan-continuous-zoom-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-regression-vulkan-continuous-zoom]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves zero regression on workshop40OomAndMultiSelect, workshopCriticalMassExcursion, and workshopEmergentPhysics"
+        action: run_test_execution_oracle_workshop_regression_vulkan
+
+      - id: workshop-continuous-zoom-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/workshopUrlState.js
+          - src/runtime/unified/workshopMaterialPhysics.js
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/demos/ulgWorkshopRenderer.js
+          - src/demos/ulgWorkshopDemo.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop continuous zoom, multi-scale dt, and self-gravitating hydro modules"
+        action: replace_stubbed_paths_with_real_gpu_operators
+
+  # =========================================================================
+  # Reusable Periodic Table + Compounds/Molecules + Material Polytope Selector Oracle
+  # =========================================================================
+  - name: ulg-shared-material-polytope-selector
+    target: shared-material-polytope-selector
+    aliases: [material-polytope-selector, reusable-periodic-table-selector]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Single reusable ULG Periodic Table + Compounds/Molecules + Isotope + Material Polytope selector shared across Workshop, Material Physics Lab, and Dynamics Toychest, backed by an extensible Gate 1-2 custom compound catalog and nanoscale Ice9 Wulff crystal polytope meshes and polymorph physics"
+    assumes: >
+      Zero hardcoded physical constants or CPK tables in catalog/selector; zero innerHTML/outerHTML/insertAdjacentHTML;
+      Ice9 crystal polytopes derive distinct polymorph physics strictly from bondingTopology and packingFactor and compile
+      watertight 40-OOM Wings3D CustomMeshes; custom compounds added in Workshop persist and appear across Elements Lab
+      and Dynamics Toychest with live headless Vulkan E2E and visual screenshot verification.
+    authored: "2026-12-21"
+    review_by: "2027-03-21"
+    criteria:
+      - id: material-polytope-selector-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. shared-reusable-material-polytope-selector-zero-innerhtml, shared-material-catalog-store-dogfoods-gate12, workshop-ice9-polytope-wulff-mesh-and-physics, and Workstream A Workshop invariants) hold with zero blocking FAILs"
+        action: fix_material_polytope_selector_architecture_invariants
+
+      - id: material-polytope-selector-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [material-polytope-selector-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit receipt proves shared catalog CRUD/validation, Gate 1-2 polymorph physics (C/SiO2/H2O/BN/Sn), 27/27 Ice9 Wulff Wings3D meshes incl. nanoscale 5 nm compilation, and zero-innerHTML gate"
+        action: run_test_execution_oracle_material_polytope_selector_unit
+
+      - id: material-polytope-selector-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [material-polytope-selector-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves single reusable selector across Workshop (nanoscale Diamond Wulff mesh + custom TiB2 add), Elements Lab (118-cell IUPAC + custom TiB2), and Dynamics Toychest (custom TiB2 applied)"
+        action: run_test_execution_oracle_material_polytope_selector_vulkan
+
+      - id: material-polytope-selector-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/material/materialCatalogStore.js
+          - src/demos/ulgMaterialPolytopeSelector.js
+          - src/runtime/unified/workshopMaterialPhysics.js
+          - src/runtime/unified/workshopWingsMeshEngine.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under shared material catalog and reusable polytope selector modules"
+        action: replace_stubbed_paths_with_real_implementations

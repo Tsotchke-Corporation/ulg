@@ -11,6 +11,7 @@
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import { createWebGpuSpatialUiPanelRenderer } from '../runtime/shared/webxrSpatialUiPanel.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
+import { EM_SENSOR_WGSL } from '../visualization/ulgEmSpectrumWgsl.js';
 import { createFacetedShardGeometry } from '../visualization/ulgFacetedShardGeometry.js';
 
 const GPU_BUF = Object.freeze({
@@ -65,84 +66,8 @@ fn eval_frag_depth(clip: vec4<f32>, flags_f: f32) -> f32 {
 }
 `;
 
-// Shared Overflow-Safe Full-Spectrum EM Sensor Spectral Mapper (10^-13 m Gamma -> 10^+1 m Radio).
-// Strictly bit-exact bypass when cam.em_sensor.z < 0.5 (native Human Visible mode)!
-const EM_SENSOR_WGSL = /* wgsl */ `
-fn em_band_weight(log_lam: f32, center: f32, half_w: f32) -> f32 {
-  let d = (log_lam - center) / max(0.08, half_w);
-  return exp(-(d * d));
-}
-
-fn em_planck_response(log_lam: f32, temp_k: f32) -> f32 {
-  let t_safe = max(2.7, temp_k);
-  // x = h c / (lambda k_B T); log10(h c / k_B) = -1.842006
-  let log10_x = clamp(-1.842006 - log_lam - log(t_safe) * 0.43429448, -8.0, 1.86);
-  let x = pow(10.0, log10_x);
-  // Exact dimensionless Planck spectral brightness B_nu(x) / B_nu(x_peak) = (x^3 / (exp(x) - 1)) / 1.421435:
-  //   - Peaks cleanly at 1.0 when x = 2.82144 (exact Wien frequency peak!)
-  //   - Falls smoothly as x^2 -> 0 in Rayleigh-Jeans radio (so 2.725 K empty space is pitch-black in 21cm Radio!)
-  //   - Falls exponentially as x^3 exp(-x) -> 0 on the Wien short-wavelength side (honest thermal contrast!)
-  var rel = 0.0;
-  if (x < 0.01) {
-    rel = (x * x) / (1.421435 * (1.0 + 0.5 * x));
-  } else {
-    rel = ((x * x * x) / max(1e-6, exp(x) - 1.0)) / 1.421435;
-  }
-  return clamp(pow(max(0.0, rel), 0.55) * 1.15, 0.0, 2.4);
-}
-
-fn em_channel_at(
-  log_lam: f32,
-  vis_lum: f32,
-  temp_k: f32,
-  uv_aur: f32,
-  xray_synch: f32,
-  radio_hi: f32,
-  gamma_511: f32
-) -> f32 {
-  let w_vis = em_band_weight(log_lam, -6.26, 0.28);
-  let w_uv  = em_band_weight(log_lam, -7.25, 0.72);
-  let w_xr  = em_band_weight(log_lam, -9.45, 1.25);
-  let w_gam = em_band_weight(log_lam, -12.1, 1.05);
-  let w_rad = smoothstep(-2.4, -0.6, log_lam);
-  let thermal = em_planck_response(log_lam, temp_k);
-  return vis_lum * w_vis * 1.15
-    + thermal
-    + uv_aur * w_uv * 1.65
-    + xray_synch * w_xr * 1.85
-    + radio_hi * w_rad * 1.75
-    + gamma_511 * w_gam * 2.10;
-}
-
-fn em_sensor_map_rgb(
-  vis_rgb: vec3<f32>,
-  temp_k: f32,
-  uv_aur: f32,
-  xray_synch: f32,
-  radio_hi: f32,
-  gamma_511: f32
-) -> vec3<f32> {
-  if (cam.em_sensor.z < 0.5) {
-    return vis_rgb;
-  }
-  let l_min = min(cam.em_sensor.x, cam.em_sensor.y);
-  let l_max = max(l_min + 0.12, max(cam.em_sensor.x, cam.em_sensor.y));
-  let gain = max(0.2, cam.em_sensor.w);
-  let vis_lum = dot(vis_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  // Shortest wavelength caret (lambda_min, highest energy) -> Blue/Violet; Mid -> Green; Longest (lambda_max) -> Red
-  let l_b = mix(l_min, l_max, 0.17);
-  let l_g = mix(l_min, l_max, 0.50);
-  let l_r = mix(l_min, l_max, 0.83);
-  let sb = em_channel_at(l_b, vis_rgb.b, temp_k, uv_aur, xray_synch, radio_hi, gamma_511);
-  let sg = em_channel_at(l_g, vis_rgb.g, temp_k, uv_aur, xray_synch, radio_hi, gamma_511);
-  let sr = em_channel_at(l_r, vis_rgb.r, temp_k, uv_aur, xray_synch, radio_hi, gamma_511);
-  // Subtle spectral false-color contrast boost when the active window is narrowband
-  let base_e = vec3<f32>(sr, sg, sb) * gain;
-  let mean_e = (sr + sg + sb) * 0.333333;
-  let vivid = mix(vec3<f32>(mean_e), base_e, 1.28);
-  return max(vec3<f32>(0.0), vivid) + vec3<f32>(0.003, 0.005, 0.010) * clamp(vis_lum, 0.0, 0.25);
-}
-`;
+// Shared Overflow-Safe Full-Spectrum EM Sensor Spectral Mapper (`EM_SENSOR_WGSL`) is imported
+// from `../visualization/ulgEmSpectrumWgsl.js` (single canonical source of truth shared with Workshop).
 
 const BACKDROP_WGSL = /* wgsl */ `
 ${CAMERA_WGSL}

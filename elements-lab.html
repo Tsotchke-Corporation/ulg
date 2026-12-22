@@ -928,49 +928,8 @@
     <!-- Floating Desktop Hover Tooltip -->
     <div id="ulg-tooltip" class="ulg-tooltip" role="tooltip" aria-hidden="true"></div>
 
-    <!-- Real 18-Column Authentic IUPAC Periodic Table Picker Modal -->
-    <div id="pt-modal" class="pt-modal" role="dialog" aria-modal="true" aria-labelledby="pt-modal-title">
-      <div class="pt-modal-panel">
-        <div class="pt-modal-head">
-          <h2 id="pt-modal-title">IUPAC Periodic Table of Elements (Z = 1..118)</h2>
-          <div class="pt-toolbar">
-            <input id="pt-search" type="search" placeholder="Search symbol, name, or Z…" aria-label="Search elements" />
-            <select id="pt-action-mode" title="What happens when you click an element">
-              <option value="solve">Click Action: Solve Element on GPU</option>
-              <option value="reactant-a">Click Action: Set Reactant A</option>
-              <option value="reactant-b">Click Action: Set Reactant B</option>
-            </select>
-            <button id="pt-modal-close" class="action" type="button">✕ Close</button>
-          </div>
-        </div>
-
-        <div class="hero-chips" id="pt-filter-chips">
-          <button class="chip active-filter" data-pt-filter="all">All 118</button>
-          <button class="chip" data-pt-filter="ferromagnet">Ferromagnets</button>
-          <button class="chip" data-pt-filter="superconductor">Superconductors</button>
-          <button class="chip" data-pt-filter="reactive-metal">Reactive Metals</button>
-          <button class="chip" data-pt-filter="halogen">Halogens</button>
-          <button class="chip" data-pt-filter="noble">Noble Gases</button>
-          <button class="chip" data-pt-filter="nonmetal">Nonmetals</button>
-          <button class="chip" data-pt-filter="lanthanide">Lanthanides</button>
-          <button class="chip" data-pt-filter="actinide">Actinides</button>
-        </div>
-
-        <div class="pt-hover-info" id="pt-hover-info">
-          <span id="pt-hover-text"><b>Fe (Z=26) · Iron</b> — Transition Metal · 55.845 u · Click any tile to derive all 5 physics domains on WebGPU</span>
-          <div class="row">
-            <label style="font-size:10.5px;color:var(--muted);">Isotope A:</label>
-            <input id="pt-modal-a" type="number" min="1" max="310" placeholder="A* (stable)" style="width:82px;" />
-          </div>
-        </div>
-
-        <div class="pt-scroll-wrap">
-          <div id="iupac-pt-grid" class="iupac-grid"></div>
-        </div>
-
-        <div class="pt-legend" id="pt-legend"></div>
-      </div>
-    </div>
+    <!-- Reusable ULG Periodic Table, Compounds/Molecules, Isotope & Material Polytope Selector
+         is mounted dynamically via `createUlgMaterialPolytopeSelector` (`#pt-modal`, `#iupac-pt-grid`) -->
 
     <script type="module" src="./src/demos/elementsLabDemo.js"></script>
   </body>

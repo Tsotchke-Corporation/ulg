@@ -62,6 +62,11 @@ import {
   normalizeWheelDeltaY,
   requestCompatibleWebGpuDevice
 } from '../runtime/shared/webgpuCompat.js';
+import {
+  listCustomCompounds,
+  subscribeMaterialCatalogChanges
+} from '../runtime/material/materialCatalogStore.js';
+import { createUlgMaterialPolytopeSelector } from './ulgMaterialPolytopeSelector.js';
 
 export const DYNAMICS_PRESETS = Object.freeze([
   {
@@ -433,6 +438,7 @@ function randomUnitQuat(rand) {
 
 export async function mountUlgDynamicsDemo() {
   const bridge = initUlgExoWebTuiBridge({ labId: 'dynamics' });
+  const disposeExtraCleanups = [];
 
   const canvas = document.getElementById('dyn-canvas');
   const errEl = document.getElementById('dyn-error');
@@ -1522,11 +1528,20 @@ export async function mountUlgDynamicsDemo() {
 
   function renderMaterialPalette() {
     if (!matGridEl) return;
-    matGridEl.innerHTML = '';
+    matGridEl.replaceChildren();
     const curatedKeySet = new Set(CURATED_DYNAMICS_MATERIALS.map((item) => item.key));
-    const extraCustom = (Array.isArray(params.customMaterials) ? params.customMaterials : [])
-      .filter((k) => k && !curatedKeySet.has(k))
-      .map((k) => ({ key: k, label: `${k} (Sampled)` }));
+    const seenExtra = new Set();
+    const extraCustom = [];
+    for (const c of listCustomCompounds()) {
+      if (!c?.key || curatedKeySet.has(c.key) || seenExtra.has(c.key)) continue;
+      seenExtra.add(c.key);
+      extraCustom.push({ key: c.key, label: `${c.name} (Custom)` });
+    }
+    for (const k of (Array.isArray(params.customMaterials) ? params.customMaterials : [])) {
+      if (!k || curatedKeySet.has(k) || seenExtra.has(k)) continue;
+      seenExtra.add(k);
+      extraCustom.push({ key: k, label: `${k} (Sampled)` });
+    }
     const paletteEntries = [...extraCustom, ...CURATED_DYNAMICS_MATERIALS];
     for (const item of paletteEntries) {
       const m = resolveDynamicsMaterial(item.key);
@@ -1536,7 +1551,13 @@ export async function mountUlgDynamicsDemo() {
       btn.type = 'button';
       btn.className = `mat-chip${item.key === params.selectedMaterial ? ' active' : ''}`;
       btn.title = `${item.label} — ρ=${Math.round(m.rhoSolid)} kg/m³, T_m=${Math.round(m.meltTempK)} K`;
-      btn.innerHTML = `<span class="dot" style="background:rgb(${sw[0]},${sw[1]},${sw[2]});"></span><span>${m.key}</span>`;
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.style.background = `rgb(${sw[0]},${sw[1]},${sw[2]})`;
+      const lbl = document.createElement('span');
+      lbl.textContent = m.key;
+      btn.appendChild(dot);
+      btn.appendChild(lbl);
       btn.addEventListener('click', () => {
         params.selectedMaterial = item.key;
         updateMaterialInspector(item.key);
@@ -1812,6 +1833,37 @@ export async function mountUlgDynamicsDemo() {
       renderMaterialPalette();
       syncUrlFromParams();
       if (params.spawnMaterialMode === 'selected-only') rebuildWorld();
+    });
+
+    const dynMaterialSelector = createUlgMaterialPolytopeSelector({
+      mode: 'modal',
+      title: 'ULG Periodic Table, Compounds & Material Polytope Selector',
+      onSelect: (sel) => {
+        if (!sel || !sel.material) return;
+        const mat = resolveDynamicsMaterial(sel.material);
+        params.selectedMaterial = mat.key;
+        if (!CURATED_DYNAMICS_MATERIALS.some((c) => c.key === mat.key)) {
+          const cur = Array.isArray(params.customMaterials) ? params.customMaterials : [];
+          if (!cur.includes(mat.key)) params.customMaterials = [mat.key, ...cur];
+        }
+        updateMaterialInspector(mat.key);
+        renderMaterialPalette();
+        syncUrlFromParams();
+        if (params.spawnMaterialMode === 'selected-only') rebuildWorld();
+      }
+    });
+    const unsubDynCatalog = subscribeMaterialCatalogChanges(() => {
+      renderMaterialPalette();
+    });
+    on('btn-open-dyn-mat-selector', 'click', () => {
+      dynMaterialSelector.open({ material: params.selectedMaterial });
+    });
+    if (typeof window !== 'undefined') {
+      window.__ulgDynamicsMaterialSelector = dynMaterialSelector;
+    }
+    disposeExtraCleanups.push(() => {
+      unsubDynCatalog();
+      dynMaterialSelector.destroy();
     });
 
     on('btn-pause', 'click', () => { params.paused = !params.paused; syncSlidersFromParams(); });
@@ -2159,6 +2211,9 @@ export async function mountUlgDynamicsDemo() {
       renderer.dispose();
       bridge?.dispose?.();
       lawIrWorkbench?.dispose?.();
+      for (const fn of disposeExtraCleanups) {
+        try { fn(); } catch { /* ignore */ }
+      }
     }
   });
   onPageHide = () => api.dispose();

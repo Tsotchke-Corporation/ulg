@@ -198,6 +198,15 @@ test('spatial brick binning, spatial gather, and dense render field share sph_va
     /render_row2\(companion_index\)\.x/,
     'dense gather must read companion rest density from row2.x'
   );
+  for (const [label, code] of [
+    ['spatial-gather', sphRenderFieldSpatialGatherWgsl],
+    ['dense-field', sphRenderFieldWgsl]
+  ]) {
+    assert.match(code, /wall_fade/, `${label} must smoothly fade cloud opacity at container walls`);
+    assert.match(code, /mist_mass_sat_kg/, `${label} must apply Kessler autoconversion LWC saturation`);
+    assert.match(code, /6\.5e-6/, `${label} must use realistic 6.5 um cloud droplet effective radius`);
+    assert.doesNotMatch(code, /0\.45e-6/, `${label} must not regress to 0.45 um Mie resonance opacity spike`);
+  }
   assert.match(
     sphRenderRowsWgsl,
     /u32\(thermo0\.y \+ 0\.5\) != 3u/,

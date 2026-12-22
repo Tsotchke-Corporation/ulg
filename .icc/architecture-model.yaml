@@ -1151,3 +1151,385 @@ invariants:
       name: "cush_gate"
     decision:
       path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  # ---- 15. Eshkol SSE1 First-Principles Liquid Mechanics, Dalton/Clausius-Clapeyron & Lockstep Coupling ----
+  - id: sse1-phase-active-g-cfl-and-eos-liquid-tait
+    kind: authority
+    severity: critical
+    incident: "Eshkol SSE1 P2G diluted liquid bulk modulus by 3.25x (H2O), 1.82x (Hg), and 1.64x (Fe) by putting solid g_mat_raw in stiff_scale's denominator even for 100% liquid particles, and gated liquid p_liq_eos on law_eos && law_press (collapsing water-realtime with lawp=0 into pressureless dust). Must compute stiff_scale using phase-active g_cfl = g_mat_raw * max(intact_tens, rubble_cfl) and gate CFL-certified Tait liquid EOS on law_eos."
+    config:
+      name: "g_cfl"
+    decision:
+      path: "ulg-core/compiler/eshkol_mpm_emitter.c"
+    forbidden_override:
+      pattern: "k_mat \\+ 1\\.3333333 \\* g_mat_raw|eshkol_tait_pressure\\(clamp\\(j_mech, 0\\.5, 2\\.0\\), k_num \\* 0\\.12, 7\\.0\\), law_eos && law_press"
+
+  - id: sse1-dalton-dewpoint-subboiling-vapor
+    kind: authority
+    severity: critical
+    incident: "Eshkol SSE1 G2P inverted enthalpy of sub-boiling unsaturated ambient humidity parcels (e.g. 293.15 K 50% RH H2O vapor in air3 water-cycle and sodium-water) against 1-atm pure-steam T_boil = 373.15 K, jumping vapor to 373 K on step 1 and flash-condensing/freezing room humidity into giant floating blobs and ceiling ice diamonds. Must evaluate Clausius-Clapeyron Dalton dewpoint bounds (p_v_dew) for sub-boiling condensable vapor in humid ambient air."
+    config:
+      name: "p_v_dew"
+    decision:
+      path: "ulg-core/compiler/eshkol_mpm_emitter.c"
+
+  - id: sse1-gate2-clausius-clapeyron-amagat-and-newton2-inertia
+    kind: authority
+    severity: critical
+    incident: "sse1Gate2ReactionGpu Pass R1 divided L1/L2 coarse room-air parcel mass (up to 4.05 kg, vol0 = 3.375 m^3) and 8 kg boiling water parcels by fine L0 cell_vol = 0.008 m^3, fabricating 5 MPa phantom explosions on step 1 and at 373.15 K boiling, while Pass R3 divided grad_p by rho_gas = 0.6 kg/m^3 on 8 kg parcels (1,667x Newton's 2nd Law violation). Must enforce Amagat control volumes, Clausius-Clapeyron P_sat(T) saturation bounds, and Newton's 2nd Law parcel inertia rho_inertia."
+    config:
+      name: "rho_inertia"
+    decision:
+      path: "ulg-core/operators/sse1Gate2ReactionGpu.js"
+    forbidden_override:
+      pattern: "dv = -\\(grad_p / rho_parcel\\) \\* dt"
+
+  - id: sse1-adapter-acoustic-cfl-substeps-and-lockstep-coupling
+    kind: authority
+    severity: critical
+    incident: "studioSse1Adapter previously ran explicit MLS-MPM at large implicit-sized dt = 8 ms on 6 m tanks (Ma = 0.75 hydrostatic collapse), defaulted solidCouplingChunkSubsteps to 2 (double-stepping Co-60 rigid contact against frozen water in cherenkov-pool), and kept 0.22 m gas visual radii on condensed 29 g humidity droplets. Must apply acoustic-hydrostatic CFL internalSubstepsPerStep inside one submit (keeping internalPositionSubstepCount === stepCount), default solidCouplingChunkSubsteps to 1, and conserve condensed visual radius."
+    config:
+      name: "internalSubstepsPerStep"
+    decision:
+      path: "ulg-core/operators/studioSse1Adapter.js"
+    forbidden_override:
+      pattern: "solidCouplingChunkSubsteps\\) \\|\\| 2"
+
+  - id: sse1-bridge-atmospheric-mixture-molar-mass
+    kind: authority
+    severity: high
+    incident: "sse1Gate12Bridge mapped atmospheric 'air' mixture parcels to pure N2 molar mass (R_spec = 296.8 vs dry-air 287.05 J/(kg*K)), creating a +3.4% (+3.4 kPa) phantom gauge overpressure on every room-air cell. Must honor derived CIPM-2007 atmospheric mixture molar mass (molarMassFromThermal) for atmospheric carrier mixtures."
+    config:
+      name: "molarMassFromThermal"
+    decision:
+      path: "ulg-core/operators/sse1Gate12Bridge.js"
+
+  - id: sse1-schroeder-tilemin-double-float-subulp-guard
+    kind: authority
+    severity: critical
+    incident: "createSchroederSpatialDirectoryBuilderGpu computed tileMin = Math.floor((minM - chartOrigin) / dx) without a sub-ULP tolerance; when double-float (originHi + originLo) exceeded minM by 1 float64 ULP (~2.77e-17, e.g. minM = -0.13), tileMin underflowed to -1, shifting SST1 LUT keys by -1 and silently dropping all particles in the top/far boundary cell (nx-3, ny-3, nz-3) from sse1_gate2_particle_apply wall cooling and reactions. Must add 1e-9 sub-ULP tolerance in tileMin and read ss_dir entity_to_cell (e2c_base) first in sse1_gate2_particle_apply."
+    config:
+      name: "tileMin"
+    decision:
+      path: "src/runtime/sph/schroederSpatialDirectoryGpu.js"
+    forbidden_override:
+      pattern: "Math\\.floor\\(\\(minM\\[0\\] - chartOrigin\\[0\\]\\) / dx\\)"
+
+  - id: sse1-gate2-entity-to-cell-reverse-map-lookup
+    kind: authority
+    severity: high
+    incident: "sse1_gate2_particle_apply previously recomputed grid cell indices from gp.bounds_lo rather than reading ss_dir's canonical entity_to_cell reverse map (e2c_base) written by ss_dir_bin, causing post-G2P advected or boundary-cell particles to miss their active cell lookup. Must look up e2c_base first with fallback clamped against ss_dir aux chart_origin/tmin/tdims."
+    config:
+      name: "e2c_base"
+    decision:
+      path: "ulg-core/operators/sse1Gate2ReactionGpu.js"
+
+  - id: sse1-conservative-smagorinsky-convective-diffusivity
+    kind: authority
+    severity: critical
+    incident: "Eshkol SSE1 stagnant molecular water conduction (alpha=1e-4) yielded 0 boiling steam particles in iron-ice-quench at t=1.49 s because shear-driven molten-iron/water turbulent mixing was omitted. Must include exact First-Law conservative Smagorinsky sub-grid convective eddy thermal diffusivity (alpha_f_p2g / alpha_f_g2p using identical start-of-step strain-rate s_mag_th so sum(m_p * dH_p) == 0 and alpha_turb == 0 when stagnant)."
+    config:
+      name: "alpha_f_p2g"
+    decision:
+      path: "ulg-core/compiler/eshkol_mpm_emitter.c"
+
+  - id: sse1-adapter-dispersed-optics-dogfooding-and-jexp
+    kind: authority
+    severity: critical
+    incident: "studioSse1Adapter previously stripped nextSphUpload.dispersedMediumOptics on every step, silently disabling 100% of canonical Lorenz-Mie white steam rendering across all Eshkol SSE1 presets, and lacked sub-boiling ambient-humidity wake protection. Must dogfood createSphDispersedMediumOpticsProducerWebGpuEncoderStage + transferTopologyStableSphDispersedMediumOpticsOwnership in the same single submit, preserve J_exp anchored to v0_init_mech, and guard sub-boiling unexpanded humidity (is_sub_boil_unexp) from transient air-wake fog."
+    config:
+      name: "is_sub_boil_unexp"
+    decision:
+      path: "ulg-core/operators/studioSse1Adapter.js"
+
+  - id: sph-render-isotropic-wendland-container-confined-mist
+    kind: authority
+    severity: high
+    incident: "Suspended Lorenz-Mie condensate mist previously used an octahedral tent, then an over-boosted 0.45 um / Q_sca=3.8 resonance peak with tight Wendland support (tau=840-46,000 per particle, opaque white cotton balls) and hard wall cuts. Must use the soft Poly6 (1-r^2)^3 cloud kernel (support_cells <= 6.0) with smooth container wall_fade, realistic 6.5 um / Q_sca=2.0 / g=0.84 cloud droplets, and Kessler autoconversion LWC saturation (mist_mass_sat_kg)."
+    config:
+      name: "mist_mass_sat_kg"
+    decision:
+      path: "ulg-gpu-abi/src/sphRenderWgsl.js"
+    forbidden_override:
+      pattern: "0\\.45e-6"
+
+  - id: sph-render-spatial-grid-isotropic-wendland-mist
+    kind: authority
+    severity: high
+    incident: "Spatial-brick render-field binning and gather in sphRenderFieldSpatialGridGpu must stay bit-consistent with dense sphRenderWgsl: soft Poly6 (1-r^2)^3 cloud kernel (support_cells <= 6.0), smooth container wall_fade, realistic 6.5 um cloud droplets, and Kessler autoconversion LWC saturation (mist_mass_sat_kg)."
+    config:
+      name: "mist_mass_sat_kg"
+    decision:
+      path: "src/runtime/sph/sphRenderFieldSpatialGridGpu.js"
+    forbidden_override:
+      pattern: "0\\.45e-6"
+
+  - id: sph-render-zero-count-gas-continuity-policy
+    kind: authority
+    severity: high
+    incident: "Zero-count resident gas/vapor surfaces (such as H2O steam or H2 reaction gas initialized before boiling/reaction occurs) previously fell back to 16^3 faceted grids and 0.15 radius scale when representativeParticleRadiusM was null. Must admit gasWithoutHostRadiusEligible in resolveRenderFieldParticleRadiusPolicy and alias-safe resolution for gas/vapor even at count === 0."
+    config:
+      name: "gasWithoutHostRadiusEligible"
+    decision:
+      path: "src/visualization/sphPhaseSceneContracts.js"
+
+  - id: participating-medium-3d-self-shadowing-and-albedo-ms
+    kind: authority
+    severity: high
+    incident: "Participating-medium raymarcher previously computed unshadowed single-scatter luminance with unbounded phase (>3-12), clipping clouds to flat #FFFFFF discs with zero 3D volumetric depth. Must march 3D directional Beer-Lambert shadow rays (shadow_ray_optical_depth) with Wrenninge dual-octave albedo-weighted multiple scattering (albedo_ms) and highlight compression while staying strictly material-agnostic."
+    config:
+      name: "shadow_ray_optical_depth"
+    decision:
+      path: "src/runtime/sph/sphParticipatingMediumGpu.js"
+
+  - id: liquid-isosurface-sdf-closing-no-gnocchi
+    kind: authority
+    severity: high
+    incident: "Raw 1/r^2 metaball density singularities (~2e5 at particle centers vs iso=80) slammed marching-cubes linear edge interpolation onto voxel corners and swamped finite-difference normals into radial single-particle spikes, turning spreading liquid water and molten iron into lumpy gnocchi dumplings/flutes. Must run canonical material-agnostic GPU analytical SDF inversion + isotropic morphological closing + separable Gaussian smoothing (encodeSphLiquidIsosurfaceSmoothWebGpu) before marching-cubes extraction."
+    config:
+      name: "encodeSphLiquidIsosurfaceSmoothWebGpu"
+    decision:
+      path: "src/runtime/sph/sphLiquidSurfaceSmoothGpu.js"
+    forbidden_override:
+      pattern: "\\b(?:h2o|water|steam|naoh|sodium|iron|mercury|preset|scenario)\\b"
+
+  - id: worker-presenter-liquid-smooth-hook
+    kind: authority
+    severity: high
+    incident: "Worker-owned native WebGPU isosurface presenter must run encodeSphLiquidIsosurfaceSmoothWebGpu on ordinary liquid surfaces right before marching-cubes surface extraction so Studio liquid sheets stay smooth without affecting physics-step budgets or render-field parity."
+    config:
+      name: "encodeSphLiquidIsosurfaceSmoothWebGpu"
+    decision:
+      path: "src/services/workerOwnedIsosurfacePresenter.js"
+
+  # ---- 16. Workshop 40-OOM Schroeder Scale Atlas & Multi-Part Selection ----
+  - id: workshop-40oom-schroeder-scale-atlas
+    kind: authority
+    severity: critical
+    incident: "Workshop previously clamped every part to [-12, 12] m positions and [0.015, 4.0] m half-extents, making sub-cm nuclear/atomic/nano and planetary/stellar/supergalactic 40-OOM shapes impossible. Must dogfood ULG's canonical SchroederScaleAtlas (createDynamicSchroederScaleAtlasRuntime + packSchroederScaleAtlasChartTable) across [1e-15 m, 1e25 m] with exact f64 SI persistence and chart-normalized Buckingham-Pi GPU packing."
+    config:
+      name: "createDynamicSchroederScaleAtlasRuntime"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+    forbidden_override:
+      pattern: "clamp\\(finiteNum\\(scArr\\[0\\], 0\\.14\\), 0\\.015, 4\\.0\\)|clamp\\(finiteNum\\(posArr\\[0\\], 0\\), -12, 12\\)"
+
+  - id: workshop-40oom-chart-rebased-gpu-solver
+    kind: authority
+    severity: critical
+    incident: "Raw f32 GPU rigid/field solvers underflow volume/inertia at 1e-15 m (1e-45 m^3) and overflow at 1e25 m (1e75 m^3). Workshop GPU multiphysics must execute inside the active Schroeder scale chart (chartScaleM / rootGlobalBaseLevel) with exact Buckingham-Pi scaling and SI telemetry reconstruction while preserving bit-exact L=0 identity."
+    config:
+      name: "chartScaleM"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-40oom-floating-origin-and-multiselect-highlight
+    kind: authority
+    severity: high
+    incident: "Workshop WebGPU renderer previously fixed near=0.05 / far=2000 m and only highlighted a single selected_sub_idx. Must render via floating-origin camera-chart rebasing (renderOriginM / renderScaleM) across the entire 40-OOM range and highlight all multi-selected parts via the FrameUniforms sel_mask bitmask with zero extra storage buffers."
+    config:
+      name: "sel_mask"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-multiselect-marquee-shift-ctrl
+    kind: authority
+    severity: high
+    incident: "Workshop Build CAD viewport previously supported single-part click selection only (no rectangle marquee, no Shift-add, no Ctrl toggle select/deselect, and single-part gizmo/batch actions). Must provide marquee box selection, Shift additive/range selection, Ctrl individual toggle select/deselect, group gizmo transforms, and batch operations using strict DOM APIs."
+    config:
+      name: "applyMarqueeSelection"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  # ---- 17. Workshop Continuous 40-OOM Zoom, Multi-Scale dt, & First-Principles Self-Gravitating Stellar Collapse ----
+  - id: workshop-continuous-40oom-wheel-zoom
+    kind: authority
+    severity: high
+    incident: "Workshop mousewheel zoom previously hit hard [0.6 m, 48 m] / charS*5000 walls without updating workingScaleM, forcing users to click discrete scale buttons to cross 40 OOM. Must zoom smoothly and continuously across [1e-16 m, 1e26 m] while tracking workingScaleM via syncWorkingScaleFromCamera."
+    config:
+      name: "syncWorkingScaleFromCamera"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-multiscale-dt-days-years-myr
+    kind: authority
+    severity: high
+    incident: "Workshop simulation dt was rigidly capped at [0.1 ms, 25 ms], making planetary, stellar, and interstellar dynamical timescales (days, years, kyr, Myr) unreachable. Must provide scale-adaptive dt bounds/presets and SI time unit parsing/formatting (getWorkshopSimDtBoundsForScale) while preserving bit-exact lab L=0 defaults."
+    config:
+      name: "getWorkshopSimDtBoundsForScale"
+    decision:
+      path: "src/runtime/unified/workshopUrlState.js"
+
+  - id: workshop-first-principles-self-gravitating-hydro-dogfood
+    kind: authority
+    severity: critical
+    incident: "Astrophysical gas/hydrogen spheres (e.g. a 1 ly H sphere) were previously compiled as 1 rigid solid body with condensed solid density, making gravitational collapse and emergent star formation impossible. Must dogfood ULG canonical createSelfGravitatingHydroEngine (self-gravitating-hydro@1 + SchroederScaleAtlas multipole + Gate 1 nuclear burn + quantum plasma EOS) activated strictly from physical gas/astrophysical state with zero role-tag or preset-name hacks."
+    config:
+      name: "createSelfGravitatingHydroEngine"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](star|nebula|protostar|sun)|preset\\s*===\\s*['\"].*star"
+
+  - id: workshop-zero-copy-stellar-hydro-renderer
+    kind: authority
+    severity: high
+    incident: "Self-gravitating astrophysical gas clouds in Workshop must render directly from the zero-copy HydroParticle GPU buffer in floating-origin 40-OOM render-chart space (WORKSHOP_STELLAR_HYDRO_WGSL) using physical Planck blackbody and fusion radiance with zero per-frame CPU particle readback."
+    config:
+      name: "WORKSHOP_STELLAR_HYDRO_WGSL"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-sim-mode-select-and-smooth-orbit-track
+    kind: authority
+    severity: high
+    incident: "Workshop previously disabled viewport object selection during Simulate mode and only nudged camera.target.xz toward total assembly COM when no static anchor existed, preventing users from clicking a moving part or star in Simulate mode to anchor orbit/zoom onto its live 3D center. Must ray-pick live moving GPU poses (pickSimulatedObjectAtRay) and smoothly track the selected object center with frame-rate-independent orbit camera updates (stepSmoothOrbitTrackingTarget)."
+    config:
+      name: "pickSimulatedObjectAtRay"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-multiscale-neutronics-chart-scale
+    kind: authority
+    severity: critical
+    incident: "Large off-lab supercritical fissile assemblies (e.g. a 1,112 m or 600 m U-235 sphere on a km-scale Schroeder chart) previously evaluated 2-group neutron diffusion leakage using dimensionless chart cell spacing instead of true SI spacing dx_si = dx_chart * chartScaleM and let camera workingScaleM override parts' physical Schroeder level, shrinking physically supercritical masses below critical radius in chart space. Must anchor non-empty assembly charts to physical parts and scale 2-group voxel neutronics by chartScaleM and timeScaleS."
+    config:
+      name: "chart_scale_m"
+    decision:
+      path: "src/runtime/unified/operators/multigroupNeutronicsGpu.js"
+
+  - id: workshop-explicit-floor-and-gravity-toggles
+    kind: authority
+    severity: high
+    incident: "Workshop environments previously coupled the y=0 floor plane and uniform global gravity tightly to preset IDs without user-facing independent toggles. Must resolve explicit floorEnabled and gravityEnabled overrides via resolveWorkshopEnvironmentSettings and propagate them into GPU PPF floor contacts, MLS-MPM continuum, WebGPU floor rendering, and live session.setEnvironment updates."
+    config:
+      name: "resolveWorkshopEnvironmentSettings"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-entity-law-graph-inspector
+    kind: authority
+    severity: high
+    incident: "Users previously had no way to visually inspect the full Workshop physical Law DAG and see which law nodes are active vs dormant for a specific selected object (e.g. why natural U is subcritical vs U-235 supercritical, or why 1 ly H activates self-gravitating hydro). Must compute per-entity Law Graph diagnostics from pure Gate 1-2 closures via inspectWorkshopEntityLawGraph and render an interactive SVG Law Graph panel using strict DOM/SVG APIs with zero innerHTML."
+    config:
+      name: "inspectWorkshopEntityLawGraph"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: shared-reusable-material-polytope-selector-zero-innerhtml
+    kind: authority
+    severity: high
+    incident: "Periodic Table and material pickers were previously duplicated per app without unified element+isotope+polytope selection or a shared extensible compound/molecule catalog. Must provide ONE reusable createUlgMaterialPolytopeSelector component shared across Workshop, Elements Lab, and Dynamics Toychest using strict DOM/SVG APIs with zero innerHTML."
+    config:
+      name: "createUlgMaterialPolytopeSelector"
+    decision:
+      path: "src/demos/ulgMaterialPolytopeSelector.js"
+    forbidden_override:
+      pattern: "innerHTML|outerHTML|insertAdjacentHTML"
+
+  - id: shared-material-catalog-store-dogfoods-gate12
+    kind: authority
+    severity: high
+    incident: "Built-in and user-defined custom compounds in the cross-app catalog must never hardcode densities, band gaps, or colors. Must validate chemical formulas via Gate 1-2 describeChemicalFormula, derive all physical properties via resolveWorkshopMaterial and ice9CrystalCompendium, and persist sanitized custom entries in materialCatalogStore.js."
+    config:
+      name: "validateAndPreviewCustomCompound"
+    decision:
+      path: "src/runtime/material/materialCatalogStore.js"
+
+  - id: workshop-ice9-polytope-wulff-mesh-and-physics
+    kind: authority
+    severity: high
+    incident: "Constructing materials at atomic, molecular, and nanoscale regimes requires true crystallographic material polytopes rather than generic lab boxes/spheres. Must dogfood Ice9 buildIce9WulffPolytopeMesh into watertight 40-OOM Wings3D CustomMesh geometry (createWingsMeshFromIce9Polytope) and derive polymorph physical differences strictly from Ice9 bondingTopology and packingFactor in workshopMaterialPhysics.js."
+    config:
+      name: "createWingsMeshFromIce9Polytope"
+    decision:
+      path: "src/runtime/unified/workshopWingsMeshEngine.js"
+
+  - id: workshop-evolved-hydro-live-com-radius-pick-and-zoom
+    kind: authority
+    severity: high
+    incident: "After self-gravitational collapse (e.g. H-2 sphere at R=2.094e10 m viewed from 29 AU after 46.5 yr), the formed star drifted ~3.17e9 m off origin and shrank 100x-1000x (r50=0.010, r90=0.077 sim units) while picking, orbit tracking, and framing still used frozen t=0 hydroOriginM/scale, trapping clicks inside the stale ghost sphere and leaving Frame stuck at workingScaleM*0.5. Must reduce live GPU COM, density-weighted core centroid, and log-radial quantiles in selfGravitatingHydroGpu.js and resolve live evolved bounds via resolveSimulatedHydroCloudState with screen-space pick cone fallback."
+    config:
+      name: "resolveSimulatedHydroCloudState"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: protoplanetary-disk-live-gpu-rigid-bodies-binding
+    kind: authority
+    severity: critical
+    incident: "Protoplanetary disk pebbles previously received host-copied starPos that reset to [0,0,0] whenever readTelemetry was false, had artificial lab-frame linearDrag spiraling orbiting embryos into the protostar, lacked zero-momentum barycentric initial conditions, and rendered body 0 fixed at [0,0,0] while pebbles rendered in world coordinates, causing pebbles to orbit the empty spot the star used to occupy. Must bind rigidSession.getResidentBodiesBuffer() directly into step_protoplanetary_pebbles via RigidBodyFrame, co-move gas drag with live star_vel, zero linearDrag on orbital embryos with exact zero-momentum barycentric ICs, and align getEmbryoRenderSpheres to the world pebble frame."
+    config:
+      name: "getResidentRigidBodiesBuffer"
+    decision:
+      path: "src/runtime/astrophysics/protoplanetaryDiskFormationGpu.js"
+
+  - id: workshop-40oom-scale-ladder-canonical-astro-regimes
+    kind: authority
+    severity: critical
+    incident: "Multi-scale Workshop presets spanning nanoscale molecular motors (6-15 nm), 220 m hydroelectric dams, protoplanetary disks, stellar nebulae, Dyson rings, spiral galaxies, and 200 Mpc cosmic-web cosmology must never duplicate private astrophysical solvers or use preset-name/role-tag branches. Must compose ULG canonical createProtoplanetaryDiskFormationSessionWebGpu, createSelfGravitatingHydroEngine, createGalacticParticleMeshEngineWebGpu, and createSupergalacticTreePmSessionWebGpu strictly from physical scale and material state."
+    config:
+      name: "createProtoplanetaryDiskFormationSessionWebGpu"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](dyson|dam|protein|galaxy|cosmos)|preset\\s*===\\s*['\"](hoover|protoplanetary|galactic|big-bang|nano-atp)"
+
+  - id: workshop-hydrostatic-fvm-chart-scale
+    kind: authority
+    severity: high
+    incident: "Macroscopic gravity-driven liquid reservoirs on off-lab Schroeder charts (e.g. a 220 m hydroelectric dam on L=+7) previously computed vertical hydrostatic body forces using dimensionless chart spacing without multiplying by chartScaleM, collapsing 20 bar hydrostatic head down to 1 bar. Must pass chartScaleM via VoxelFvmParams.p4.x to scale hydrostatic buoyancy g_hydro = grid.spacing_g.w * vf.p4.x while remaining bit-exact (1.0) at lab scale L=0."
+    config:
+      name: "g_hydro"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+
+  - id: workshop-camera-invariant-lab-core-scale-chart
+    kind: authority
+    severity: critical
+    incident: "Zooming out to 100 m..2 km before starting u235-critical-drop (or placing periodic downrange test buildings and cars at 100 m..2 km alongside a cm-scale U-235 core) previously allowed camera workingScaleM to override the L=0 identity chart, coarsening core neutronics and destroying supercritical multi-km blast expansion. Must keep resolveWorkshopScaleChart anchored to L=0 identity whenever meter-range assemblies contain a lab-scale core regardless of camera zoom."
+    config:
+      name: "hasLabCorePart"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-fvm-symmetric-cfl-face-limiter
+    kind: authority
+    severity: critical
+    incident: "At dt = 22..25 ms on supercritical open-air detonations, unsplit 6-neighbor explicit HLLC fluxes exceeded 3D CFL stability before supersonic substeps ramped up, causing density pileup to 1,200 kg/m^3, aerosol saturation to 1,020 kg/m^3, and Cartesian diamond blowups. Must apply a bit-symmetric per-face 3D CFL limiter (cfl_face_lim = min(1.0, 0.28 / (s_face_max * dt * inv_d))) preserving exact F(L->R) == -F(R->L) conservation and 1.000 subsonic parity."
+    config:
+      name: "cfl_face_lim"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+
+  - id: workshop-conserved-supercritical-radiative-fireball
+    kind: authority
+    severity: critical
+    incident: "Prompt-supercritical metallic excursions previously discarded >99.9% of fission energy at the 1.2 kg/m^3 * 50,000 K core air clamp (~2 MJ instead of ~100 TJ) and capped plumeAtBoundary at 56 m, leaving default dt=16.7 ms with a tiny 5 m puff that never reached 100 m..2 km test-range buildings. Must conserve the Gate 1 eFissJ Bethe-Tait vaporized-core radiative reservoir (radFireballState) isotropically across outer Schroeder levels with Berger-Colella buffer-ring continuity, dt-consistency across 5..25 ms, and strict zero activation on subcritical/U-238/contained assemblies."
+    config:
+      name: "radFireballState"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-schroeder-blast-structural-fracture
+    kind: authority
+    severity: critical
+    incident: "Buildings and vehicles 100 m..2 km from a multi-TJ supercritical blast previously remained unrealistically intact (sliding tens of meters as unbreakable rigid blocks) because step_voxel_fvm_fsi only coupled voxelized L0 faces with a 500 kN cap and mpm_spawn_melted_rigid only triggered on thermal T > T_melt. Must sample the finest covering Schroeder fluid level per body (schroeder_body_blast_fsi), apply Rankine-Hugoniot overpressure + dynamic wind + Gibson-Ashby/Kirchhoff Gate 1-2 structural fracture per sub-primitive and progressive body collapse, and spawn real tumbling multi-km 3D MPM rubble and glass shards."
+    config:
+      name: "schroeder_body_blast_fsi"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: shared-em-spectrum-sensor-dogfooding
+    kind: authority
+    severity: critical
+    incident: "Strict ULG Dogfooding (Rule 6): ULG Universes, ULG Workshop, and Unified MPM/Isosurface World Renderers must share ONE canonical overflow-safe Full-Spectrum EM Sensor spectral mapper (buildEmSensorWgsl in src/visualization/ulgEmSpectrumWgsl.js) and ONE strict-DOM dual-caret widget (mountEmSpectrumSensorWidget in src/demos/ulgEmSpectrumSensor.js) with bit-exact visible passthrough (em_sensor.z < 0.5) and zero innerHTML."
+    config:
+      name: "buildEmSensorWgsl"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+    forbidden_override:
+      pattern: "fn\\s+em_planck_response\\s*\\("

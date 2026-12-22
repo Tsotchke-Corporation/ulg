@@ -135,6 +135,7 @@ import {
   buildSphRenderSurfaceVerticesWebGpu,
   decodeSphRenderRows,
   extractSphRenderRowsWebGpu,
+  SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO,
   SPH_RENDER_ROW_MAX_VOLUME_RATIO_J,
   splitSphRenderFieldBySurface,
   summarizeSphResidentParticleUploadWebGpu,
@@ -14096,6 +14097,8 @@ export function resolveRenderFieldParticleRadiusPolicy({
     && smoothingLengthM > 0;
   const surfaceWideProductSupportEligible = reactionProductLiquidContinuityEligible
     && !hasRepresentativeParticleRadius;
+  const gasWithoutHostRadiusEligible = gasContinuityEligible
+    && !hasRepresentativeParticleRadius;
   const eligible = (
     h2oLiquidContinuityEligible
     || gasContinuityEligible
@@ -14103,7 +14106,7 @@ export function resolveRenderFieldParticleRadiusPolicy({
   )
     && source !== 'reaction-product-event-buffer'
     && hasSmoothingLength
-    && (hasRepresentativeParticleRadius || surfaceWideProductSupportEligible);
+    && (hasRepresentativeParticleRadius || surfaceWideProductSupportEligible || gasWithoutHostRadiusEligible);
   if (!eligible) {
     return {
       status: 'retained-particle-radius-no-liquid-continuity-floor',
@@ -14170,11 +14173,24 @@ export function resolveRenderFieldParticleRadiusPolicy({
       surfaceSupportRadiusM
     };
   }
+  // Gas render rows are capped at SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO * h
+  // (0.5 * h), and newly boiled / reaction-born gas surfaces start with zero host
+  // particles at t=0. Anchor the continuity denominator to the effective capped gas
+  // proxy radius so zero-count reaction gases (e.g. H2) and coarse-humidity gas
+  // surfaces never collapse to the 0.15 fallback or undersampled 1-voxel floors.
+  const effectiveRepresentativeRadiusM = gasContinuityEligible
+    ? (gasWithoutHostRadiusEligible
+      ? Math.max(1e-6, smoothingLengthM * SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO)
+      : Math.min(
+          representativeParticleRadiusM,
+          Math.max(1e-6, smoothingLengthM * SPH_RENDER_ROW_MAX_GAS_RADIUS_SMOOTHING_RATIO)
+        ))
+    : representativeParticleRadiusM;
   const targetIsoradiusM = Math.max(
-    representativeParticleRadiusM,
+    effectiveRepresentativeRadiusM,
     supportTargetIsoradiusM + samplingMarginM
   );
-  const continuityFloorScaleUnbounded = targetIsoradiusM / representativeParticleRadiusM;
+  const continuityFloorScaleUnbounded = targetIsoradiusM / effectiveRepresentativeRadiusM;
   const continuityFloorScaleMax = gasContinuityEligible
     ? SPH_GAS_CONTINUITY_RADIUS_SCALE_MAX
     : (reactionProductLiquidContinuityEligible
@@ -14198,7 +14214,9 @@ export function resolveRenderFieldParticleRadiusPolicy({
     continuityFloorScale,
     continuityFloorScaleUnbounded,
     continuityFloorScaleMax,
-    representativeParticleRadiusM,
+    representativeParticleRadiusM: hasRepresentativeParticleRadius
+      ? representativeParticleRadiusM
+      : null,
     smoothingLengthM,
     supportMultiplier,
     supportTargetIsoradiusM,
@@ -14211,15 +14229,17 @@ export function resolveRenderFieldParticleRadiusPolicy({
 export function renderFieldBatchNeedsAliasSafeResolution(batch = null) {
   const count = Math.max(0, Math.round(Number(batch?.count) || 0));
   const phase = String(batch?.phase || '').trim().toLowerCase();
+  if (phase === 'gas' || phase === 'vapor') {
+    // A participating gas volume is reconstructed from the smoothing
+    // support of comparatively sparse carrier particles, including resident
+    // steam and reaction-gas surfaces pre-registered at count == 0 before
+    // boiling or reaction birth. The old 16^3 steam field undersampled that
+    // support into faceted particle-sized islands.
+    return true;
+  }
   return count > 0 && (
     count <= SPH_SPARSE_SURFACE_RADIUS_SCALE_MAX_PARTICLES
     || batch?.source === 'merged-same-material-phase-render-surface'
-    // A participating gas volume is reconstructed from the smoothing
-    // support of comparatively sparse carrier particles. The old 16^3
-    // steam field undersampled that support into faceted particle-sized
-    // islands even when the optical closure itself was correct.
-    || phase === 'gas'
-    || phase === 'vapor'
   );
 }
 

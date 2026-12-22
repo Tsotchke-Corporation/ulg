@@ -526,7 +526,7 @@ struct RigidSubPrimMpm {
 @group(0) @binding(0) var<uniform> mp: MpmParams;
 @group(0) @binding(1) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(2) var<storage, read_write> rigid_bodies: array<RigidBodyStateMpm>;
-@group(0) @binding(3) var<storage, read> rigid_subs: array<RigidSubPrimMpm>;
+@group(0) @binding(3) var<storage, read_write> rigid_subs: array<RigidSubPrimMpm>;
 @group(0) @binding(4) var<storage, read_write> mpm_header: UnifiedMpmHeader;
 @group(0) @binding(5) var<storage, read_write> particles: array<UnifiedMpmParticle>;
 @group(0) @binding(6) var<storage, read_write> mpm_meta: array<UnifiedMpmMeta>;
@@ -544,13 +544,35 @@ fn mpm_q_mul(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
   );
 }
 
+fn mpm_q_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
+  let qn = normalize(select(vec4<f32>(0.0, 0.0, 0.0, 1.0), q, dot(q, q) > 1.0e-8));
+  return mat3x3<f32>(
+    mpm_q_rot(qn, vec3<f32>(1.0, 0.0, 0.0)),
+    mpm_q_rot(qn, vec3<f32>(0.0, 1.0, 0.0)),
+    mpm_q_rot(qn, vec3<f32>(0.0, 0.0, 1.0))
+  );
+}
+
+fn mpm_hash3(seed_in: u32) -> vec3<f32> {
+  var x = seed_in * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  x = (x >> 22u) ^ x;
+  var y = (seed_in + 1013904223u) * 747796405u + 2891336453u;
+  y = ((y >> ((y >> 28u) + 4u)) ^ y) * 277803737u;
+  y = (y >> 22u) ^ y;
+  var z = (seed_in + 2246822519u) * 747796405u + 2891336453u;
+  z = ((z >> ((z >> 28u) + 4u)) ^ z) * 277803737u;
+  z = (z >> 22u) ^ z;
+  return vec3<f32>(f32(x & 0xffffu), f32(y & 0xffffu), f32(z & 0xffffu)) * (1.0 / 65535.0);
+}
+
 @compute @workgroup_size(64)
 fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
   let bcnt = u32(max(0.0, round(mp.interact1.z)));
   if (bi >= bcnt || bi >= arrayLength(&rigid_bodies)) { return; }
   var b = rigid_bodies[bi];
-  // Already melted & transferred to continuum (or inactive)
+  // Already melted/fractured & transferred to continuum (or inactive)
   if (b.thermo.y < 0.05) { return; }
 
   let max_m = max(1u, arrayLength(&materials)) - 1u;
@@ -558,10 +580,13 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat = materials[mat_id];
   let t_melt = max(250.0, mat.thermo.x);
   let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
-  // Trigger mass-conserving rigid -> MPM liquid or vapor transition strictly AFTER full Gate 1-2 dh_fus is absorbed!
+  // Trigger mass-conserving rigid -> MPM transition on EITHER:
+  //   (1) full Gate 1-2 thermal melting/vaporization (ready_melt), OR
+  //   (2) mechanical structural collapse under supercritical blast/stress (ready_fracture: b.thermo.y <= 0.15)!
   let ready_melt = (b.thermo.w >= 0.999) || (b.thermo.x > t_melt + 1.0);
-  if (!ready_melt) { return; }
-  let is_vaporized = (b.thermo.w >= 1.999) || (b.thermo.x > t_boil_m + 1.0);
+  let ready_fracture = (!ready_melt) && (b.thermo.y <= 0.15);
+  if (!ready_melt && !ready_fracture) { return; }
+  let is_vaporized = ready_melt && ((b.thermo.w >= 1.999) || (b.thermo.x > t_boil_m + 1.0));
 
   let sub_off = u32(max(0.0, round(b.info.x)));
   let sub_cnt = max(1u, u32(max(0.0, round(b.info.y))));
@@ -569,7 +594,7 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (sub_off >= max_subs) { return; }
 
   let cap_lim = min(mp.counts.x, mpm_header.capacity);
-  let want = select(27u, 12u, is_vaporized);
+  let want = select(select(27u, 12u, is_vaporized), min(64u, max(24u, sub_cnt * 6u)), ready_fracture);
   var base_slot = cap_lim;
   var n_claimed = 0u;
   loop {
@@ -590,72 +615,243 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let m_p = mass_tot / f32(n_claimed);
   let rho0 = max(100.0, mat.mech.x);
   let vol0 = m_p / rho0;
-  let vis_r = clamp(pow(vol0 * 0.75, 1.0 / 3.0) * 1.45, 0.035, 0.16);
-  let h_half = max(0.02, 0.5 * pow(vol0, 1.0 / 3.0));
+  let vis_r_melt = clamp(pow(vol0 * 0.75, 1.0 / 3.0) * 1.45, 0.035, 0.16);
+  let h_half_melt = max(0.02, 0.5 * pow(vol0, 1.0 / 3.0));
+  let v_cm = select(vec3<f32>(0.0), b.lin_mom_drag.xyz / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
+  let inv_I = select(vec3<f32>(0.0), vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5)), b.pos_m.w > 0.01);
+  let q_inv = vec4<f32>(-b.quat.xyz, b.quat.w);
+  let w_b = mpm_q_rot(b.quat, mpm_q_rot(q_inv, b.ang_mom_drag.xyz) * inv_I);
+  let blast_vec = select(vec3<f32>(0.0), b.diag.xyz, ready_fracture && b.diag.w > 0.5);
+  let blast_spd = length(blast_vec);
+  let blast_dir = select(vec3<f32>(1.0, 0.2, 0.0), blast_vec / max(1.0e-4, blast_spd), blast_spd > 0.5);
+
+  var unspawned_cnt = 0u;
+  if (ready_fracture) {
+    for (var j = 0u; j < sub_cnt; j = j + 1u) {
+      let sj = min(max_subs - 1u, sub_off + j);
+      if (rigid_subs[sj].state.z < 1.5) { unspawned_cnt = unspawned_cnt + 1u; }
+    }
+  }
+
+  for (var k = 0u; k < n_claimed; k = k + 1u) {
+    let slot = base_slot + k;
+    var si = min(max_subs - 1u, sub_off + (k % sub_cnt));
+    if (ready_fracture && unspawned_cnt > 0u && unspawned_cnt < sub_cnt) {
+      let target_ord = k % unspawned_cnt;
+      var seen = 0u;
+      for (var j = 0u; j < sub_cnt; j = j + 1u) {
+        let sj = min(max_subs - 1u, sub_off + j);
+        if (rigid_subs[sj].state.z < 1.5) {
+          if (seen == target_ord) { si = sj; break; }
+          seen = seen + 1u;
+        }
+      }
+    }
+    let sub = rigid_subs[si];
+    let h3 = mpm_hash3(bi * 997u + k * 131u + si * 17u);
+    let sub_k = k / max(1u, select(sub_cnt, unspawned_cnt, ready_fracture && unspawned_cnt > 0u));
+    let ix = select(k % 3u, sub_k % 3u, ready_fracture);
+    let iy = select((k / 3u) % 3u, (sub_k / 3u) % 2u, ready_fracture);
+    let iz = select((k / 9u) % 3u, (sub_k / 6u) % 2u, ready_fracture);
+    let f3 = select(
+      vec3<f32>(f32(ix) - 1.0, f32(iy) - 1.0, f32(iz) - 1.0) * 0.55,
+      vec3<f32>((f32(ix) - 1.0) * 0.62 + (h3.x - 0.5) * 0.28, (f32(iy) - 0.5) * 0.95 + (h3.y - 0.5) * 0.25, (f32(iz) - 0.5) * 0.95 + (h3.z - 0.5) * 0.28),
+      ready_fracture
+    );
+    let wp_sub = b.pos_m.xyz + mpm_q_rot(b.quat, sub.lpos_shape.xyz);
+    let wq_sub = mpm_q_mul(b.quat, sub.lquat);
+    let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
+    var p_world = wp_sub + mpm_q_rot(wq_sub, lp);
+    let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
+
+    if (ready_fracture) {
+      let sc_s = max(vec3<f32>(0.04), sub.scale_inner.xyz);
+      let h_chunk = clamp(sc_s * vec3<f32>(0.36, 0.44, 0.42) * (vec3<f32>(0.72) + h3 * 0.48), vec3<f32>(0.045), vec3<f32>(3.4));
+      let r_floor = clamp(min(h_chunk.x, min(h_chunk.y, h_chunk.z)), 0.03, 2.5);
+      p_world.y = max(mp.scale_fric.y + r_floor, p_world.y);
+      let rel_c = p_world - b.pos_m.xyz;
+      let rel_dir = select(blast_dir, normalize(rel_c), length(rel_c) > 0.05);
+      let v_burst = blast_vec * (0.68 + 0.52 * h3.x)
+        + rel_dir * (0.28 * blast_spd + 4.0)
+        + vec3<f32>((h3.x - 0.5) * 0.35, 0.24 + 0.36 * h3.y, (h3.z - 0.5) * 0.35) * max(12.0, blast_spd);
+      let v_pt = clamp(v_cm + cross(w_b, rel_c) + v_burst, vec3<f32>(-140.0), vec3<f32>(140.0));
+      let r_sub = mpm_q_to_mat3(wq_sub);
+      let omega_t = (h3 - vec3<f32>(0.5)) * clamp(2.8 + blast_spd * 0.12, 2.5, 11.0);
+
+      var pt: UnifiedMpmParticle;
+      pt.pos_m = vec4<f32>(p_world, m_p);
+      pt.vel_v0 = vec4<f32>(v_pt, max(1.0e-5, 8.0 * h_chunk.x * h_chunk.y * h_chunk.z));
+      pt.f0_j = vec4<f32>(r_sub[0], 1.0);
+      pt.f1_ep = vec4<f32>(r_sub[1], 0.25);
+      pt.f2_r = vec4<f32>(r_sub[2], r_floor);
+      pt.c0_mf = vec4<f32>(omega_t, 0.0); // Solid fractured structural rubble (melt_f = 0.0) with ballistic spin in c0!
+      pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.96);
+      pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(300.0, b.thermo.x));
+      particles[slot] = pt;
+
+      var mt: UnifiedMpmMeta;
+      mt.mat_id = s_mat_id;
+      mt.body_id = 4u + bi;
+      mt.flags = 0u;
+      mt.source_elem_idx = 0xffffffffu;
+      mpm_meta[slot] = mt;
+
+      var gm: UnifiedMpmCellGeom;
+      gm.half_ext = vec4<f32>(h_chunk, 0.0);
+      gm.orient = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+      mpm_geom[slot] = gm;
+    } else {
+      // Exact momentum-conserving radial vaporization expansion velocity when a body has paid
+      // full Gate 1-2 dh_fus + dh_vap past T_boil (e.g. prompt-critical fission excursion or fireball flash!):
+      var v_exp = vec3<f32>(0.0);
+      if (is_vaporized || b.thermo.x > t_boil_m) {
+        let r_out_v = p_world - b.pos_m.xyz;
+        let r_out_len = length(r_out_v);
+        if (r_out_len > 1.0e-4) {
+          let cp_m = max(120.0, mat.thermo.z);
+          let spd_exp = min(24.0, max(4.5, sqrt(max(0.0, 2.0 * cp_m * max(50.0, b.thermo.x - t_boil_m) * 0.14))));
+          v_exp = (r_out_v / r_out_len) * spd_exp;
+        }
+      }
+      let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-28.0), vec3<f32>(28.0));
+
+      var pt: UnifiedMpmParticle;
+      pt.pos_m = vec4<f32>(p_world, m_p);
+      pt.vel_v0 = vec4<f32>(v_pt, vol0);
+      pt.f0_j = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+      pt.f1_ep = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+      pt.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r_melt);
+      pt.c0_mf = vec4<f32>(0.0, 0.0, 0.0, select(clamp(b.thermo.w, 1.0, 1.99), 2.0, is_vaporized)); // Continuous 1st-Law phase handoff (1.0..1.99 boiling liquid, 2.0 vapor!)
+      pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+      pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(t_melt + 5.0, b.thermo.x));
+      particles[slot] = pt;
+
+      var mt: UnifiedMpmMeta;
+      mt.mat_id = s_mat_id;
+      mt.body_id = 4u + bi;
+      mt.flags = select(0u, 32u, is_vaporized); // bit 5 (32u) = dispersing vaporized gas puff (never splats as floor puddle!)
+      mt.source_elem_idx = 0xffffffffu;
+      mpm_meta[slot] = mt;
+
+      var gm: UnifiedMpmCellGeom;
+      gm.half_ext = vec4<f32>(h_half_melt, h_half_melt, h_half_melt, 0.0);
+      gm.orient = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+      mpm_geom[slot] = gm;
+    }
+  }
+
+  if (ready_fracture) {
+    for (var j = 0u; j < sub_cnt; j = j + 1u) {
+      let sj = min(max_subs - 1u, sub_off + j);
+      rigid_subs[sj].state.z = 2.0;
+    }
+  }
+
+  // Zero rigid body intactness & mass so PPF contact + voxel raster + rigid renderer immediately hand off!
+  // Preserve phaseState in b.thermo.w (0.0 = mechanically fractured solid rubble, 1.0 = melted liquid, 2.0 = vaporized gas/plasma).
+  b.thermo.y = 0.0;
+  b.thermo.w = select(select(1.0, 2.0, is_vaporized), 0.0, ready_fracture);
+  b.pos_m.w = 0.0;
+  b.lin_mom_drag = vec4<f32>(0.0);
+  b.ang_mom_drag = vec4<f32>(0.0);
+  rigid_bodies[bi] = b;
+}
+
+// Companion component-level spawner: when an individual fragile sub-primitive (e.g. glass facade, thin roof deck,
+// rooftop mast) exceeds its Gate 1-2 Kirchhoff plate / Gibson-Ashby fracture limit (sub.state.z in [1.0, 1.5))
+// while its stronger parent steel/concrete skeleton remains standing, blow that sub-primitive out into live
+// tumbling 3D MPM shards without destroying the intact skeleton!
+@compute @workgroup_size(64)
+fn mpm_spawn_fractured_subs(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let si = gid.x;
+  let scnt = u32(max(0.0, round(mp.interact1.w)));
+  if (si >= scnt || si >= arrayLength(&rigid_subs)) { return; }
+  var sub = rigid_subs[si];
+  if (sub.state.z < 1.0 || sub.state.z >= 1.5) { return; }
+
+  let bi = u32(max(0.0, round(sub.sub_meta.x)));
+  if (bi >= arrayLength(&rigid_bodies)) { return; }
+  let b = rigid_bodies[bi];
+  // If whole parent body collapsed/melted, mpm_spawn_melted_rigid handles all remaining subs cleanly.
+  if (b.thermo.y <= 0.15) { return; }
+
+  let cap_lim = min(mp.counts.x, mpm_header.capacity);
+  let want = 8u;
+  var base_slot = cap_lim;
+  var n_claimed = 0u;
+  loop {
+    let cur = atomicLoad(&mpm_header.active_count);
+    if (cur >= cap_lim) { break; }
+    let avail = min(want, cap_lim - cur);
+    let claim = atomicCompareExchangeWeak(&mpm_header.active_count, cur, cur + avail);
+    if (claim.exchanged) {
+      base_slot = cur;
+      n_claimed = avail;
+      break;
+    }
+  }
+  rigid_subs[si].state.z = 2.0;
+  if (n_claimed == 0u) { return; }
+  atomicAdd(&mpm_header.spawned_count, n_claimed);
+
+  let max_m = max(1u, arrayLength(&materials)) - 1u;
+  let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
+  let mat = materials[s_mat_id];
+  let sc_s = max(vec3<f32>(0.03), sub.scale_inner.xyz);
+  let v_sub_est = 8.0 * sc_s.x * sc_s.y * sc_s.z;
+  let m_p = max(0.05, (v_sub_est * max(100.0, mat.mech.x) * 0.08) / f32(n_claimed));
+  let wp_sub = b.pos_m.xyz + mpm_q_rot(b.quat, sub.lpos_shape.xyz);
+  let wq_sub = mpm_q_mul(b.quat, sub.lquat);
+  let r_sub = mpm_q_to_mat3(wq_sub);
   let v_cm = select(vec3<f32>(0.0), b.lin_mom_drag.xyz / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
   let inv_I = select(vec3<f32>(0.0), vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5)), b.pos_m.w > 0.01);
   let q_inv = vec4<f32>(-b.quat.xyz, b.quat.w);
   let w_b = mpm_q_rot(b.quat, mpm_q_rot(q_inv, b.ang_mom_drag.xyz) * inv_I);
 
+  let b_vec = select(vec3<f32>(1.0, 0.15, 0.0) * max(10.0, sub.state.w), b.diag.xyz, b.diag.w > 0.5 && length(b.diag.xyz) > 0.5);
+  let b_spd = max(length(b_vec), max(8.0, sub.state.w));
+  let b_dir = normalize(select(vec3<f32>(1.0, 0.15, 0.0), b_vec, length(b_vec) > 0.5));
+
   for (var k = 0u; k < n_claimed; k = k + 1u) {
     let slot = base_slot + k;
-    let si = min(max_subs - 1u, sub_off + (k % sub_cnt));
-    let sub = rigid_subs[si];
-    let ix = k % 3u;
-    let iy = (k / 3u) % 3u;
-    let iz = (k / 9u) % 3u;
-    let f3 = vec3<f32>(f32(ix) - 1.0, f32(iy) - 1.0, f32(iz) - 1.0) * 0.55;
-    let wp_sub = b.pos_m.xyz + mpm_q_rot(b.quat, sub.lpos_shape.xyz);
-    let wq_sub = mpm_q_mul(b.quat, sub.lquat);
-    let lp = f3 * max(vec3<f32>(0.02), sub.scale_inner.xyz);
-    let p_world = wp_sub + mpm_q_rot(wq_sub, lp);
-    // Exact momentum-conserving radial vaporization expansion velocity when a body has paid
-    // full Gate 1-2 dh_fus + dh_vap past T_boil (e.g. prompt-critical fission excursion or fireball flash!):
-    var v_exp = vec3<f32>(0.0);
-    if (is_vaporized || b.thermo.x > t_boil_m) {
-      let r_out_v = p_world - b.pos_m.xyz;
-      let r_out_len = length(r_out_v);
-      if (r_out_len > 1.0e-4) {
-        let cp_m = max(120.0, mat.thermo.z);
-        let spd_exp = min(24.0, max(4.5, sqrt(max(0.0, 2.0 * cp_m * max(50.0, b.thermo.x - t_boil_m) * 0.14))));
-        v_exp = (r_out_v / r_out_len) * spd_exp;
-      }
-    }
-    let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-28.0), vec3<f32>(28.0));
-    let s_mat_id = min(max_m, u32(max(0.0, round(sub.sub_meta.y))));
+    let h3 = mpm_hash3(si * 733u + k * 97u + bi * 29u);
+    let ix = k % 2u;
+    let iy = (k / 2u) % 2u;
+    let iz = (k / 4u) % 2u;
+    let f3 = vec3<f32>((f32(ix) - 0.5) * 0.96, (f32(iy) - 0.5) * 0.96, (f32(iz) - 0.5) * 0.96);
+    var p_world = wp_sub + mpm_q_rot(wq_sub, f3 * sc_s);
+    let h_chunk = clamp(sc_s * vec3<f32>(0.44, 0.44, 0.44) * (vec3<f32>(0.76) + h3 * 0.36), vec3<f32>(0.04), vec3<f32>(2.6));
+    let r_floor = clamp(min(h_chunk.x, min(h_chunk.y, h_chunk.z)), 0.03, 2.0);
+    p_world.y = max(mp.scale_fric.y + r_floor, p_world.y);
+    let rel_c = p_world - b.pos_m.xyz;
+    let v_shard = b_dir * (b_spd * (0.72 + 0.48 * h3.x))
+      + vec3<f32>((h3.x - 0.5) * 0.4, 0.22 + 0.35 * h3.y, (h3.z - 0.5) * 0.4) * b_spd;
+    let v_pt = clamp(v_cm + cross(w_b, rel_c) + v_shard, vec3<f32>(-140.0), vec3<f32>(140.0));
+    let omega_t = (h3 - vec3<f32>(0.5)) * clamp(3.5 + b_spd * 0.14, 3.0, 14.0);
 
     var pt: UnifiedMpmParticle;
     pt.pos_m = vec4<f32>(p_world, m_p);
-    pt.vel_v0 = vec4<f32>(v_pt, vol0);
-    pt.f0_j = vec4<f32>(1.0, 0.0, 0.0, 1.0);
-    pt.f1_ep = vec4<f32>(0.0, 1.0, 0.0, 0.0);
-    pt.f2_r = vec4<f32>(0.0, 0.0, 1.0, vis_r);
-    pt.c0_mf = vec4<f32>(0.0, 0.0, 0.0, select(clamp(b.thermo.w, 1.0, 1.99), 2.0, is_vaporized)); // Continuous 1st-Law phase handoff (1.0..1.99 boiling liquid, 2.0 vapor!)
-    pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(t_melt + 5.0, b.thermo.x));
+    pt.vel_v0 = vec4<f32>(v_pt, max(1.0e-5, 8.0 * h_chunk.x * h_chunk.y * h_chunk.z));
+    pt.f0_j = vec4<f32>(r_sub[0], 1.0);
+    pt.f1_ep = vec4<f32>(r_sub[1], 0.3);
+    pt.f2_r = vec4<f32>(r_sub[2], r_floor);
+    pt.c0_mf = vec4<f32>(omega_t, 0.0);
+    pt.c1_dm = vec4<f32>(0.0, 0.0, 0.0, 0.96);
+    pt.c2_t = vec4<f32>(0.0, 0.0, 0.0, max(300.0, b.thermo.x));
     particles[slot] = pt;
 
     var mt: UnifiedMpmMeta;
     mt.mat_id = s_mat_id;
     mt.body_id = 4u + bi;
-    mt.flags = select(0u, 32u, is_vaporized); // bit 5 (32u) = dispersing vaporized gas puff (never splats as floor puddle!)
+    mt.flags = 0u;
     mt.source_elem_idx = 0xffffffffu;
     mpm_meta[slot] = mt;
 
     var gm: UnifiedMpmCellGeom;
-    gm.half_ext = vec4<f32>(h_half, h_half, h_half, 0.0);
+    gm.half_ext = vec4<f32>(h_chunk, 0.0);
     gm.orient = vec4<f32>(1.0, 0.0, 0.0, 0.0);
     mpm_geom[slot] = gm;
   }
-
-  // Zero rigid body intactness & mass so PPF contact + voxel raster + rigid renderer immediately hand off!
-  // Preserve phaseState in b.thermo.w (1.0 = melted liquid, 2.0 = vaporized gas/plasma) for honest telemetry.
-  b.thermo.y = 0.0;
-  b.thermo.w = select(1.0, 2.0, is_vaporized);
-  b.pos_m.w = 0.0;
-  b.lin_mom_drag = vec4<f32>(0.0);
-  b.ang_mom_drag = vec4<f32>(0.0);
-  rigid_bodies[bi] = b;
 }
 `;
 
@@ -1506,14 +1702,18 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
   var t_grid_sum = 0.0;
   var t_w_sum = 0.0;
 
+  let is_rubble_ballistic = is_free_ballistic_out && (p.c1_dm.w >= 0.65) && (p.c0_mf.w < 0.45);
+  var omega_r = select(vec3<f32>(0.0), p.c0_mf.xyz, is_rubble_ballistic);
+
   if (is_free_ballistic_out) {
     // Seamless unbounded GPU ballistic flight outside the crisp MPM core grid (ZERO invisible box wall!):
-    // exact gravity, aerodynamic drag, and unilateral Coulomb floor splash/friction at y = floorYM!
+    // exact gravity, aerodynamic drag, 3D tumbling spin for solid structural rubble, and unilateral floor contact!
     v_new = p.vel_v0.xyz;
     v_new.y += mp.spacing_g.w * dt;
     v_new *= exp(-max(0.0, mp.scale_fric.w) * dt);
     let spd_b = length(v_new);
-    if (spd_b > 65.0) { v_new *= (65.0 / spd_b); }
+    let spd_cap = select(65.0, 160.0, is_rubble_ballistic);
+    if (spd_b > spd_cap) { v_new *= (spd_cap / spd_b); }
   } else {
     for (var a = 0; a < 3; a = a + 1) {
       let ix = u32(clamp(bx + a, 0, i32(nx) - 1));
@@ -1707,7 +1907,11 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dom_min = mp.origin_dt.xyz + margin;
     let dom_max = mp.origin_dt.xyz + vec3<f32>(f32(nx - 1u), f32(ny - 1u), f32(nz - 1u)) * mp.spacing_g.xyz - margin;
     let allow_unbounded_flight = (melt_f >= 0.45 || dmg >= 0.65) && (mp.obs0.z <= 0.0);
-    let y_lo = select(min(max(dom_min.y, mp.scale_fric.y), dom_max.y), mp.scale_fric.y + max(0.012, p.f2_r.w * 0.45), allow_unbounded_flight);
+    let y_lo = select(
+      min(max(dom_min.y, mp.scale_fric.y), dom_max.y),
+      mp.scale_fric.y + select(max(0.012, p.f2_r.w * 0.45), max(0.025, p.f2_r.w), is_rubble_ballistic),
+      allow_unbounded_flight
+    );
     if (!allow_unbounded_flight) {
       if (pos_next.x <= dom_min.x) { pos_next.x = dom_min.x; v_new.x = max(0.0, v_new.x); }
       else if (pos_next.x >= dom_max.x) { pos_next.x = dom_max.x; v_new.x = min(0.0, v_new.x); }
@@ -1716,32 +1920,39 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (pos_next.z <= dom_min.z) { pos_next.z = dom_min.z; v_new.z = max(0.0, v_new.z); }
       else if (pos_next.z >= dom_max.z) { pos_next.z = dom_max.z; v_new.z = min(0.0, v_new.z); }
     } else {
-      // Unilateral physical floor contact + Coulomb ground friction across unbounded arena
+      // Unilateral physical floor contact + inelastic rubble bounce + Coulomb ground friction across multi-km arena
       if (pos_next.y <= y_lo) {
         pos_next.y = y_lo;
+        let g_norm = max(0.0, -mp.spacing_g.w);
+        let mu_f = max(0.0, mp.scale_fric.z) * select(1.0, 1.45, is_rubble_ballistic);
         if (v_new.y < 0.0) {
           let dv_n = -v_new.y;
-          v_new.y = 0.0;
-          let mu_f = max(0.0, mp.scale_fric.z);
+          if (is_rubble_ballistic && dv_n > 2.2) {
+            v_new.y = dv_n * 0.22;
+            omega_r = omega_r * 0.55 + vec3<f32>(v_new.z, 0.0, -v_new.x) * 0.08;
+          } else {
+            v_new.y = 0.0;
+            if (is_rubble_ballistic) { omega_r *= exp(-8.0 * dt); }
+          }
           let vt_len = length(vec2<f32>(v_new.x, v_new.z));
           if (vt_len > 1.0e-5) {
-            let s_t = max(0.0, 1.0 - mu_f * (dv_n + 9.81 * dt) / vt_len);
+            let s_t = max(0.0, 1.0 - mu_f * (dv_n + g_norm * dt) / vt_len);
             v_new.x *= s_t;
             v_new.z *= s_t;
           }
         } else {
-          let mu_f = max(0.0, mp.scale_fric.z);
+          if (is_rubble_ballistic) { omega_r *= exp(-8.0 * dt); }
           let vt_len = length(vec2<f32>(v_new.x, v_new.z));
           if (vt_len > 1.0e-5) {
-            let s_t = max(0.0, 1.0 - mu_f * 9.81 * dt / vt_len);
+            let s_t = max(0.0, 1.0 - mu_f * g_norm * dt / vt_len);
             v_new.x *= s_t;
             v_new.z *= s_t;
           }
         }
       }
-      pos_next.x = clamp(pos_next.x, -240.0, 240.0);
-      pos_next.y = min(pos_next.y, 180.0);
-      pos_next.z = clamp(pos_next.z, -240.0, 240.0);
+      pos_next.x = clamp(pos_next.x, -12000.0, 12000.0);
+      pos_next.y = min(pos_next.y, 6000.0);
+      pos_next.z = clamp(pos_next.z, -12000.0, 12000.0);
     }
     if (mp.obs0.z > 0.0 && pos_next.y < mp.obs0.w && p.pos_m.y < mp.obs0.w) {
       let prev_r = length(vec2<f32>(p.pos_m.x - mp.obs0.x, p.pos_m.z - mp.obs0.y));
@@ -1762,6 +1973,19 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     p.pos_m = vec4<f32>(pos_next, mass);
 
+    if (is_rubble_ballistic) {
+      let skew_w = mat3x3<f32>(
+        vec3<f32>(0.0, omega_r.z, -omega_r.y),
+        vec3<f32>(-omega_r.z, 0.0, omega_r.x),
+        vec3<f32>(omega_r.y, -omega_r.x, 0.0)
+      );
+      let I_mat = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+      F_new = mat3_polar_rot((I_mat + dt * skew_w) * F_new);
+      J_new = 1.0;
+      c0 = omega_r;
+      c1 = vec3<f32>(0.0);
+      c2 = vec3<f32>(0.0);
+    } else {
     let C_mat = mat3x3<f32>(c0, c1, c2);
     let I_mat = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
     let F_trial = (I_mat + dt * C_mat) * F_new;
@@ -1841,6 +2065,7 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
         let j3 = pow(J_new, 1.0 / 3.0);
         F_new = mat3x3<f32>(vec3<f32>(j3, 0.0, 0.0), vec3<f32>(0.0, j3, 0.0), vec3<f32>(0.0, 0.0, j3));
       }
+    }
     }
   }
 
@@ -2759,6 +2984,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     ]
   });
   let spawnRigidPipe = null;
+  let spawnSubPipe = null;
   let spawnRigidBg = null;
   if (hasRigidMeltSpawn && spawnRigidMod) {
     const spawnRigidBgl = device.createBindGroupLayout({
@@ -2766,17 +2992,23 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
       ]
     });
+    const spawnRigidPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [spawnRigidBgl] });
     spawnRigidPipe = device.createComputePipeline({
       label: `${world.label}-mpm-spawn-rigid-pipe`,
-      layout: device.createPipelineLayout({ bindGroupLayouts: [spawnRigidBgl] }),
+      layout: spawnRigidPipeLayout,
       compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_melted_rigid' }
+    });
+    spawnSubPipe = device.createComputePipeline({
+      label: `${world.label}-mpm-spawn-sub-pipe`,
+      layout: spawnRigidPipeLayout,
+      compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_fractured_subs' }
     });
     spawnRigidBg = device.createBindGroup({
       layout: spawnRigidBgl,
@@ -3150,6 +3382,11 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         pass.setPipeline(spawnRigidPipe);
         pass.setBindGroup(0, spawnRigidBg);
         pass.dispatchWorkgroups(Math.max(1, Math.ceil(state.rigidBodyCount / 64)));
+      }
+      if (spawnSubPipe && spawnRigidBg && state.rigidSubCount > 0) {
+        pass.setPipeline(spawnSubPipe);
+        pass.setBindGroup(0, spawnRigidBg);
+        pass.dispatchWorkgroups(Math.max(1, Math.ceil(state.rigidSubCount / 64)));
       }
       for (let s = 0; s < state.substeps; s += 1) {
         pass.setPipeline(clearGridPipe);

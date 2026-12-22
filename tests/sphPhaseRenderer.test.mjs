@@ -3286,6 +3286,38 @@ test('gas render fields use alias-safe resolution and a bounded smoothing-suppor
   assert.ok(policy.resolvedScale <= SPH_GAS_CONTINUITY_RADIUS_SCALE_MAX);
 });
 
+test('zero-count gas and vapor render batches keep alias-safe resolution and smoothing-support continuity radius', () => {
+  const steamBatch = {
+    material: 'h2o',
+    phase: 'gas',
+    source: 'resident-known-phase-surface',
+    count: 0,
+    representativeParticleRadiusM: null,
+    smoothingLengthM: 0.248
+  };
+  const vaporBatch = {
+    ...steamBatch,
+    phase: 'vapor'
+  };
+  assert.equal(renderFieldBatchNeedsAliasSafeResolution(steamBatch), true);
+  assert.equal(renderFieldBatchNeedsAliasSafeResolution(vaporBatch), true);
+  assert.equal(renderFieldBatchNeedsAliasSafeResolution({ ...steamBatch, phase: 'liquid' }), false);
+
+  const policy = resolveRenderFieldParticleRadiusPolicy({
+    batch: steamBatch,
+    requestedScale: 1,
+    isolation: 24,
+    subtract: 10,
+    resolution: 64,
+    fieldPadding: 0.22,
+    refEdgeM: 4
+  });
+  assert.equal(policy.status, 'gas-vapor-continuity-floor-applied');
+  assert.equal(policy.eligible, true);
+  assert.equal(policy.floorApplied, true);
+  assert.ok(policy.resolvedScale >= 1.0 && policy.resolvedScale <= SPH_GAS_CONTINUITY_RADIUS_SCALE_MAX);
+});
+
 test('resident render surfaces canonicalize fluorine aliases by stable material identity', () => {
   const fluorineProperties = {
     phases: [{ name: 'gas', densityKgPerM3: 1.696 }],

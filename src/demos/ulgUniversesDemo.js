@@ -7,6 +7,14 @@
 // double-float symplectic N-body gravity.
 
 import { initUlgExoWebTuiBridge } from './ulgExoWebTuiBridge.js';
+import {
+  EM_LOG10_MAX,
+  EM_LOG10_MIN,
+  EM_LOG10_SPAN,
+  EM_SENSOR_PRESETS,
+  createDefaultEmSensorState,
+  formatEmWavelengthShort
+} from './ulgEmSpectrumSensor.js';
 const exoBridge = initUlgExoWebTuiBridge({ labId: 'universes', title: 'ULG Universes (40-OOM)' });
 import { attachWebGpuUncapturedErrorTelemetry } from '../runtime/webgpuDeviceLimits.js';
 import {
@@ -755,38 +763,9 @@ export async function mountUlgUniversesDemo() {
   const abductedSpecimens = [];
   const collectedMaterialSamples = [];
 
-  // Full-Spectrum Dual-Caret EM Sensor Stack (`10^-13 m` Gamma -> `10^1 m` Radio mapped onto human visible spectrum).
+  // Full-Spectrum Dual-Caret EM Sensor Stack (`10^-13 m` Gamma -> `10^1 m` Radio, shared via `ulgEmSpectrumSensor.js`).
   // When `active === false` (Human Visible default `[-6.42, -6.12]`), shaders execute bit-exact passthrough!
-  const EM_LOG10_MIN = -13.0;
-  const EM_LOG10_MAX = 1.0;
-  const EM_LOG10_SPAN = EM_LOG10_MAX - EM_LOG10_MIN;
-  const EM_SENSOR_PRESETS = {
-    vis:   { min: -6.42, max: -6.12, active: false, label: '👁 Human Visible (380–750 nm)' },
-    jwst:  { min: -6.00, max: -4.70, active: true,  label: '🔭 JWST NIRCam / MIRI IR (1–20 μm)' },
-    ir:    { min: -5.45, max: -4.60, active: true,  label: '🔥 Thermal IR (3.5–25 μm)' },
-    uv:    { min: -7.90, max: -6.50, active: true,  label: '⚡ UV / Aurora (12–320 nm)' },
-    xray:  { min: -12.0, max: -8.20, active: true,  label: '☢️ X-Ray / Gamma (1 pm–6 nm)' },
-    radio: { min: -1.10, max:  0.80, active: true,  label: '📡 21 cm Radio / Synchrotron (8 cm–6 m)' },
-    cmb:   { min: -3.20, max: -2.00, active: true,  label: '🌌 CMB / mm Microwave (0.6–10 mm)' }
-  };
-  const emSensorState = {
-    log10LambdaMin: -6.42,
-    log10LambdaMax: -6.12,
-    active: false,
-    gain: 1.0,
-    preset: 'vis'
-  };
-
-  function formatEmWavelengthShort(log10M) {
-    const m = Math.pow(10, log10M);
-    if (m < 1e-11) return `${(m * 1e12).toFixed(1)} pm`;
-    if (m < 1e-9) return `${(m * 1e12).toFixed(0)} pm`;
-    if (m < 1e-6) return `${(m * 1e9).toFixed(0)} nm`;
-    if (m < 1e-3) return `${(m * 1e6).toFixed(1)} μm`;
-    if (m < 1e-1) return `${(m * 1e3).toFixed(1)} mm`;
-    if (m < 1.0) return `${(m * 1e2).toFixed(1)} cm`;
-    return `${m.toFixed(1)} m`;
-  }
+  const emSensorState = createDefaultEmSensorState();
 
   function syncEmSensorUi() {
     const pMin = Math.max(0, Math.min(1, (emSensorState.log10LambdaMin - EM_LOG10_MIN) / EM_LOG10_SPAN)) * 100;

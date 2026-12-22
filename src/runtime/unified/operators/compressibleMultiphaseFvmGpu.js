@@ -796,6 +796,12 @@ struct VoxelFvmParams {
   p2: vec4<f32>,
   // xyz = finer child exclusion maxM (m), w = has_child (1.0 if this coarse level has a finer Schroeder child)
   p3: vec4<f32>,
+  // x = chart_scale_m (SI m per chart unit; exact 1.0 at lab L=0, scales vertical hydrostatic head dP_si/dy_chart = -rho*g*L0!), yzw = reserved
+  p4: vec4<f32>,
+  // xyz = live vaporized-core radiative fireball center (m), w = spherical photosphere radius r_rad (m)
+  rad0: vec4<f32>,
+  // x = conserved radiative heating density q_rad (W/m^3), y = radiative condensation aerosol rate (kg/(m^3*s)), z = reserved, w = active (1.0/0.0)
+  rad1: vec4<f32>,
 };
 
 const VF_SIGMA_SB: f32 = 5.670374419e-8;
@@ -1090,9 +1096,9 @@ fn step_voxel_fvm_fsi(
           let v_t_vec = v_rel - n_in * dot(v_rel, n_in);
           let f_deflect = n_in * (1.35 * rho_c * v_n_in * v_n_in * area_eff);
           let f_skin = v_t_vec * (0.25 * rho_c * length(v_t_vec) * area_eff);
-          let is_open_blast = (cav_id < 0.5) && (eos_mode == 0u) && (p_c > 3.0e5 || t_c > 1200.0 || length(u_c) > 100.0);
-          let f_aero_cap = select(2.5e3, 2.5e5, is_open_blast);
-          let f_tot_cap = select(3.2e3, 5.0e5, is_open_blast);
+          let is_open_blast = (cav_id < 0.5) && (eos_mode == 0u) && (rho_h2o_c < 1.0e-3) && (p_c > 3.0e5 || t_c > 1200.0 || length(u_c) > 100.0);
+          let f_aero_cap = select(2.5e3, max(2.5e5, 8.0e5 * area_eff), is_open_blast);
+          let f_tot_cap = select(3.2e3, max(5.0e5, 2.0e6 * area_eff), is_open_blast);
           let q_face_cap = select(5.0e6, 2.0e9, is_open_blast);
           let f_aero = clamp(f_deflect + f_skin, vec3<f32>(-f_aero_cap), vec3<f32>(f_aero_cap));
           dc0 = dc0 - vec4<f32>(0.0, f_aero / dvol);
@@ -1217,6 +1223,13 @@ fn step_voxel_fvm_fsi(
               }
             }
           }
+          // Strictly symmetric per-face 3D explicit CFL limiter (max(|s_l|, |s_r|) is bit-identical across L<->R):
+          // guarantees F(L->R) == -F(R->L) exact mass/momentum/energy conservation and prevents unsplit CFL blowup
+          // & Cartesian diamond artifacts at high dt/Mach while staying strictly 1.000000 on all subsonic flows!
+          let s_face_max = max(abs(s_l), abs(s_r));
+          let cfl_face_lim = min(1.0, 0.28 / max(1.0e-6, s_face_max * dt * inv_d[f]));
+          flux0 = flux0 * cfl_face_lim;
+          flux1 = flux1 * cfl_face_lim;
           let t_face = 0.5 * (t_c + t_n);
           // Physical gas thermal conductivity: real dry air is ~0.03-0.15 W/(m*K) (NOT 1.2 W/(m*K), which diffused
           // hot rising fireballs away in 100 ms!); keep 1.2 W/(m*K) for wet steam/IC cylinder-wall mixing.
@@ -1243,14 +1256,15 @@ fn step_voxel_fvm_fsi(
         }
       }
 
-      // Exact hydrostatic-perturbation buoyancy (rho_c - rho_amb) * g_y:
+      // Exact hydrostatic-perturbation buoyancy (rho_c - rho_amb) * g_y * chart_scale_m:
       //   - Quiescent uniform-pressure air (rho_c == rho_amb) -> 0.000 N (eliminates t=0 room-air collapse & resting-object wiggle!)
-      //   - Liquid H2O (880 vs 1.2 kg/m^3) -> 99.86% full gravity
+      //   - Liquid H2O (998 vs 1.2 kg/m^3) -> exact Pascal hydrostatic pressure gradient dP_si/dy_chart = -rho * g_si * L0!
       //   - Superheated fireball/smoke (rho_c << rho_amb) -> true physical Archimedes upward lift driving a rising toroidal mushroom cloud!
       //   - Vacuum (p_amb <= 100 Pa) -> rho_amb = 0 (exact free-fall)
       let rho_amb_b = select(0.0, clamp(grid.mode_p.y / (287.0 * max(200.0, grid.mode_p.z)), 0.0, 20.0), grid.mode_p.y > 100.0);
       let drho_buoy = rho_c - rho_amb_b;
-      dc0.z = dc0.z + drho_buoy * grid.spacing_g.w;
+      let g_hydro = grid.spacing_g.w * max(1.0e-6, vf.p4.x);
+      dc0.z = dc0.z + drho_buoy * g_hydro;
 
       // Physical photosphere-limited radiative cooling of superheated open-air fireball (> 1,200 K) +
       // post-shock vaporized-metal/oxide condensation aerosol strictly inside the rising buoyant fireball (P < 3.5 bar)
@@ -1270,27 +1284,72 @@ fn step_voxel_fvm_fsi(
         let q_rad_max = max(0.0, (e_int_r - rho_c * cv_r * 1400.0) * 0.65);
         q_rad_cool = min(q_rad_raw, q_rad_max);
       }
-      dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * grid.spacing_g.w + q_wall_sum - q_rad_cool;
+      dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * g_hydro + q_wall_sum - q_rad_cool;
 
-      // Physical scorched-ground stem dust entrainment strictly on the finest core level (vf.p3.w < 0.5) directly
-      // underneath the rising hot fireball & its converging ground-level afterwind inflow: ZERO empty-air smoke
-      // creation on outer levels L1..L7! All smoke reaching L1..L7 arrives strictly via conservative HLLC-LM advection!
-      if (gid.y == 0u && !cell_is_wet_h2o && cav_id < 0.5 && vf.p3.w < 0.5 && grid.mode_p.y > 1000.0) {
+      // Physical scorched-ground stem & Mach-stem blast dust entrainment along y = 0 (strictly outside any finer
+      // Schroeder child box so ground dust is never double-counted, and strictly 0 in calm ambient air!):
+      //   - On L0 (vf.p3.w < 0.5): hot crater (> 390 K) or converging warm afterwind underneath the rising fireball
+      //   - On outer Schroeder levels L1..L_k (vf.p3.w > 0.5, outside child): genuine supersonic Mach-stem ground
+      //     scour (> 18 m/s) or scorching fireball ground contact (> 420 K), driving a realistic expanding dust skirt!
+      let p_cell_c = vf_cell_center(gid.x, gid.y, gid.z);
+      let in_child_cell = (vf.p3.w > 0.5) && all(p_cell_c >= vf.p2.xyz) && all(p_cell_c <= vf.p3.xyz);
+
+      // Conserved prompt radiative-fireball transport on outer Schroeder levels (L2..L_k, dx >= 0.5 m, strictly outside
+      // near-field L0/L1 where exact 3D neutronics + HLLC already drive the 1.75 m blast arena, and inset by 1 coarse
+      // cell so the Berger-Colella prolongation buffer ring stays seamlessly continuous — ZERO level-cut seams!).
+      let in_child_rad = (vf.p3.w > 0.5)
+        && all(p_cell_c >= vf.p2.xyz + vec3<f32>(dx, 0.0, dz))
+        && all(p_cell_c <= vf.p3.xyz - vec3<f32>(dx, dy, dz));
+      if (vf.rad1.w > 0.5 && vf.p3.w > 0.5 && dx >= 0.5 && !in_child_rad && !cell_is_wet_h2o && cav_id < 0.5 && grid.mode_p.y > 1000.0) {
+        let d_rad_v = p_cell_c - vf.rad0.xyz;
+        let r_rad_s = max(1.0, vf.rad0.w);
+        let r2_norm = dot(d_rad_v, d_rad_v) / (r_rad_s * r_rad_s);
+        if (r2_norm < 7.5) {
+          let w_rad = exp(-r2_norm);
+          let e_ke_rf = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
+          let e_int_rf = max(0.0, cin.cons1.x - e_ke_rf);
+          let cv_rf = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+          let e_cap_rf = rho_c * cv_rf * 46000.0;
+          let q_rad_in = min(vf.rad1.x * w_rad, max(0.0, e_cap_rf - e_int_rf) / max(1.0e-4, dt));
+          dc1.x = dc1.x + q_rad_in;
+          // Condense vaporized oxide/dust primarily in the outer radiative cooling mantle (r2_norm > 0.35)
+          // so the 15,000-45,000 K incandescent fireball core glows brilliantly inside its billowing cloud shell!
+          let mantle_w = smoothstep(0.25, 1.10, r2_norm) * exp(-max(0.0, r2_norm - 0.55) * 0.65);
+          if (aer_c < rho_c * 0.45 && mantle_w > 0.01) {
+            d_aer = d_aer + vf.rad1.y * mantle_w;
+          }
+        }
+      }
+      if (gid.y == 0u && !cell_is_wet_h2o && cav_id < 0.5 && !in_child_cell && grid.mode_p.y > 1000.0) {
         let u_xz = length(vec2<f32>(u_c.x, u_c.z));
-        let hot_crater = t_c > 390.0;
-        let warm_afterwind = (t_c > 335.0) && (u_c.y > 1.0) && (u_xz > 1.0);
+        let is_coarse_outer = vf.p3.w > 0.5;
+        let hot_crater = t_c > select(390.0, 420.0, is_coarse_outer);
+        let warm_afterwind = select(
+          (t_c > 335.0) && (u_c.y > 1.0) && (u_xz > 1.0),
+          (u_xz > 18.0) && (p_c > grid.mode_p.y * 1.06 || t_c > 350.0),
+          is_coarse_outer
+        );
         if ((hot_crater || warm_afterwind) && aer_c < rho_c * 0.55) {
-          let therm_drive = max(0.0, (t_c - 390.0) / 1100.0);
-          let wind_drive = select(0.0, clamp((u_xz - 0.8) * 0.07 * clamp(u_c.y * 0.3, 0.25, 1.8), 0.0, 1.4), warm_afterwind);
+          let therm_drive = max(0.0, (t_c - select(390.0, 420.0, is_coarse_outer)) / 1100.0);
+          let wind_drive = select(
+            0.0,
+            select(
+              clamp((u_xz - 0.8) * 0.07 * clamp(u_c.y * 0.3, 0.25, 1.8), 0.0, 1.4),
+              clamp((u_xz - 18.0) * 0.018, 0.0, 2.2),
+              is_coarse_outer
+            ),
+            warm_afterwind
+          );
           let scour_boost = 1.0 + clamp(u_xz * 0.04, 0.0, 2.2);
-          d_aer = d_aer + clamp((therm_drive * 1.4 * scour_boost + wind_drive) / max(0.05, dy), 0.0, 6.0);
+          let dy_ent = select(max(0.05, dy), max(0.5, min(dy, 4.0)), is_coarse_outer);
+          d_aer = d_aer + clamp((therm_drive * 1.4 * scour_boost + wind_drive) / dy_ent, 0.0, 6.0);
         }
       }
 
       var next0 = cin.cons0 + dc0 * dt;
       var next1 = cin.cons1 + dc1 * dt;
       let rho_was_low = next0.x < 0.05;
-      next0.x = clamp(next0.x, 0.05, 1100.0);
+      next0.x = clamp(next0.x, 0.05, 1200.0);
       let v_new = next0.yzw / next0.x;
       let v_mag = length(v_new);
       if (v_mag > v_cap) { next0 = vec4<f32>(next0.x, v_new * (v_cap / v_mag) * next0.x); }
@@ -1333,7 +1392,18 @@ fn step_voxel_fvm_fsi(
           let drho_feed = (rho_target - rho_h2o_now) * clamp(dt * 1.8, 0.0, 0.12);
           let t_feed = max(395.0, min(465.0, t_c));
           let e_feed_spec = 4186.0 * (t_feed - 273.15);
-          next0.x = clamp(next0.x + drho_feed, 0.05, 1100.0);
+          next0.x = clamp(next0.x + drho_feed, 0.05, 1200.0);
+          next1.x = next1.x + drho_feed * e_feed_spec;
+        }
+      } else if (cav_id > 0.5 && cav_id < 1.5 && eos_mode == 0u && cin.aux.x > 950.0 && t_c < 350.0 && grid.spacing_g.w < -0.5) {
+        // Constant-head gravity-fed liquid H2O reservoir inflow (maintains seeded hydrostatic head cin.aux.x under gravity;
+        // strictly dormant at 0g or in heated boilers where cin.aux.x <= 880!)
+        let rho_target = cin.aux.x;
+        let rho_h2o_now = max(0.0, next0.x - next1.z - next1.w);
+        if (rho_h2o_now < rho_target * 0.995) {
+          let drho_feed = (rho_target - rho_h2o_now) * clamp(dt * 14.0, 0.0, 0.35);
+          let e_feed_spec = 4186.0 * max(10.0, t_c - 273.15);
+          next0.x = clamp(next0.x + drho_feed, 0.05, 1200.0);
           next1.x = next1.x + drho_feed * e_feed_spec;
         }
       }
@@ -1427,7 +1497,7 @@ function createSolidVoxelFvmOperator(world, {
         layout: bgl,
         entries: [
           { binding: 0, resource: hdrRes },
-          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 64 } },
+          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 112 } },
           { binding: 2, resource: voxRes },
           { binding: 3, resource: { buffer: dummyBodiesBuf } },
           { binding: 4, resource: fIn },
@@ -1447,13 +1517,14 @@ function createSolidVoxelFvmOperator(world, {
     cflAcousticCap: Math.max(120.0, Number(cflAcousticCap) || 450.0),
     liveMaxWaveSpeedMs: 0.0,
     liveMaxWindSpeedMs: 0.0,
+    radFireball: null,
     enableEshkolClosures: Boolean(enableEshkolClosures),
     active: Boolean(active),
     _resolvedSubsteps: 16,
     _syncSlices: 1,
     _levelPlan: []
   };
-  const pArr = new Float32Array(16);
+  const pArr = new Float32Array(28);
   let disposed = false;
 
   return Object.freeze({
@@ -1498,8 +1569,9 @@ function createSolidVoxelFvmOperator(world, {
             : 180.0;
           const maxStableDt = (0.24 * minDx) / (cCap + vCap);
           const minSub = safeDt < 0.004 ? 2 : (i === 0 ? 8 : 4);
-          // Berger-Colella dyadic subcycling budget: fine core gets up to 512, coarser levels need half as many per level!
-          const maxSub = Math.max(8, Math.floor((anySupersonic ? 512 : 384) / Math.max(1, 1 << Math.min(4, Math.max(0, i)))));
+          // Berger-Colella dyadic subcycling budget: fine core gets up to 512, coarser levels keep >= 16-64 substeps
+          // so supersonic blast waves & buoyant plumes propagate cleanly across multi-km Schroeder levels!
+          const maxSub = Math.max(16, Math.floor((anySupersonic ? 512 : 384) / Math.max(1, 1 << Math.min(3, Math.max(0, i)))));
           const rawTotalSub = Math.min(maxSub, Math.max(minSub, Math.ceil(safeDt / maxStableDt)));
           // Force even substeps per slice so every level starts & ends synchronously in fluidAtlasA (ping === 0)!
           const subPerSlice = Math.max(2, Math.ceil((rawTotalSub / syncSlices) / 2) * 2);
@@ -1507,6 +1579,11 @@ function createSolidVoxelFvmOperator(world, {
           const subDt = safeDt / totalSub;
           const hasParent = i + 1 < nLevels ? 1.0 : 0.0;
           const hasChild = i > 0 ? 1.0 : 0.0;
+          const fvmChartScaleM = Number.isFinite(Number(w.chartScaleM)) && Number(w.chartScaleM) > 0
+            ? Number(w.chartScaleM)
+            : 1.0;
+          const rf = state.radFireball;
+          const rfOn = rf && rf.active > 0.5 ? 1.0 : 0.0;
           pArr.set([
             subDt,
             1.0 / totalSub,
@@ -1517,7 +1594,10 @@ function createSolidVoxelFvmOperator(world, {
             Math.min(1.0, (subDt * totalSub) / safeDt),
             vCap,
             lv.childMinM[0], lv.childMinM[1], lv.childMinM[2], hasParent,
-            lv.childMaxM[0], lv.childMaxM[1], lv.childMaxM[2], hasChild
+            lv.childMaxM[0], lv.childMaxM[1], lv.childMaxM[2], hasChild,
+            fvmChartScaleM, 0.0, 0.0, 0.0,
+            rfOn > 0.5 ? (rf.cx || 0) : 0, rfOn > 0.5 ? (rf.cy || 0) : 0, rfOn > 0.5 ? (rf.cz || 0) : 0, rfOn > 0.5 ? Math.max(1.0, rf.rRadM || 1.0) : 1.0,
+            rfOn > 0.5 ? Math.max(0, rf.qRadWm3 || 0) : 0, rfOn > 0.5 ? Math.max(0, rf.aerRate || 0) : 0, 0.0, rfOn
           ]);
           device.queue.writeBuffer(paramsBuf, lv.slotIdx * PARAM_STRIDE, pArr);
           plan.push({ slotIdx: lv.slotIdx, subPerSlice });
@@ -1540,6 +1620,11 @@ function createSolidVoxelFvmOperator(world, {
       state._resolvedSubsteps = nSub;
       state._syncSlices = 1;
       state._levelPlan = [];
+      const fvmChartScaleM = Number.isFinite(Number(w.chartScaleM)) && Number(w.chartScaleM) > 0
+        ? Number(w.chartScaleM)
+        : 1.0;
+      const rf = state.radFireball;
+      const rfOn = rf && rf.active > 0.5 ? 1.0 : 0.0;
       pArr.set([
         subDt,
         1.0 / nSub,
@@ -1550,7 +1635,10 @@ function createSolidVoxelFvmOperator(world, {
         Math.min(1.0, (subDt * nSub) / safeDt),
         vCap,
         1e9, 1e9, 1e9, 0.0,
-        -1e9, -1e9, -1e9, 0.0
+        -1e9, -1e9, -1e9, 0.0,
+        fvmChartScaleM, 0.0, 0.0, 0.0,
+        rfOn > 0.5 ? (rf.cx || 0) : 0, rfOn > 0.5 ? (rf.cy || 0) : 0, rfOn > 0.5 ? (rf.cz || 0) : 0, rfOn > 0.5 ? Math.max(1.0, rf.rRadM || 1.0) : 1.0,
+        rfOn > 0.5 ? Math.max(0, rf.qRadWm3 || 0) : 0, rfOn > 0.5 ? Math.max(0, rf.aerRate || 0) : 0, 0.0, rfOn
       ]);
       device.queue.writeBuffer(paramsBuf, 0, pArr);
     },

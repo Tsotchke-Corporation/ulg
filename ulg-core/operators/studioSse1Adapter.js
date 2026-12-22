@@ -37,8 +37,18 @@ import {
   tagWebGpuBufferDevice
 } from '../../src/runtime/sph/sphGpuDeviceIdentity.js';
 import {
+  adoptSphGpuParticleDispersedMediumOpticsSidecar,
   ensureSphGpuParticleBufferSetBorrowLifecycle
 } from '../../src/runtime/sph/sphGpuBuffers.js';
+import {
+  createSphDispersedMediumOpticsProducerWebGpuEncoderStage,
+  issueSphDispersedMediumOpticsProducerAdoptionClaim
+} from '../../src/runtime/sph/sphDispersedMediumOpticsProducerGpu.js';
+import {
+  registerFreshDispersedMediumOpticsReplacement,
+  sphDispersedMediumOpticsMatchesParticleUpload,
+  transferTopologyStableSphDispersedMediumOpticsOwnership
+} from '../../src/runtime/sph/sphMlsMpmOpticsAndContinuation.js';
 import {
   createGpuReadbackTelemetry
 } from '../../src/runtime/sph/sphGpuReadbackTelemetry.js';
@@ -425,8 +435,23 @@ fn studio_unpack_state_mech(@builtin(global_invocation_id) gid: vec3<u32>) {
   dst_mech[mb + 15u] = c0_v.z;
   dst_mech[mb + 16u] = c1_0.z;
   dst_mech[mb + 17u] = c2_0.z;
-  dst_mech[mb + 18u] = f0_j.w;
-  dst_mech[mb + 19u] = vel_v0.w;
+  let is_gas_mech = (pos_m.w > 0.0) && ((row.nuc2.y >= 2.5) || (vap_f > 0.5));
+  let pb_mech = ad_phase_bounds(row, ap.cfg.z);
+  let r_base_mech = max(1.0e-5, f1_r.w);
+  let v_ref_sphere = (4.0 / 3.0) * 3.14159265 * r_base_mech * r_base_mech * r_base_mech;
+  let v0_init_mech = select(v_ref_sphere, src_mech[mb + 19u], src_mech[mb + 19u] > 1.0e-12);
+  // Sub-boiling unexpanded ambient humidity (e.g. 50% RH room air displaced by a cold splash)
+  // must not trigger adiabatic Wilson expansion mist from transient incompressible air-wake J wiggle.
+  // Boiling steam (vel_v0.w >> v0_init_mech or temp_k >= t_boil) and cold-ceiling condensation
+  // (vap_f < 1.0 -> equilibrium_condensate > 0) remain 100% active.
+  let is_sub_boil_unexp = (row.nuc2.y < 2.5) && (vel_v0.w <= 1.05 * v0_init_mech) && (temp_k < pb_mech.y - 5.0);
+  let v_live_mech = max(1.0e-12, vel_v0.w * select(max(f0_j.w, 0.25), 1.0, is_sub_boil_unexp));
+  let j_exp_mech = clamp(v_live_mech / max(v0_init_mech, 1.0e-12), 0.25, 64.0);
+  // Anchor gas expansion ratio J_exp to immutable initial rest volume v0_init_mech so
+  // quiescent 50% RH ambient humidity stays J=1.0 (clear air) while boiling steam and
+  // reaction-born gases expand smoothly J: 1 -> 64 with V0 * J == V_live conserved.
+  dst_mech[mb + 18u] = select(f0_j.w, j_exp_mech, is_gas_mech);
+  dst_mech[mb + 19u] = select(vel_v0.w, v0_init_mech, is_gas_mech);
 }
 `;
 
@@ -488,10 +513,18 @@ fn studio_unpack_thermo(@builtin(global_invocation_id) gid: vec3<u32>) {
     phase_id = 2.0;
   }
 
-  let rho_sol = select(row.mech.x, row.em.x, row.em.x > 0.0);
-  let rho_liq = select(row.mech.x, row.em.y, row.em.y > 0.0);
-  let rho_gas = select(max(0.1, row.mech.x * 1e-3), row.em.z, row.em.z > 0.0);
-  let rho_eff = max(0.05, f_sol * rho_sol + f_liq * rho_liq + f_gas * rho_gas);
+  let rho_sol = max(10.0, select(row.mech.x, row.em.x, row.em.x > 0.0));
+  let rho_liq = max(10.0, select(row.mech.x, row.em.y, row.em.y > 0.0));
+  let rho_gas_ref = max(0.05, select(max(0.1, row.mech.x * 1e-3), row.em.z, row.em.z > 0.0));
+  let r_spec_t = select(287.0, max(10.0, row.nuc.y), row.nuc.y > 1.0);
+  let rho_gas_t = select(
+    rho_gas_ref,
+    clamp(ap.cfg.z / max(r_spec_t * temp_k, 1.0), 0.01, 500.0),
+    ap.cfg.z > 100.0
+  );
+  // Amagat volume-additive mixture density: 1/rho_eff = f_sol/rho_sol + f_liq/rho_liq + f_gas/rho_gas(T, P)
+  let v_spec_mix = (f_sol / rho_sol) + (f_liq / rho_liq) + (f_gas / rho_gas_t);
+  let rho_eff = max(0.01, 1.0 / max(v_spec_mix, 1.0e-6));
 
   let opt_id = select(src_thermo[tb + 0u], row.nuc2.x, row.nuc2.x > 0.5);
 
@@ -506,7 +539,16 @@ fn studio_unpack_thermo(@builtin(global_invocation_id) gid: vec3<u32>) {
   dst_thermo[tb + 8u] = src_thermo[tb + 8u];
   dst_thermo[tb + 9u] = select(src_thermo[tb + 9u], f2_p.w, f2_p.w > 0.0);
   dst_thermo[tb + 10u] = src_thermo[tb + 10u];
-  dst_thermo[tb + 11u] = select(f1_r.w, src_thermo[tb + 11u], src_thermo[tb + 11u] > 1e-6);
+  let r_base = select(f1_r.w, src_thermo[tb + 11u], src_thermo[tb + 11u] > 1e-6);
+  let rho_cond_r = max(10.0, mix(rho_sol, rho_liq, melt_f));
+  let r_cond = pow((3.0 * max(1.0e-12, pos_m.w)) / (4.0 * 3.14159265 * rho_cond_r), 1.0 / 3.0);
+  // Conserve physical parcel radius across condensation (29 g humidity shrinks to ~1.5 cm droplet)
+  // while keeping rest r_base on gas rows so render rows combine volume(r_base) * J_exp cleanly.
+  var r_out = r_base;
+  if (f_gas < 0.5 && r_cond < r_base * 0.85) {
+    r_out = min(r_base, r_cond * 1.15);
+  }
+  dst_thermo[tb + 11u] = r_out;
 }
 `;
 
@@ -858,15 +900,21 @@ function resolveLawEnvelopeForArgs(args, sseOpts) {
         ? Number(sseOpts.ambientTempK)
         : 293.15));
   const rawAmbPressurePa = [
-    env?.pressurePa,
-    env?.totalPressurePa,
+    sseOpts.ambientPressurePa,
     args.ambientPressurePa,
-    sseOpts.ambientPressurePa
+    env?.pressurePa,
+    env?.totalPressurePa
   ].filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
     .map((v) => Number(v))
     .find((v) => Number.isFinite(v) && v >= 0);
+  const eosEnabled = sseOpts.enableEos !== undefined
+    ? Boolean(sseOpts.enableEos)
+    : ((lawGroups?.eos !== false) && (args.internalPressureScale !== 0));
+  const pressureEnabled = sseOpts.enablePressure !== undefined
+    ? Boolean(sseOpts.enablePressure)
+    : ((lawGroups?.pressure !== false) && (args.internalPressureScale !== 0));
   const ambientPressurePa = rawAmbPressurePa != null
-    ? Math.max(0.0, rawAmbPressurePa)
+    ? ((rawAmbPressurePa === 0 && !thermalEnabled && !pressureEnabled) ? 101325.0 : Math.max(0.0, rawAmbPressurePa))
     : 101325.0;
   const ambientAirRhoKgM3 = ambientAirEnabled && ambientPressurePa > 0
     ? Math.max(0.0, Math.min(20.0, ambientPressurePa / (287.05 * Math.max(50.0, ambientTempK))))
@@ -877,12 +925,6 @@ function resolveLawEnvelopeForArgs(args, sseOpts) {
   const ambientNucleiNorm = ambientAirEnabled && Number.isFinite(rawNuclei) && rawNuclei > 0
     ? Math.max(0, Math.min(2.0, rawNuclei / 500.0))
     : (ambientAirEnabled ? 0.5 : 0.0);
-  const eosEnabled = sseOpts.enableEos !== undefined
-    ? Boolean(sseOpts.enableEos)
-    : (lawGroups?.eos !== false);
-  const pressureEnabled = sseOpts.enablePressure !== undefined
-    ? Boolean(sseOpts.enablePressure)
-    : ((lawGroups?.pressure !== false) && (args.internalPressureScale !== 0));
   const radiationEnabled = thermalEnabled
     && (sseOpts.enableRadiation !== false)
     && (lawGroups?.radiation !== false);
@@ -1026,6 +1068,29 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       0.0
     ];
   const gravityY = gravityVec[1];
+  // First-principles acoustic-hydrostatic Mach CFL internal substepping:
+  // Explicit MLS-MPM caps numerical sound speed at c_s = 0.29 * dx / dt_sub. When a caller
+  // requests a large implicit-sized timestep (e.g. dt = 8 ms on a 6 m tank where gravity-wave
+  // speed v_grav = sqrt(g * H/2) = 5.4 m/s approaches c_s = 7.25 m/s, Ma = 0.75), subdivide
+  // internally inside the SAME single GPUCommandEncoder & queue.submit() so Ma <= 0.22
+  // (keeping hydrostatic compression < 4%) while preserving logical stepCount & simTimeS!
+  const domainHeightM = Array.isArray(args.boxDimsM) && Number(args.boxDimsM[1]) > 0
+    ? Number(args.boxDimsM[1])
+    : (mpmGrid.ny * mpmGrid.dy);
+  const gMag = Math.hypot(gravityVec[0], gravityVec[1], gravityVec[2]);
+  const vGrav = Math.sqrt(gMag * 0.5 * Math.max(mpmGrid.dy, domainHeightM));
+  const dxMin = Math.min(mpmGrid.dx, mpmGrid.dy, mpmGrid.dz);
+  const cSoundAtDt = dt > 0 ? (0.29 * dxMin / Math.max(1e-6, dt)) : Infinity;
+  const explicitSubstepsOverride = Number.isFinite(Number(sseOpts.internalSubstepsPerStep)) && Number(sseOpts.internalSubstepsPerStep) >= 1
+    ? Math.max(1, Math.min(8, Math.trunc(Number(sseOpts.internalSubstepsPerStep))))
+    : null;
+  const internalSubstepsPerStep = explicitSubstepsOverride ?? (
+    (lawEnv.mechEnabled && lawEnv.eosEnabled && dt > 0 && vGrav > 1.0 && cSoundAtDt < 3.5 * vGrav)
+      ? Math.max(1, Math.min(8, Math.ceil((4.5 * vGrav) / Math.max(1e-6, cSoundAtDt))))
+      : 1
+  );
+  const effectiveSubDt = dt / internalSubstepsPerStep;
+  const maxLogicalStepsPerChunk = Math.max(1, Math.floor(MAX_SSE1_SUBSTEPS_PER_ENCODE / internalSubstepsPerStep));
   const ambientTempK = lawEnv.ambientTempK;
   const ambientPressurePa = lawEnv.ambientPressurePa;
   const ambientAirRhoKgM3 = lawEnv.ambientAirRhoKgM3;
@@ -1073,6 +1138,26 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
   let arenaFromCache = false;
   let submitWallMs = 0;
   let auditReadbackFn = null;
+  let dispersedOpticsStage = null;
+
+  const terminalLineage = advanceLineage(sourceSphUpload, args.sphParticleState, stepCount);
+  const phaseCarrierPlan =
+    sourceSphUpload.phaseCarrierPlan
+    ?? args.sphParticleState?.phaseCarrierPlan
+    ?? sourceMlsUpload.phaseCarrierPlan
+    ?? args.mlsMpmParticleState?.phaseCarrierPlan
+    ?? null;
+  const deferIdentityTransfer = Boolean(
+    args.deferContinuationOwnershipTransfer === true && sourceSphUpload.identityBuffer
+  );
+  const hasLiveSourceDispersedOptics = Boolean(
+    sourceSphUpload?.dispersedMediumOptics
+    && sphDispersedMediumOpticsMatchesParticleUpload(sourceSphUpload)
+  );
+  const resolvedDispersedSeedRows =
+    args.dispersedMediumOpticsSeedRows?.rows
+    ?? args.dispersedMediumOpticsSeedRows
+    ?? null;
 
   try {
     nextStateBuffer = device.createBuffer({
@@ -1191,7 +1276,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       const op = createCanonicalEshkolMpmOperator(world, {
         mode: 'sse1',
         wgslSource,
-        substeps: Math.min(stepCount, MAX_SSE1_SUBSTEPS_PER_ENCODE),
+        substeps: Math.min(MAX_SSE1_SUBSTEPS_PER_ENCODE, stepCount * internalSubstepsPerStep),
         precision,
         repWeight: Number(sseOpts.repWeight) || 1.0,
         preloadedSoa: true,
@@ -1261,9 +1346,11 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     const hasPostFluidChunk = typeof args.onPostFluidChunk === 'function';
     const chunkSchedule = [];
     if (hasPostFluidChunk) {
+      // Strict 1:1 lockstep interleaved fluid <-> rigid coupling by default so rigid bodies
+      // never double-step against frozen fluid positions inside a single chunk.
       const requestedChunk = Math.max(
         1,
-        Math.min(stepCount, MAX_SSE1_SUBSTEPS_PER_ENCODE, Math.trunc(Number(sseOpts.solidCouplingChunkSubsteps) || 2))
+        Math.min(stepCount, maxLogicalStepsPerChunk, Math.trunc(Number(sseOpts.solidCouplingChunkSubsteps) || 1))
       );
       let chunkSteps = 1;
       for (let d = requestedChunk; d >= 1; d -= 1) {
@@ -1274,12 +1361,12 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       }
       const nC = Math.max(1, Math.trunc(stepCount / chunkSteps));
       for (let c = 0; c < nC; c += 1) chunkSchedule.push(chunkSteps);
-    } else if (stepCount <= MAX_SSE1_SUBSTEPS_PER_ENCODE) {
+    } else if (stepCount <= maxLogicalStepsPerChunk) {
       chunkSchedule.push(stepCount);
     } else {
       let rem = stepCount;
       while (rem > 0) {
-        const take = Math.min(MAX_SSE1_SUBSTEPS_PER_ENCODE, rem);
+        const take = Math.min(maxLogicalStepsPerChunk, rem);
         chunkSchedule.push(take);
         rem -= take;
       }
@@ -1309,7 +1396,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     arena.world.gravityY = gravityY;
     arena.world.gravityVec = gravityVec;
     arena.op.setParams({
-      substeps: chunkSchedule[0],
+      substeps: chunkSchedule[0] * internalSubstepsPerStep,
       repWeight: Number(sseOpts.repWeight) || 1.0,
       ambientTempK,
       ambientPressurePa,
@@ -1333,8 +1420,11 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       arena.gate2Op.resetState();
     }
     if (arena.gate2Op) {
-      arena.gate2Op.prepareSubstep(dt, wallBoundary, {
+      arena.gate2Op.prepareSubstep(effectiveSubDt, wallBoundary, {
         ambientPressurePa,
+        ambientTempK,
+        ambientHumidity,
+        ambientAirEnabled: lawEnv.ambientAirEnabled,
         thermalEnabled: lawEnv.thermalEnabled,
         reactionsEnabled: lawEnv.reactionsEnabled,
         pressureEnabled: lawEnv.pressureEnabled,
@@ -1478,14 +1568,53 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       if (arena.gate2Op && readPolytopeAudit) {
         auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
       }
+      if (
+        !hasLiveSourceDispersedOptics
+        && phaseCarrierPlan?.phaseLaneCount === 4
+        && nextThermoBuffer
+        && sourceSphUpload.identityBuffer
+        && typeof sourceSphUpload.identityRevision === 'string'
+        && sourceSphUpload.identityRevision.length > 0
+        && args.dispersedMediumOpticalClosureTable
+        && resolvedDispersedSeedRows
+      ) {
+        dispersedOpticsStage = createSphDispersedMediumOpticsProducerWebGpuEncoderStage({
+          device,
+          phaseCarrierPlan,
+          particleCount,
+          particleLineage: {
+            particleCount,
+            topologyEpoch: terminalLineage.topologyEpoch,
+            identityRevision: sourceSphUpload.identityRevision,
+            identityBuffer: sourceSphUpload.identityBuffer
+          },
+          preTransferStateBuffer: sourceSphUpload.stateBuffer,
+          preTransferThermoBuffer: sourceSphUpload.thermoBuffer,
+          postTransferStateBuffer: nextStateBuffer,
+          postTransferThermoBuffer: nextThermoBuffer,
+          priorOptics: null,
+          seedOpticsRows: resolvedDispersedSeedRows,
+          opticalClosureTable: args.dispersedMediumOpticalClosureTable,
+          opticalClosureGpuTable: args.dispersedMediumOpticalClosureGpuTable ?? null,
+          label: 'ulg2-studio-sse1-dispersed-medium-optics'
+        });
+        dispersedOpticsStage.encode(encoder);
+      }
       device.queue.submit([encoder.finish()]);
+      if (dispersedOpticsStage) {
+        dispersedOpticsStage.markSubmittedWork({
+          commandSubmissionCount: 1,
+          owningCommandSubmissionOrdinal: 1,
+          submittedStepCount: stepCount
+        });
+      }
     } else {
       for (let c = 0; c < numChunks; c += 1) {
         const thisChunkSteps = chunkSchedule[c];
         const isLastChunk = c === numChunks - 1;
         const activePackBg = c === 0 ? packBg : chunkRepackBg;
         const doUnpack = isLastChunk || hasPostFluidChunk;
-        arena.op.setParams({ substeps: thisChunkSteps });
+        arena.op.setParams({ substeps: thisChunkSteps * internalSubstepsPerStep });
         const encoder = device.createCommandEncoder({ label: `ulg2-studio-sse1-chunk-${c}` });
         arena.op.encode(encoder, arena.world, dt * thisChunkSteps, {
           readTelemetry: false,
@@ -1537,7 +1666,47 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
         if (isLastChunk && arena.gate2Op && readPolytopeAudit) {
           auditReadbackFn = arena.gate2Op.scheduleAuditReadback(encoder);
         }
+        if (
+          isLastChunk
+          && !hasLiveSourceDispersedOptics
+          && phaseCarrierPlan?.phaseLaneCount === 4
+          && nextThermoBuffer
+          && sourceSphUpload.identityBuffer
+          && typeof sourceSphUpload.identityRevision === 'string'
+          && sourceSphUpload.identityRevision.length > 0
+          && args.dispersedMediumOpticalClosureTable
+          && resolvedDispersedSeedRows
+        ) {
+          dispersedOpticsStage = createSphDispersedMediumOpticsProducerWebGpuEncoderStage({
+            device,
+            phaseCarrierPlan,
+            particleCount,
+            particleLineage: {
+              particleCount,
+              topologyEpoch: terminalLineage.topologyEpoch,
+              identityRevision: sourceSphUpload.identityRevision,
+              identityBuffer: sourceSphUpload.identityBuffer
+            },
+            preTransferStateBuffer: sourceSphUpload.stateBuffer,
+            preTransferThermoBuffer: sourceSphUpload.thermoBuffer,
+            postTransferStateBuffer: nextStateBuffer,
+            postTransferThermoBuffer: nextThermoBuffer,
+            priorOptics: null,
+            seedOpticsRows: resolvedDispersedSeedRows,
+            opticalClosureTable: args.dispersedMediumOpticalClosureTable,
+            opticalClosureGpuTable: args.dispersedMediumOpticalClosureGpuTable ?? null,
+            label: 'ulg2-studio-sse1-dispersed-medium-optics'
+          });
+          dispersedOpticsStage.encode(encoder);
+        }
         device.queue.submit([encoder.finish()]);
+        if (isLastChunk && dispersedOpticsStage) {
+          dispersedOpticsStage.markSubmittedWork({
+            commandSubmissionCount: numChunks,
+            owningCommandSubmissionOrdinal: numChunks,
+            submittedStepCount: stepCount
+          });
+        }
       }
     }
     submitWallMs = performance.now() - t0;
@@ -1546,6 +1715,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     arena.lastNextThermoBuffer = nextThermoBuffer || sourceSphUpload.thermoBuffer;
     arena.needsSolidRepack = hasPostFluidChunk || sseOpts.hasNuclearSources === true || args.hasNuclearSources === true;
   } catch (err) {
+    try { dispersedOpticsStage?.cleanupConstructionFailure?.(); } catch { /* noop */ }
     if (!arenaFromCache && !persistResidentArena) {
       disposeArenaEntry(arena);
     }
@@ -1583,6 +1753,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      try { dispersedOpticsStage?.cleanupSubmittedWork?.(); } catch { /* noop */ }
       if (!persistResidentArena) {
         disposeArenaEntry(arena);
       }
@@ -1600,21 +1771,10 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
       } else {
         device.queue.onSubmittedWorkDone().then(cleanup, cleanup);
       }
-    } else if (!persistResidentArena) {
+    } else if (!persistResidentArena || dispersedOpticsStage) {
       device.queue.onSubmittedWorkDone().then(cleanup, cleanup);
     }
   }
-
-  const terminalLineage = advanceLineage(sourceSphUpload, args.sphParticleState, stepCount);
-  const phaseCarrierPlan =
-    sourceSphUpload.phaseCarrierPlan
-    ?? args.sphParticleState?.phaseCarrierPlan
-    ?? sourceMlsUpload.phaseCarrierPlan
-    ?? args.mlsMpmParticleState?.phaseCarrierPlan
-    ?? null;
-  const deferIdentityTransfer = Boolean(
-    args.deferContinuationOwnershipTransfer === true && sourceSphUpload.identityBuffer
-  );
 
   const prevSimTimeS = Number.isFinite(Number(sourceSphUpload?.time))
     ? Number(sourceSphUpload.time)
@@ -1651,11 +1811,50 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
   delete nextSphUpload.exactMassBuffer;
   delete nextSphUpload.exactMassLedger;
   delete nextSphUpload.exactEnergyRows;
-  delete nextSphUpload.dispersedMediumOptics;
-  delete nextSphUpload.ownsDispersedMediumOpticsBuffer;
-  delete nextSphUpload.dispersedMediumOpticsBuffer;
-  delete nextSphUpload.dispersedMediumOpticsSidecar;
-  ensureSphGpuParticleBufferSetBorrowLifecycle(nextSphUpload);
+  if (dispersedOpticsStage) {
+    delete nextSphUpload.dispersedMediumOptics;
+    delete nextSphUpload.ownsDispersedMediumOpticsBuffer;
+    delete nextSphUpload.dispersedMediumOpticsBuffer;
+    delete nextSphUpload.dispersedMediumOpticsAuthority;
+    delete nextSphUpload.dispersedMediumOpticsRowCount;
+    delete nextSphUpload.dispersedMediumOpticsRowStrideFloats;
+    delete nextSphUpload.dispersedMediumOpticsBufferByteLength;
+    delete nextSphUpload.dispersedMediumOpticsSidecar;
+    ensureSphGpuParticleBufferSetBorrowLifecycle(nextSphUpload);
+    const producerClaim = issueSphDispersedMediumOpticsProducerAdoptionClaim(dispersedOpticsStage.result);
+    adoptSphGpuParticleDispersedMediumOpticsSidecar(
+      device,
+      producerClaim,
+      dispersedOpticsStage.outputBuffer,
+      { sourceSphUpload: nextSphUpload }
+    );
+  } else if (hasLiveSourceDispersedOptics) {
+    nextSphUpload.dispersedMediumOptics = sourceSphUpload.dispersedMediumOptics;
+    nextSphUpload.dispersedMediumOpticsAuthority = sourceSphUpload.dispersedMediumOpticsAuthority;
+    nextSphUpload.dispersedMediumOpticsBuffer = sourceSphUpload.dispersedMediumOpticsBuffer;
+    nextSphUpload.dispersedMediumOpticsRowCount = sourceSphUpload.dispersedMediumOpticsRowCount;
+    nextSphUpload.dispersedMediumOpticsRowStrideFloats = sourceSphUpload.dispersedMediumOpticsRowStrideFloats;
+    nextSphUpload.dispersedMediumOpticsBufferByteLength = sourceSphUpload.dispersedMediumOpticsBufferByteLength;
+    nextSphUpload.ownsDispersedMediumOpticsBuffer = false;
+    delete nextSphUpload.dispersedMediumOpticsSidecar;
+    ensureSphGpuParticleBufferSetBorrowLifecycle(nextSphUpload);
+    if (!deferIdentityTransfer) {
+      transferTopologyStableSphDispersedMediumOpticsOwnership({
+        sourceSphUpload,
+        targetSphUpload: nextSphUpload
+      });
+    }
+  } else {
+    delete nextSphUpload.dispersedMediumOptics;
+    delete nextSphUpload.ownsDispersedMediumOpticsBuffer;
+    delete nextSphUpload.dispersedMediumOpticsBuffer;
+    delete nextSphUpload.dispersedMediumOpticsAuthority;
+    delete nextSphUpload.dispersedMediumOpticsRowCount;
+    delete nextSphUpload.dispersedMediumOpticsRowStrideFloats;
+    delete nextSphUpload.dispersedMediumOpticsBufferByteLength;
+    delete nextSphUpload.dispersedMediumOpticsSidecar;
+    ensureSphGpuParticleBufferSetBorrowLifecycle(nextSphUpload);
+  }
   const nextMlsUpload = {
     ...sourceMlsUpload,
     ...terminalLineage,
@@ -1708,6 +1907,7 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     repWeight: Number(sseOpts.repWeight) || 1.0,
     stepCount,
     internalPositionSubstepCount: stepCount,
+    acousticSubstepsPerStep: internalSubstepsPerStep,
     storageGenerationDelta: 1,
     committedPositionEpochDelta: 1,
     physicsTickDelta: stepCount,
@@ -1766,9 +1966,23 @@ export async function runStudioEshkolSse1ResidentSequenceWebGpu(args = {}) {
     hostQueueFenceCount: 0,
     submitWallMs,
     fusedResidentSequence,
+    ...(dispersedOpticsStage ? { dispersedMediumOpticsProducerStep: dispersedOpticsStage.result } : {}),
     ...(polytopeAuditReceipt ? { polytopeAuditReceipt } : {}),
     ...(sseOpts.retainOperator ? { eshkolSse1Operator: arena.op, sparseBrickDescriptor } : {})
   };
+
+  if (dispersedOpticsStage && deferIdentityTransfer) {
+    registerFreshDispersedMediumOpticsReplacement({
+      finalStep,
+      sourceSphUpload,
+      targetSphUpload: nextSphUpload,
+      sourceOptics: null,
+      intermediateUploads: [],
+      sourceFamilyTransitions: []
+    });
+    finalStep.dispersedMediumOpticsReplacementStatus =
+      'fresh-dispersed-medium-optics-pending-outer-acceptance';
+  }
 
   return {
     schema: ULG_MLS_MPM_GPU_RESIDENT_STEPS_EXECUTION_SCHEMA,

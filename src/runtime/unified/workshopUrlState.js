@@ -414,6 +414,11 @@ export function parseWorkshopSimDtParam(raw) {
 
 export function formatWorkshopSimDtQueryParam(dtSec) {
   const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe < WORKSHOP_SIM_DT_MIN_S - 1e-9) {
+    if (safe < 1e-9) return `${Number((safe * 1e12).toFixed(2))}ps`;
+    if (safe < 1e-6) return `${Number((safe * 1e9).toFixed(2))}ns`;
+    return `${Number((safe * 1e6).toFixed(2))}us`;
+  }
   if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
     const ms = safe * 1e3;
     return `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`;
@@ -429,6 +434,9 @@ export function formatWorkshopSimDtQueryParam(dtSec) {
 
 export function formatWorkshopSimDtLabel(dtSec) {
   const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe < WORKSHOP_SIM_DT_MIN_S - 1e-9) {
+    return `${formatSiTimeS(safe)} / step`;
+  }
   if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
     const clampedLab = clampWorkshopSimDtS(safe);
     const ms = clampedLab * 1e3;
@@ -509,7 +517,15 @@ export const WORKSHOP_PRESET_ALIASES = Object.freeze({
   'big-bang': 'big-bang-cosmic-web',
   bigbang: 'big-bang-cosmic-web',
   'cosmic-web': 'big-bang-cosmic-web',
-  cosmology: 'big-bang-cosmic-web'
+  cosmology: 'big-bang-cosmic-web',
+  '18': 'deuterium-xray-fusion',
+  icf: 'deuterium-xray-fusion',
+  deuterium: 'deuterium-xray-fusion',
+  'deuterium-sphere': 'deuterium-xray-fusion',
+  'deuterium-fusion': 'deuterium-xray-fusion',
+  'xray-fusion': 'deuterium-xray-fusion',
+  'x-ray-fusion': 'deuterium-xray-fusion',
+  hohlraum: 'deuterium-xray-fusion'
 });
 
 export function parseWorkshopBooleanParam(raw) {
@@ -582,6 +598,13 @@ export function parseWorkshopUrlOptions(
   const rawEm = query.has('em') ? query.get('em') : hashParams.get('em');
   const parsedEmSensor = parseEmSensorQueryParam(rawEm);
 
+  const rawRoom = query.has('room') ? query.get('room') : hashParams.get('room');
+  const mpRoomId = rawRoom ? String(rawRoom).trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 48) : '';
+  const rawRelay = query.has('relay') ? query.get('relay') : hashParams.get('relay');
+  const mpRelayUrl = rawRelay ? String(rawRelay).trim().slice(0, 256) : '';
+  const rawBench = query.has('bench') ? query.get('bench') : hashParams.get('bench');
+  const mpBenchMode = String(rawBench || '').trim().toLowerCase() === 'personal' ? 'personal' : 'shared';
+
   return {
     startEmpty,
     rawPreset: rawPreset == null ? null : String(rawPreset),
@@ -594,11 +617,14 @@ export function parseWorkshopUrlOptions(
     workingScaleM: parsedScaleM ?? 1.0,
     hasCustomScale: parsedScaleM !== null,
     emSensor: parsedEmSensor,
-    hasCustomEmSensor: Boolean(parsedEmSensor && parsedEmSensor.active)
+    hasCustomEmSensor: Boolean(parsedEmSensor && parsedEmSensor.active),
+    mpRoomId,
+    mpRelayUrl,
+    mpBenchMode
   };
 }
 
-export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null } = {}) {
+export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, roomId = undefined, relayUrl = undefined, benchMode = undefined } = {}) {
   const url = new URL(String(currentHref || 'http://localhost/workshop.html'));
   if (empty) {
     url.searchParams.delete('preset');
@@ -639,6 +665,21 @@ export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = f
     } else {
       url.searchParams.delete('em');
     }
+  }
+  if (roomId !== undefined) {
+    const cleanRoom = String(roomId || '').trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 48);
+    if (cleanRoom) url.searchParams.set('room', cleanRoom);
+    else url.searchParams.delete('room');
+  }
+  if (relayUrl !== undefined) {
+    const cleanRelay = String(relayUrl || '').trim().slice(0, 256);
+    if (cleanRelay) url.searchParams.set('relay', cleanRelay);
+    else url.searchParams.delete('relay');
+  }
+  if (benchMode !== undefined) {
+    const bm = String(benchMode || '').trim().toLowerCase();
+    if (bm === 'personal') url.searchParams.set('bench', 'personal');
+    else url.searchParams.delete('bench');
   }
   return url.toString();
 }

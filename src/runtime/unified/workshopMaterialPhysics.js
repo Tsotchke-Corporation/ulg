@@ -1443,3 +1443,103 @@ export function deriveCombustionEnthalpyJKg(fuelFormula = 'CH4') {
   const mCh4 = formulaMolarMassKgPerMol(describeChemicalFormula('CH4').atomCounts);
   return clamp((-ch4RefRxn.reactionEnthalpyJPerBalancedEquation) / mCh4, 1.5e7, 1.4e8);
 }
+
+/**
+ * Derive nuclear fusion fuel mass fractions `(fD, fT, fHe3)` and mean ion properties
+ * strictly from ULG Gate 1 `(Z, A)` isotope identity and stoichiometry (ZERO role tags,
+ * ZERO part-name checks).
+ *
+ * Examples:
+ *   - `H@H-2` (Deuterium): fD = 1.0, fT = 0, fHe3 = 0, isFusionFuel = true
+ *   - `H@H-3` (Tritium):   fD = 0, fT = 1.0, fHe3 = 0, isFusionFuel = true
+ *   - `He@He-3`:           fD = 0, fT = 0, fHe3 = 1.0, isFusionFuel = true
+ *   - `Li6D` (⁶LiD):       fD = 2.0141 / (6.0151 + 2.0141) = 0.25085, isFusionFuel = true
+ *   - `H@H-1` (Protium), `He@He-4`, `Fe`, `Au`: fD = fT = fHe3 = 0, isFusionFuel = false
+ */
+export function deriveMaterialFusionFuelFractions(mat) {
+  if (!mat || typeof mat !== 'object') {
+    return Object.freeze({ fD: 0, fT: 0, fHe3: 0, isFusionFuel: false, meanIonMassAmu: 12.0, avgZ: 6.0 });
+  }
+  const iso = String(mat.isotope || '').trim();
+  const baseKey = String(mat.baseMaterial || mat.key || '').split('@')[0].trim();
+  const formula = String(mat.formula || baseKey || '').trim();
+  const species = Array.isArray(mat.species) ? mat.species : [];
+
+  // 1. Pure single-element Gate 1 isotope check (H-2, H-3, He-3 vs non-fusing H-1, He-4, Fe, ...)
+  if (species.length === 1) {
+    const z = Number(species[0].Z) || 0;
+    const aIso = Number(mat.isotopeA) || (iso.includes('-') ? Number.parseInt(iso.split('-')[1], 10) : 0);
+    if (z === 1) {
+      if (aIso === 2 || iso === 'H-2' || baseKey === 'D' || baseKey === 'D2') {
+        return Object.freeze({ fD: 1.0, fT: 0.0, fHe3: 0.0, isFusionFuel: true, meanIonMassAmu: 2.014102, avgZ: 1.0 });
+      }
+      if (aIso === 3 || iso === 'H-3' || baseKey === 'T' || baseKey === 'T2') {
+        return Object.freeze({ fD: 0.0, fT: 1.0, fHe3: 0.0, isFusionFuel: true, meanIonMassAmu: 3.016049, avgZ: 1.0 });
+      }
+      return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: 1.007825, avgZ: 1.0 });
+    }
+    if (z === 2) {
+      if (aIso === 3 || iso === 'He-3') {
+        return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 1.0, isFusionFuel: true, meanIonMassAmu: 3.016029, avgZ: 2.0 });
+      }
+      return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: 4.002603, avgZ: 2.0 });
+    }
+    const amu = Math.max(1.0, (Number(mat.molarMassKgMol) || 0.012) * 1000.0);
+    return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: amu, avgZ: Math.max(1.0, z) });
+  }
+
+  // 2. Deuterated / tritiated isotopologue compounds (e.g. Li6D / 6LiD, D2O, T2O)
+  const compact = baseKey.replace(/[^A-Za-z0-9]/g, '');
+  if (compact === 'Li6D' || compact === '6LiD' || formula === '6LiD') {
+    const mLi6 = 6.015123;
+    const mD = 2.014102;
+    return Object.freeze({
+      fD: mD / (mLi6 + mD),
+      fT: 0.0,
+      fHe3: 0.0,
+      isFusionFuel: true,
+      meanIonMassAmu: 0.5 * (mLi6 + mD),
+      avgZ: 2.0
+    });
+  }
+  if (compact === 'D2O' || formula === 'D2O') {
+    const mD2 = 2.0 * 2.014102;
+    const mO = 15.9994;
+    return Object.freeze({
+      fD: mD2 / (mD2 + mO),
+      fT: 0.0,
+      fHe3: 0.0,
+      isFusionFuel: true,
+      meanIonMassAmu: (mD2 + mO) / 3.0,
+      avgZ: 10.0 / 3.0
+    });
+  }
+  if (compact === 'T2O' || formula === 'T2O') {
+    const mT2 = 2.0 * 3.016049;
+    const mO = 15.9994;
+    return Object.freeze({
+      fD: 0.0,
+      fT: mT2 / (mT2 + mO),
+      fHe3: 0.0,
+      isFusionFuel: true,
+      meanIonMassAmu: (mT2 + mO) / 3.0,
+      avgZ: 10.0 / 3.0
+    });
+  }
+
+  // General non-fusing multi-element compound
+  let totalAtoms = 0;
+  let zSum = 0;
+  let massSum = 0;
+  for (const sp of species) {
+    const c = Math.max(0, Number(sp.count) || 0);
+    const z = Math.max(1, Number(sp.Z) || 1);
+    const a = ATOMIC_MASS_U[z] || (2 * z);
+    totalAtoms += c;
+    zSum += c * z;
+    massSum += c * a;
+  }
+  const avgZ = totalAtoms > 0 ? Math.max(1.0, zSum / totalAtoms) : Math.max(1.0, Number(mat.Z) || 10.0);
+  const meanIonMassAmu = totalAtoms > 0 ? Math.max(1.0, massSum / totalAtoms) : Math.max(1.0, (Number(mat.molarMassKgMol) || 0.02) * 1000.0);
+  return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu, avgZ });
+}

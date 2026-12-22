@@ -1542,3 +1542,78 @@ invariants:
       name: "saveTemplateDurableWithStatus"
     decision:
       path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-icf-radiation-hydro-eshkol-dd-fusion
+    kind: authority
+    severity: critical
+    incident: "X-ray-driven inertial confinement fusion of a deuterium sphere in Workshop must never fake implosion, ablation, or thermonuclear yield via scripted animations, role tags, preset-name checks, or hardcoded D-D lookup tables. Must execute a general GPU radiation-hydrodynamics operator (createRadiationHydroFusionOperatorWebGpu in src/runtime/unified/operators/radiationHydroFusionGpu.js) driven strictly by live 3D emitter Stefan-Boltzmann X-ray flux, Beer-Lambert optical-depth ablation, compressible -grad(P)/rho implosion, and ULG's certified Eshkol Chebyshev Bosch-Hale Table IV closures (eshkol_bosch_hale_dd_m3s + secondary D-T/D-3He) with live GPU receipts."
+    config:
+      name: "eshkol_bosch_hale_dd_m3s"
+    decision:
+      path: "src/runtime/unified/operators/radiationHydroFusionGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](fusion-core|icf-capsule|xray-emitter|hohlraum)|preset\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-icf-label-free-physical-activation
+    kind: authority
+    severity: critical
+    incident: "Workshop ICF target detection and nuclear fuel composition must remain 100% invariant to part names, IDs, labels, and preset IDs (Strip-All-Labels Litmus Test). Must derive fusion fuel fractions (fD, fT, fHe3) strictly from Gate 1 (Z, A) isotopes via deriveMaterialFusionFuelFractions and activate radiation-hydrodynamics strictly from physical geometry, scale, continuum/fuel state via computePartIcfTargetPhysics with zero role tags or preset branches."
+    config:
+      name: "computePartIcfTargetPhysics"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](fusion-core|icf-capsule|hohlraum)|presetId\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-icf-zero-copy-gpu-renderer
+    kind: authority
+    severity: high
+    incident: "Workshop X-ray ICF deuterium plasma implosion, ablation corona, and thermonuclear ignition flash must render zero-copy from live GPU IcfParticle buffers through WORKSHOP_STELLAR_HYDRO_WGSL (icf_plasma_rgb) with full shared EM Sensor (Visible / X-Ray / Gamma) support rather than scripted meshes or host-side sphere scaling."
+    config:
+      name: "icf_plasma_rgb"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-dynamic-compton-emp-and-plasma-mhd
+    kind: authority
+    severity: critical
+    incident: "Prompt-supercritical metallic excursions (such as u235-critical-drop) previously left EM/MHD permanently dormant because activePhysics.em was evaluated only statically at t=0 (300 K uniform conductors, zero magnets/coils), ignoring emergent prompt-gamma Compton electron recoil currents, Spitzer ionized fireball plasma conductivity, and emergent conductor Seebeck gradients. Must dynamically wake EM/MHD strictly from live physical state and execute real GPU em_couple_plasma_compton_emp while remaining strictly dormant (0 A/m^2, 0 T) on subcritical, U-238, and cold assemblies."
+    config:
+      name: "em_couple_plasma_compton_emp"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
+    forbidden_override:
+      pattern: "preset\\s*===\\s*['\"]u235-critical-drop|id\\s*===\\s*['\"]u235-critical-drop"
+
+  - id: workshop-icf-biermann-battery-plasma-mhd
+    kind: authority
+    severity: critical
+    incident: "X-ray-driven ICF plasmas previously left EM/MHD dormant because radiationHydroFusionGpu did not evolve self-generated magnetic fields. Must evolve 3D Biermann-battery magnetic fields (grad T_e x grad n_e / (e n_e)), Spitzer resistive diffusion, Ampere J = curl(B)/mu0, and Lorentz J x B coupling strictly gated on physical plasma ionization via icf_mhd_step (strictly 0 T / 0 A/m^2 on cold 300 K controls) while staying <= 7 storage buffers per compute stage."
+    config:
+      name: "icf_mhd_step"
+    decision:
+      path: "src/runtime/unified/operators/radiationHydroFusionGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"]icf-mhd|preset\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-full-law-family-graph-window
+    kind: authority
+    severity: high
+    incident: "The compact 12-node sidebar Entity Law Graph collapsed 5 distinct hydro/astrophysics/ICF solvers into a single node. Must provide a dedicated expandable Full Universal Law Graph window (createWorkshopLawGraphModal consuming inspectWorkshopFullLawGraph) displaying all 19 ULG physical law families simultaneously with live active/dynamic-wake/scene/dormant telemetry and strict createElement/textContent DOM hygiene (zero innerHTML)."
+    config:
+      name: "createWorkshopLawGraphModal"
+    decision:
+      path: "src/demos/workshopLawGraphModal.js"
+    forbidden_override:
+      pattern: "innerHTML\\s*="
+
+  - id: workshop-peercompute-multiplayer-and-compute-pool
+    kind: authority
+    severity: critical
+    incident: "Strict ULG Dogfooding (Rule 6): Workshop multiplayer workbench collaboration, personal spatial bench zones in shared 3D space, and pooled compute-resource execution for live simulations and Eshkol closure distillation must dogfood ULG's official peercomputeCore.js (NodeKernel, ComputeManager, StateManager, ReservationLedger, SpatialTileLeaseBroker, GPUHubManager) via createWorkshopPeerComputeMultiplayer with fail-closed peer eviction/failover and zero AI/WASM bloat."
+    config:
+      name: "createWorkshopPeerComputeMultiplayer"
+    decision:
+      path: "src/runtime/unified/workshopPeerComputeMultiplayer.js"
+    forbidden_override:
+      pattern: "ort-wasm|onnxruntime|wllama"

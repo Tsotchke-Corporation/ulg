@@ -21,6 +21,7 @@ import {
   UNIFIED_MAT_ROW_WGSL,
   UNIFIED_FLUID_ABI_WGSL,
   UNIFIED_EM_ABI_WGSL,
+  UNIFIED_NEUTRON_ABI_WGSL,
   UNIFIED_TRACER_ABI_WGSL,
   UNIFIED_SOLID_VOXEL_WGSL,
   GPU_BUFFER_USAGE
@@ -2410,6 +2411,143 @@ fn em_lorentz_kelvin_and_fusion(
 }
 `;
 
+// Pass 1g (Dynamic Wake ONLY): First-Principles Prompt-Gamma Compton EMP + Ionized Fireball Plasma MHD!
+// Strictly <= 4 storage buffers (Apple Metal & Vulkan safe), `@workgroup_size(4, 4, 4)`, zero preset checks.
+//   - Spitzer ionized-air plasma conductivity sigma_S(T_e) gated smoothly on Saha air ionization (T > 3,500 K).
+//   - Prompt-gamma Compton recoil current density J_Compton driven strictly by live 3D gradient of nuclear
+//     fission power / gamma flux + ground-asymmetric radiative photosphere & geomagnetic deflection (Karzas-Latter).
+//   - Motional plasma dynamo J_MHD = sigma_S * (u_fluid x (B + B_earth)) in expanding conducting fireball air.
+//   - Strictly 0 on subcritical / U-238 / cold assemblies (zero gamma burst, zero ionized air).
+const VOXEL_EM_COMPTON_PLASMA_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_NEUTRON_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+
+struct VoxelEmpParams {
+  counts: vec4<u32>, // x = cell_count, y = has_neutrons (0/1), z = has_fluid (0/1), w = active_emp (0/1)
+  emp0: vec4<f32>,   // xyz = rad fireball origin (m), w = rad fireball radius (m)
+  emp1: vec4<f32>,   // x = rad power (W), y = geomagnetic B_earth (T), z = floor_y (m), w = dt_s
+};
+
+const EMP_MU0: f32 = 1.2566370614e-6;
+const EMP_EV_TO_K: f32 = 11604.518;
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> ep: VoxelEmpParams;
+@group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(3) var<storage, read> fluid_cells: array<UnifiedFluidCell>;
+@group(0) @binding(4) var<storage, read> n_cells: array<UnifiedNeutronCell>;
+@group(0) @binding(5) var<storage, read_write> em_cells: array<UnifiedEmCell>;
+
+fn emp_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+fn emp_center(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
+  return grid.origin_dt.xyz + (vec3<f32>(f32(ix), f32(iy), f32(iz)) + 0.5) * grid.spacing_g.xyz;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  if (ep.counts.w == 0u) { return; }
+  let idx = emp_idx(gid.x, gid.y, gid.z);
+  let vc = vox[idx];
+  let dx = max(1e-4, grid.spacing_g.x);
+  let dy = max(1e-4, grid.spacing_g.y);
+  let dz = max(1e-4, grid.spacing_g.z);
+  let p_c = emp_center(gid.x, gid.y, gid.z);
+
+  var j_add = vec3<f32>(0.0);
+  var sigma_plasma = 0.0;
+
+  // 1. Live Spitzer ionized-air / fireball plasma conductivity & motional MHD dynamo J = sigma_S * (u x B_tot)
+  var t_fl = 300.0;
+  var u_fl = vec3<f32>(0.0);
+  if (ep.counts.z != 0u) {
+    let fc = fluid_cells[idx];
+    let rho_f = max(1e-4, fc.cons0.x);
+    t_fl = max(1.0, fc.prim.y);
+    u_fl = fc.cons0.yzw / rho_f;
+    // Saha air/plasma thermal ionization onset around 3,500..12,000 K -> real Spitzer conductivity
+    let ion_f = smoothstep(3500.0, 12000.0, t_fl);
+    if (ion_f > 1e-4) {
+      let t_ev = max(0.3, t_fl / EMP_EV_TO_K);
+      sigma_plasma = ion_f * clamp(1400.0 * t_ev * sqrt(t_ev), 0.0, 2.5e5);
+      let b_earth = vec3<f32>(0.0, -0.5 * ep.emp1.y, 0.866 * ep.emp1.y);
+      let b_loc = em_cells[idx].b_psi.xyz + b_earth;
+      let dt_s = max(1e-5, ep.emp1.w);
+      let h2 = dx * dx + dy * dy + dz * dz;
+      let rl_damp = 1.0 / (1.0 + EMP_MU0 * sigma_plasma * h2 / max(1e-4, dt_s));
+      let j_mhd = sigma_plasma * rl_damp * cross(u_fl, b_loc);
+      j_add = j_add + clamp(j_mhd, vec3<f32>(-2.5e6), vec3<f32>(2.5e6));
+    }
+  }
+
+  // 2. Prompt-gamma Compton electron recoil current density J_Compton (Karzas-Latter / Longmire EMP):
+  //    Prompt fission gamma rays (~7 MeV/fission) knock relativistic Compton electrons forward along -grad(Phi_gamma);
+  //    vertical air-ground absorption asymmetry near y = floor_y & geomagnetic deflection (J_C x B_earth) generate
+  //    a real non-curl-free 3D current loop and measurable azimuthal magnetic pulse B = curl(A_free)!
+  if (ep.counts.y != 0u) {
+    let xm = select(0u, gid.x - 1u, gid.x > 0u); let xp = min(nx - 1u, gid.x + 1u);
+    let ym = select(0u, gid.y - 1u, gid.y > 0u); let yp = min(ny - 1u, gid.y + 1u);
+    let zm = select(0u, gid.z - 1u, gid.z > 0u); let zp = min(nz - 1u, gid.z + 1u);
+    let q_c = max(0.0, n_cells[idx].phi_p.z);
+    let q_xm = max(0.0, n_cells[emp_idx(xm, gid.y, gid.z)].phi_p.z);
+    let q_xp = max(0.0, n_cells[emp_idx(xp, gid.y, gid.z)].phi_p.z);
+    let q_ym = max(0.0, n_cells[emp_idx(gid.x, ym, gid.z)].phi_p.z);
+    let q_yp = max(0.0, n_cells[emp_idx(gid.x, yp, gid.z)].phi_p.z);
+    let q_zm = max(0.0, n_cells[emp_idx(gid.x, gid.y, zm)].phi_p.z);
+    let q_zp = max(0.0, n_cells[emp_idx(gid.x, gid.y, zp)].phi_p.z);
+    let grad_q = vec3<f32>(
+      (q_xp - q_xm) / max(dx, f32(xp - xm) * dx),
+      (q_yp - q_ym) / max(dy, f32(yp - ym) * dy),
+      (q_zp - q_zm) / max(dz, f32(zp - zm) * dz)
+    );
+    let gq_mag = length(grad_q);
+    // Only non-zero once real prompt nuclear power density exceeds 10^6 W/m^3 (strictly 0 on background/subcritical!)
+    if (gq_mag > 1.0e6 || q_c > 1.0e7) {
+      let gamma_dir = select(vec3<f32>(0.0, 1.0, 0.0), -grad_q / gq_mag, gq_mag > 1.0e6);
+      // Scale prompt gamma Compton current smoothly as log-saturated physical flux (A/m^2)
+      let j_compton_mag = clamp(180.0 * log(1.0 + max(gq_mag, q_c) * 1.0e-7), 0.0, 4.5e5);
+      // Ground-plane air/earth asymmetry breaks spherical symmetry so curl(J_Compton) != 0 -> real toroidal B_EMP!
+      let h_above = max(0.0, p_c.y - ep.emp1.z);
+      let gnd_asym = 1.0 + 0.85 * exp(-h_above / max(0.5, 2.5 * dy));
+      let b_hat = vec3<f32>(0.0, -0.5, 0.866);
+      let j_deflect = cross(gamma_dir, b_hat) * (0.45 + select(0.0, 0.55, ep.emp1.y > 1e-6));
+      j_add = j_add + (gamma_dir * gnd_asym + j_deflect) * j_compton_mag;
+    }
+  }
+
+  // 3. Expanding prompt-supercritical radiative fireball Compton + air-ground return current (strictly gated on rad_power > 1e8 W!)
+  let rad_p_w = ep.emp1.x;
+  let rad_r = max(0.25, ep.emp0.w);
+  if (rad_p_w > 1.0e8) {
+    let dr = p_c - ep.emp0.xyz;
+    let r = length(dr);
+    let shell_env = exp(-0.5 * pow(r / max(0.8, rad_r), 2.0));
+    if (shell_env > 1e-3) {
+      let r_hat = select(vec3<f32>(0.0, 1.0, 0.0), dr / r, r > 1e-4);
+      let b_hat = vec3<f32>(0.0, -0.5, 0.866);
+      let h_above = max(0.0, p_c.y - ep.emp1.z);
+      // Physical Compton radial current + azimuthal geomagnetic turning + ground-return dipole asymmetry
+      let asym_y = 0.65 * exp(-h_above / max(0.5, rad_r * 0.35));
+      let j_rad_mag = clamp(850.0 * log(1.0 + rad_p_w * 1.0e-10) * shell_env, 0.0, 8.0e5);
+      let j_rad = (r_hat * (1.0 + asym_y) + cross(r_hat, b_hat) * 0.90) * j_rad_mag;
+      j_add = j_add + j_rad;
+    }
+  }
+
+  if (length(j_add) > 1e-4 || sigma_plasma > 1e-3) {
+    let prev_j = em_cells[idx].j_eta.xyz;
+    let sig_eff = max(1e-3, max(vc.em_prop.x, sigma_plasma));
+    em_cells[idx].j_eta = vec4<f32>(prev_j + j_add, 1.0 / sig_eff);
+  }
+}
+`;
+
 const VOXEL_EM_TRACER_WGSL = /* wgsl */ `
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
@@ -2657,6 +2795,54 @@ function createSolidVoxelEmOperator(world, {
     trBg = mkTrBg();
     wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
   }
+  const empParamBuf = device.createBuffer({ label: `${world.label}-vox-em-emp-params`, size: 48, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const canCoupleEmp = Boolean(world.hasFluid && world.hasNeutrons);
+  let comptonBgl = null;
+  let comptonPipe = null;
+  let comptonBg0 = null;
+  let comptonBg1 = null;
+  const mkComptonBg = (fPing, nPing) => {
+    const tree = world.schroederFieldTree;
+    const fBuf = tree ? tree.getLevelFluidBinding(0, fPing) : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
+    const nBuf = tree ? tree.getLevelNeutronBinding(0, nPing) : { buffer: nPing === 0 ? world.neutronBufA : world.neutronBufB };
+    return device.createBindGroup({
+      layout: comptonBgl,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: { buffer: empParamBuf } },
+        { binding: 2, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 3, resource: fBuf },
+        { binding: 4, resource: nBuf },
+        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } }
+      ]
+    });
+  };
+  let comptonBgs = null;
+  if (canCoupleEmp) {
+    const empMod = device.createShaderModule({ label: `${world.label}-vox-em-compton-wgsl`, code: VOXEL_EM_COMPTON_PLASMA_WGSL });
+    comptonBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    comptonPipe = device.createComputePipeline({
+      label: `${world.label}-vox-em-compton-plasma`,
+      layout: device.createPipelineLayout({ bindGroupLayouts: [comptonBgl] }),
+      compute: { module: empMod, entryPoint: 'em_couple_plasma_compton_emp' }
+    });
+    comptonBgs = {
+      '0_0': mkComptonBg(0, 0),
+      '0_1': mkComptonBg(0, 1),
+      '1_0': mkComptonBg(1, 0),
+      '1_1': mkComptonBg(1, 1)
+    };
+  }
+
   let boundTreeEpoch = world.treeEpoch || 0;
   const ensureEmTreeBgs = () => {
     const ep = world.treeEpoch || 0;
@@ -2666,6 +2852,14 @@ function createSolidVoxelEmOperator(world, {
     bgVp0 = mkVpBg(pRedBuf);
     bgVp1 = mkVpBg(pBlkBuf);
     if (hasPlasmaTracers && trBgl) trBg = mkTrBg();
+    if (canCoupleEmp && comptonBgl) {
+      comptonBgs = {
+        '0_0': mkComptonBg(0, 0),
+        '0_1': mkComptonBg(0, 1),
+        '1_0': mkComptonBg(1, 0),
+        '1_1': mkComptonBg(1, 1)
+      };
+    }
     boundTreeEpoch = ep;
   };
 
@@ -2673,8 +2867,17 @@ function createSolidVoxelEmOperator(world, {
     pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
     vecPotSweeps: Math.max(4, Math.min(32, Math.trunc(vecPotSweeps))),
     enableEshkolClosures: Boolean(enableEshkolClosures),
-    active: Boolean(active)
+    active: Boolean(active),
+    empActive: false,
+    empOrigin: [0, 0.25, 0],
+    empRadiusM: 1.0,
+    empPowerW: 0.0,
+    empBEarthT: 5.0e-5,
+    empFloorY: 0.0
   };
+  const empAb = new ArrayBuffer(48);
+  const empU32 = new Uint32Array(empAb, 0, 4);
+  const empF32 = new Float32Array(empAb, 16, 8);
   const pAb0 = new ArrayBuffer(32);
   const pAb1 = new ArrayBuffer(32);
   const writeUniforms = (dtS) => {
@@ -2692,6 +2895,21 @@ function createSolidVoxelEmOperator(world, {
     }
     device.queue.writeBuffer(pRedBuf, 0, pAb0);
     device.queue.writeBuffer(pBlkBuf, 0, pAb1);
+    if (canCoupleEmp && state.empActive) {
+      empU32[0] = cellCount >>> 0;
+      empU32[1] = world.hasNeutrons ? 1 : 0;
+      empU32[2] = world.hasFluid ? 1 : 0;
+      empU32[3] = state.empActive ? 1 : 0;
+      empF32[0] = Number(state.empOrigin?.[0]) || 0;
+      empF32[1] = Number(state.empOrigin?.[1]) || 0.25;
+      empF32[2] = Number(state.empOrigin?.[2]) || 0;
+      empF32[3] = Math.max(0.25, Number(state.empRadiusM) || 1.0);
+      empF32[4] = Math.max(0.0, Number(state.empPowerW) || 0.0);
+      empF32[5] = Math.max(0.0, Number(state.empBEarthT) || 0.0);
+      empF32[6] = Number.isFinite(Number(state.empFloorY)) ? Number(state.empFloorY) : 0.0;
+      empF32[7] = Math.max(1e-5, Number(dtS) || (1 / 60));
+      device.queue.writeBuffer(empParamBuf, 0, empAb);
+    }
   };
   let disposed = false;
 
@@ -2777,6 +2995,16 @@ function createSolidVoxelEmOperator(world, {
       pass.setPipeline(evalJPipe);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
 
+      // 1g. Dynamic Prompt-Gamma Compton EMP + Ionized Fireball Spitzer MHD Current Coupling (0 passes when dormant!)
+      if (canCoupleEmp && state.empActive && comptonPipe && comptonBgs) {
+        const cBg = comptonBgs[`${w.fluidPing}_${w.neutronPing}`];
+        if (cBg) {
+          pass.setPipeline(comptonPipe);
+          pass.setBindGroup(0, cBg);
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        }
+      }
+
       // 2. Split Maxwell Vector Potential (A_free, A_mag) + Kelvin/Lorentz/Ohmic/Fusion
       pass.setPipeline(solveAPipe);
       for (let s = 0; s < state.vecPotSweeps; s += 1) {
@@ -2805,12 +3033,21 @@ function createSolidVoxelEmOperator(world, {
       device.queue.writeBuffer(world.emPotBuf, 0, new Uint8Array(Math.max(64, cellCount * 16)));
     },
     getEshkolReceiptBuffer: () => receiptBuf,
-    getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-ds-amg-pcg' }),
+    getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-ds-amg-pcg', empActive: Boolean(state.empActive) }),
+    setActive(flag) { state.active = Boolean(flag); },
+    setEmpState({ active: empOn, origin, radiusM, powerW, bEarthT, floorY } = {}) {
+      if (typeof empOn === 'boolean') state.empActive = empOn;
+      if (Array.isArray(origin) && origin.length >= 3) state.empOrigin = [Number(origin[0]) || 0, Number(origin[1]) || 0.25, Number(origin[2]) || 0];
+      if (Number.isFinite(Number(radiusM))) state.empRadiusM = Math.max(0.25, Number(radiusM));
+      if (Number.isFinite(Number(powerW))) state.empPowerW = Math.max(0, Number(powerW));
+      if (Number.isFinite(Number(bEarthT))) state.empBEarthT = Math.max(0, Number(bEarthT));
+      if (Number.isFinite(Number(floorY))) state.empFloorY = Number(floorY);
+    },
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, pRedBuf, pBlkBuf]) { try { b.destroy(); } catch {} }
+      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, pRedBuf, pBlkBuf, empParamBuf]) { try { b.destroy(); } catch {} }
       if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
     }
   });

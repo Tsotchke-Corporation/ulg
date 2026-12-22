@@ -10,6 +10,61 @@ preserving.
 
 ## 2026-12-22
 
+- Added **First-Principles Dynamic EM/MHD Wake (`u235-critical-drop` &
+  `deuterium-xray-fusion`)**, a **Dedicated Expandable 19-Family Full Universal
+  Law Graph Window**, and **PeerCompute Multiplayer Workbench + Pooled GPU/CPU
+  Compute Execution** in ULG Workshop
+  (`src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js`,
+  `radiationHydroFusionGpu.js`, `workshopAssemblyCompiler.js`,
+  `workshopMultiphysicsGpu.js`, `workshopEshkolDistiller.js`,
+  `workshopUrlState.js`, `workshopPeerComputeMultiplayer.js`,
+  `src/demos/workshopLawGraphModal.js`, `workshopMultiplayerUi.js`,
+  `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`, `workshop.html`,
+  `tests/workshopPeerComputeAndLawGraph.{test,native.test}.mjs` — local feature
+  branch commit only):
+  - `u235-critical-drop`: dynamically wakes `unifiedMhdPlasmaEmGpu` on GPU
+    strictly from live prompt-gamma Compton electron recoil currents and Spitzer
+    ionized-air fireball plasma (`154.8–480.1 kA/m²`, `0.029–0.090 T`, HUD
+    `EM/MHD⚡`, `em-mhd` + `plasma-mhd` `WAKE`), staying strictly dormant (`0`
+    passes, `0 T`, `0 A/m²`) when cold, subcritical, or `U-238`.
+  - `deuterium-xray-fusion`: activates EM/MHD strictly on ionizing drives
+    (`>= 8,000 K`) with race-free ping-pong 3D Biermann-battery magnetic field
+    evolution, flux compression, Spitzer resistive diffusion, Ampère `J`,
+    Lorentz `J×B`, and magnetized Larmor alpha trapping (`370.61 T`, `1.35 TA/m²`,
+    bit-exact Strip-All-Labels, vs `0` on 300 K cold control).
+  - Dedicated 19-Family Full Law Graph modal displays all 19 distinct ULG
+    physical law families simultaneously across 5 tiers with live status, entity
+    scoping, filtering, equations, operator IDs, and Dark/Paper Light/mobile
+    support while preserving 12-node sidebar backward compatibility.
+  - PeerCompute multiplayer dogfoods `peercomputeCore.js` (`NodeKernel`,
+    `ComputeManager`, `StateManager`, `ReservationLedger`,
+    `SpatialTileLeaseBroker`, `GPUHubManager`) for shared collaborative editing,
+    disjoint personal spatial bench zones in shared 3D space (with Solo Lock /
+    Open Collab toggle and live 3D zone overlays), and CAS-sharded pooled GPU
+    compute execution (`3` remote + `2` local WebGPU Eshkol sweep shards across
+    2 live browser pages) with automatic local failover on peer disconnect. See
+    [`plan/log/detail/feat--workshop-peercompute-mp-lawgraph-emmhd.md`](detail/feat--workshop-peercompute-mp-lawgraph-emmhd.md).
+
+- Added Workshop Preset 18 **Deuterium Sphere X-Ray Fusion (ICF)**
+  (`src/runtime/unified/operators/radiationHydroFusionGpu.js`,
+  `workshopMaterialPhysics.js`, `workshopAssemblyCompiler.js`,
+  `workshopMultiphysicsGpu.js`, `workshopUrlState.js`,
+  `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`,
+  `tests/workshopDeuteriumXrayFusion.{test,native.test}.mjs` — local feature
+  branch commit only): pure first-principles 4,096-particle 3D X-ray
+  radiation-hydrodynamics (`radiation-hydro-icf@1`, `32^3` COM-centered CIC
+  hydro, 8-tap Beer–Lambert optical-depth raymarching from surrounding solids
+  with 4-quadrant annular ring quadrature for `|P2| < 0.15` spherical drive,
+  overflow-safe `10^25`-scaled Kramers Bremsstrahlung and certified GPU Eshkol
+  Chebyshev Bosch–Hale D–D + secondary bred D–T/D–³He burn writing live
+  `eshkolReceiptBuf` receipts) with zero role tags or preset-ID branches.
+  Verified `79.92x` compression, `6.31 Gbar`, `133.24 MK`, `96.23 GW`,
+  `132.51 J`, `1.13e14` neutrons, `3.02M` Eshkol hits (`0` NaNs), bit-exact
+  Strip-All-Labels & 3D translation invariance, cold-hohlraum / protium `H@H-1`
+  / asymmetric-recoil causality A/B controls, and physically calibrated Cook–
+  Torrance metallic `Au`/`W` high-`T` grazing-rim PBR, translucent cryogenic
+  dielectric glazing, and smooth volumetric plasma + X-Ray EM Sensor rendering.
+
 - Fixed Workshop saved templates disappearing after page reload
   (`src/runtime/unified/workshopAssemblyCompiler.js`,
   `src/runtime/material/materialCatalogStore.js`,

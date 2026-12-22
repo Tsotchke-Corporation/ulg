@@ -1051,6 +1051,48 @@ function barycentricChebyshevInterp(xs, ys, xQuery) {
   return den !== 0 ? num / den : ys[0];
 }
 
+export async function runWorkshopDistillSampleWebGpu(device, strippedAssembly, {
+  axisName = 'temperatureK',
+  xVal = 300,
+  stepsPerSample = 6,
+  dtFrame = 1 / 60,
+  probeTag = 'sample',
+  signal = null
+} = {}) {
+  if (signal?.aborted) {
+    const err = new Error('Eshkol distillation aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+  const probeAssembly = normalizeWorkshopAssembly({
+    ...strippedAssembly,
+    parts: (strippedAssembly.parts || []).map((p) => {
+      if (axisName === 'temperatureK') return { ...p, tempK: xVal };
+      return p.isStatic ? p : { ...p, initAngVel: [0, 0, xVal] };
+    })
+  });
+  const session = createWorkshopMultiphysicsSessionWebGpu(device, probeAssembly, {
+    gridDims: [20, 14, 20],
+    substepsPerFrame: 2,
+    ppfIterations: 8,
+    label: `ulg-ws-distill-${probeTag}`
+  });
+  let tel = null;
+  try {
+    for (let s = 0; s < stepsPerSample; s += 1) {
+      if (signal?.aborted) {
+        const err = new Error('Eshkol distillation aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      tel = await session.step(dtFrame, { readTelemetry: s === stepsPerSample - 1 });
+    }
+  } finally {
+    session.dispose();
+  }
+  return tel;
+}
+
 export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
   axisName = 'temperatureK',
   axisUnit = 'K',
@@ -1060,7 +1102,8 @@ export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
   dtFrame = 1 / 60,
   degree = 4,
   observable = 'auto',
-  signal = null
+  signal = null,
+  pooledExecutor = null
 } = {}) {
   const norm = normalizeWorkshopAssembly(assemblyIn);
   if (!SUPPORTED_DISTILL_AXES.includes(axisName)) {
@@ -1091,30 +1134,14 @@ export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
 
   async function runGpuProbeAt(xVal, probeTag) {
     checkAborted();
-    const probeAssembly = normalizeWorkshopAssembly({
-      ...stripped,
-      parts: stripped.parts.map((p) => {
-        if (axisName === 'temperatureK') return { ...p, tempK: xVal };
-        return p.isStatic ? p : { ...p, initAngVel: [0, 0, xVal] };
-      })
+    return runWorkshopDistillSampleWebGpu(device, stripped, {
+      axisName,
+      xVal,
+      stepsPerSample,
+      dtFrame,
+      probeTag,
+      signal
     });
-    const session = createWorkshopMultiphysicsSessionWebGpu(device, probeAssembly, {
-      gridDims: [20, 14, 20],
-      substepsPerFrame: 2,
-      ppfIterations: 8,
-      label: `ulg-ws-distill-${probeTag}`
-    });
-    let tel = null;
-    try {
-      for (let s = 0; s < stepsPerSample; s += 1) {
-        checkAborted();
-        tel = await session.step(dtFrame, { readTelemetry: s === stepsPerSample - 1 });
-      }
-    } finally {
-      session.dispose();
-    }
-    checkAborted();
-    return tel;
   }
 
   const sampleXs = [];
@@ -1122,16 +1149,61 @@ export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
     const theta = Math.PI * (1.0 - i / Math.max(1, nSamples - 1));
     sampleXs.push(0.5 * (lo + hi) + 0.5 * (hi - lo) * Math.cos(theta));
   }
-
-  const telemetrySamples = [];
-  for (let i = 0; i < sampleXs.length; i += 1) {
-    telemetrySamples.push({ x: sampleXs[i], tel: await runGpuProbeAt(sampleXs[i], `train-${i}`) });
-  }
-
   const heldOutXs = [lo + 0.31 * (hi - lo), lo + 0.69 * (hi - lo)];
-  const heldOutSamples = [];
-  for (let i = 0; i < heldOutXs.length; i += 1) {
-    heldOutSamples.push({ x: heldOutXs[i], tel: await runGpuProbeAt(heldOutXs[i], `holdout-${i}`) });
+
+  let telemetrySamples = [];
+  let heldOutSamples = [];
+  let poolSummary = null;
+  if (typeof pooledExecutor === 'function') {
+    const allTasks = [
+      ...sampleXs.map((x, idx) => ({
+        kind: 'eshkol-distill-sample',
+        payload: {
+          strippedAssembly: stripped,
+          axisName,
+          xVal: x,
+          stepsPerSample,
+          dtFrame,
+          probeTag: `train-${idx}`
+        },
+        _isHoldout: false,
+        _x: x
+      })),
+      ...heldOutXs.map((x, idx) => ({
+        kind: 'eshkol-distill-sample',
+        payload: {
+          strippedAssembly: stripped,
+          axisName,
+          xVal: x,
+          stepsPerSample,
+          dtFrame,
+          probeTag: `holdout-${idx}`
+        },
+        _isHoldout: true,
+        _x: x
+      }))
+    ];
+    const sweepRes = await pooledExecutor(allTasks, async (task) => runGpuProbeAt(task.payload.xVal, task.payload.probeTag));
+    checkAborted();
+    const resList = Array.isArray(sweepRes?.results) ? sweepRes.results : [];
+    for (let i = 0; i < allTasks.length; i += 1) {
+      const item = { x: allTasks[i]._x, tel: resList[i]?.result || null };
+      if (allTasks[i]._isHoldout) heldOutSamples.push(item);
+      else telemetrySamples.push(item);
+    }
+    poolSummary = Object.freeze({
+      usedPool: true,
+      remoteCount: Number(sweepRes?.remoteCount) || 0,
+      localCount: Number(sweepRes?.localCount) || 0,
+      workerIds: Object.freeze([...new Set(resList.map((r) => r?.workerId).filter(Boolean))])
+    });
+  } else {
+    for (let i = 0; i < sampleXs.length; i += 1) {
+      telemetrySamples.push({ x: sampleXs[i], tel: await runGpuProbeAt(sampleXs[i], `train-${i}`) });
+    }
+    for (let i = 0; i < heldOutXs.length; i += 1) {
+      heldOutSamples.push({ x: heldOutXs[i], tel: await runGpuProbeAt(heldOutXs[i], `holdout-${i}`) });
+    }
   }
 
   let chosenObs = observable;
@@ -1249,6 +1321,7 @@ export async function distillWorkshopAssemblyClosureWebGpu(device, assemblyIn, {
     certifiedWithinTolerance: Number.isFinite(maxRelErr) && maxRelErr <= 0.25,
     fallbackPolicy: LAW_FALLBACK_POLICY.STRICT,
     scientificValidation: false,
+    ...(poolSummary ? { peerComputePool: poolSummary } : {}),
     distilledAtIso: new Date().toISOString()
   });
 }

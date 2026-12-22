@@ -120,6 +120,7 @@ const CURATED_COMPOUND_SEEDS = Object.freeze([
   { key: 'CaF2', formula: 'CaF2', name: 'Fluorite (Calcium Fluoride)', category: 'salts-electrolytes', defaultPolytopeId: 'fluorite-C1', aliases: ['fluorite'] },
   { key: 'NaOH', formula: 'NaOH', name: 'Sodium Hydroxide', category: 'salts-electrolytes', defaultPolytopeId: 'rocksalt-B1', aliases: ['lye', 'caustic soda'] },
   { key: 'LiOH', formula: 'LiOH', name: 'Lithium Hydroxide', category: 'salts-electrolytes', defaultPolytopeId: 'rocksalt-B1', aliases: ['lithium hydroxide'] },
+  { key: 'LiH', formula: 'LiH', name: 'Lithium Hydride', category: 'salts-electrolytes', defaultPolytopeId: 'rocksalt-B1', aliases: ['lithium hydride'] },
   { key: 'CaCO3', formula: 'CaCO3', name: 'Calcite (Calcium Carbonate)', category: 'salts-electrolytes', defaultPolytopeId: 'rhombohedral-A7-hopper', aliases: ['calcite', 'limestone'] },
 
   // Carbides, Nitrides & Semiconductors
@@ -145,7 +146,8 @@ const CURATED_COMPOUND_SEEDS = Object.freeze([
   { key: 'UF6', formula: 'UF6', name: 'Uranium Hexafluoride', category: 'nuclear', defaultPolytopeId: 'vdw-fcc', aliases: ['hex'] },
   { key: 'ThO2', formula: 'ThO2', name: 'Thorium Dioxide (Thoria)', category: 'nuclear', defaultPolytopeId: 'fluorite-C1', aliases: ['thoria'] },
   { key: 'PuO2', formula: 'PuO2', name: 'Plutonium Dioxide', category: 'nuclear', defaultPolytopeId: 'fluorite-C1', aliases: ['plutonia', 'mox'] },
-  { key: 'Li2O', formula: 'Li2O', name: 'Lithium Oxide (Tritium Breeder)', category: 'nuclear', defaultPolytopeId: 'fluorite-C1', aliases: ['breeder blanket'] }
+  { key: 'Li2O', formula: 'Li2O', name: 'Lithium Oxide (Tritium Breeder)', category: 'nuclear', defaultPolytopeId: 'fluorite-C1', aliases: ['breeder blanket'] },
+  { key: 'Li6D', formula: '6LiD', displayFormula: '⁶LiD', name: 'Lithium-6 Deuteride (⁶LiD · Breeder Salt)', category: 'nuclear', defaultIsotope: 'Li-6', defaultPolytopeId: 'rocksalt-B1', aliases: ['6lid', 'lid', 'lithium-6 deuteride', 'lithium deuteride', 'deuteride', 'breeder'] }
 ]);
 
 // Index Gate 2 Foundation Polytope Atlas entries once at module load for instant 4-phase (T, log10 P) inspection
@@ -175,7 +177,7 @@ const BUILT_IN_COMPOUNDS = (() => {
     list.push(Object.freeze({
       key,
       formula: String(raw.formula || key).trim(),
-      displayFormula: formatFormulaSubscripts(raw.key || raw.formula || key),
+      displayFormula: raw.displayFormula ? String(raw.displayFormula) : formatFormulaSubscripts(raw.key || raw.formula || key),
       name: String(raw.name || key).trim(),
       category: VALID_CATEGORY_IDS.has(raw.category) ? raw.category : 'fluids-volatiles',
       defaultIsotope: normalizeWorkshopIsotopeForMaterial(key, raw.defaultIsotope || null),

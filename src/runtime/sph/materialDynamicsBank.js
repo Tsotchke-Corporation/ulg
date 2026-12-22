@@ -41,6 +41,7 @@ import {
 } from '../electronicStructure/periodicBulkDftWebGpu.js';
 import {
   describeChemicalFormula,
+  describeIsotopologueFormula,
   formulaMolarMassKgPerMol
 } from '../chemistry/formula.js';
 import { discoverReactionCandidates } from '../chemistry/reactionCandidates.js';
@@ -171,6 +172,37 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const compBankPre = !(z >= 1 && z <= 118) && cleanStr !== null
     ? getCompoundBankRecord(cleanStr)
     : null;
+
+  // General Gate 1-2 isotopologue lattice-conserving bridge (6LiD / Li6D / LiD / D2O / T2O / 235UF6)
+  if (!(z >= 1 && z <= 118) && !compAtlasPre && !compBankPre && cleanStr !== null) {
+    const isoLookup = cleanStr === 'Li6D' ? '6LiD' : cleanStr;
+    let isoDesc = null;
+    try {
+      isoDesc = describeIsotopologueFormula(isoLookup);
+    } catch {
+      isoDesc = null;
+    }
+    if (isoDesc && isoDesc.hasExplicitIsotopes && isoDesc.atomCount >= 2 && isoDesc.canonicalFormula) {
+      const natMolar = formulaMolarMassKgPerMol(isoDesc.atomCounts);
+      const isoRatio = clamp(isoDesc.molarMassKgPerMol / Math.max(1e-6, natMolar), 0.5, 3.0);
+      const baseKey = isoDesc.canonicalFormula === 'H2O'
+        ? 'H2O'
+        : (isoDesc.canonicalFormula === 'HLi' ? 'LiH' : isoDesc.canonicalFormula);
+      if (baseKey && baseKey !== cleanStr) {
+        const baseMat = resolveDynamicsMaterial(baseKey);
+        const isoMat = Object.freeze({
+          ...baseMat,
+          key: cleanStr,
+          name: (cleanStr === 'Li6D' || cleanStr === '6LiD') ? 'Lithium-6 Deuteride (⁶LiD)' : cleanStr,
+          rhoSolid: baseMat.rhoSolid * isoRatio,
+          rhoLiquid: baseMat.rhoLiquid * isoRatio,
+          cpJKgK: baseMat.cpJKgK / isoRatio
+        });
+        RESOLVED_CACHE.set(cacheKey, isoMat);
+        return isoMat;
+      }
+    }
+  }
 
   const elemLookup = (z >= 1 && z <= 118) ? getElementRecordFromBank(z) : null;
 

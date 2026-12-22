@@ -1357,10 +1357,14 @@ export function createUlgMaterialPolytopeSelector({
   function getSelection() {
     const resolved = resolveWorkshopMaterial(state.material, state.isotope, state.polytopeId);
     const polyInfo = listPolytopeOptionsForMaterial(state.material, state.isotope);
+    const compMeta = state.kind === 'compound'
+      ? listAllCatalogCompounds().find((c) => c.key === state.material)
+      : null;
     return {
       schema: ULG_MATERIAL_POLYTOPE_SELECTOR_SCHEMA,
       kind: state.kind,
       material: state.material,
+      formula: compMeta?.formula || state.material,
       isotope: state.isotope,
       polytopeId: state.polytopeId,
       effectivePolytopeId: state.polytopeId || polyInfo.suggestedStructureId || 'fcc-A1',

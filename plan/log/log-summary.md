@@ -10,6 +10,21 @@ preserving.
 
 ## 2026-12-22
 
+- Added **Lithium-6 Deuteride (`⁶LiD` / `Li6D`, IUPAC formula `6LiD`)** as a
+  peaceful Gate 1–2 derived ionic hydride / breeder-salt prefab material across
+  ULG's shared catalog (`src/runtime/material/materialCatalogStore.js`,
+  `src/runtime/unified/workshopMaterialPhysics.js`,
+  `src/runtime/sph/materialDynamicsBank.js`,
+  `src/demos/ulgMaterialPolytopeSelector.js`, `src/demos/elementsLabDemo.js`,
+  `tests/ulgMaterialPolytopeSelector.test.mjs`): derives exact compound-intrinsic
+  `Li-6` + `H-2` isotopic molar mass (`8.029 g/mol`), lattice-conserving solid
+  density (`909.2 kg/m³` from Gate 1–2 `LiH`), `rocksalt-B1` crystal habit, and
+  Gate 1 `Li-6` (`940 b`) thermal capture + `H-2` moderation with zero fission
+  or hardcoded constants, and added a general `describeIsotopologueFormula`
+  lattice-conserving bridge in `materialDynamicsBank.js` (so `Li6D`/`6LiD`,
+  `D2O`, `T2O`, and `235UF6` resolve cleanly across Workshop, Material Dynamics
+  Toychest, and Material Physics Lab).
+
 - Shared ULG's Full-Spectrum Dual-Caret EM Sensor Stack (`10⁻¹³ m` Gamma →
   `10¹ m` Radio) across ULG Universes, Unified MPM/Isosurface renderers, and
   ULG Workshop (`src/visualization/ulgEmSpectrumWgsl.js`,

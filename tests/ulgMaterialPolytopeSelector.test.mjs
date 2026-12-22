@@ -24,6 +24,12 @@ import {
   resolveWorkshopMaterial
 } from '../src/runtime/unified/workshopMaterialPhysics.js';
 import {
+  resolveDynamicsMaterial
+} from '../src/runtime/sph/materialDynamicsBank.js';
+import {
+  describeIsotopologueFormula
+} from '../src/runtime/chemistry/formula.js';
+import {
   computeWingsMeshMassProperties,
   createWingsMeshFromIce9Polytope
 } from '../src/runtime/unified/workshopWingsMeshEngine.js';
@@ -47,6 +53,32 @@ function createMemoryStorage() {
 
 test('Shared Material Catalog Store exposes rich built-in compound bank, Gate 2 polytope summaries & custom compound CRUD', () => {
   assert.ok(BUILT_IN_COMPOUND_CATALOG.length >= 45, `expected >= 45 curated compounds, got ${BUILT_IN_COMPOUND_CATALOG.length}`);
+  const li6dEntry = BUILT_IN_COMPOUND_CATALOG.find((c) => c.key === 'Li6D');
+  assert.ok(li6dEntry, 'Built-in compound catalog must include Lithium-6 Deuteride (Li6D)');
+  assert.equal(li6dEntry.formula, '6LiD');
+  assert.equal(li6dEntry.displayFormula, '⁶LiD');
+  assert.equal(li6dEntry.defaultIsotope, 'Li-6');
+  assert.equal(li6dEntry.defaultPolytopeId, 'rocksalt-B1');
+  const li6dIsoDesc = describeIsotopologueFormula(li6dEntry.formula);
+  assert.equal(li6dIsoDesc.canonicalFormula, 'HLi');
+  assert.ok(li6dIsoDesc.molarMassKgPerMol > 0.0079 && li6dIsoDesc.molarMassKgPerMol < 0.0082);
+  const li6dMat = resolveWorkshopMaterial('Li6D');
+  assert.equal(li6dMat.symbol, '⁶LiD');
+  assert.equal(li6dMat.isotope, 'Li-6');
+  assert.equal(li6dMat.defaultPolytopeId, 'rocksalt-B1');
+  assert.equal(li6dMat.nuclearClosure?.isotope, 'Li-6');
+  assert.ok(li6dMat.molarMassKgMol > 0.0079 && li6dMat.molarMassKgMol < 0.0082, `6LiD molar mass must reflect Li-6 + H-2 (~8.03 g/mol), got ${li6dMat.molarMassKgMol}`);
+  assert.ok(li6dMat.rhoSolid > 700 && li6dMat.rhoSolid < 1100, `6LiD Gate 1-2 density must be ~800-950 kg/m^3, got ${li6dMat.rhoSolid}`);
+  assert.ok(li6dMat.nuclear.macroSigA2 > 1000, `6LiD must inherit Gate 1 Li-6 thermal neutron capture (got ${li6dMat.nuclear.macroSigA2})`);
+  assert.equal(li6dMat.nuclear.macroSigF1, 0, '6LiD must have zero fission cross-section');
+  const li6dRocksalt = resolveWorkshopMaterial('Li6D', 'Li-6', 'rocksalt-B1');
+  assert.equal(li6dRocksalt.polytopeId, 'rocksalt-B1');
+  assert.equal(li6dRocksalt.symbol, '⁶LiD');
+  assert.ok(Number.isFinite(li6dRocksalt.rhoSolid) && li6dRocksalt.rhoSolid > 700);
+  const li6dDyn = resolveDynamicsMaterial('Li6D');
+  assert.ok(li6dDyn.rhoSolid > 880 && li6dDyn.rhoSolid < 940, `Dynamics Li6D must derive Gate 1-2 LiH lattice density (~909 kg/m^3), got ${li6dDyn.rhoSolid}`);
+  const d2oDyn = resolveDynamicsMaterial('D2O');
+  assert.ok(d2oDyn.rhoSolid > 1000 && d2oDyn.rhoSolid < 1050, `Dynamics D2O must derive ~1.11x H2O solid density, got ${d2oDyn.rhoSolid}`);
   assert.ok(COMPOUND_CATEGORIES.length >= 7);
   assert.equal(formatFormulaSubscripts('H2O'), 'H₂O');
   assert.equal(formatFormulaSubscripts('Al2O3'), 'Al₂O₃');

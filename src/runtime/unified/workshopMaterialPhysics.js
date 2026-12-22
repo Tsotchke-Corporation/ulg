@@ -115,6 +115,7 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'B', label: 'Boron (B · Absorber)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Cd', label: 'Cadmium (Cd · Absorber)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Be', label: 'Beryllium (Be · Moderator)', category: 'nuclear-carbon' }),
+  Object.freeze({ key: 'Li6D', label: 'Lithium-6 Deuteride (⁶LiD · Breeder Salt)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Zr', label: 'Zirconium (Zr · Low-σ Cladding)', category: 'nuclear-carbon' }),
   Object.freeze({ key: 'Bi', label: 'Bismuth (Bi · Hopper Crystal)', category: 'structural' }),
   Object.freeze({ key: 'AlON', label: 'AlON (Al₂₃O₂₇N₅ · Transparent Spinel)', category: 'insulator' }),
@@ -156,7 +157,10 @@ const ALIAS_FORMULA_MAP = Object.freeze(Object.assign(Object.create(null), {
   Brass: 'Cu70Zn30',
   Graphite: 'C',
   C_graphite: 'C',
-  LiPF6: 'LiPF6'
+  LiPF6: 'LiPF6',
+  Li6D: 'LiH',
+  '6LiD': 'LiH',
+  LiD: 'LiH'
 }));
 
 const ALIAS_UNIFIED_KEY_MAP = Object.freeze(Object.assign(Object.create(null), {
@@ -533,12 +537,19 @@ function deriveElectrolyteProperties(species, isMetal, baseSigmaSPerM) {
  * `xi(A) = 1 + (alpha * ln(alpha)) / (1 - alpha)` + canonical `UNIFIED_MATERIAL_DEFS`
  * microscopic ENDF cross-sections where present. Zero part-role or machine-name hacks!
  */
-function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec = null) {
+function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec = null, intrinsicIsoByZ = null) {
+  const resolveSpIso = (z) => {
+    if (isoSpec && isoSpec.Z === z) return isoSpec;
+    if (intrinsicIsoByZ && intrinsicIsoByZ.has(z)) return intrinsicIsoByZ.get(z);
+    return null;
+  };
+  const hasAnyIso = Boolean(isoSpec || (intrinsicIsoByZ && intrinsicIsoByZ.size > 0));
   let molarMassKg = 0;
-  const isoAtomicMassU = isoSpec ? deriveNuclearClosure(isoSpec.Z, isoSpec.A).atomicMassU : null;
   for (const sp of species) {
-    const aMass = (isoSpec && sp.Z === isoSpec.Z && Number.isFinite(isoAtomicMassU))
-      ? isoAtomicMassU
+    const spIso = resolveSpIso(sp.Z);
+    const spIsoMassU = spIso ? deriveNuclearClosure(spIso.Z, spIso.A).atomicMassU : null;
+    const aMass = (spIso && Number.isFinite(spIsoMassU))
+      ? spIsoMassU
       : (ATOMIC_MASS_U[sp.Z - 1] || sp.Z * 2.1);
     molarMassKg += (Number(sp.count) || 1) * aMass * 1e-3;
   }
@@ -546,8 +557,8 @@ function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec 
   const nMolM3 = (Math.max(10, rhoSolidKgM3) / molarMassKg) * N_AVOGADRO;
 
   // Dogfood ULG's canonical `buildUnifiedMaterialClosureBank()` microscopic ENDF-B-VIII rows
-  // for natural/standard compositions (when no explicit isotope override is selected).
-  if (!isoSpec && uniRow && Number.isFinite(uniRow.nAtom0) && uniRow.nAtom0 > 0) {
+  // for natural/standard compositions (when no explicit or compound-intrinsic isotope is selected).
+  if (!hasAnyIso && uniRow && Number.isFinite(uniRow.nAtom0) && uniRow.nAtom0 > 0) {
     const nAtom = uniRow.nAtom0;
     const sigA1 = nAtom * (uniRow.sigA1 || 0) * BARN_M2;
     const sigF1 = nAtom * (uniRow.sigF1 || 0) * BARN_M2;
@@ -586,14 +597,16 @@ function deriveMacroscopicNuclearClosure(species, rhoSolidKgM3, uniRow, isoSpec 
     const z = sp.Z;
     const cnt = Math.max(1, Number(sp.count) || 1);
     const nAtom = nMolM3 * cnt;
-    const hasSelectedIso = Boolean(isoSpec && z === isoSpec.Z);
+    const spIso = resolveSpIso(z);
+    const hasSelectedIso = Boolean(spIso);
+    const spIsoMassU = spIso ? deriveNuclearClosure(spIso.Z, spIso.A).atomicMassU : null;
     const aMass = Math.max(
       1.0,
-      hasSelectedIso && Number.isFinite(isoAtomicMassU)
-        ? isoAtomicMassU
+      hasSelectedIso && Number.isFinite(spIsoMassU)
+        ? spIsoMassU
         : (ATOMIC_MASS_U[z - 1] || z * 2.1)
     );
-    const aInt = hasSelectedIso ? isoSpec.A : Math.max(1, Math.round(aMass));
+    const aInt = hasSelectedIso ? spIso.A : Math.max(1, Math.round(aMass));
 
     // Exact nuclear geometric radius & elastic billiard-ball slowing-down lethargy xi(A):
     // Light nuclei (H-1, H-2, Be-9, C-12) naturally have large xi -> strong neutron moderation!
@@ -782,10 +795,13 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
     return RESOLVED_WORKSHOP_MAT_CACHE.get(cacheKey);
   }
 
+  const isLi6D = baseKey === 'Li6D' || baseKey === '6LiD';
+  const isLiD = isLi6D || baseKey === 'LiD';
+
   const ice9Root = getSharedIce9RootNode();
   const ice9Struct = polytopeId ? ice9Root.getStructure(polytopeId) : null;
-  const ice9Info = ice9Root.listPolymorphsForMaterial(baseKey);
-  const defaultPolytopeId = ice9Info?.defaultStructureId || null;
+  const ice9Info = ice9Root.listPolymorphsForMaterial(isLiD ? 'LiH' : baseKey);
+  const defaultPolytopeId = ice9Info?.defaultStructureId || (isLiD ? 'rocksalt-B1' : null);
   const defaultIce9Struct = defaultPolytopeId ? ice9Root.getStructure(defaultPolytopeId) : null;
 
   const unifiedBank = buildUnifiedMaterialClosureBank();
@@ -797,13 +813,15 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
 
   const dynLookupKey = baseKey === 'FLiBe'
     ? 'LiF'
-    : (baseKey === '316LN' || baseKey === 'Steel' || baseKey === 'Nd2Fe14B'
-      ? 'Fe'
-      : (baseKey === 'Brass' ? 'Cu' : (baseKey === 'Graphite' ? 'C' : baseKey)));
+    : (isLiD
+      ? 'LiH'
+      : (baseKey === '316LN' || baseKey === 'Steel' || baseKey === 'Nd2Fe14B'
+        ? 'Fe'
+        : (baseKey === 'Brass' ? 'Cu' : (baseKey === 'Graphite' ? 'C' : baseKey))));
   const dyn = resolveDynamicsMaterial(dynLookupKey);
   const emLookupKey = species.length === 1
     ? species[0].Z
-    : (baseKey === 'Brass' ? 29 : (baseKey === 'Steel' || baseKey === '316LN' || baseKey === 'Nd2Fe14B' ? 26 : baseKey));
+    : (isLiD ? 'LiH' : (baseKey === 'Brass' ? 29 : (baseKey === 'Steel' || baseKey === '316LN' || baseKey === 'Nd2Fe14B' ? 26 : baseKey)));
   const em = resolveCanonicalMaterialElectromagnetics(emLookupKey, { freqHz: 60, temperatureK: 298.15 });
 
   const isIntermetallic = baseKey === 'Nd2Fe14B' || baseKey === 'Brass' || baseKey === 'Steel';
@@ -841,18 +859,25 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
           : (isMetal ? Math.max(1e4, dyn.electricalConductivitySPerM || em.electricalConductivitySPerM) : Math.min(1e-2, em.electricalConductivitySPerM)))));
 
   // Exact Gate 1 isotope mass & crystal-lattice-conserving density / Dulong-Petit Cp scaling
-  const isoNuclearClosure = isoSpec ? deriveNuclearClosure(isoSpec.Z, isoSpec.A) : null;
+  // Supports compound-intrinsic isotopes (e.g. 6LiD = Li-6 + H-2, LiD = natural Li + H-2) overridable by explicit isoSpec!
+  const effectiveIsoSpec = isoSpec || (isLi6D ? parseWorkshopIsotope('Li-6') : (isLiD ? parseWorkshopIsotope('H-2') : null));
+  const isoNuclearClosure = effectiveIsoSpec ? deriveNuclearClosure(effectiveIsoSpec.Z, effectiveIsoSpec.A) : null;
+  const h2Closure = isLiD ? deriveNuclearClosure(1, 2) : null;
+  const li6Closure = isLi6D ? deriveNuclearClosure(3, 6) : null;
   const molarMassNaturalKgMol = Math.max(
     1e-3,
     species.reduce((acc, s) => acc + (Number(s.count) || 1) * (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1) * 1e-3, 0)
   );
-  const molarMassKgMol = isoSpec && isoNuclearClosure
+  const molarMassKgMol = (effectiveIsoSpec && isoNuclearClosure) || isLiD
     ? Math.max(
         1e-3,
-        species.reduce(
-          (acc, s) => acc + (Number(s.count) || 1) * (s.Z === isoSpec.Z ? isoNuclearClosure.atomicMassU : (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1)) * 1e-3,
-          0
-        )
+        species.reduce((acc, s) => {
+          let massU = ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1;
+          if (s.Z === 1 && h2Closure) massU = h2Closure.atomicMassU;
+          if (s.Z === 3 && li6Closure) massU = li6Closure.atomicMassU;
+          if (isoSpec && isoNuclearClosure && s.Z === isoSpec.Z) massU = isoNuclearClosure.atomicMassU;
+          return acc + (Number(s.count) || 1) * massU * 1e-3;
+        }, 0)
       )
     : molarMassNaturalKgMol;
   const isoMassRatio = molarMassKgMol / molarMassNaturalKgMol;
@@ -986,7 +1011,16 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
   const tcScK = uniRow?.TcSc > 0 ? uniRow.TcSc : (em.superconductingTcK || 0);
   const rhoSolid = baseRhoSolid * isoMassRatio;
   const { mSatT, curieTK } = deriveRemanentMagnetizationT(species, isMetal, em, baseRhoSolid);
-  const nuc = deriveMacroscopicNuclearClosure(species, rhoSolid, uniRow, isoSpec);
+  const intrinsicIsoByZ = isLiD ? new Map() : null;
+  if (intrinsicIsoByZ) {
+    const h2Spec = parseWorkshopIsotope('H-2');
+    if (h2Spec) intrinsicIsoByZ.set(1, h2Spec);
+    if (isLi6D) {
+      const li6Spec = parseWorkshopIsotope('Li-6');
+      if (li6Spec) intrinsicIsoByZ.set(3, li6Spec);
+    }
+  }
+  const nuc = deriveMacroscopicNuclearClosure(species, rhoSolid, uniRow, isoSpec, intrinsicIsoByZ);
 
   // Opaque metals, graphite, actinide/boride ceramics & electronically conductive oxides must NEVER inherit fallback glass transmission;
   // wide-bandgap ionic halide/salt electrolytes (LiF, NaCl, FLiBe) conduct ions without Drude free-electron opacity and stay translucent!
@@ -1003,9 +1037,12 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
       : (baseKey === 'Steel' ? 'Carbon Steel'
         : (baseKey === '316LN' ? '316LN Austenitic Steel'
           : (baseKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)'
-            : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))));
+            : (isLi6D ? 'Lithium-6 Deuteride (⁶LiD)'
+              : (isLiD ? 'Lithium Deuteride (LiD)'
+                : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))))));
   const polyTag = ice9Struct ? ` · ${ice9Struct.name.split('(')[0].trim()}` : '';
-  const displayName = `${baseDisplayName}${isoSpec ? ` [${isoSpec.isotope}]` : ''}${polyTag}`;
+  const showIsoBadge = Boolean(isoSpec && !(isLi6D && isoSpec.isotope === 'Li-6'));
+  const displayName = `${baseDisplayName}${showIsoBadge ? ` [${isoSpec.isotope}]` : ''}${polyTag}`;
 
   const nAtomM3 = (Math.max(10, rhoSolid) / molarMassKgMol) * N_AVOGADRO;
   const baseCpJKgK = uniRow?.cp || dyn.cpJKgK;
@@ -1066,26 +1103,26 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
     schema: ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA,
     key: cacheKey,
     baseMaterial: baseKey,
-    isotope: isoSpec ? isoSpec.isotope : null,
-    isotopeZ: isoSpec ? isoSpec.Z : null,
-    isotopeA: isoSpec ? isoSpec.A : null,
+    isotope: effectiveIsoSpec ? effectiveIsoSpec.isotope : null,
+    isotopeZ: effectiveIsoSpec ? effectiveIsoSpec.Z : null,
+    isotopeA: effectiveIsoSpec ? effectiveIsoSpec.A : null,
     polytopeId: ice9Struct ? ice9Struct.id : null,
     defaultPolytopeId,
     polytope: resolvedPolytopeMeta,
-    nuclearClosure: isoNuclearClosure
+    nuclearClosure: (effectiveIsoSpec && isoNuclearClosure)
       ? Object.freeze({
-          isotope: isoSpec.isotope,
-          Z: isoSpec.Z,
-          A: isoSpec.A,
+          isotope: effectiveIsoSpec.isotope,
+          Z: effectiveIsoSpec.Z,
+          A: effectiveIsoSpec.A,
           atomicMassU: Number(isoNuclearClosure.atomicMassU.toFixed(4)),
           bindingPerNucleonMeV: Number(isoNuclearClosure.bindingPerNucleonMeV.toFixed(3)),
-          dominantMode: (isoSpec.Z === 1 && isoSpec.A === 1) ? 'stable' : (isoSpec.Z === 1 && isoSpec.A === 3 ? 'beta-minus' : isoNuclearClosure.dominantMode),
+          dominantMode: (effectiveIsoSpec.Z === 1 && effectiveIsoSpec.A === 1) ? 'stable' : (effectiveIsoSpec.Z === 1 && effectiveIsoSpec.A === 3 ? 'beta-minus' : isoNuclearClosure.dominantMode),
           log10HalfLifeS: isoNuclearClosure.log10HalfLifeS,
           spinI: isoNuclearClosure.spinI,
           parity: isoNuclearClosure.parity
         })
       : null,
-    symbol: isoSpec ? isoSpec.isotope : (dyn.key || baseKey),
+    symbol: isoSpec ? (isLi6D && isoSpec.isotope === 'Li-6' ? '⁶LiD' : isoSpec.isotope) : (isLi6D ? '⁶LiD' : (isLiD ? 'LiD' : (dyn.key || baseKey))),
     name: displayName,
     species: Object.freeze(species.map((s) => Object.freeze({ ...s }))),
     rhoSolid,

@@ -1056,8 +1056,9 @@ function buildPeriodicTableButtons() {
         setMobileDrawerOpen(false);
         const requestedCrystalId = sel.polytopeId || null;
         if (sel.kind === 'compound') {
-          if (compoundInput) compoundInput.value = sel.material;
-          void runCompoundDerivation(sel.material, {
+          const compoundFormula = sel.formula || sel.material;
+          if (compoundInput) compoundInput.value = compoundFormula;
+          void runCompoundDerivation(compoundFormula, {
             backfeedAllTabs: true,
             preserveCrystalSelection: Boolean(requestedCrystalId),
             requestedCrystalId

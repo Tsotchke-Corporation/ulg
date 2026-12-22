@@ -42,6 +42,7 @@ import {
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
+  ULG_WORKSHOP_TEMPLATE_STORAGE_KEY,
   WORKSHOP_ENVIRONMENTS,
   WORKSHOP_MAX_HALF_EXTENT_M,
   WORKSHOP_MAX_POS_M,
@@ -50,12 +51,13 @@ import {
   buildWorkshopPresets,
   compileWorkshopAssembly,
   computePartGasCloudJeansPhysics,
-  deleteTemplateFromStorageWithStatus,
+  deleteTemplateDurableWithStatus,
   dropTemplateIntoAssembly,
   eulerDegToQuat,
   finiteNumOpt,
   inspectWorkshopEntityLawGraph,
   loadSavedTemplates,
+  loadSavedTemplatesDurable,
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
@@ -65,7 +67,7 @@ import {
   quatRotateVec,
   quatToEulerDeg,
   resolveWorkshopEnvironmentSettings,
-  saveTemplateToStorageWithStatus,
+  saveTemplateDurableWithStatus,
   serializeWorkshopAssemblyJson
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
@@ -589,6 +591,8 @@ export async function mountUlgWorkshopDemo() {
   let simTrackTarget = null;
   let simTrackDesiredDist = null;
   let savedTemplates = loadSavedTemplates();
+  let tplStorageHealthy = true;
+  let tplMutationEpoch = 0;
   let toastTimer = null;
   let lastRenderTs = performance.now();
   let fpsAvg = 60;
@@ -2309,7 +2313,7 @@ export async function mountUlgWorkshopDemo() {
         return;
       }
       const nextAsm = dropTemplateIntoAssembly(assembly, tpl, {
-        offset: [0.65, 0, 0],
+        offset: [0.65 * workingScaleM, 0, 0],
         tagPrefix: `drop${partSeq++}`
       });
       if (countDistinctBodies(nextAsm.parts) > MAX_WORKSHOP_BODIES) {
@@ -2329,12 +2333,16 @@ export async function mountUlgWorkshopDemo() {
       closeMobileDrawers();
       showToast(`Dropped "${tpl.name}" into scene (+${tpl.parts.length} parts)`);
     } else if (act === 'del') {
-      const { templates, persisted } = deleteTemplateFromStorageWithStatus(tplId, undefined, savedTemplates);
-      savedTemplates = templates;
-      renderTemplateList();
-      showToast(persisted
-        ? 'Deleted saved template'
-        : 'Deleted template in session only (browser storage unavailable or full)');
+      const reqEpoch = ++tplMutationEpoch;
+      void deleteTemplateDurableWithStatus(tplId, undefined, tplStorageHealthy ? null : savedTemplates).then(({ templates, persisted }) => {
+        if (disposed || reqEpoch !== tplMutationEpoch) return;
+        savedTemplates = templates;
+        tplStorageHealthy = persisted;
+        renderTemplateList();
+        showToast(persisted
+          ? 'Deleted saved template'
+          : 'Deleted template in session only (browser storage unavailable or full)');
+      });
     }
   }, { signal: sig });
 
@@ -2546,8 +2554,14 @@ export async function mountUlgWorkshopDemo() {
     workingScaleM = clampWorkshopScaleM(
       candidate.workingScaleM ?? (nextCompiled.scaleChart?.isIdentityChart ? 1.0 : nextCompiled.scaleChart.chartScaleM)
     );
-    // Explicitly loading a new machine/template adopts that machine's scale-regime dt (initial URL ?dt= stays honored at boot)
-    userPinnedDt = false;
+    // Explicitly loading a new machine/template restores its saved dt when present, otherwise adopts its scale-regime dt
+    const hasSavedDt = Number.isFinite(candidate.simDtSec) && candidate.simDtSec > 0;
+    if (hasSavedDt) {
+      simDtSec = clampWorkshopSimDtS(candidate.simDtSec, { allowExtended: true });
+      userPinnedDt = true;
+    } else {
+      userPinnedDt = false;
+    }
     assemblyEpoch += 1;
     const isKnownPreset = presets.some((p) => p.id === assembly.id);
     if (isKnownPreset) selPreset.value = assembly.id;
@@ -2563,7 +2577,7 @@ export async function mountUlgWorkshopDemo() {
     renderPartsList();
     syncInspectorFromSelection();
     frameCameraToAssembly();
-    syncSimDtScaleProfile({ autoAdoptDefault: true, forceReset: !userPinnedDt });
+    syncSimDtScaleProfile({ autoAdoptDefault: !hasSavedDt, forceReset: !userPinnedDt });
     wingsCtrl?.onPartSelectionChanged?.();
     closeMobileDrawers();
     syncBrowserUrl({
@@ -4701,16 +4715,35 @@ export async function mountUlgWorkshopDemo() {
     }, { signal: sig });
   }
 
-  btnSaveTpl.addEventListener('click', () => {
+  btnSaveTpl.addEventListener('click', async () => {
     flushActiveInspectorEdit();
     const title = inpTplName.value.trim() || assembly.name || 'Saved Assembly';
-    const tplId = `tpl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${partSeq++}-${Date.now().toString(36).slice(-4)}`;
-    const snapshot = { ...assembly, id: tplId, name: title };
-    const { templates, persisted } = saveTemplateToStorageWithStatus(snapshot, undefined, savedTemplates);
+    const titleKey = title.toLowerCase();
+    const existingByName = savedTemplates.find((t) => String(t.name || '').trim().toLowerCase() === titleKey);
+    const tplId = existingByName
+      ? existingByName.id
+      : `tpl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${partSeq++}-${Date.now().toString(36).slice(-4)}`;
+    const snapshot = {
+      ...assembly,
+      id: tplId,
+      name: title,
+      ...(Math.abs(Math.log10(clampWorkshopScaleM(workingScaleM))) > 0.05 ? { workingScaleM: clampWorkshopScaleM(workingScaleM) } : {}),
+      ...(userPinnedDt && Number.isFinite(simDtSec) && simDtSec > 0 ? { simDtSec } : {})
+    };
+    const reqEpoch = ++tplMutationEpoch;
+    const { templates, persisted, localPersisted, idbPersisted } = await saveTemplateDurableWithStatus(
+      snapshot,
+      undefined,
+      tplStorageHealthy ? null : savedTemplates
+    );
+    if (disposed || reqEpoch !== tplMutationEpoch) return;
     savedTemplates = templates;
+    tplStorageHealthy = persisted;
     renderTemplateList();
+    const verb = existingByName ? 'Updated' : 'Saved';
+    const backendSuffix = (!localPersisted && idbPersisted) ? ' · IndexedDB' : '';
     showToast(persisted
-      ? `Saved template "${title}" (${assembly.parts.length} parts)`
+      ? `${verb} template "${title}" (${assembly.parts.length} parts${backendSuffix})`
       : `Saved "${title}" in session only (browser storage unavailable or full)`);
   }, { signal: sig });
 
@@ -5592,6 +5625,22 @@ export async function mountUlgWorkshopDemo() {
   renderPartsList();
   syncInspectorFromSelection();
   renderTemplateList();
+  // Hydrate durable IndexedDB template backup asynchronously (recovers templates even if origin localStorage was full)
+  const bootTplEpoch = tplMutationEpoch;
+  void loadSavedTemplatesDurable().then((durableTemplates) => {
+    if (disposed || bootTplEpoch !== tplMutationEpoch || !Array.isArray(durableTemplates)) return;
+    if (durableTemplates.length !== savedTemplates.length || durableTemplates.some((t, i) => t.id !== savedTemplates[i]?.id)) {
+      savedTemplates = durableTemplates;
+      renderTemplateList();
+    }
+  });
+  window.addEventListener('storage', (ev) => {
+    if (disposed) return;
+    if (ev.key === ULG_WORKSHOP_TEMPLATE_STORAGE_KEY || ev.key === null) {
+      savedTemplates = loadSavedTemplates();
+      renderTemplateList();
+    }
+  }, { signal: sig });
   frameCameraToAssembly();
   syncPresetLinksUi(presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id);
   if (urlOpts.autoStartSim && assembly.parts.length > 0) {

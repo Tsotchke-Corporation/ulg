@@ -21,16 +21,19 @@ import {
   MAX_IMPORT_JSON_BYTES,
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
+  ULG_WORKSHOP_REBUILDABLE_CACHE_KEYS,
   ULG_WORKSHOP_TEMPLATE_STORAGE_KEY,
   WORKSHOP_BODY_FLOATS,
   WORKSHOP_SUB_FLOATS,
   buildWorkshopPresets,
   compileWorkshopAssembly,
+  deleteTemplateDurableWithStatus,
   deleteTemplateFromStorage,
   deleteTemplateFromStorageWithStatus,
   dropTemplateIntoAssembly,
   eulerDegToQuat,
   loadSavedTemplates,
+  loadSavedTemplatesDurable,
   normalizeWorkshopAssembly,
   normalizeWorkshopPrimitive,
   parseWorkshopAssemblyJson,
@@ -38,6 +41,7 @@ import {
   primitivesPhysicallyTouch,
   quatRotateVec,
   quatToEulerDeg,
+  saveTemplateDurableWithStatus,
   saveTemplateToStorage,
   saveTemplateToStorageWithStatus,
   serializeWorkshopAssemblyJson,
@@ -325,7 +329,7 @@ test('Renderer mesh & ray picking: parameterized Gear normals are finite & outwa
   assert.equal(pickPartAtRay(wallRay, parts), 0, 'Ray hitting Tube annular rim must pick outer Tube');
 });
 
-test('Workshop template library, adversarial JSON/localStorage hardening & fail-closed Eshkol closure evaluation', () => {
+test('Workshop template library, adversarial JSON/localStorage hardening & fail-closed Eshkol closure evaluation', async () => {
   const mem = new Map();
   const mockStorage = {
     getItem: (k) => (mem.has(k) ? mem.get(k) : null),
@@ -480,6 +484,91 @@ test('Workshop template library, adversarial JSON/localStorage hardening & fail-
   assert.equal(delQ.templates.some((t) => t.id === 'tpl-cell'), false);
   const q3 = saveTemplateToStorageWithStatus({ ...base, id: 'tpl-q3', name: 'Q3' }, quotaStore, delQ.templates);
   assert.equal(q3.templates.some((t) => t.id === 'tpl-cell'), false, 'Deleted template must not be resurrected by subsequent save under QuotaExceededError');
+
+  // Origin localStorage filled by rebuildable Studio SPH derived caches must auto-evict & persist cleanly on retry!
+  const studioCloggedMap = new Map([
+    [ULG_WORKSHOP_REBUILDABLE_CACHE_KEYS[0], 'X'.repeat(4_800_000)],
+    ['user_unrelated_key', 'keep-me']
+  ]);
+  const studioCloggedStore = {
+    getItem: (k) => studioCloggedMap.get(k) ?? null,
+    removeItem: (k) => studioCloggedMap.delete(k),
+    setItem: (k, v) => {
+      let total = String(v).length;
+      for (const [ek, ev] of studioCloggedMap.entries()) {
+        if (ek !== k) total += String(ev).length;
+      }
+      if (total > 4_800_100) throw new Error('QuotaExceededError');
+      studioCloggedMap.set(k, String(v));
+    }
+  };
+  const customDtAsm = { ...base, id: 'tpl-reclaim', name: 'Reclaim Test', simDtSec: 0.001, workingScaleM: 500, environment: 'deep_space', floorEnabled: false };
+  const reclaimed = saveTemplateToStorageWithStatus(customDtAsm, studioCloggedStore);
+  assert.equal(reclaimed.persisted, true, 'Must persist after evicting rebuildable Studio SPH cache on QuotaExceededError');
+  assert.equal(reclaimed.evictedCaches, true);
+  assert.equal(studioCloggedMap.get('user_unrelated_key'), 'keep-me', 'Must never evict unrelated user localStorage keys');
+  const reloadedReclaimed = loadSavedTemplates(studioCloggedStore);
+  assert.equal(reloadedReclaimed.length, 1);
+  assert.equal(reloadedReclaimed[0].simDtSec, 0.001, 'Saved simDtSec must round-trip cleanly');
+  assert.equal(reloadedReclaimed[0].workingScaleM, 500);
+  assert.equal(reloadedReclaimed[0].floorEnabled, false);
+  const droppedDeep = dropTemplateIntoAssembly(
+    { id: 'deep-target', environment: 'deep_space', floorEnabled: false, parts: [] },
+    { id: 'deep-tpl', environment: 'deep_space', floorEnabled: false, parts: [{ id: 'neg', shape: 'Sphere', material: 'H', pos: [0, -25, 0], scale: [1, 1, 1] }] },
+    { offset: [5, 0, 0] }
+  );
+  assert.equal(droppedDeep.parts[0].pos[1], -25, 'Dropping into floorEnabled:false scene must preserve negative Y');
+
+  // Durable IndexedDB backup must persist & reload templates even when localStorage is permanently quota-blocked!
+  const idbMem = new Map();
+  const mockIdbFactory = {
+    open: () => {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          close: () => {},
+          transaction: () => {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            tx.objectStore = () => ({
+              get: (k) => {
+                const gr = { result: undefined, onsuccess: null, onerror: null };
+                queueMicrotask(() => {
+                  gr.result = idbMem.has(k) ? structuredClone(idbMem.get(k)) : undefined;
+                  gr.onsuccess?.();
+                });
+                return gr;
+              },
+              put: (val, k) => {
+                idbMem.set(k, structuredClone(val));
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            });
+            return tx;
+          }
+        };
+        req.result = db;
+        req.onsuccess?.();
+      });
+      return req;
+    }
+  };
+  const deadLocalStore = {
+    getItem: () => null,
+    setItem: () => { throw new Error('QuotaExceededError'); }
+  };
+  const idbSaved = await saveTemplateDurableWithStatus(customDtAsm, deadLocalStore, null, mockIdbFactory);
+  assert.equal(idbSaved.localPersisted, false);
+  assert.equal(idbSaved.idbPersisted, true);
+  assert.equal(idbSaved.persisted, true);
+  const idbReloaded = await loadSavedTemplatesDurable(deadLocalStore, mockIdbFactory);
+  assert.equal(idbReloaded.length, 1, 'Reload must recover template from IndexedDB when localStorage is blocked/full');
+  assert.equal(idbReloaded[0].id, 'tpl-reclaim');
+  assert.equal(idbReloaded[0].simDtSec, 0.001);
+  const idbDel = await deleteTemplateDurableWithStatus('tpl-reclaim', deadLocalStore, null, mockIdbFactory);
+  assert.equal(idbDel.persisted, true);
+  assert.equal((await loadSavedTemplatesDurable(deadLocalStore, mockIdbFactory)).length, 0);
 
   // JSON round-trip + adversarial boundary rejection (including >64 materials & __proto__ hardening!)
   const rt = parseWorkshopAssemblyJson(serializeWorkshopAssemblyJson(combined));

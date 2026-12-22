@@ -1533,3 +1533,12 @@ invariants:
       path: "src/demos/ulgWorkshopRenderer.js"
     forbidden_override:
       pattern: "fn\\s+em_planck_response\\s*\\("
+
+  - id: workshop-template-durable-persistence
+    kind: authority
+    severity: critical
+    incident: "Saved Workshop templates previously disappeared on reload whenever Studio's multi-MB SPH derived-artifact caches filled the 5 MB origin localStorage quota (QuotaExceededError fell back silently to session-only storage). Must persist Workshop templates via saveTemplateDurableWithStatus + loadSavedTemplatesDurable (automatic eviction retry of rebuildable Studio caches on QuotaExceededError plus browser-native IndexedDB backup ulg_workshop_templates_idb_v1) and never rely solely on unrecovered localStorage writes."
+    config:
+      name: "saveTemplateDurableWithStatus"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"

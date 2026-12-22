@@ -10,6 +10,17 @@ preserving.
 
 ## 2026-12-22
 
+- Fixed Workshop saved templates disappearing after page reload
+  (`src/runtime/unified/workshopAssemblyCompiler.js`,
+  `src/runtime/material/materialCatalogStore.js`,
+  `src/demos/ulgWorkshopDemo.js`, `.icc/architecture-model.yaml`): added
+  automatic `QuotaExceededError` recovery evicting only explicitly rebuildable
+  Studio SPH derived-artifact `localStorage` cache keys before retrying, added a
+  durable browser-native IndexedDB backup (`ulg_workshop_templates_idb_v1`) with
+  async boot hydration & cross-tab `storage` sync, updated `Save Template` to
+  update matching template names in place and persist `simDtSec` + live
+  `workingScaleM`, and made `+Drop` scale- and `floorEnabled`-aware.
+
 - Added **Lithium-6 Deuteride (`⁶LiD` / `Li6D`, IUPAC formula `6LiD`)** as a
   peaceful Gate 1–2 derived ionic hydride / breeder-salt prefab material across
   ULG's shared catalog (`src/runtime/material/materialCatalogStore.js`,

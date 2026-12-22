@@ -204,3 +204,16 @@ User authorized deploying all completed work on `feat/workshop-continuous-zoom-d
   1. Exposed `formula` on `ulgMaterialPolytopeSelector.js` selection payloads and passed `sel.formula || sel.material` (`'6LiD'`) into `elementsLabDemo.js`'s `runCompoundDerivation` so Material Physics Lab runs full WebGPU isotopologue derivation (`describeIsotopologueFormula('6LiD')` -> exact `Li-6` + `H-2`, avoiding the `HLi6` subscript parse trap).
   2. Added a general `describeIsotopologueFormula` lattice-conserving bridge in `src/runtime/sph/materialDynamicsBank.js` so `Li6D`/`6LiD`, `D2O`, `T2O`, and `235UF6` resolve Gate 1–2 densities and specific heats cleanly in Material Dynamics Toychest instead of falling back to `2500 kg/m³`.
 - Verified with expanded assertions in `tests/ulgMaterialPolytopeSelector.test.mjs`, full host `npm test` (`6,352 pass / 0 fail`), live headless Vulkan selector check (`tests/ulgMaterialPolytopeSelector.native.test.mjs`), pre-ship dogfooding / AI-attribution / bloat checks, ICC `pre-commit-check --architecture-model`, authorized merge into `ulg2`, `npm run build && npm run build:pages`, and `git push origin ulg2` (with publication hold re-engaged immediately afterward).
+
+## 2026-12-22 — Durable Workshop Template Persistence Across Reloads (Quota Recovery + IndexedDB Backup)
+
+### Prompt
+
+User reported saved Workshop templates were disappearing after page reloads.
+
+### Root Cause & Fix
+
+- Shared 5 MB origin `localStorage` was shared with MLS-MPM Studio's unbounded rebuildable SPH caches (`peercompute.ulg.sph-static-table-cache.v1`, `peercompute.ulg.sph-cold-start-cache.v1`, `peercompute.ulg.sph-derived-closure-cache.v1`); hitting `QuotaExceededError` caused `saveTemplateToStorageWithStatus` to silently fall back to session-only storage, and `btnSaveTpl` passed its stale in-memory `savedTemplates` array as `fallbackList` while minting duplicate IDs on same-name saves.
+- Added `tryPersistTemplateListToStorage` (evicting only those 3 rebuildable Studio derived-artifact cache keys on `QuotaExceededError` and retrying, mirrored in `materialCatalogStore.js`) plus browser-native IndexedDB durable storage (`ulg_workshop_templates_idb_v1` via `loadSavedTemplatesDurable`, `saveTemplateDurableWithStatus`, `deleteTemplateDurableWithStatus`) with async boot hydration and cross-tab `storage` event sync in `ulgWorkshopDemo.js`.
+- Updated `btnSaveTpl` to update existing same-name templates in place, persist `simDtSec` & live `workingScaleM` (restored in `loadAssembly`), and made `dropTemplateIntoAssembly` scale- and `floorEnabled`-aware.
+- Added ICC incident invariant `workshop-template-durable-persistence`, unit proofs in `tests/workshopEmergentPhysics.test.mjs`, and live headless Vulkan reload-survival E2E proof in `tests/ulgMaterialPolytopeSelector.native.test.mjs` (`WORKSHOP_TEMPLATE_RELOAD_PROOF`).

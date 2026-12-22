@@ -184,6 +184,56 @@ test('Reusable Periodic Table + Compounds/Molecules + Custom Add + Nanoscale Pol
     assert.equal(customSpawnCheck.inAddDropdown, true);
 
     // =========================================================================
+    // 2B. DURABLE TEMPLATE SAVE & RELOAD SURVIVAL (localStorage quota recovery + IndexedDB hydration + 6LiD prefab!)
+    // =========================================================================
+    await page.selectOption('#sel-add-mat', 'Li6D');
+    await page.click('[data-add-shape="Sphere"]');
+    await page.waitForTimeout(120);
+    await page.fill('#inp-tpl-name', 'Durable 6LiD Assembly');
+    // Simulate localStorage clogged by Studio's rebuildable SPH cache key before saving!
+    await page.evaluate(() => {
+      try { window.localStorage.setItem('peercompute.ulg.sph-static-table-cache.v1', 'S'.repeat(250_000)); } catch {}
+    });
+    await page.click('#btn-save-tpl');
+    await page.waitForSelector('#tpl-list .list-item', { timeout: 5_000 });
+    // Re-saving under the same name must update in place (1 entry, zero duplicates!)
+    await page.click('#btn-save-tpl');
+    await page.waitForTimeout(200);
+    const beforeReloadTpl = await page.evaluate(() => ({
+      count: document.querySelectorAll('#tpl-list .list-item').length,
+      text: document.getElementById('tpl-list')?.textContent || '',
+      hasLocal: Boolean(window.localStorage.getItem('ulg_workshop_emergent_templates_v1'))
+    }));
+    assert.equal(beforeReloadTpl.count, 1, `Re-saving under same name must update in place (got ${beforeReloadTpl.count})`);
+    assert.equal(beforeReloadTpl.hasLocal, true);
+
+    // Simulate localStorage wiped/unavailable on next boot — IndexedDB backup MUST restore template across reload!
+    await page.evaluate(() => {
+      window.localStorage.removeItem('ulg_workshop_emergent_templates_v1');
+    });
+    await page.reload({ waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 25_000, polling: 150 });
+    await page.waitForSelector('#tpl-list .list-item', { timeout: 10_000 });
+    await page.click('#tpl-list [data-tpl-act="load"]');
+    await page.waitForTimeout(200);
+    const afterReloadTpl = await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      return {
+        tplCount: document.querySelectorAll('#tpl-list .list-item').length,
+        name: asm.name,
+        partCount: asm.parts.length,
+        hasLi6D: asm.parts.some((p) => p.material === 'Li6D'),
+        hasTiB2: asm.parts.some((p) => p.material === 'TiB2')
+      };
+    });
+    console.log('WORKSHOP_TEMPLATE_RELOAD_PROOF=' + JSON.stringify(afterReloadTpl));
+    assert.equal(afterReloadTpl.tplCount, 1, 'Saved template must survive reload via IndexedDB even if localStorage lost it');
+    assert.equal(afterReloadTpl.name, 'Durable 6LiD Assembly');
+    assert.equal(afterReloadTpl.partCount, 3);
+    assert.equal(afterReloadTpl.hasLi6D, true, 'Reloaded template must preserve Li6D prefab material');
+    assert.equal(afterReloadTpl.hasTiB2, true, 'Reloaded template must preserve custom TiB2 polytope part');
+
+    // =========================================================================
     // 3. CROSS-APP REUSE: Material Physics Lab (`elements-lab.html`) uses the EXACT SAME Component & Custom Catalog!
     // =========================================================================
     await page.goto(`${baseUrl}elements-lab.html`, { waitUntil: 'load', timeout: 60_000 });

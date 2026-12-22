@@ -429,16 +429,35 @@ function writeCustomCompoundsToStorage(list, storage) {
   const cleanList = list.slice(0, MAX_CUSTOM_COMPOUNDS);
   memoryCustomCompounds = cleanList;
   if (storage && typeof storage.setItem === 'function') {
-    try {
-      const payload = JSON.stringify({
-        schema: ULG_MATERIAL_CATALOG_SCHEMA,
-        compounds: cleanList
-      });
-      if (payload.length <= MAX_CUSTOM_CATALOG_BYTES) {
+    const payload = JSON.stringify({
+      schema: ULG_MATERIAL_CATALOG_SCHEMA,
+      compounds: cleanList
+    });
+    if (payload.length <= MAX_CUSTOM_CATALOG_BYTES) {
+      try {
         storage.setItem(ULG_CUSTOM_MATERIAL_CATALOG_STORAGE_KEY, payload);
+      } catch {
+        // Reclaim origin localStorage space from rebuildable Studio derived caches and retry once
+        if (typeof storage.removeItem === 'function') {
+          const cacheKeys = [
+            'peercompute.ulg.sph-static-table-cache.v1',
+            'peercompute.ulg.sph-cold-start-cache.v1',
+            'peercompute.ulg.sph-derived-closure-cache.v1'
+          ];
+          let evicted = false;
+          for (const ck of cacheKeys) {
+            try {
+              if (typeof storage.getItem !== 'function' || storage.getItem(ck) !== null) {
+                storage.removeItem(ck);
+                evicted = true;
+              }
+            } catch { /* ignore */ }
+          }
+          if (evicted) {
+            try { storage.setItem(ULG_CUSTOM_MATERIAL_CATALOG_STORAGE_KEY, payload); } catch { /* ignore */ }
+          }
+        }
       }
-    } catch {
-      // Ignore storage quota or private-mode errors gracefully
     }
   }
   for (const fn of catalogListeners) {

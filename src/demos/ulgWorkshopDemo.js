@@ -182,6 +182,10 @@ import {
   createWorkshopPeerComputeMultiplayer
 } from '../runtime/unified/workshopPeerComputeMultiplayer.js';
 import { createWorkshopMultiplayerUi } from './workshopMultiplayerUi.js';
+import {
+  createWorkshopScaleLabController,
+  resolveWorkshopScaleLabRecommendation
+} from './workshopScaleLabController.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
   id: 'paper-light',
@@ -291,7 +295,11 @@ export async function mountUlgWorkshopDemo() {
   const btnCamZoomOut = $('btn-cam-zoom-out');
   const btnCamFrame = $('btn-cam-frame');
   const btnOpenLawGraph = $('btn-open-law-graph');
+  const btnWorkshopLabs = $('btn-workshop-labs');
   const btnWorkshopMp = $('btn-workshop-mp');
+  const wsScaleLabStrip = $('ws-scale-lab-strip');
+  const chkScaleAutoLab = $('chk-scale-auto-lab');
+  const wsViewportLabStrip = $('ws-viewport-lab-strip');
   const btnWorkshopXr = $('btn-workshop-xr');
   const embeddedDeployBar = $('embedded-deploy-bar');
   const embeddedPlanetChip = $('embedded-planet-chip');
@@ -379,13 +387,18 @@ export async function mountUlgWorkshopDemo() {
   const tabBtnInspector = $('tab-btn-inspector');
   const tabBtnLawGraph = $('tab-btn-law-graph');
   const tabBtnEm = $('tab-btn-em');
+  const tabBtnScaleLab = $('tab-btn-scale-lab');
   const tabLawCount = $('tab-law-count');
   const tabEmBadge = $('tab-em-badge');
+  const tabScaleLabBadge = $('tab-scale-lab-badge');
   const emCardBadge = $('em-card-badge');
+  const scaleLabCardBadge = $('scale-lab-card-badge');
   const cardInspector = $('card-inspector');
   const cardLawGraph = $('card-law-graph');
   const cardEmSensor = $('card-em-sensor');
+  const cardScaleLab = $('card-scale-lab');
   const emSensorMount = $('workshop-em-sensor-mount');
+  const scaleLabMount = $('workshop-scale-lab-mount');
   const lawGraphEntityBadge = $('law-graph-entity-badge');
   const btnExpandLawGraph = $('btn-expand-law-graph');
   const lawGraphSvg = $('law-graph-svg');
@@ -751,11 +764,15 @@ export async function mountUlgWorkshopDemo() {
     return t === 'paper-light' || t === 'paper' || root.getAttribute('data-ulg-theme-mode') === 'light';
   }
 
+  let scaleLabCtrl = null;
+  let isLoadingAssembly = false;
+
   function syncThemeMetaAndButtons() {
     const light = isLightThemeNow();
     btnThemeToggle.setAttribute('aria-pressed', light ? 'true' : 'false');
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', light ? '#eceae3' : '#070d14');
+    scaleLabCtrl?.syncTheme?.();
   }
 
   const themeObserver = new MutationObserver(() => syncThemeMetaAndButtons());
@@ -867,7 +884,7 @@ export async function mountUlgWorkshopDemo() {
     const targetLog = Math.log10(clampWorkshopScaleM(workingScaleM));
     const matching = assembly.parts.filter((p) => {
       const ext = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, p.scale[0], p.scale[1], p.scale[2]);
-      return Math.abs(Math.log10(ext / 0.14) - targetLog) <= 3.0;
+      return Math.abs(Math.log10(ext / 0.14) - targetLog) <= 1.25;
     });
     if (matching.length > 0) {
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -880,8 +897,8 @@ export async function mountUlgWorkshopDemo() {
       const span = Math.max(workingScaleM * 0.6, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
       camera.distance = span * 1.65;
     } else {
-      camera.target = workingScaleM >= 1e6 ? [0, 0, 0] : [0, 0.35 * workingScaleM, 0];
-      camera.distance = 2.65 * workingScaleM;
+      camera.target = workingScaleM >= 1e6 ? [0, 0, 0] : [0, 0.55 * workingScaleM, 0];
+      camera.distance = 2.85 * workingScaleM;
     }
     sanitizeWorkshopCamera();
   }
@@ -1096,6 +1113,7 @@ export async function mountUlgWorkshopDemo() {
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
     }
+    scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: false });
   }
 
   function scheduleScaleUrlSync() {
@@ -1136,6 +1154,9 @@ export async function mountUlgWorkshopDemo() {
     }
     syncScaleUi();
     syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
+    if (!isLoadingAssembly) {
+      scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: true });
+    }
     if (syncUrl) syncBrowserUrl({});
     else scheduleScaleUrlSync();
     return workingScaleM;
@@ -1153,6 +1174,9 @@ export async function mountUlgWorkshopDemo() {
     else sanitizeWorkshopCamera();
     syncScaleUi();
     syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
+    if (!isLoadingAssembly) {
+      scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: true });
+    }
     if (syncUrl) syncBrowserUrl({});
     return workingScaleM;
   }
@@ -1466,20 +1490,33 @@ export async function mountUlgWorkshopDemo() {
   }
   syncEmSensorBadges();
 
+  function syncScaleLabBadges(st = null) {
+    const cur = st || scaleLabCtrl?.getState?.();
+    const label = cur?.active ? (cur.domain === 'materials' ? 'MAT' : (cur.domain === 'organic' ? 'ORG' : 'BIO')) : 'OFF';
+    if (tabScaleLabBadge) tabScaleLabBadge.textContent = label;
+    if (scaleLabCardBadge) scaleLabCardBadge.textContent = cur?.active ? `${label} · LIVE` : 'OFF';
+  }
+
   function setRightDockTab(nextTab) {
-    rightDockTab = nextTab === 'laws' ? 'laws' : (nextTab === 'em' ? 'em' : 'inspector');
+    rightDockTab = nextTab === 'laws'
+      ? 'laws'
+      : (nextTab === 'em' ? 'em' : (nextTab === 'scale-lab' ? 'scale-lab' : 'inspector'));
     const isInsp = rightDockTab === 'inspector';
     const isLaws = rightDockTab === 'laws';
     const isEm = rightDockTab === 'em';
+    const isSlab = rightDockTab === 'scale-lab';
     tabBtnInspector?.classList.toggle('active', isInsp);
     tabBtnLawGraph?.classList.toggle('active', isLaws);
     tabBtnEm?.classList.toggle('active', isEm);
+    tabBtnScaleLab?.classList.toggle('active', isSlab);
     tabBtnInspector?.setAttribute('aria-selected', isInsp ? 'true' : 'false');
     tabBtnLawGraph?.setAttribute('aria-selected', isLaws ? 'true' : 'false');
     tabBtnEm?.setAttribute('aria-selected', isEm ? 'true' : 'false');
+    tabBtnScaleLab?.setAttribute('aria-selected', isSlab ? 'true' : 'false');
     cardInspector?.classList.toggle('hidden', !isInsp);
     cardLawGraph?.classList.toggle('hidden', !isLaws);
     cardEmSensor?.classList.toggle('hidden', !isEm);
+    cardScaleLab?.classList.toggle('hidden', !isSlab);
     if (isLaws) {
       renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
     }
@@ -1677,6 +1714,7 @@ export async function mountUlgWorkshopDemo() {
         statusEl.textContent = 'Box Select · Drag rect (Shift add, Ctrl toggle)';
       }
     }
+    scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: false });
   }
 
   function setBoxSelectTool(active) {
@@ -2737,9 +2775,15 @@ export async function mountUlgWorkshopDemo() {
     recompilePreview();
     renderPartsList();
     syncInspectorFromSelection();
-    frameCameraToAssembly();
+    isLoadingAssembly = true;
+    try {
+      frameCameraToAssembly();
+    } finally {
+      isLoadingAssembly = false;
+    }
     syncSimDtScaleProfile({ autoAdoptDefault: !hasSavedDt, forceReset: !userPinnedDt });
     wingsCtrl?.onPartSelectionChanged?.();
+    scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: false });
     closeMobileDrawers();
     syncBrowserUrl({
       presetId: isKnownPreset ? assembly.id : null,
@@ -4219,6 +4263,7 @@ export async function mountUlgWorkshopDemo() {
         emFieldLines: emFieldLinesState,
         lightTheme: isLightThemeNow(),
         wingsOverlay: wingsOv,
+        inVolumeScene: scaleLabCtrl?.getRenderScene?.() || null,
         xrOverlay: xrActiveOverlay,
         xrPanel: xrPanel.isOpen() ? xrPanel : null,
         xrEyeView: {
@@ -4836,6 +4881,7 @@ export async function mountUlgWorkshopDemo() {
   tabBtnInspector?.addEventListener('click', () => setRightDockTab('inspector'), { signal: sig });
   tabBtnLawGraph?.addEventListener('click', () => setRightDockTab('laws'), { signal: sig });
   tabBtnEm?.addEventListener('click', () => setRightDockTab('em'), { signal: sig });
+  tabBtnScaleLab?.addEventListener('click', () => setRightDockTab('scale-lab'), { signal: sig });
   hudEm?.addEventListener('click', () => {
     setRightDockTab('em');
     if (window.innerWidth <= 900) setMobileDrawer('right');
@@ -4930,7 +4976,33 @@ export async function mountUlgWorkshopDemo() {
       : `Saved "${title}" in session only (browser storage unavailable or full)`);
   }, { signal: sig });
 
-  // ---- Full 19-Family Universal Law Graph Window & PeerCompute Multiplayer + Compute Pool ----
+  // ---- Full 19-Family Universal Law Graph Window, In-Volume Scale Labs (Same Viewport!), & PeerCompute Multiplayer ----
+  scaleLabCtrl = createWorkshopScaleLabController({
+    device,
+    dockMountEl: scaleLabMount,
+    scaleStripEl: wsScaleLabStrip,
+    viewportBarEl: wsViewportLabStrip,
+    autoCheckboxEl: chkScaleAutoLab,
+    headerBtnEl: btnWorkshopLabs,
+    getScaleM: () => workingScaleM,
+    getCameraTarget: () => [...camera.target],
+    getSelectedPart: () => (selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null),
+    isLightTheme: isLightThemeNow,
+    onSnapScale: (nextScaleM) => {
+      setWorkingScaleM(nextScaleM, { focusCamera: true, syncUrl: true });
+    },
+    onFocusDockTab: () => {
+      setRightDockTab('scale-lab');
+      if (window.innerWidth <= 900) setMobileDrawer('right');
+    },
+    onStateChange: (st) => {
+      syncScaleLabBadges(st);
+    },
+    showToast,
+    signal: sig
+  });
+  syncScaleLabBadges();
+
   fullLawModal = createWorkshopLawGraphModal({
     getFullLawGraph: (partIdx, tel) => computeCurrentFullLawGraph(partIdx, tel),
     getAssemblyParts: () => assembly.parts,
@@ -6102,8 +6174,28 @@ export async function mountUlgWorkshopDemo() {
       renderTemplateList();
     }
   }, { signal: sig });
-  frameCameraToAssembly();
+  isLoadingAssembly = true;
+  try {
+    frameCameraToAssembly();
+  } finally {
+    isLoadingAssembly = false;
+  }
+  scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: false });
   syncPresetLinksUi(presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id);
+  const urlSearchParams = new URLSearchParams(window.location.search);
+  const rawUrlSlab = urlSearchParams.get('slab');
+  const rawUrlLab = urlSearchParams.get('lab');
+  if (rawUrlSlab && scaleLabCtrl) {
+    const [domId, modeId] = String(rawUrlSlab).trim().toLowerCase().split(':');
+    void scaleLabCtrl.activate(domId, modeId || null, { snapScale: true, syncPart: true, focusDock: true });
+  } else if (rawUrlLab && scaleLabCtrl) {
+    const k = String(rawUrlLab).trim().toLowerCase();
+    const mappedDom = (k === 'elements' || k === 'materials' || k === 'nuclear') ? 'materials'
+      : (k === 'organic' ? 'organic' : (k === 'life' || k === 'bio' ? 'life' : null));
+    if (mappedDom) {
+      void scaleLabCtrl.activate(mappedDom, null, { snapScale: true, syncPart: true, focusDock: true });
+    }
+  }
   if (urlOpts.mpRoomId && mp) {
     mp.setWorkingScaleM(workingScaleM);
     void mp.joinRoom({
@@ -6247,6 +6339,7 @@ export async function mountUlgWorkshopDemo() {
           emFieldLines: emFieldLinesState,
           lightTheme: isLightThemeNow(),
           wingsOverlay: wingsOv,
+          inVolumeScene: scaleLabCtrl?.getRenderScene?.() || null,
           xrEyeView: {
             colorView: swapView,
             targetWidth: w,
@@ -6278,7 +6371,8 @@ export async function mountUlgWorkshopDemo() {
       emSensor: emSensorState,
       emFieldLines: emFieldLinesState,
       lightTheme: isLightThemeNow(),
-      wingsOverlay: wingsOv
+      wingsOverlay: wingsOv,
+      inVolumeScene: scaleLabCtrl?.getRenderScene?.() || null
     });
   }
 
@@ -6296,6 +6390,9 @@ export async function mountUlgWorkshopDemo() {
     fpsAvg = fpsAvg * 0.92 + (1000 / dtMs) * 0.08;
 
     renderCurrentFrame(dtMs * 0.001);
+    if (scaleLabCtrl?.isActive?.() && !deviceLost) {
+      void scaleLabCtrl.stepFrame(dtMs * 0.001);
+    }
 
     if (mode === 'simulate' && session && simPlaying && !gpuBusy && !distillInFlight && !deviceLost) {
       telemetryFrameMod = (telemetryFrameMod + 1) % 6;
@@ -6402,6 +6499,7 @@ export async function mountUlgWorkshopDemo() {
     }
     stopSimulation();
     void xrBridge.exitXr();
+    scaleLabCtrl?.dispose?.();
     fullLawModal?.dispose?.();
     mpUi?.dispose?.();
     mp?.dispose?.();
@@ -6481,6 +6579,16 @@ export async function mountUlgWorkshopDemo() {
     openLawGraphModal: (opts = {}) => openFullLawWindow(opts),
     closeLawGraphModal: () => fullLawModal?.close?.(),
     getLawGraphModal: () => fullLawModal,
+    activateScaleLab: (domainId, modeId = null, opts = {}) => scaleLabCtrl?.activate?.(domainId, modeId, opts) || null,
+    deactivateScaleLab: () => scaleLabCtrl?.deactivate?.() || null,
+    getScaleLabState: () => scaleLabCtrl?.getState?.() || null,
+    setScaleLabParam: (key, val) => scaleLabCtrl?.setParam?.(key, val) || null,
+    stepScaleLabNow: (dtSec = 1 / 60) => scaleLabCtrl?.stepNow?.(dtSec) || null,
+    getRecommendedLabsForScale: (scaleM = workingScaleM) => resolveWorkshopScaleLabRecommendation(
+      scaleM,
+      selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null
+    ),
+    setAutoScaleLab: (enabled) => scaleLabCtrl?.setAutoByScale?.(enabled) || false,
     getMultiplayer: () => mp,
     openMultiplayerModal: () => mpUi?.open?.(),
     closeMultiplayerModal: () => mpUi?.close?.(),

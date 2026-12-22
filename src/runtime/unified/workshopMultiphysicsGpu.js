@@ -4253,8 +4253,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: true });
         if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: true });
         if (typeof emOp.setEmpState === 'function') {
-          const empOrigin = radFireballState.triggered ? radFireballState.origin : hotPos;
-          const empRadiusM = Math.max(0.55, radFireballState.active ? radFireballState.rRadM : 1.25);
+          const empOrigin = liveRadFireballParams
+            ? [liveRadFireballParams.cx, liveRadFireballParams.cy, liveRadFireballParams.cz]
+            : (radFireballState.triggered ? radFireballState.origin : hotPos);
+          const outerSpanEmp = treeSummary ? Math.max(0, treeSummary.outerSpanM || 0) : 0;
+          const empRadiusM = Math.max(
+            0.55,
+            radFireballState.active ? radFireballState.rRadM : 1.25,
+            (radFireballState.triggered || liveIonizedPlasma) && outerSpanEmp > 4.0 ? Math.min(outerSpanEmp * 0.42, 4000.0) : 0
+          );
           const bEarthT = Math.max(
             0,
             Number(compiled.environment?.geomagneticFieldT) || (dynEnv.ambientPressurePa > 1000.0 ? 5.0e-5 : 0.0)
@@ -4263,7 +4270,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
             active: empTriggeredNow,
             origin: empOrigin,
             radiusM: empRadiusM,
-            powerW: livePromptPowerW,
+            powerW: Math.max(livePromptPowerW, radFireballState.triggered && liveIonizedPlasma ? 1.0e9 : 0),
             bEarthT,
             floorY: dynEnv.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6
           });
@@ -4647,6 +4654,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get fluidBuf() { return world.fluidReadBuf; },
     get neutronBuf() { return world.neutronBufA; },
     get schroederTreeMetaBuf() { return schroederFieldTree ? schroederFieldTree.treeMetaBuf : null; },
+    get schroederFieldTree() { return schroederFieldTree; },
     get schroederFieldTree() { return schroederFieldTree; },
     get tracerBuf() { return world.tracerBuf; },
     get tracerCount() { return world.tracerCount; },

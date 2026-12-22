@@ -2878,6 +2878,91 @@ fn em_advect_plasma_tracers(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+const VOXEL_EM_OUTER_SS_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+
+struct OuterEmParams {
+  u0: vec4<u32>, // x = cell_count, y = color_bit, z = clear_j (0/1), w = 0
+};
+
+const OVE_MU0: f32 = 1.2566370614e-6;
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> op: OuterEmParams;
+@group(0) @binding(2) var<storage, read_write> a_outer: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> em_cells: array<UnifiedEmCell>;
+
+fn ove_idx(ix: u32, iy: u32, iz: u32) -> u32 {
+  return (iz * grid.dims.y + iy) * grid.dims.x + ix;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_outer_clear_a(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = ove_idx(gid.x, gid.y, gid.z);
+  a_outer[idx] = vec4<f32>(0.0);
+  if (op.u0.z != 0u) {
+    em_cells[idx].j_eta = vec4<f32>(0.0, 0.0, 0.0, 1.0e6);
+  }
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_outer_a_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  if (((gid.x + gid.y + gid.z) & 1u) != op.u0.y) { return; }
+  let idx = ove_idx(gid.x, gid.y, gid.z);
+  if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
+    a_outer[idx] = vec4<f32>(0.0);
+    return;
+  }
+  let dx = max(1.0e-4, grid.spacing_g.x);
+  let dy = max(1.0e-4, grid.spacing_g.y);
+  let dz = max(1.0e-4, grid.spacing_g.z);
+  let ix2 = 1.0 / (dx * dx);
+  let iy2 = 1.0 / (dy * dy);
+  let iz2 = 1.0 / (dz * dz);
+  let denom = 2.0 * (ix2 + iy2 + iz2);
+  let ixm = ove_idx(gid.x - 1u, gid.y, gid.z); let ixp = ove_idx(gid.x + 1u, gid.y, gid.z);
+  let iym = ove_idx(gid.x, gid.y - 1u, gid.z); let iyp = ove_idx(gid.x, gid.y + 1u, gid.z);
+  let izm = ove_idx(gid.x, gid.y, gid.z - 1u); let izp = ove_idx(gid.x, gid.y, gid.z + 1u);
+  let a_nb = (a_outer[ixm].xyz + a_outer[ixp].xyz) * ix2
+           + (a_outer[iym].xyz + a_outer[iyp].xyz) * iy2
+           + (a_outer[izm].xyz + a_outer[izp].xyz) * iz2;
+  let src = OVE_MU0 * em_cells[idx].j_eta.xyz;
+  let omega = 1.5;
+  let a_new = (1.0 - omega) * a_outer[idx].xyz + omega * ((a_nb + src) / denom);
+  a_outer[idx] = vec4<f32>(clamp(a_new, vec3<f32>(-500.0), vec3<f32>(500.0)), 0.0);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn em_outer_eval_b(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = ove_idx(gid.x, gid.y, gid.z);
+  let xm = select(0u, gid.x - 1u, gid.x > 0u); let xp = min(nx - 1u, gid.x + 1u);
+  let ym = select(0u, gid.y - 1u, gid.y > 0u); let yp = min(ny - 1u, gid.y + 1u);
+  let zm = select(0u, gid.z - 1u, gid.z > 0u); let zp = min(nz - 1u, gid.z + 1u);
+  let dx = max(1.0e-4, grid.spacing_g.x);
+  let dy = max(1.0e-4, grid.spacing_g.y);
+  let dz = max(1.0e-4, grid.spacing_g.z);
+  let axm = a_outer[ove_idx(xm, gid.y, gid.z)].xyz; let axp = a_outer[ove_idx(xp, gid.y, gid.z)].xyz;
+  let aym = a_outer[ove_idx(gid.x, ym, gid.z)].xyz; let ayp = a_outer[ove_idx(gid.x, yp, gid.z)].xyz;
+  let azm = a_outer[ove_idx(gid.x, gid.y, zm)].xyz; let azp = a_outer[ove_idx(gid.x, gid.y, zp)].xyz;
+  let ddx = max(dx, f32(xp - xm) * dx);
+  let ddy = max(dy, f32(yp - ym) * dy);
+  let ddz = max(dz, f32(zp - zm) * dz);
+  let b_curl = vec3<f32>(
+    (ayp.z - aym.z) / ddy - (azp.y - azm.y) / ddz,
+    (azp.x - azm.x) / ddz - (axp.z - axm.z) / ddx,
+    (axp.y - axm.y) / ddx - (ayp.x - aym.x) / ddy
+  );
+  em_cells[idx].b_psi = vec4<f32>(clamp(b_curl, vec3<f32>(-500.0), vec3<f32>(500.0)), 0.0);
+}
+`;
+
 const VOXEL_EM_PIPELINE_CACHE = new WeakMap();
 
 function getCachedVoxelEmPipelines(device) {
@@ -2948,7 +3033,11 @@ function getCachedVoxelEmPipelines(device) {
     trBgl: null,
     trPipe: null,
     comptonBgl: null,
-    comptonPipe: null
+    comptonPipe: null,
+    outerBgl: null,
+    outerClearPipe: null,
+    outerAPipe: null,
+    outerEvalBPipe: null
   };
   VOXEL_EM_PIPELINE_CACHE.set(device, c);
   return c;
@@ -2982,6 +3071,13 @@ function createSolidVoxelEmOperator(world, {
   const aggBuf = device.createBuffer({ label: `${world.label}-vox-em-agg`, size: Math.max(64, (cellCount * 2 + 65 + 4096) * 4), usage: RW });
   const acLdlBuf = device.createBuffer({ label: `${world.label}-vox-em-ac-ldl`, size: 4096 * 8, usage: RW });
   const aSplitBuf = device.createBuffer({ label: `${world.label}-vox-em-asplit`, size: Math.max(64, cellCount * 4 * 16), usage: RW });
+  const aOuterBuf = device.createBuffer({ label: `${world.label}-vox-em-aouter`, size: Math.max(64, cellCount * 16), usage: RW });
+  const outerPClrJBuf = device.createBuffer({ label: `${world.label}-vox-em-opclrj`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const outerP0Buf = device.createBuffer({ label: `${world.label}-vox-em-op0`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const outerP1Buf = device.createBuffer({ label: `${world.label}-vox-em-op1`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  device.queue.writeBuffer(outerPClrJBuf, 0, new Uint32Array([cellCount >>> 0, 0, 1, 0]));
+  device.queue.writeBuffer(outerP0Buf, 0, new Uint32Array([cellCount >>> 0, 0, 0, 0]));
+  device.queue.writeBuffer(outerP1Buf, 0, new Uint32Array([cellCount >>> 0, 1, 0, 0]));
   const pRedBuf = device.createBuffer({ label: `${world.label}-vox-em-p0`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
   const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-em-p1`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
 
@@ -3079,23 +3175,72 @@ function createSolidVoxelEmOperator(world, {
   let comptonPipe = null;
   let comptonBg0 = null;
   let comptonBg1 = null;
-  const mkComptonBg = (fPing, nPing) => {
+  const mkComptonBg = (fPing, nPing, slotIdx = 0) => {
     const tree = world.schroederFieldTree;
-    const fBuf = tree ? tree.getLevelFluidBinding(0, fPing) : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
-    const nBuf = tree ? tree.getLevelNeutronBinding(0, nPing) : { buffer: nPing === 0 ? world.neutronBufA : world.neutronBufB };
+    const fBuf = tree ? tree.getLevelFluidBinding(slotIdx, fPing) : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
+    const nBuf = tree ? tree.getLevelNeutronBinding(slotIdx, nPing) : { buffer: nPing === 0 ? world.neutronBufA : world.neutronBufB };
     return device.createBindGroup({
       layout: comptonBgl,
       entries: [
-        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(slotIdx) : { buffer: world.gridHeaderBuf } },
         { binding: 1, resource: { buffer: empParamBuf } },
-        { binding: 2, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 2, resource: tree ? tree.getLevelSolidVoxelBinding(slotIdx) : { buffer: world.solidVoxelBuf } },
         { binding: 3, resource: fBuf },
         { binding: 4, resource: nBuf },
-        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } }
+        { binding: 5, resource: tree ? tree.getLevelEmBinding(slotIdx) : { buffer: world.emBufA } }
       ]
     });
   };
   let comptonBgs = null;
+  const outerComptonBgCache = new Map();
+  const outerSolveBgCache = new Map();
+  const getOuterPipelines = () => {
+    if (!cachedEmPipes.outerAPipe) {
+      const oMod = device.createShaderModule({ label: 'ulg-vox-em-outer-ss-wgsl', code: VOXEL_EM_OUTER_SS_WGSL });
+      cachedEmPipes.outerBgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+        ]
+      });
+      const plO = device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.outerBgl] });
+      cachedEmPipes.outerClearPipe = device.createComputePipeline({ label: 'ulg-vox-em-outer-clr', layout: plO, compute: { module: oMod, entryPoint: 'em_outer_clear_a' } });
+      cachedEmPipes.outerAPipe = device.createComputePipeline({ label: 'ulg-vox-em-outer-a-rb', layout: plO, compute: { module: oMod, entryPoint: 'em_outer_a_rb' } });
+      cachedEmPipes.outerEvalBPipe = device.createComputePipeline({ label: 'ulg-vox-em-outer-eval-b', layout: plO, compute: { module: oMod, entryPoint: 'em_outer_eval_b' } });
+    }
+    return cachedEmPipes;
+  };
+  const getOuterSolveBgs = (slotIdx) => {
+    let pair = outerSolveBgCache.get(slotIdx);
+    if (pair) return pair;
+    const tree = world.schroederFieldTree;
+    if (!tree) return null;
+    const { outerBgl } = getOuterPipelines();
+    const mk = (pBuf) => device.createBindGroup({
+      layout: outerBgl,
+      entries: [
+        { binding: 0, resource: tree.getLevelHeaderBinding(slotIdx) },
+        { binding: 1, resource: { buffer: pBuf } },
+        { binding: 2, resource: { buffer: aOuterBuf } },
+        { binding: 3, resource: tree.getLevelEmBinding(slotIdx) }
+      ]
+    });
+    pair = { clrJ: mk(outerPClrJBuf), p0: mk(outerP0Buf), p1: mk(outerP1Buf) };
+    outerSolveBgCache.set(slotIdx, pair);
+    return pair;
+  };
+  const getOuterComptonBg = (slotIdx, fPing, nPing) => {
+    if (!canCoupleEmp || !comptonBgl) return null;
+    const key = `${slotIdx}_${fPing}_${nPing}`;
+    let bg = outerComptonBgCache.get(key);
+    if (!bg) {
+      bg = mkComptonBg(fPing, nPing, slotIdx);
+      outerComptonBgCache.set(key, bg);
+    }
+    return bg;
+  };
   if (canCoupleEmp) {
     if (!cachedEmPipes.comptonPipe) {
       const empMod = device.createShaderModule({ label: 'ulg-vox-em-compton-wgsl', code: VOXEL_EM_COMPTON_PLASMA_WGSL });
@@ -3142,6 +3287,8 @@ function createSolidVoxelEmOperator(world, {
         '1_1': mkComptonBg(1, 1)
       };
     }
+    outerComptonBgCache.clear();
+    outerSolveBgCache.clear();
     boundTreeEpoch = ep;
   };
 
@@ -3304,7 +3451,55 @@ function createSolidVoxelEmOperator(world, {
         pass.dispatchWorkgroups(wgTracers);
       }
       if (w.schroederFieldTree && w.schroederFieldTree.activeLevelCount >= 2) {
-        w.schroederFieldTree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: false, includeEm: true, fullDomain: false });
+        const tree = w.schroederFieldTree;
+        const lvList = tree.levels;
+        const oPipes = getOuterPipelines();
+        // 1. Clear stale outer-level J & A_outer on every outer Schroeder level before restricting fine -> coarse
+        //    so expanding Compton EMP / fireball Spitzer MHD currents never ratchet across steps!
+        pass.setPipeline(oPipes.outerClearPipe);
+        for (let oi = 1; oi < lvList.length; oi += 1) {
+          const slotIdx = lvList[oi].slotIdx;
+          if (slotIdx === 0) continue;
+          const obgs = getOuterSolveBgs(slotIdx);
+          if (obgs) {
+            pass.setBindGroup(0, obgs.clrJ);
+            pass.dispatchWorkgroups(wgX, wgY, wgZ);
+          }
+        }
+        // 2. Restrict exact fine-level (B, J, plasma) into every coarser level's inner core
+        tree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: false, includeEm: true, fullDomain: false });
+        // 3. Propagate outer-level Compton EMP + ionized fireball MHD dynamo J and solve ∇²A = -μ₀ J -> B = curl(A)
+        //    across ALL active outer Schroeder levels (L1 -> L_k, scaling smoothly from 7 m to 100+ km!)
+        for (let oi = 1; oi < lvList.length; oi += 1) {
+          const slotIdx = lvList[oi].slotIdx;
+          if (slotIdx === 0) continue;
+          if (canCoupleEmp && state.empActive && comptonPipe) {
+            const cOuterBg = getOuterComptonBg(slotIdx, w.fluidPing, w.neutronPing);
+            if (cOuterBg) {
+              pass.setPipeline(comptonPipe);
+              pass.setBindGroup(0, cOuterBg);
+              pass.dispatchWorkgroups(wgX, wgY, wgZ);
+            }
+          }
+          const obgs = getOuterSolveBgs(slotIdx);
+          if (obgs) {
+            pass.setPipeline(oPipes.outerClearPipe);
+            pass.setBindGroup(0, obgs.p0);
+            pass.dispatchWorkgroups(wgX, wgY, wgZ);
+            pass.setPipeline(oPipes.outerAPipe);
+            for (let os = 0; os < 8; os += 1) {
+              pass.setBindGroup(0, obgs.p0);
+              pass.dispatchWorkgroups(wgX, wgY, wgZ);
+              pass.setBindGroup(0, obgs.p1);
+              pass.dispatchWorkgroups(wgX, wgY, wgZ);
+            }
+            pass.setPipeline(oPipes.outerEvalBPipe);
+            pass.setBindGroup(0, obgs.p0);
+            pass.dispatchWorkgroups(wgX, wgY, wgZ);
+          }
+        }
+        // 4. Final fine -> coarse restriction preserves exact finer-level B & J inside each parent's core
+        tree.encodeRestrictAllInPass(pass, { includeFluid: false, includeNeutron: false, includeEm: true, fullDomain: false });
       }
       pass.end();
       return null;
@@ -3329,7 +3524,7 @@ function createSolidVoxelEmOperator(world, {
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, pRedBuf, pBlkBuf, empParamBuf]) { try { b.destroy(); } catch {} }
+      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, aOuterBuf, outerPClrJBuf, outerP0Buf, outerP1Buf, pRedBuf, pBlkBuf, empParamBuf]) { try { b.destroy(); } catch {} }
       if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
     }
   });

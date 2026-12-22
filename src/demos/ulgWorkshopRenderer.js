@@ -1945,7 +1945,8 @@ fn vs_stellar_hydro(
     em_temp_k = pow(10.0, clamp(log_t, 1.0, 9.0));
     em_uv = x_rad * 1.15 + smoothstep(4.2, 6.0, log_t) * 0.95;
     em_xr = x_rad * 0.85 + smoothstep(6.0, 7.8, log_t) * 1.55 + fus_glow * 1.85;
-    em_rad = smoothstep(4.2, 6.4, log_t) * 0.38;
+    // Ionized Biermann-battery plasma cyclotron / bremsstrahlung radio signature (> 8,000 K; strictly 0 on 300 K cold fuel)
+    em_rad = smoothstep(3.9, 5.8, log_t) * (0.45 + 0.85 * x_rad + 0.65 * hot_core);
     em_gam = fus_glow * 2.55;
   } else {
     // Mode 4: Protoplanetary Protostar & Orbiting Rigid Planetesimal Embryo Spheres (32 B = 2 vec4s: [x,y,z,r], [r,g,b,kind])

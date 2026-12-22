@@ -2093,6 +2093,18 @@ export function compileWorkshopAssembly(assemblyIn, {
         }));
       }
     }
+    let maxEmitterTempK = 0;
+    for (let ei = 0; ei < emittersSi.length; ei += 1) {
+      if (emittersSi[ei].tempK > maxEmitterTempK) maxEmitterTempK = emittersSi[ei].tempK;
+    }
+    const tempInitMeanK = sumT * invM;
+    // Physical ionization onset (>= 8,000 K): a hot ionizing plasma hohlraum or pre-ionized ICF target
+    // drives real plasma MHD (Biermann battery dB/dt = (kB/e)*(grad Te x grad ln ne) + Spitzer conduction + JxB),
+    // whereas a cold 300 K hohlraum + 20 K cryogenic sphere stays strictly non-ionized (em = false)!
+    const hasIonizingDrive = maxEmitterTempK >= 8000.0 || tempInitMeanK >= 8000.0;
+    if (hasIonizingDrive) {
+      hasEmActive = true;
+    }
     icfHydroConfig = Object.freeze({
       partCount: icfHydroParts.length,
       totalMassKg,
@@ -2103,7 +2115,9 @@ export function compileWorkshopAssembly(assemblyIn, {
       radiusM,
       boundingRadiusM: radiusM,
       rho0KgM3,
-      tempInitK: sumT * invM,
+      tempInitK: tempInitMeanK,
+      maxEmitterTempK,
+      hasIonizingDrive,
       meanIonMassAmu: sumAmu * invM,
       avgZ: sumZ * invM,
       fD: sumFD * invM,
@@ -2114,6 +2128,11 @@ export function compileWorkshopAssembly(assemblyIn, {
       emittersSi: Object.freeze(emittersSi)
     });
   }
+
+  // Dynamic EM/MHD wake capability: fissile assemblies (prompt-gamma Compton EMP + ionized fireball MHD +
+  // emergent conductor Seebeck gradients) and ICF plasma assemblies can dynamically wake EM/MHD strictly from
+  // live GPU physical state (0 GPU passes while cold/subcritical!).
+  const emDynamicCapable = Boolean(hasEmActive || hasFissile || icfHydroParts.length > 0);
 
   return {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
@@ -2150,6 +2169,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       icfRadiationHydro: icfHydroParts.length > 0,
       astroRegime: selfGravitatingHydroConfig?.astroRegime || 'none',
       em: hasEmActive,
+      emDynamicCapable,
       neutronics: hasFissile,
       fluid: hasFluidActive || hasFissile,
       plasma: hasPlasmaActive,
@@ -3872,6 +3892,16 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
   const rCritBareM = b2Fast > 1e-4 ? Math.max(0.01, (Math.PI / Math.sqrt(b2Fast)) - 2.1312 * d1EstM) : null;
 
   const magLen = part ? Math.hypot(part.magnetizationT?.[0] || 0, part.magnetizationT?.[1] || 0, part.magnetizationT?.[2] || 0) : 0;
+  const emLiveScene = Boolean(
+    ap.em
+    || telemetry?.emActiveLive
+    || telemetry?.activePhysicsLive?.em
+    || telemetry?.icfHydro?.mhdActive
+    || (telemetry?.emPeakJ || 0) > 1.0
+    || (telemetry?.emPeakBT || 0) > 1e-4
+  );
+  const emDynamicWake = Boolean(!ap.em && emLiveScene);
+  const emWakeReason = String(telemetry?.emWakeReason || (emLiveScene ? (ap.icfRadiationHydro ? 'icf-biermann-mhd' : 'active') : (ap.emDynamicCapable ? 'armed-dormant' : 'dormant')));
   const partEmActive = hasPart
     ? Boolean(
       !outsideChart && (
@@ -3880,10 +3910,11 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
         || Math.abs(part.coilCurrentA || 0) > 1.0
         || (mat.tcScK > 1.0 && liveTempK < mat.tcScK)
         || part.cavityFill === 'dt_plasma'
-        || (Boolean(ap.em) && mat.sigmaSPerM > 10.0)
+        || (Boolean(icfPart) && emLiveScene)
+        || (emLiveScene && (mat.sigmaSPerM > 10.0 || liveTempK >= 8000.0 || isFissileMat))
       )
     )
-    : Boolean(ap.em);
+    : emLiveScene;
 
   const partNucActive = hasPart
     ? Boolean(
@@ -3945,7 +3976,7 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     )
     : Boolean(ap.neutronics || ap.plasma || ap.selfGravitatingHydro || (telemetry?.maxSolidTempK || env.ambientTempK) > env.ambientTempK + 25.0);
 
-  const makeNode = (id, label, shortLabel, tier, x, y, activeForEntity, activeInScene, summary, reason, metrics) => ({
+  const makeNode = (id, label, shortLabel, tier, x, y, activeForEntity, activeInScene, summary, reason, metrics, extra = null) => ({
     id,
     label,
     shortLabel,
@@ -3957,7 +3988,8 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     status: activeForEntity ? 'active' : (activeInScene ? 'scene' : 'dormant'),
     summary,
     reason,
-    metrics
+    metrics,
+    ...(extra || {})
   });
 
   // Build detailed nuclear explanation
@@ -4111,16 +4143,34 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     ),
     makeNode(
       'em-mhd', 'Maxwell EM / Galvanic / MHD', 'EM / MHD', 1, 234, 88,
-      partEmActive, Boolean(ap.em),
-      partEmActive ? (mat?.tcScK > 1 && liveTempK < mat.tcScK ? 'Supercond.' : (magLen > 1e-4 ? `${magLen.toFixed(2)} T` : 'Active')) : 'Dormant',
+      partEmActive, emLiveScene,
       partEmActive
-        ? `Active 48-bit Double-Single PCG galvanic conduction & Kelvin–Ampere J×B forces: σ=${fmtLawSi(mat?.sigmaSPerM || 0, 'S/m')}${mat?.isElectrolyte ? ' (ionic electrolyte)' : ''}${magLen > 1e-4 ? `, |M|=${magLen.toFixed(2)} T` : ''}${Math.abs(part?.coilCurrentA || 0) > 1 ? `, I=${fmtLawSi(part.coilCurrentA, 'A')}` : ''}.`
-        : (ap.em ? 'EM solver runs in scene, but this object is an electrical insulator with no magnetization or coil current.' : 'Dormant: no electrolyte, magnet, coil current, plasma, or thermoelectric gradient in scene (0 GPU passes).'),
+        ? (emDynamicWake
+          ? 'EMP / MHD WAKE'
+          : (partIcfActive || (ap.icfRadiationHydro && emLiveScene)
+            ? (liveIcf?.emPeakBT > 1e-3 ? `${liveIcf.emPeakBT.toFixed(1)} T MHD` : 'Biermann MHD')
+            : (mat?.tcScK > 1 && liveTempK < mat.tcScK ? 'Supercond.' : (magLen > 1e-4 ? `${magLen.toFixed(2)} T` : 'Active'))))
+        : (ap.emDynamicCapable ? 'Armed' : 'Dormant'),
+      partEmActive
+        ? (emDynamicWake
+          ? `Dynamically awakened on GPU (${emWakeReason}): prompt-gamma Compton electron recoil currents, Spitzer ionized fireball plasma conductivity, and emergent conductor ΔT drive live 3D |J|=${fmtLawSi(telemetry?.emPeakJ || 0, 'A/m²')} and |B|=${(telemetry?.emPeakBT || 0).toFixed(3)} T.`
+          : (ap.icfRadiationHydro
+            ? `Active 3D ICF plasma MHD: Biermann battery dB/dt = (k_B/e)(∇T_e × ∇ln n_e), flux compression, Spitzer σ=${fmtLawSi(liveIcf?.peakSpitzerSigmaSPerM || 0, 'S/m')}, Ampère J=∇×B/μ₀, and Lorentz J×B (|B|=${(liveIcf?.emPeakBT ?? telemetry?.emPeakBT ?? 0).toFixed(2)} T, |J|=${fmtLawSi(liveIcf?.emPeakJ ?? telemetry?.emPeakJ ?? 0, 'A/m²')}).`
+            : `Active 48-bit Double-Single PCG galvanic conduction & Kelvin–Ampere J×B forces: σ=${fmtLawSi(mat?.sigmaSPerM || 0, 'S/m')}${mat?.isElectrolyte ? ' (ionic electrolyte)' : ''}${magLen > 1e-4 ? `, |M|=${magLen.toFixed(2)} T` : ''}${Math.abs(part?.coilCurrentA || 0) > 1 ? `, I=${fmtLawSi(part.coilCurrentA, 'A')}` : ''}.`))
+        : (emLiveScene
+          ? 'EM/MHD solver runs in scene, but this object is an electrical insulator with no magnetization, plasma ionization, or coil current.'
+          : (ap.emDynamicCapable
+            ? 'Armed (0 GPU passes while cold/subcritical): wakes automatically on GPU if prompt-gamma Compton flux, ionized plasma (T > 4,000 K), or emergent conductor ΔT > 15 K appears.'
+            : 'Dormant: no electrolyte, magnet, coil current, ionized plasma, or thermoelectric gradient in scene (0 GPU passes).')),
       [
-        { k: 'Conductivity σ', v: mat ? fmtLawSi(mat.sigmaSPerM, 'S/m') : '—' },
-        { k: 'Peak |J| / |B|', v: `${fmtLawSi(telemetry?.emPeakJ || 0, 'A/m²')} · ${(telemetry?.emPeakBT || 0).toFixed(2)} T` },
-        { k: 'Lorentz τ', v: `${(liveBody?.emTorqueNm ?? telemetry?.emLorentzTorqueNm ?? 0).toFixed(2)} N·m` }
-      ]
+        { k: 'Conductivity σ', v: (ap.icfRadiationHydro && liveIcf?.peakSpitzerSigmaSPerM > 0) ? fmtLawSi(liveIcf.peakSpitzerSigmaSPerM, 'S/m') : (mat ? fmtLawSi(mat.sigmaSPerM, 'S/m') : '—') },
+        { k: 'Peak |J| / |B|', v: `${fmtLawSi(telemetry?.emPeakJ ?? liveIcf?.emPeakJ ?? 0, 'A/m²')} · ${(telemetry?.emPeakBT ?? liveIcf?.emPeakBT ?? 0).toFixed(2)} T` },
+        { k: 'Lorentz τ / Wake', v: emDynamicWake ? emWakeReason : `${(liveBody?.emTorqueNm ?? telemetry?.emLorentzTorqueNm ?? 0).toFixed(2)} N·m` }
+      ],
+      {
+        armed: Boolean(!emLiveScene && ap.emDynamicCapable),
+        dynamicWake: Boolean(emDynamicWake)
+      }
     ),
     makeNode(
       'neutronics-2g', '2-Group Neutronics', 'Neutronics', 2, 50, 150,
@@ -4226,11 +4276,454 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
   const activeCount = nodes.filter((n) => n.activeForEntity).length;
   return {
     entityLabel: part ? `${part.name} (${mat.isotope || mat.baseMaterial}${mat.polytopeId ? `·${mat.polytopeId}` : ''})` : (assembly.name || 'Whole Assembly'),
-    entityKind: part ? (hydroPart ? 'hydro' : 'part') : 'scene',
+    entityKind: part ? (hydroPart ? 'hydro' : (icfPart ? 'icf' : 'part')) : 'scene',
     partIdx: hasPart ? partIdx : -1,
     scaleRegimeNote,
     activeCount,
     totalCount: nodes.length,
+    emDynamicWake,
+    emWakeReason,
+    nodes,
+    edges
+  };
+}
+
+// ============================================================================
+// Full 19-Family Universal Law Graph Inspector (All ULG Physical Law Families)
+// Displays EVERY physical law family simultaneously across 5 architectural tiers
+// with zero collapsed multi-regime nodes, live GPU activation / dynamic-wake
+// diagnostics, governing equations, operator IDs, and PeerCompute pool status!
+// ============================================================================
+export const WORKSHOP_FULL_LAW_TIERS = Object.freeze([
+  Object.freeze({ tier: 0, id: 'foundation', label: 'Tier 0 · Foundations, Spatial Spine & PeerCompute', y: 68 }),
+  Object.freeze({ tier: 1, id: 'continuum', label: 'Tier 1 · Mechanics, Continuum, Fluids & Chemistry', y: 194 }),
+  Object.freeze({ tier: 2, id: 'em-nuclear', label: 'Tier 2 · Electromagnetism, Plasma MHD, Nuclear & ICF', y: 320 }),
+  Object.freeze({ tier: 3, id: 'astrophysics', label: 'Tier 3 · Multi-Scale Astrophysics & Cosmology', y: 446 }),
+  Object.freeze({ tier: 4, id: 'optics-closures', label: 'Tier 4 · Radiative Optics & Eshkol Closure Economy', y: 564 })
+]);
+
+export const WORKSHOP_FULL_LAW_DAG_EDGES = Object.freeze([
+  // Tier 0 -> Tier 1
+  Object.freeze({ from: 'gate1-mat', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'gate1-mat', to: 'mpm-melt' }),
+  Object.freeze({ from: 'gate1-mat', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'gate1-mat', to: 'gate2-chem' }),
+  Object.freeze({ from: 'ss-atlas', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'ss-atlas', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'gravity-floor', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'gravity-floor', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'peercompute-pool', to: 'rigid-ppf' }),
+  Object.freeze({ from: 'peercompute-pool', to: 'eshkol-closures' }),
+  // Tier 0/1 -> Tier 2
+  Object.freeze({ from: 'gate1-mat', to: 'em-mhd' }),
+  Object.freeze({ from: 'gate1-mat', to: 'neutronics-2g' }),
+  Object.freeze({ from: 'gate1-mat', to: 'rad-hydro-icf' }),
+  Object.freeze({ from: 'ss-atlas', to: 'rad-hydro-icf' }),
+  Object.freeze({ from: 'rigid-ppf', to: 'em-mhd' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'plasma-mhd' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'mpm-melt' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'gate2-chem' }),
+  Object.freeze({ from: 'gate2-chem', to: 'fvm-fsi' }),
+  // Tier 2 internal couplings
+  Object.freeze({ from: 'em-mhd', to: 'plasma-mhd' }),
+  Object.freeze({ from: 'plasma-mhd', to: 'bosch-hale' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'em-mhd' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'fvm-fsi' }),
+  Object.freeze({ from: 'neutronics-2g', to: 'mpm-melt' }),
+  Object.freeze({ from: 'rad-hydro-icf', to: 'plasma-mhd' }),
+  Object.freeze({ from: 'rad-hydro-icf', to: 'bosch-hale' }),
+  // Tier 0/2 -> Tier 3 Astrophysics & Cosmology
+  Object.freeze({ from: 'ss-atlas', to: 'proto-disk' }),
+  Object.freeze({ from: 'ss-atlas', to: 'stellar-hydro' }),
+  Object.freeze({ from: 'ss-atlas', to: 'galactic-ss' }),
+  Object.freeze({ from: 'ss-atlas', to: 'flrw-treepm' }),
+  Object.freeze({ from: 'gravity-floor', to: 'proto-disk' }),
+  Object.freeze({ from: 'gravity-floor', to: 'stellar-hydro' }),
+  Object.freeze({ from: 'gravity-floor', to: 'galactic-ss' }),
+  Object.freeze({ from: 'gravity-floor', to: 'flrw-treepm' }),
+  Object.freeze({ from: 'stellar-hydro', to: 'bosch-hale' }),
+  // Tier 2/3 -> Tier 4 Optics & Closures
+  Object.freeze({ from: 'em-mhd', to: 'rad-sb' }),
+  Object.freeze({ from: 'plasma-mhd', to: 'rad-sb' }),
+  Object.freeze({ from: 'rad-hydro-icf', to: 'rad-sb' }),
+  Object.freeze({ from: 'bosch-hale', to: 'rad-sb' }),
+  Object.freeze({ from: 'stellar-hydro', to: 'rad-sb' }),
+  Object.freeze({ from: 'flrw-treepm', to: 'rad-sb' }),
+  Object.freeze({ from: 'gate1-mat', to: 'eshkol-closures' }),
+  Object.freeze({ from: 'bosch-hale', to: 'eshkol-closures' }),
+  Object.freeze({ from: 'rad-hydro-icf', to: 'eshkol-closures' }),
+  Object.freeze({ from: 'fvm-fsi', to: 'eshkol-closures' })
+]);
+
+export function inspectWorkshopFullLawGraph(
+  compiled,
+  partIdx = -1,
+  telemetry = null,
+  envOverride = null,
+  peerComputeStatus = null
+) {
+  const base = inspectWorkshopEntityLawGraph(compiled, partIdx, telemetry, envOverride);
+  const baseById = new Map(base.nodes.map((n) => [n.id, n]));
+  const assembly = compiled?.assembly || { parts: [] };
+  const parts = Array.isArray(assembly.parts) ? assembly.parts : [];
+  const ap = compiled?.activePhysics || {};
+  const hasPart = Number.isInteger(partIdx) && partIdx >= 0 && partIdx < parts.length;
+  const part = hasPart ? parts[partIdx] : null;
+  const hydroPart = hasPart
+    ? (compiled?.selfGravitatingHydroParts || []).find((gp) => gp.origPartIndex === partIdx) || null
+    : null;
+  const icfPart = hasPart
+    ? (compiled?.icfHydroParts || []).find((ip) => ip.origPartIndex === partIdx) || null
+    : null;
+  const astroRegime = compiled?.selfGravitatingHydroConfig?.astroRegime || 'none';
+  const liveHydro = telemetry?.stellarHydro || null;
+  const liveIcf = telemetry?.icfHydro || null;
+
+  const emLiveScene = Boolean(
+    ap.em
+    || telemetry?.emActiveLive
+    || telemetry?.activePhysicsLive?.em
+    || liveIcf?.mhdActive
+    || (telemetry?.emPeakJ || 0) > 1.0
+    || (telemetry?.emPeakBT || 0) > 1e-4
+  );
+  const emWake = Boolean(base.emDynamicWake);
+  const emWakeReason = base.emWakeReason || 'dormant';
+
+  const plasmaMhdScene = Boolean(
+    ap.plasma
+    || (ap.icfRadiationHydro && (compiled?.icfHydroConfig?.hasIonizingDrive || liveIcf?.mhdActive))
+    || (emLiveScene && (
+      emWakeReason === 'compton-emp-plasma-mhd'
+      || emWakeReason === 'spitzer-plasma-mhd'
+      || emWakeReason === 'compton-emp-fireball'
+      || emWakeReason === 'ionized-plasma-mhd'
+      || emWakeReason === 'prompt-gamma-compton-emp'
+      || (telemetry?.fvmPeakTempK || 0) > 4000
+    ))
+  );
+  const plasmaMhdEntity = hasPart
+    ? Boolean(
+      part?.cavityFill === 'dt_plasma'
+      || (icfPart && plasmaMhdScene)
+      || (plasmaMhdScene && ((part?.tempK || 0) >= 8000 || (baseById.get('em-mhd')?.activeForEntity && emWake)))
+    )
+    : plasmaMhdScene;
+
+  const icfScene = Boolean(ap.icfRadiationHydro);
+  const icfEntity = hasPart ? Boolean(icfPart || (icfScene && (part?.tempK || 0) >= 5000)) : icfScene;
+
+  const protoScene = Boolean(ap.selfGravitatingHydro && astroRegime === 'protoplanetary-disk');
+  const protoEntity = hasPart ? Boolean(hydroPart && protoScene) : protoScene;
+
+  const stellarScene = Boolean(ap.selfGravitatingHydro && astroRegime === 'stellar-hydro');
+  const stellarEntity = hasPart ? Boolean(hydroPart && stellarScene) : stellarScene;
+
+  const galacticScene = Boolean(ap.selfGravitatingHydro && astroRegime === 'galactic-pm');
+  const galacticEntity = hasPart ? Boolean(hydroPart && galacticScene) : galacticScene;
+
+  const cosmoScene = Boolean(ap.selfGravitatingHydro && astroRegime === 'cosmology-treepm');
+  const cosmoEntity = hasPart ? Boolean(hydroPart && cosmoScene) : cosmoScene;
+
+  const pcConnected = Boolean(peerComputeStatus?.connected);
+  const pcPoolOn = Boolean(peerComputeStatus?.computePoolEnabled);
+  const pcWorkers = Number(peerComputeStatus?.poolWorkerCount) || (pcConnected ? 1 : 0);
+  const pcRemoteJobs = Number(peerComputeStatus?.remoteJobsCompleted) || 0;
+  const pcLeases = Number(peerComputeStatus?.activeLeaseCount) || 0;
+
+  const eshkolHits = Number(telemetry?.eshkolReceipt?.hits ?? liveIcf?.eshkolReceipt?.hits ?? 0);
+  const hasDistilled = Boolean(assembly?.eshkolClosure);
+  const eshkolScene = Boolean(eshkolHits > 0 || hasDistilled || ap.plasma || ap.fluid || ap.icfRadiationHydro);
+  const eshkolEntity = hasPart ? Boolean(eshkolScene && (icfPart || part?.cavityFill !== 'none' || hasDistilled)) : eshkolScene;
+
+  const mkFull = (id, tier, x, y, opts) => {
+    const activeForEntity = Boolean(opts.activeForEntity);
+    const activeInScene = Boolean(opts.activeInScene);
+    const status = activeForEntity ? 'active' : (activeInScene ? 'scene' : 'dormant');
+    return {
+      id,
+      tier,
+      tierLabel: WORKSHOP_FULL_LAW_TIERS[tier]?.label || `Tier ${tier}`,
+      x,
+      y,
+      label: opts.label,
+      shortLabel: opts.shortLabel,
+      operatorId: opts.operatorId,
+      equation: opts.equation,
+      dynamicWake: Boolean(opts.dynamicWake),
+      armed: Boolean(opts.armed && !activeInScene),
+      activeForEntity,
+      activeInScene,
+      status,
+      summary: opts.summary,
+      reason: opts.reason,
+      metrics: opts.metrics || []
+    };
+  };
+
+  const fromBase = (id, tier, x, y, extra) => {
+    const b = baseById.get(id);
+    return mkFull(id, tier, x, y, {
+      label: extra.label || b?.label || id,
+      shortLabel: extra.shortLabel || b?.shortLabel || id,
+      operatorId: extra.operatorId,
+      equation: extra.equation,
+      dynamicWake: extra.dynamicWake || false,
+      armed: extra.armed || false,
+      activeForEntity: extra.activeForEntity ?? b?.activeForEntity ?? false,
+      activeInScene: extra.activeInScene ?? b?.activeInScene ?? false,
+      summary: extra.summary ?? b?.summary ?? 'Dormant',
+      reason: extra.reason ?? b?.reason ?? '',
+      metrics: extra.metrics ?? b?.metrics ?? []
+    });
+  };
+
+  const nodes = [
+    // Tier 0 (y = 68)
+    fromBase('gate1-mat', 0, 145, 68, {
+      operatorId: 'periodic-table-polytope@1',
+      equation: 'Hψ = Eψ · (Z, A) → ρ, Tm, σ, (n,k), Ice9'
+    }),
+    fromBase('ss-atlas', 0, 425, 68, {
+      operatorId: 'schroeder-scale-atlas@1',
+      equation: 'SSE1 · L ∈ [-64, +96] · 10⁻¹⁵..10⁺²⁵ m'
+    }),
+    fromBase('gravity-floor', 0, 705, 68, {
+      operatorId: 'boundary-gravity-arena@1',
+      equation: 'F_g = m·g − G·Σ(m_i m_j / r²), y ≥ 0'
+    }),
+    mkFull('peercompute-pool', 0, 985, 68, {
+      label: 'PeerCompute Distributed Pool',
+      shortLabel: 'PeerCompute',
+      operatorId: 'peercompute-core@1',
+      equation: 'NodeKernel · SpatialTileLeaseBroker · CAS Pool',
+      activeForEntity: pcConnected,
+      activeInScene: pcConnected,
+      summary: pcConnected
+        ? `${pcWorkers} GPU${pcWorkers === 1 ? '' : 's'} · ${pcLeases} lease${pcLeases === 1 ? '' : 's'}`
+        : 'Solo Local GPU',
+      reason: pcConnected
+        ? `Connected to PeerCompute room "${peerComputeStatus.roomId || 'room'}" (${peerComputeStatus.transportKind || 'mesh'}): ${pcWorkers} pool worker(s), ${pcLeases} active SpatialTileLeaseBroker bench lease(s), ${pcRemoteJobs} offloaded remote job(s) completed.`
+        : 'Standalone local WebGPU execution. Open 🌐 Multi to collaborate on shared assemblies, claim personal spatial benches, and pool peer GPUs.',
+      metrics: [
+        { k: 'Room / Mode', v: pcConnected ? `${peerComputeStatus.roomId} · ${peerComputeStatus.workMode || 'shared'}` : 'Offline (Solo)' },
+        { k: 'Pool Workers', v: pcConnected ? `${pcWorkers} (${pcPoolOn ? 'Pooling ON' : 'Pool OFF'})` : '1 Local' },
+        { k: 'Bench Leases', v: String(pcLeases) },
+        { k: 'Remote Jobs', v: String(pcRemoteJobs) }
+      ]
+    }),
+
+    // Tier 1 (y = 194)
+    fromBase('rigid-ppf', 1, 145, 194, {
+      operatorId: 'workshop-rigid-mesh-ppf@1',
+      equation: 'Ando (2024) B(d) = −κ(d−d̂)²ln(d/d̂) · SE(3)'
+    }),
+    fromBase('mpm-melt', 1, 425, 194, {
+      operatorId: 'unified-mls-mpm-continuum@1',
+      equation: 'J2 Plasticity · Pugh Fracture · Stefan ΔH_fus'
+    }),
+    fromBase('fvm-fsi', 1, 705, 194, {
+      operatorId: 'compressible-multiphase-fvm@1',
+      equation: '∂U/∂t + ∇·F_HLLC(U) = S_FSI + S_buoy'
+    }),
+    fromBase('gate2-chem', 1, 985, 194, {
+      operatorId: 'gate2-chemistry@1',
+      equation: 'k(T) = A·exp(−Ea/RT) · ΔH_rxn (NIST-JANAF)'
+    }),
+
+    // Tier 2 (y = 320)
+    fromBase('em-mhd', 2, 112, 320, {
+      label: 'Maxwell EM, Galvanic & EMP',
+      shortLabel: 'Maxwell EM',
+      operatorId: 'unified-mhd-plasma-em@1',
+      equation: '∇·(σ∇φ) = ∇·J_emf · ∇²A = −μ₀J · F = J×B',
+      dynamicWake: emWake,
+      armed: Boolean(ap.emDynamicCapable && !emLiveScene)
+    }),
+    mkFull('plasma-mhd', 2, 346, 320, {
+      label: 'Plasma MHD & Biermann',
+      shortLabel: 'Plasma MHD',
+      operatorId: ap.icfRadiationHydro ? 'radiation-hydro-icf@1:mhd' : 'unified-mhd-plasma-em@1:emp',
+      equation: '∂B/∂t = (k_B/e)(∇T_e×∇ln n_e) + ∇×(u×B) + η∇²B',
+      dynamicWake: Boolean(emWake && plasmaMhdScene),
+      armed: Boolean(ap.emDynamicCapable && !plasmaMhdScene),
+      activeForEntity: plasmaMhdEntity,
+      activeInScene: plasmaMhdScene,
+      summary: plasmaMhdScene
+        ? (liveIcf?.mhdActive
+          ? `${liveIcf.emPeakBT.toFixed(1)} T · ωτ=${(liveIcf.peakHallParam || 0).toFixed(2)}`
+          : (emWake ? 'EMP / Spitzer' : (ap.icfRadiationHydro ? 'Biermann Armed' : 'Confined D–T')))
+        : (ap.emDynamicCapable ? 'Armed' : 'Dormant'),
+      reason: plasmaMhdScene
+        ? (ap.icfRadiationHydro
+          ? `3D ICF Plasma MHD active: Biermann battery self-generates |B|=${(liveIcf?.emPeakBT || 0).toFixed(2)} T, Ampère |J|=${fmtLawSi(liveIcf?.emPeakJ || 0, 'A/m²')}, E_B=${fmtLawSi(liveIcf?.magEnergyJ || 0, 'J')}, Spitzer σ=${fmtLawSi(liveIcf?.peakSpitzerSigmaSPerM || 0, 'S/m')}.`
+          : (emWake
+            ? `Dynamically awakened on GPU (${emWakeReason}): ionized air/fireball plasma (T=${Math.round(telemetry?.fvmPeakTempK || 0)} K) + prompt-gamma Compton EMP currents generate |J|=${fmtLawSi(telemetry?.emPeakJ || 0, 'A/m²')}, |B|=${(telemetry?.emPeakBT || 0).toFixed(3)} T.`
+            : 'Magnetically confined D–T plasma evolving with 1/B² cross-field transport & guiding-center drift.'))
+        : (ap.emDynamicCapable
+          ? 'Armed for dynamic wake when ionized plasma (T > 4,000 K) or prompt-gamma Compton EMP emerges.'
+          : 'Dormant: no ionized plasma (T > 4,000 K) or magnetic confinement cavity present (0 GPU passes).'),
+      metrics: [
+        { k: 'Peak |B|', v: `${(liveIcf?.emPeakBT ?? telemetry?.emPeakBT ?? 0).toFixed(3)} T` },
+        { k: 'Peak |J|', v: fmtLawSi(liveIcf?.emPeakJ ?? telemetry?.emPeakJ ?? 0, 'A/m²') },
+        { k: 'Spitzer σ', v: liveIcf?.peakSpitzerSigmaSPerM > 0 ? fmtLawSi(liveIcf.peakSpitzerSigmaSPerM, 'S/m') : (plasmaMhdScene ? 'Live' : '0 S/m') },
+        { k: 'Mag Energy', v: fmtLawSi(liveIcf?.magEnergyJ ?? telemetry?.emMagEnergyJ ?? 0, 'J') }
+      ]
+    }),
+    fromBase('neutronics-2g', 2, 580, 320, {
+      operatorId: 'unified-multigroup-neutronics@1',
+      equation: '−∇·D_g∇φ_g + Σ_a φ_g = χ_eff νΣ_f φ + Σ_i λ_i C_i'
+    }),
+    mkFull('rad-hydro-icf', 2, 814, 320, {
+      label: 'X-Ray Rad-Hydro (ICF)',
+      shortLabel: 'Rad-Hydro ICF',
+      operatorId: 'radiation-hydro-icf@1',
+      equation: 'F_X = εσT⁴(A/4πr²)e⁻ᵗ · ρDv/Dt = −∇P − κρF/c',
+      activeForEntity: icfEntity,
+      activeInScene: icfScene,
+      summary: icfScene
+        ? `${(liveIcf?.compressionRatio ?? 1).toFixed(1)}× ρ · ${((liveIcf?.peakPressurePa || 0) / 1e14).toFixed(1)} Gbar`
+        : 'Dormant',
+      reason: icfScene
+        ? `Active 3D X-ray radiation-hydrodynamics: 8-tap Beer–Lambert soft-X-ray ablation from ${compiled?.icfHydroConfig?.emittersSi?.length || 0} surrounding solid emitters, 32³ COM-centered CIC rocket implosion, and converging shock heating.`
+        : 'Dormant: no deformable sub-cm cryogenic fusion target sphere in scene (0 GPU passes).',
+      metrics: [
+        { k: 'Compression', v: icfScene ? `${(liveIcf?.compressionRatio ?? 1).toFixed(1)}× (pk ${(liveIcf?.peakCompressionRatio ?? 1).toFixed(1)}×)` : '—' },
+        { k: 'Peak P', v: icfScene ? `${((liveIcf?.peakPressurePa || 0) / 1e14).toFixed(2)} Gbar` : '—' },
+        { k: 'Core T', v: icfScene ? fmtLawSi(liveIcf?.coreTempK || compiled?.icfHydroConfig?.tempInitK || 20, 'K') : '—' },
+        { k: 'Stage', v: icfScene ? (liveIcf?.stageLabel || 'Cryogenic Target') : 'Dormant' }
+      ]
+    }),
+    fromBase('bosch-hale', 2, 1048, 320, {
+      operatorId: 'eshkol-bosch-hale-fusion@1',
+      equation: '⟨σv⟩(T_i) · D(d,n)³He + D(d,p)T + D–T + pp/CNO'
+    }),
+
+    // Tier 3 (y = 446)
+    mkFull('proto-disk', 3, 145, 446, {
+      label: 'Protoplanetary Accretion',
+      shortLabel: 'Proto Disk',
+      operatorId: 'protoplanetary-accretion@1',
+      equation: 'dv/dt = −GM★r/r³ − (v − v_gas)/t_stop · T_snow=170K',
+      activeForEntity: protoEntity,
+      activeInScene: protoScene,
+      summary: protoScene ? `${liveHydro?.embryoCount ?? 18} embryos · ${liveHydro?.accretedPebbles ?? 0} acc` : 'Dormant',
+      reason: protoScene
+        ? 'Active circumstellar disk solver: 3,072 Epstein/Stokes gas-drag pebbles, 170 K H₂O snow line, and 18 rigid planetesimal embryos in zero-momentum barycentric frame.'
+        : 'Dormant: activates automatically for AU-scale protostar + dusty/icy disk geometry (0 GPU passes).',
+      metrics: [
+        { k: 'Embryos', v: protoScene ? String(liveHydro?.embryoCount ?? 18) : '—' },
+        { k: 'Snow Line', v: protoScene ? `${(liveHydro?.snowLineAu ?? 2.7).toFixed(2)} AU` : '—' }
+      ]
+    }),
+    mkFull('stellar-hydro', 3, 425, 446, {
+      label: 'Self-Grav Stellar Hydro',
+      shortLabel: 'Stellar Hydro',
+      operatorId: 'self-gravitating-hydro@1',
+      equation: '∇²Φ = 4πGρ · ρDu/Dt = −P∇·v + ρε_nuc − Λ_rad',
+      activeForEntity: stellarEntity,
+      activeInScene: stellarScene,
+      summary: stellarScene ? `${(compiled?.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉` : 'Dormant',
+      reason: stellarScene
+        ? `Active 3D self-gravitating compressible hydro + quantum plasma EOS + Gate 1 stellar pp/CNO nuclear burn (M=${(compiled?.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉, t_ff=${fmtLawSi(compiled?.selfGravitatingHydroConfig?.freeFallTimeS || 0, 's')}).`
+        : 'Dormant: activates automatically for R ≥ 10 Mm self-gravitating gas clouds (0 GPU passes).',
+      metrics: [
+        { k: 'Total Mass', v: stellarScene ? `${(compiled?.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉` : '—' },
+        { k: 'Core T', v: stellarScene ? fmtLawSi(liveHydro?.coreTempK || compiled?.selfGravitatingHydroConfig?.meanTempK || 20, 'K') : '—' }
+      ]
+    }),
+    mkFull('galactic-ss', 3, 705, 446, {
+      label: 'Galactic SS + NFW DM',
+      shortLabel: 'Galactic SS',
+      operatorId: 'galactic-mhd-evolution@1',
+      equation: 'SS Multipole Φ_baryon + Φ_NFW(r/r_s) + Φ_SMBH',
+      activeForEntity: galacticEntity,
+      activeInScene: galacticScene,
+      summary: galacticScene ? 'SS + NFW DM' : 'Dormant',
+      reason: galacticScene
+        ? 'Active galactic evolution on canonical SchroederScaleAtlas 3D multipole + NFW dark-matter halo + central SMBH with symmetric recoil.'
+        : 'Dormant: activates automatically for galactic scales R ∈ [5e18, 5e22) m (0 GPU passes).',
+      metrics: [
+        { k: 'Halo DM', v: galacticScene ? `${Math.round((liveHydro?.darkMatterFraction ?? 0.85) * 100)}%` : '—' },
+        { k: 'Bodies', v: galacticScene ? String(liveHydro?.particleCount || 4096) : '—' }
+      ]
+    }),
+    mkFull('flrw-treepm', 3, 985, 446, {
+      label: 'FLRW 3D-FFT TreePM',
+      shortLabel: 'FLRW TreePM',
+      operatorId: 'flrw-treepm-cosmology@1',
+      equation: 'H² = H₀²(Ω_m a⁻³ + Ω_Λ) · ∇²φ = 4πGa²δρ · P(k)',
+      activeForEntity: cosmoEntity,
+      activeInScene: cosmoScene,
+      summary: cosmoScene ? `z=${(liveHydro?.redshiftZ ?? 11.5).toFixed(1)} · a=${(liveHydro?.scaleFactorA ?? 0.08).toFixed(2)}` : 'Dormant',
+      reason: cosmoScene
+        ? `Active 1-submit comoving FLRW 3D-FFT TreePM with Zel'dovich primordial perturbations & live 16-bin GPU power spectrum P(k) over ${Math.round(compiled?.selfGravitatingHydroConfig?.boxLengthMpc || 200)} Mpc.`
+        : 'Dormant: activates automatically for supergalactic scales R ≥ 5e22 m (0 GPU passes).',
+      metrics: [
+        { k: 'Scale a / z', v: cosmoScene ? `a=${(liveHydro?.scaleFactorA ?? 0.08).toFixed(3)} · z=${(liveHydro?.redshiftZ ?? 11.5).toFixed(1)}` : '—' },
+        { k: 'Box / δ_max', v: cosmoScene ? `${Math.round(compiled?.selfGravitatingHydroConfig?.boxLengthMpc || 200)} Mpc · ${(liveHydro?.maxOverdensity ?? 1).toFixed(1)}` : '—' }
+      ]
+    }),
+
+    // Tier 4 (y = 564)
+    fromBase('rad-sb', 4, 346, 564, {
+      label: 'Radiative Transport & EM Optics',
+      shortLabel: 'Rad / Optics',
+      operatorId: 'ulg-em-spectrum-pbr@1',
+      equation: 'B_λ(T) Planck · q = εσ(T₁⁴−T₂⁴) · GGX (n,k) PBR'
+    }),
+    mkFull('eshkol-closures', 4, 814, 564, {
+      label: 'Tier 1–3 Eshkol Closures',
+      shortLabel: 'Eshkol Tier 1–3',
+      operatorId: 'unified-eshkol-closures@1',
+      equation: 'f(x) ≈ Σ c_k T_k(u) ± I_rem  ∀x ∈ {Ax ≤ b}',
+      activeForEntity: eshkolEntity,
+      activeInScene: eshkolScene,
+      summary: eshkolHits > 0
+        ? `${eshkolHits.toLocaleString()} GPU hits`
+        : (hasDistilled ? 'Distilled Tier-1' : (eshkolScene ? 'Envelope Ready' : 'Dormant')),
+      reason: eshkolHits > 0
+        ? `Certified GPU Eshkol Chebyshev closures executed ${eshkolHits.toLocaleString()} in-envelope evaluations with zero fallback debt (strict fail-closed A x <= b validity guard).`
+        : (hasDistilled
+          ? `Distilled SE(3)-invariant Tier-1 Chebyshev closure attached (${assembly.eshkolClosure.observable}, err=${(assembly.eshkolClosure.maxRelError * 100).toFixed(2)}%, sciVal=false).`
+          : 'Tier 1–3 Eshkol Chebyshev closure economy stands ready for inline GPU fusion/EOS evaluation and one-click component closure distillation.'),
+      metrics: [
+        { k: 'GPU Hits', v: eshkolHits.toLocaleString() },
+        { k: 'Fallback Debt', v: String(telemetry?.eshkolReceipt?.fallbackDebt ?? liveIcf?.eshkolReceipt?.fallbackDebt ?? 0) },
+        { k: 'Distilled Tier-1', v: hasDistilled ? `${assembly.eshkolClosure.observable} (deg ${assembly.eshkolClosure.degree})` : 'None' }
+      ]
+    })
+  ];
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const edges = WORKSHOP_FULL_LAW_DAG_EDGES.map((e) => {
+    const src = byId.get(e.from);
+    const dst = byId.get(e.to);
+    return {
+      from: e.from,
+      to: e.to,
+      active: Boolean(src?.activeForEntity && dst?.activeForEntity),
+      sceneActive: Boolean(src?.activeInScene && dst?.activeInScene)
+    };
+  });
+
+  const activeCount = nodes.filter((n) => n.activeForEntity).length;
+  const sceneActiveCount = nodes.filter((n) => n.activeInScene).length;
+  const dynamicWakeCount = nodes.filter((n) => n.dynamicWake).length;
+  return {
+    entityLabel: base.entityLabel,
+    entityKind: base.entityKind,
+    partIdx: base.partIdx,
+    scaleRegimeNote: ap.icfRadiationHydro
+      ? 'ICF Radiation-Hydrodynamics, Biermann Plasma MHD & Eshkol Bosch–Hale Fusion'
+      : base.scaleRegimeNote,
+    tiers: WORKSHOP_FULL_LAW_TIERS,
+    activeCount,
+    sceneActiveCount,
+    dynamicWakeCount,
+    totalCount: nodes.length,
+    emDynamicWake: emWake,
+    emWakeReason,
     nodes,
     edges
   };

@@ -56,6 +56,7 @@ import {
   eulerDegToQuat,
   finiteNumOpt,
   inspectWorkshopEntityLawGraph,
+  inspectWorkshopFullLawGraph,
   loadSavedTemplates,
   loadSavedTemplatesDurable,
   normalizeWorkshopAssembly,
@@ -101,7 +102,8 @@ import {
   registerWorkshopMultiphysicsModule
 } from '../runtime/unified/workshopMultiphysicsGpu.js';
 import {
-  distillWorkshopAssemblyClosureWebGpu
+  distillWorkshopAssemblyClosureWebGpu,
+  runWorkshopDistillSampleWebGpu
 } from '../runtime/unified/workshopEshkolDistiller.js';
 import {
   buildCameraViewProj,
@@ -174,6 +176,12 @@ import {
   ESHKOL_LIVE_LAW_PANEL_SCHEMA,
   mountEshkolLiveLawPanel
 } from '../../ulg-view/eshkolLiveLawPanel.js';
+import { createWorkshopLawGraphModal } from './workshopLawGraphModal.js';
+import {
+  WORKSHOP_SHARED_BENCH_ID,
+  createWorkshopPeerComputeMultiplayer
+} from '../runtime/unified/workshopPeerComputeMultiplayer.js';
+import { createWorkshopMultiplayerUi } from './workshopMultiplayerUi.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
   id: 'paper-light',
@@ -282,6 +290,8 @@ export async function mountUlgWorkshopDemo() {
   const btnCamZoomIn = $('btn-cam-zoom-in');
   const btnCamZoomOut = $('btn-cam-zoom-out');
   const btnCamFrame = $('btn-cam-frame');
+  const btnOpenLawGraph = $('btn-open-law-graph');
+  const btnWorkshopMp = $('btn-workshop-mp');
   const btnWorkshopXr = $('btn-workshop-xr');
   const embeddedDeployBar = $('embedded-deploy-bar');
   const embeddedPlanetChip = $('embedded-planet-chip');
@@ -377,6 +387,7 @@ export async function mountUlgWorkshopDemo() {
   const cardEmSensor = $('card-em-sensor');
   const emSensorMount = $('workshop-em-sensor-mount');
   const lawGraphEntityBadge = $('law-graph-entity-badge');
+  const btnExpandLawGraph = $('btn-expand-law-graph');
   const lawGraphSvg = $('law-graph-svg');
   const lawGraphDetail = $('law-graph-detail');
   const rngSimDt = $('rng-sim-dt');
@@ -1146,6 +1157,7 @@ export async function mountUlgWorkshopDemo() {
       ? presetId
       : (presets.some((p) => p.id === assembly.id) ? assembly.id : null);
     const isSim = sim !== undefined ? Boolean(sim) : (mode === 'simulate');
+    const mpSt = mp ? mp.getStatus() : null;
     try {
       const nextHref = buildWorkshopPresetUrl(window.location.href, {
         presetId: activePresetId,
@@ -1153,7 +1165,10 @@ export async function mountUlgWorkshopDemo() {
         sim: isSim,
         dtSec: simDtSec,
         scaleM: workingScaleM,
-        emSensor: emSensorState
+        emSensor: emSensorState,
+        roomId: mpSt?.connected ? mpSt.roomId : '',
+        relayUrl: mpSt?.connected ? mpSt.relayUrl : '',
+        benchMode: mpSt?.connected ? mpSt.workMode : 'shared'
       });
       if (nextHref !== window.location.href) {
         window.history.replaceState(null, '', nextHref);
@@ -1286,6 +1301,41 @@ export async function mountUlgWorkshopDemo() {
   renderDtPresetButtons();
   syncSimDtUi();
 
+  let mp = null;
+  let mpUi = null;
+  let fullLawModal = null;
+  let applyingRemoteSync = false;
+  let lastPresencePubMs = 0;
+  let lastLiveStatePubMs = 0;
+
+  function updateHudPhysicsText(comp, tel = null) {
+    if (!comp || !hudPhysics) return;
+    const ap = tel?.activePhysicsLive || comp.activePhysics || {};
+    const laws = [];
+    if (ap.icfRadiationHydro) {
+      laws.push('X-RAY RAD', 'ICF-HYDRO', 'BOSCH-HALE D-D');
+    }
+    if (ap.selfGravitatingHydro) {
+      const reg = ap.astroRegime;
+      if (reg === 'protoplanetary-disk') laws.push('PROTO-DISK', 'SNOW-LINE', 'ACCRETION');
+      else if (reg === 'galactic-pm') laws.push('SS-MULTIPOLE', 'NFW-DM', 'SMBH');
+      else if (reg === 'cosmology-treepm') laws.push('FLRW-TREEPM', '3D-FFT', 'P(k)');
+      else laws.push('SS-GRAV', 'HYDRO', 'EOS', 'FUSION');
+    }
+    if (comp.bodyCount > 0 || !ap.selfGravitatingHydro) {
+      laws.push('PPF');
+    }
+    if (comp.bodyCount > 0 && comp.scaleChart && comp.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
+    if (ap.em) {
+      const dynWake = Boolean(tel?.emActiveLive && !comp.activePhysics?.em);
+      laws.push(dynWake ? 'EM/MHD⚡' : 'EM/MHD');
+    }
+    if (ap.neutronics) laws.push('NUC-2G');
+    if (ap.fluid) laws.push('FVM-FSI');
+    if (ap.plasma) laws.push('BOSCH-HALE');
+    hudPhysics.textContent = `LAWS: ${laws.join(' + ')}`;
+  }
+
   function recompilePreview() {
     compiledPreview = compileWorkshopAssembly(assembly);
     const splitCnt = compiledPreview.disconnectedWeldSplits?.length || 0;
@@ -1297,34 +1347,19 @@ export async function mountUlgWorkshopDemo() {
     hudBodies.textContent = splitCnt > 0
       ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag} · ${splitCnt} UNTOUCHED SPLIT`
       : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag}`;
-    const laws = [];
-    if (compiledPreview.activePhysics.icfRadiationHydro) {
-      laws.push('X-RAY RAD', 'ICF-HYDRO', 'BOSCH-HALE D-D');
-    }
-    if (compiledPreview.activePhysics.selfGravitatingHydro) {
-      const reg = compiledPreview.activePhysics.astroRegime;
-      if (reg === 'protoplanetary-disk') laws.push('PROTO-DISK', 'SNOW-LINE', 'ACCRETION');
-      else if (reg === 'galactic-pm') laws.push('SS-MULTIPOLE', 'NFW-DM', 'SMBH');
-      else if (reg === 'cosmology-treepm') laws.push('FLRW-TREEPM', '3D-FFT', 'P(k)');
-      else laws.push('SS-GRAV', 'HYDRO', 'EOS', 'FUSION');
-    }
-    if (compiledPreview.bodyCount > 0 || !compiledPreview.activePhysics.selfGravitatingHydro) {
-      laws.push('PPF');
-    }
-    if (compiledPreview.bodyCount > 0 && compiledPreview.scaleChart && compiledPreview.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
-    if (compiledPreview.activePhysics.em) laws.push('EM/MHD');
-    if (compiledPreview.activePhysics.neutronics) laws.push('NUC-2G');
-    if (compiledPreview.activePhysics.fluid) laws.push('FVM-FSI');
-    if (compiledPreview.activePhysics.plasma) laws.push('BOSCH-HALE');
-    hudPhysics.textContent = `LAWS: ${laws.join(' + ')}`;
+    const liveTel = mode === 'simulate' && session ? session.getTelemetry() : null;
+    updateHudPhysicsText(compiledPreview, liveTel);
     syncScaleUi();
     syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
     presetDesc.textContent = assembly.description || 'Pure material primitives — zero role tags, zero abstract joints.';
     if (assembly.eshkolClosure) {
       const c = assembly.eshkolClosure;
       const errPct = (c.maxRelError * 100).toFixed(2);
+      const poolNote = c.peerComputePool?.usedPool
+        ? ` · Pool ${c.peerComputePool.remoteCount}R/${c.peerComputePool.localCount}L`
+        : '';
       eshkolStatus.textContent = c.certifiedWithinTolerance === true
-        ? `Eshkol Tier-1: ${c.observable}(${c.axisName} ∈ [${fmtNum(c.validityBox[0], 0)}, ${fmtNum(c.validityBox[1], 0)}]) deg ${c.degree}, err ${errPct}% (sciVal=false)`
+        ? `Eshkol Tier-1: ${c.observable}(${c.axisName} ∈ [${fmtNum(c.validityBox[0], 0)}, ${fmtNum(c.validityBox[1], 0)}]) deg ${c.degree}, err ${errPct}%${poolNote} (sciVal=false)`
         : `WARN: UNCERTIFIED Eshkol fit — ${c.observable} err ${errPct}% > 25% (fail-closed to GPU PDEs, sciVal=false)`;
     } else {
       eshkolStatus.textContent = 'No distilled Tier-1 closure attached yet (runs full GPU PDEs).';
@@ -1333,7 +1368,8 @@ export async function mountUlgWorkshopDemo() {
       resetTelemetryDomToBuildPreview();
     }
     syncEnvControlsFromAssembly();
-    renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
+    renderEntityLawGraph(liveTel, { force: true });
+    fullLawModal?.refresh?.({ force: false, tel: liveTel });
   }
 
   let rightDockTab = 'inspector';
@@ -1423,6 +1459,23 @@ export async function mountUlgWorkshopDemo() {
       return selectedIdx;
     }
     return -1;
+  }
+
+  function computeCurrentFullLawGraph(partIdxOverride = -1, telOverride = null) {
+    const comp = (mode === 'simulate' && session?.compiled) ? session.compiled : compiledPreview;
+    const pIdx = Number.isInteger(partIdxOverride) ? partIdxOverride : -1;
+    const tel = telOverride ?? (mode === 'simulate' && session ? session.getTelemetry() : null);
+    const envLive = (mode === 'simulate' && session && typeof session.getEnvironment === 'function')
+      ? {
+        floorEnabled: session.getEnvironment().floorEnabled,
+        gravityEnabled: session.getEnvironment().gravityEnabled
+      }
+      : {
+        floorEnabled: typeof assembly.floorEnabled === 'boolean' ? assembly.floorEnabled : undefined,
+        gravityEnabled: typeof assembly.gravityEnabled === 'boolean' ? assembly.gravityEnabled : undefined
+      };
+    const mpStatus = mp ? mp.getStatus() : null;
+    return inspectWorkshopFullLawGraph(comp, pIdx, tel, envLive, mpStatus);
   }
 
   function computeCurrentEntityLawGraph(partIdxOverride = null, telOverride = null) {
@@ -1563,6 +1616,9 @@ export async function mountUlgWorkshopDemo() {
     if (refreshList) renderPartsList();
     if (refreshInspector) syncInspectorFromSelection();
     if (restartIfSim && mode === 'simulate') restartSimulation();
+    if (!applyingRemoteSync && mp && mp.getStatus().connected) {
+      mp.publishAssemblyEdit(assembly, { reason: 'local-edit' });
+    }
   }
 
   function syncSelectionStatusUi() {
@@ -2407,6 +2463,7 @@ export async function mountUlgWorkshopDemo() {
 
   function updateTelemetryDom(tel) {
     if (!tel) return;
+    updateHudPhysicsText(session?.compiled || compiledPreview, tel);
     const icf = tel.icfHydro;
     if (icf) {
       const compX = Number(icf.compressionRatio) || 1.0;
@@ -2421,11 +2478,16 @@ export async function mountUlgWorkshopDemo() {
       telVel.textContent = `X-Ray ${(icf.xrayDriveFluxWM2 || 0).toExponential(1)} W/m²`;
       telTemp.textContent = `${tStr} · ${icf.stageLabel || 'ICF Capsule'}`;
       telContacts.textContent = String(icf.emitterCount || 0);
-      telEm.textContent = `D ${(100 * (icf.meanFD ?? 0)).toFixed(1)}% · T ${(100 * (icf.meanFT ?? 0)).toFixed(2)}% · ³He ${(100 * (icf.meanFHe3 ?? 0)).toFixed(2)}%`;
+      const icfB = Number(icf.emPeakBT) || 0;
+      const icfJ = Number(icf.emPeakJ) || 0;
+      telEm.textContent = (icf.mhdActive || icfB > 1e-4)
+        ? `${fmtNum(icfB, icfB >= 10 ? 1 : 2)} T · ${fmtSi(icfJ, 'A/m²')} · D ${(100 * (icf.meanFD ?? 0)).toFixed(0)}%`
+        : `D ${(100 * (icf.meanFD ?? 0)).toFixed(1)}% · T ${(100 * (icf.meanFT ?? 0)).toFixed(2)}% · ³He ${(100 * (icf.meanFHe3 ?? 0)).toFixed(2)}%`;
       telTau.textContent = `Eshkol hits ${Number(icf.eshkolReceipt?.hits || 0).toLocaleString()}`;
       telFvm.textContent = `${pGbar >= 0.01 ? `${fmtNum(pGbar, pGbar >= 10 ? 1 : 2)} Gbar` : `${fmtNum((icf.peakPressurePa || 0) * 1e-11, 2)} Mbar`} · ρ ${Math.round(icf.peakDensityKgM3 || 170).toLocaleString()} kg/m³`;
       telNuc.textContent = `${fmtSi(icf.fusionPowerW || 0, 'W')} · ${fmtSi(icf.totalFusionEnergyJ || 0, 'J')} · ${(icf.totalNeutronYield || 0).toExponential(1)} n`;
       renderEntityLawGraph(tel);
+      fullLawModal?.refresh?.({ tel });
       return;
     }
     const sh = tel.stellarHydro;
@@ -2519,6 +2581,7 @@ export async function mountUlgWorkshopDemo() {
       ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}${eTag}`
       : `${fmtSi(nucW, 'W')}${eTag}`;
     renderEntityLawGraph(tel);
+    fullLawModal?.refresh?.({ tel });
   }
 
   function setSimPlayingUi(playing) {
@@ -2586,6 +2649,9 @@ export async function mountUlgWorkshopDemo() {
     wingsCtrl?.syncToolbarUi?.();
     updateCanvasCursor();
     syncBrowserUrl({ sim: mode === 'simulate' });
+    if (!applyingRemoteSync && mp && mp.getStatus().connected) {
+      mp.publishSimControl({ mode, simPlaying, simDtSec, reset: false });
+    }
   }
 
   function loadAssembly(nextAsm, { preserveSimParam = false } = {}) {
@@ -2646,6 +2712,9 @@ export async function mountUlgWorkshopDemo() {
       empty: assembly.parts.length === 0,
       sim: preserveSimParam && mode === 'simulate'
     });
+    if (!applyingRemoteSync && mp && mp.getStatus().connected) {
+      mp.publishAssemblyEdit(assembly, { reason: 'load-assembly' });
+    }
   }
 
   function addCustomMeshPart(kindLabel, wingsMesh, overrides = {}) {
@@ -4064,7 +4133,19 @@ export async function mountUlgWorkshopDemo() {
       hideRadialWheel: true
     });
 
-    const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    const baseWingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    const peerLines = mp ? mp.buildPeer3dOverlayGeometry(assembly) : null;
+    let wingsOv = baseWingsOv;
+    if (peerLines && peerLines.length > 0) {
+      const baseLines = baseWingsOv?.lines;
+      let mergedLines = peerLines;
+      if (baseLines && baseLines.length > 0) {
+        mergedLines = new Float32Array(baseLines.length + peerLines.length);
+        mergedLines.set(baseLines, 0);
+        mergedLines.set(peerLines, baseLines.length);
+      }
+      wingsOv = { lines: mergedLines, tris: baseWingsOv?.tris || null };
+    }
     let activeSubIdx = -1;
     if (mode === 'build' && selectedIdx >= 0) {
       activeSubIdx = compiledPreview.subPrims.findIndex((s) => (Number.isInteger(s.origPartIndex) ? s.origPartIndex : s.partIndex) === selectedIdx);
@@ -4231,6 +4312,9 @@ export async function mountUlgWorkshopDemo() {
       return;
     }
     setSimPlayingUi(!simPlaying);
+    if (!applyingRemoteSync && mp && mp.getStatus().connected) {
+      mp.publishSimControl({ mode, simPlaying, simDtSec, reset: false });
+    }
   }, { signal: sig });
 
   btnSimStep.addEventListener('click', async () => {
@@ -4285,6 +4369,9 @@ export async function mountUlgWorkshopDemo() {
       if (liveReset) simTrackTarget.lastPos = [...liveReset.pos];
     }
     showToast('Reset simulation state');
+    if (!applyingRemoteSync && mp && mp.getStatus().connected) {
+      mp.publishSimControl({ mode, simPlaying, simDtSec, reset: true });
+    }
   }, { signal: sig });
 
   btnThemeToggle.addEventListener('click', () => {
@@ -4808,16 +4895,187 @@ export async function mountUlgWorkshopDemo() {
       : `Saved "${title}" in session only (browser storage unavailable or full)`);
   }, { signal: sig });
 
-  btnDistillEshkol.addEventListener('click', async () => {
+  // ---- Full 19-Family Universal Law Graph Window & PeerCompute Multiplayer + Compute Pool ----
+  fullLawModal = createWorkshopLawGraphModal({
+    getFullLawGraph: (partIdx, tel) => computeCurrentFullLawGraph(partIdx, tel),
+    getAssemblyParts: () => assembly.parts,
+    signal: sig
+  });
+  const openFullLawWindow = (opts = {}) => {
+    fullLawModal.open({
+      partIdx: opts.partIdx !== undefined ? opts.partIdx : -1,
+      focusNodeId: opts.focusNodeId || null
+    });
+  };
+  btnOpenLawGraph?.addEventListener('click', () => openFullLawWindow({ partIdx: -1 }), { signal: sig });
+  hudPhysics?.addEventListener('click', () => openFullLawWindow({ partIdx: -1 }), { signal: sig });
+  btnExpandLawGraph?.addEventListener('click', () => openFullLawWindow({ partIdx: getActiveLawGraphPartIdx() }), { signal: sig });
+
+  function syncMpHeaderButton(st) {
+    if (!btnWorkshopMp || !st) return;
+    btnWorkshopMp.classList.toggle('active', Boolean(st.connected));
+    btnWorkshopMp.setAttribute('aria-pressed', st.connected ? 'true' : 'false');
+    if (st.connected) {
+      const modeTag = st.workMode === 'personal' ? 'Zone' : 'Shared';
+      btnWorkshopMp.textContent = `🌐 ${st.peerCount + 1}P · ${st.poolWorkerCount}W (${modeTag})`;
+    } else {
+      btnWorkshopMp.textContent = '🌐 Multi';
+    }
+  }
+
+  function applyRemoteAssemblySnapshot(remoteAsm, meta = {}) {
+    if (!remoteAsm || typeof remoteAsm !== 'object' || !Array.isArray(remoteAsm.parts)) return;
+    applyingRemoteSync = true;
+    try {
+      const candidate = normalizeWorkshopAssembly(remoteAsm);
+      const nextCompiled = compileWorkshopAssembly(candidate);
+      const wasSim = mode === 'simulate';
+      assembly = candidate;
+      compiledPreview = nextCompiled;
+      assemblyEpoch += 1;
+      if (selectedIdx >= assembly.parts.length) selectedIdx = assembly.parts.length - 1;
+      multiSelected.clear();
+      if (selectedIdx >= 0) multiSelected.add(selectedIdx);
+      recompilePreview();
+      renderPartsList();
+      syncInspectorFromSelection();
+      if (wasSim) restartSimulation();
+      if (meta.reason && meta.reason !== 'sync-response') {
+        showToast(`Synced bench update (${assembly.parts.length} parts) from peer`);
+      }
+    } catch (err) {
+      console.warn('[ulg-workshop-mp-sync]', err);
+    } finally {
+      applyingRemoteSync = false;
+    }
+  }
+
+  mp = createWorkshopPeerComputeMultiplayer({
+    onRemoteAssemblySync: (remoteAsm, meta) => applyRemoteAssemblySnapshot(remoteAsm, meta),
+    onRemoteSimControl: ({ mode: rMode, simPlaying: rPlay, simDtSec: rDt, reset }) => {
+      applyingRemoteSync = true;
+      try {
+        if (Number.isFinite(Number(rDt)) && Number(rDt) > 0) {
+          setSimDt(Number(rDt), { syncUrl: false, pin: true });
+        }
+        if (rMode === 'simulate' && mode !== 'simulate') setMode('simulate');
+        else if (rMode === 'build' && mode !== 'build') setMode('build');
+        if (reset && session && !deviceLost) {
+          session.reset();
+          updateTelemetryDom(session.getTelemetry());
+        }
+        if (typeof rPlay === 'boolean' && mode === 'simulate') {
+          setSimPlayingUi(rPlay);
+        }
+      } finally {
+        applyingRemoteSync = false;
+      }
+    },
+    onComputeTaskRequest: async ({ taskType, payload }) => {
+      if (disposed || deviceLost) throw new Error('Peer WebGPU device unavailable');
+      return enqueueGpuOp(async () => {
+        if (disposed || deviceLost) throw new Error('Peer WebGPU device disposed');
+        if (taskType === 'eshkol-distill-sample') {
+          const tel = await runWorkshopDistillSampleWebGpu(device, payload.strippedAssembly, {
+            axisName: payload.axisName || 'temperatureK',
+            xVal: Number(payload.xVal) || 300,
+            stepsPerSample: Math.max(1, Math.min(12, Math.trunc(Number(payload.stepsPerSample) || 6))),
+            dtFrame: Number(payload.dtFrame) || (1 / 60),
+            probeTag: `pool-${payload.probeTag || 's'}`
+          });
+          return tel ? {
+            simTimeS: tel.simTimeS || 0,
+            totalKeJ: tel.totalKeJ || 0,
+            maxSolidTempK: tel.maxSolidTempK || 300,
+            emPeakBT: tel.emPeakBT || 0,
+            emPeakJ: tel.emPeakJ || 0,
+            emLorentzTorqueNm: tel.emLorentzTorqueNm || 0,
+            fusionPowerW: tel.fusionPowerW || 0,
+            nucFissionPowerW: tel.nucFissionPowerW || 0,
+            fvmPeakPressurePa: tel.fvmPeakPressurePa || 101325,
+            fvmPeakTempK: tel.fvmPeakTempK || 300
+          } : null;
+        }
+        if (taskType === 'sim-bench-step') {
+          const steps = Math.max(1, Math.min(20, Math.trunc(Number(payload?.steps) || 2)));
+          const dtUse = clampWorkshopSimDtS(Number(payload?.dt) || (1 / 60), { allowExtended: true });
+          const sess = createWorkshopMultiphysicsSessionWebGpu(device, normalizeWorkshopAssembly(payload.assembly), {
+            gridDims: [20, 14, 20],
+            substepsPerFrame: 2,
+            ppfIterations: 8,
+            label: 'ulg-ws-pooled-sim'
+          });
+          let tel = null;
+          try {
+            for (let s = 0; s < steps; s += 1) {
+              tel = await sess.step(dtUse, { readTelemetry: s === steps - 1 });
+            }
+          } finally {
+            sess.dispose();
+          }
+          return tel ? {
+            simTimeS: tel.simTimeS || 0,
+            stepCount: tel.stepCount || steps,
+            totalKeJ: tel.totalKeJ || 0,
+            maxSolidTempK: tel.maxSolidTempK || 300,
+            emPeakBT: tel.emPeakBT || 0,
+            emPeakJ: tel.emPeakJ || 0,
+            fusionPowerW: tel.fusionPowerW || 0,
+            nucFissionPowerW: tel.nucFissionPowerW || 0,
+            fvmPeakPressurePa: tel.fvmPeakPressurePa || 101325,
+            bodies: Array.isArray(tel.bodies) ? tel.bodies.slice(0, 64).map((b) => ({ pos: b.pos, quat: b.quat, tempK: b.tempK })) : []
+          } : null;
+        }
+        throw new Error(`Unsupported pooled compute taskType: ${taskType}`);
+      });
+    },
+    onStateChange: (st) => {
+      syncMpHeaderButton(st);
+      mpUi?.refresh?.();
+      fullLawModal?.refresh?.({ force: false });
+    }
+  });
+
+  function buildPooledDistillExecutor() {
+    const st = mp.getStatus();
+    if (!st.connected || !st.computePoolEnabled || st.remotePoolWorkerCount <= 0) return null;
+    return async (tasks, localRunner) => {
+      const payloads = tasks.map((t) => t.payload);
+      const sweepArr = await mp.executePooledSweep(payloads, {
+        taskType: 'eshkol-distill-sample',
+        localExecutor: async (payload) => localRunner({ payload })
+      });
+      const remoteCount = sweepArr.filter((r) => r?.remote).length;
+      const localCount = sweepArr.length - remoteCount;
+      return {
+        results: sweepArr.map((r) => ({
+          result: r?.result || null,
+          workerId: r?.workerPeerId || mp.selfId,
+          remote: Boolean(r?.remote)
+        })),
+        remoteCount,
+        localCount
+      };
+    };
+  }
+
+  async function runDistillEshkolAction({ usePool = true, sampleCount = 5, stepsPerSample = 6 } = {}) {
     flushActiveInspectorEdit();
-    if (distillInFlight || deviceLost || disposed || assembly.parts.length === 0) return;
+    if (distillInFlight || deviceLost || disposed || assembly.parts.length === 0) return null;
     distillInFlight = true;
     btnDistillEshkol.disabled = true;
     const reqEpoch = assemblyEpoch;
     const asmSnapshot = normalizeWorkshopAssembly(assembly);
     const distillAbort = new AbortController();
     activeDistillAbort = distillAbort;
-    showToast('Running first-principles GPU sweep -> Eshkol Chebyshev distillation...', 4000);
+    const pooledExecutor = usePool ? buildPooledDistillExecutor() : null;
+    showToast(
+      pooledExecutor
+        ? `Running PeerCompute pooled GPU sweep (${mp.getStatus().poolWorkerCount} workers) -> Eshkol distillation...`
+        : 'Running first-principles GPU sweep -> Eshkol Chebyshev distillation...',
+      4000
+    );
+    let resultClosure = null;
     try {
       await enqueueGpuOp(async () => {
         if (disposed || deviceLost || distillAbort.signal.aborted) return;
@@ -4825,17 +5083,22 @@ export async function mountUlgWorkshopDemo() {
           axisName: 'temperatureK',
           axisUnit: 'K',
           range: [300, 900],
-          sampleCount: 5,
-          stepsPerSample: 6,
-          degree: 4,
-          signal: distillAbort.signal
+          sampleCount,
+          stepsPerSample,
+          degree: Math.min(4, Math.max(2, sampleCount - 1)),
+          signal: distillAbort.signal,
+          pooledExecutor
         });
+        resultClosure = closure;
         if (!disposed && !deviceLost && assemblyEpoch === reqEpoch) {
           assembly.eshkolClosure = closure;
           recompilePreview();
           const errPct = (closure.maxRelError * 100).toFixed(2);
+          const poolStr = closure.peerComputePool?.usedPool
+            ? ` [Pool ${closure.peerComputePool.remoteCount} remote / ${closure.peerComputePool.localCount} local]`
+            : '';
           showToast(closure.certifiedWithinTolerance === true
-            ? `Distilled Eshkol closure: ${closure.observable}(T) · err ${errPct}%`
+            ? `Distilled Eshkol closure: ${closure.observable}(T) · err ${errPct}%${poolStr}`
             : `WARN: Eshkol fit UNCERTIFIED (err ${errPct}% > 25%) — fail-closed to GPU PDEs`);
         } else if (!disposed && !deviceLost) {
           showToast('Assembly changed during distillation — discarded stale closure.');
@@ -4850,6 +5113,108 @@ export async function mountUlgWorkshopDemo() {
       distillInFlight = false;
       btnDistillEshkol.disabled = false;
     }
+    return resultClosure;
+  }
+
+  mpUi = createWorkshopMultiplayerUi({
+    mp,
+    getCurrentAssembly: () => assembly,
+    onJoinRoom: async ({ roomId, relayUrl }) => {
+      mp.setWorkingScaleM(workingScaleM);
+      const st = await mp.joinRoom({ roomId, relayUrl, initialAssembly: assembly });
+      syncBrowserUrl({});
+      showToast(`Joined PeerCompute room "${st.roomId}" (${st.transportKind})`);
+    },
+    onLeaveRoom: () => {
+      mp.leaveRoom();
+      syncBrowserUrl({});
+      showToast('Left PeerCompute multiplayer room');
+    },
+    onSwitchSharedBench: () => {
+      const b = mp.switchToSharedBench();
+      if (b?.assembly) applyRemoteAssemblySnapshot(b.assembly, { benchId: b.benchId, reason: 'switch-bench' });
+      syncBrowserUrl({});
+      showToast('Switched to Shared Main Collaborative Bench');
+    },
+    onClaimPersonalBench: () => {
+      mp.setWorkingScaleM(workingScaleM);
+      const b = mp.claimPersonalBench(assembly);
+      syncBrowserUrl({});
+      showToast(`Claimed Personal Bench Zone at (${b.origin[0].toFixed(1)}, ${b.origin[2].toFixed(1)}) m`);
+    },
+    onSwitchToBench: (benchId) => {
+      const res = mp.switchToBench(benchId, { currentAssembly: assembly });
+      if (!res?.ok) {
+        showToast('That personal bench is Solo Locked by its owner.');
+        return;
+      }
+      if (res.bench?.assembly) applyRemoteAssemblySnapshot(res.bench.assembly, { benchId, reason: 'switch-bench' });
+      syncBrowserUrl({});
+      showToast(`Entered bench "${benchId}"`);
+    },
+    onCopyBenchToLocal: (benchId) => {
+      const b = mp.getBench(benchId);
+      if (b?.assembly) {
+        loadAssembly(b.assembly);
+        showToast(`Copied assembly from "${benchId}" to your active bench`);
+      }
+    },
+    onWarpToOrigin: (origin, benchId) => {
+      if (Array.isArray(origin) && origin.length >= 3) {
+        camera.target = [origin[0], Math.max(0.4, origin[1] + 0.4), origin[2]];
+        sanitizeWorkshopCamera();
+        renderCurrentFrame();
+        showToast(`Camera warped to ${benchId} (${origin[0].toFixed(1)}, ${origin[2].toFixed(1)}) m`);
+      }
+    },
+    onTogglePersonalCollab: (allow) => {
+      mp.setPersonalBenchCollab(allow);
+      showToast(allow ? 'Personal bench unlocked for peer collaboration' : 'Personal bench set to Solo Lock');
+    },
+    onToggleComputePool: (enabled) => {
+      mp.setComputePoolEnabled(enabled);
+      showToast(enabled ? 'Local GPU/CPU added to room compute pool' : 'Removed local node from room compute pool');
+    },
+    onDelegateStrongestPeer: () => {
+      const res = mp.delegateBenchComputeToStrongestPeer();
+      if (res) {
+        showToast(res.isRemote
+          ? `Delegated bench compute lease to peer "${res.workerCallsign}"`
+          : 'Local node is currently the strongest available GPU worker');
+      }
+    },
+    onDistillEshkolPooled: () => {
+      void runDistillEshkolAction({ usePool: true });
+    },
+    onCopyInviteUrl: async ({ roomId, relayUrl }) => {
+      const inviteUrl = buildWorkshopPresetUrl(window.location.href, {
+        presetId: presets.some((p) => p.id === assembly.id) ? assembly.id : null,
+        empty: assembly.parts.length === 0,
+        sim: mode === 'simulate',
+        dtSec: simDtSec,
+        scaleM: workingScaleM,
+        emSensor: emSensorState,
+        roomId,
+        relayUrl,
+        benchMode: 'shared'
+      });
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(inviteUrl);
+          showToast(`Copied PeerCompute room invite: ?room=${roomId}`);
+        } else {
+          showToast(inviteUrl, 4500);
+        }
+      } catch {
+        showToast(inviteUrl, 4500);
+      }
+    },
+    signal: sig
+  });
+  btnWorkshopMp?.addEventListener('click', () => mpUi.toggle(), { signal: sig });
+
+  btnDistillEshkol.addEventListener('click', () => {
+    void runDistillEshkolAction({ usePool: true });
   }, { signal: sig });
 
   btnExportJson.addEventListener('click', () => {
@@ -5704,6 +6069,15 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
   frameCameraToAssembly();
   syncPresetLinksUi(presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id);
+  if (urlOpts.mpRoomId && mp) {
+    mp.setWorkingScaleM(workingScaleM);
+    void mp.joinRoom({
+      roomId: urlOpts.mpRoomId,
+      relayUrl: urlOpts.mpRelayUrl || '',
+      initialMode: urlOpts.mpBenchMode || 'shared',
+      initialAssembly: assembly
+    });
+  }
   if (urlOpts.autoStartSim && assembly.parts.length > 0) {
     setMode('simulate');
   } else {
@@ -5790,7 +6164,19 @@ export async function mountUlgWorkshopDemo() {
         }
       }
     }
-    const wingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    const baseWingsOv = mode === 'build' ? wingsCtrl.buildOverlayGeometry() : null;
+    const peerLines = mp ? mp.buildPeer3dOverlayGeometry(assembly) : null;
+    let wingsOv = baseWingsOv;
+    if (peerLines && peerLines.length > 0) {
+      const baseLines = baseWingsOv?.lines;
+      let mergedLines = peerLines;
+      if (baseLines && baseLines.length > 0) {
+        mergedLines = new Float32Array(baseLines.length + peerLines.length);
+        mergedLines.set(baseLines, 0);
+        mergedLines.set(peerLines, baseLines.length);
+      }
+      wingsOv = { lines: mergedLines, tris: baseWingsOv?.tris || null };
+    }
     if (xrBridge.isStereoPreview) {
       // True ±IPD Side-by-Side Stereo VR Preview (left + right half viewports on swapchain!)
       const w = Math.max(2, canvas.width || 800);
@@ -5900,9 +6286,42 @@ export async function mountUlgWorkshopDemo() {
         if (!doRead && !disposed && !deviceLost) await device.queue.onSubmittedWorkDone();
         if (!disposed && !deviceLost && session === activeSess && doRead && (doDom || tel?.gridExpansionCount !== prevTel?.gridExpansionCount)) {
           updateTelemetryDom(tel);
+          if (mp && mp.getStatus().connected && (now - lastLiveStatePubMs) >= 180) {
+            lastLiveStatePubMs = now;
+            mp.publishBenchLiveState({
+              stepIndex: tel?.stepCount || 0,
+              simTimeS: tel?.simTimeS || 0,
+              bodyPoses: Array.isArray(tel?.bodies) ? tel.bodies.slice(0, 48).map((b) => ({ pos: b.pos, quat: b.quat })) : [],
+              telemetrySummary: {
+                totalKeJ: tel?.totalKeJ || 0,
+                maxSolidTempK: tel?.maxSolidTempK || 300,
+                emPeakBT: tel?.emPeakBT || 0,
+                fusionPowerW: tel?.fusionPowerW || 0,
+                nucFissionPowerW: tel?.nucFissionPowerW || 0
+              }
+            });
+          }
         }
       }).catch((err) => {
         console.error('[ulg-workshop-step-error]', err);
+      });
+    }
+    if (mp && mp.getStatus().connected && (now - lastPresencePubMs) >= 350) {
+      lastPresencePubMs = now;
+      const selIds = [...multiSelected]
+        .filter((i) => i >= 0 && i < assembly.parts.length)
+        .map((i) => assembly.parts[i]?.id)
+        .filter(Boolean);
+      const primaryPart = selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null;
+      const activeBench = mp.getActiveBench();
+      const bOrig = activeBench?.origin || [0, 0, 0];
+      mp.publishPresence({
+        selectedPartIds: selIds,
+        selectedIdx,
+        cursorWorld: primaryPart ? [bOrig[0] + primaryPart.pos[0], bOrig[1] + primaryPart.pos[1], bOrig[2] + primaryPart.pos[2]] : [...camera.target],
+        cameraTarget: [...camera.target],
+        mode,
+        simPlaying
       });
     }
 
@@ -5946,6 +6365,9 @@ export async function mountUlgWorkshopDemo() {
     }
     stopSimulation();
     void xrBridge.exitXr();
+    fullLawModal?.dispose?.();
+    mpUi?.dispose?.();
+    mp?.dispose?.();
     unsubMaterialCatalog();
     materialSelector.destroy();
     wingsCtrl.dispose();
@@ -6018,6 +6440,39 @@ export async function mountUlgWorkshopDemo() {
     },
     clearTrackedObject: () => clearSimTrackTarget({ silent: true }),
     getEntityLawGraph: (partIdx = null) => computeCurrentEntityLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
+    getFullLawGraph: (partIdx = -1) => computeCurrentFullLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
+    openLawGraphModal: (opts = {}) => openFullLawWindow(opts),
+    closeLawGraphModal: () => fullLawModal?.close?.(),
+    getLawGraphModal: () => fullLawModal,
+    getMultiplayer: () => mp,
+    openMultiplayerModal: () => mpUi?.open?.(),
+    closeMultiplayerModal: () => mpUi?.close?.(),
+    joinMultiplayerRoom: async ({ roomId, relayUrl = '', callsign = null, initialMode = 'shared' } = {}) => {
+      if (!mp) return null;
+      mp.setWorkingScaleM(workingScaleM);
+      const st = await mp.joinRoom({ roomId, relayUrl, callsign, initialMode, initialAssembly: assembly });
+      syncBrowserUrl({});
+      return st;
+    },
+    leaveMultiplayerRoom: () => {
+      mp?.leaveRoom?.();
+      syncBrowserUrl({});
+    },
+    claimPersonalBench: () => {
+      if (!mp) return null;
+      mp.setWorkingScaleM(workingScaleM);
+      const b = mp.claimPersonalBench(assembly);
+      syncBrowserUrl({});
+      return b;
+    },
+    switchToSharedBench: () => {
+      const b = mp?.switchToSharedBench?.();
+      if (b?.assembly) applyRemoteAssemblySnapshot(b.assembly, { benchId: b.benchId, reason: 'switch-bench' });
+      syncBrowserUrl({});
+      return b;
+    },
+    setComputePoolEnabled: (enabled) => mp?.setComputePoolEnabled?.(enabled),
+    distillEshkolPooled: (opts = {}) => runDistillEshkolAction({ usePool: true, ...opts }),
     setRightDockTab,
     getRightDockTab: () => rightDockTab,
     getEmSensorState: () => ({ ...emSensorState }),
@@ -6082,10 +6537,14 @@ export async function mountUlgWorkshopDemo() {
         setSimPlayingUi(false);
         if (disposed || deviceLost || !session) return null;
         const activeSess = session;
+        const needsStepRead = Boolean(
+          activeSess.compiled?.activePhysics?.neutronics
+          || activeSess.compiled?.activePhysics?.emDynamicCapable
+        );
         let tel = null;
         for (let i = 0; i < n; i += 1) {
           if (disposed || deviceLost || session !== activeSess) break;
-          tel = await activeSess.step(dtUse, { readTelemetry: i === n - 1 });
+          tel = await activeSess.step(dtUse, { readTelemetry: needsStepRead || i === n - 1 });
         }
         if (!disposed && !deviceLost && session === activeSess && tel) {
           updateTelemetryDom(tel);

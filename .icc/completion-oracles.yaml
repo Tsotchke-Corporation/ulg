@@ -1754,3 +1754,61 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under Workshop ICF radiation-hydrodynamics and fusion modules"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  - name: ulg-workshop-peercompute-mp-lawgraph-emmhd
+    target: workshop-peercompute-mp-lawgraph-emmhd
+    aliases: [workshop-peercompute-mp, workshop-lawgraph-emmhd]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "First-principles dynamic EM/MHD activation in prompt-supercritical nuclear excursions (Compton EMP + Spitzer ionized fireball + emergent Seebeck) and X-ray ICF plasmas (3D Biermann-battery B + Ampere J + Lorentz JxB), dedicated expandable 19-family Universal Law Graph window, and PeerCompute multiplayer workbench supporting shared collaborative assemblies, personal spatial workbench zones in shared 3D space, and pooled distributed simulation/closure compute execution"
+    assumes: >
+      Zero preset-ID branches, zero role tags, zero innerHTML, and zero AI/WASM bloat; EM/MHD stays
+      strictly dormant (0 T, 0 A/m^2) on subcritical/U-238/cold-300 K controls and wakes strictly from
+      live physical state on prompt-supercritical U-235 drop and X-ray-driven ICF; Full Law Graph window
+      shows all 19 distinct ULG physical law families simultaneously with live status; PeerCompute
+      multiplayer dogfoods official peercomputeCore.js (NodeKernel, ComputeManager, StateManager,
+      ReservationLedger, SpatialTileLeaseBroker, GPUHubManager) with live 2-peer shared editing,
+      disjoint personal bench zones in shared 3D space, pooled compute offload, and automatic failover.
+    authored: "2026-12-22"
+    review_by: "2027-03-22"
+    criteria:
+      - id: workshop-mp-lg-em-architecture-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. workshop-dynamic-compton-emp-and-plasma-mhd, workshop-icf-biermann-battery-plasma-mhd, workshop-full-law-family-graph-window, and workshop-peercompute-multiplayer-and-compute-pool) hold with zero blocking FAILs"
+        action: fix_workshop_mp_lg_em_architecture_invariants
+
+      - id: workshop-mp-lg-em-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-mp-lg-em-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit receipt proves 19-family full law graph catalog, dynamic EM/MHD activation metadata, PeerCompute shared collab + personal spatial bench zones + pooled compute offload & failover, and URL state round-trip"
+        action: run_test_execution_oracle_workshop_mp_lg_em_unit
+
+      - id: workshop-mp-lg-em-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-mp-lg-em-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan E2E receipt proves live EM/MHD wake in u235-critical-drop (vs 0 on subcritical/U-238) and deuterium-xray-fusion (Biermann B/J vs 0 on cold 300 K), 19-family Full Law Graph window UI & themes, and live 2-context PeerCompute multiplayer collaboration + personal zones + pooled GPU compute offload"
+        action: run_test_execution_oracle_workshop_mp_lg_em_vulkan
+
+      - id: workshop-mp-lg-em-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js
+          - src/runtime/unified/operators/radiationHydroFusionGpu.js
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/runtime/unified/workshopPeerComputeMultiplayer.js
+          - src/demos/workshopLawGraphModal.js
+          - src/demos/workshopMultiplayerUi.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths across EM/MHD, Full Law Graph, and PeerCompute multiplayer modules"
+        action: replace_stubbed_paths_with_real_gpu_operators

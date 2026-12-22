@@ -10,6 +10,41 @@ preserving.
 
 ## 2026-12-22
 
+- Added **First-Principles Dynamic EM/MHD Wake (`u235-critical-drop` &
+  `deuterium-xray-fusion`)**, a **Dedicated Expandable 19-Family Full Universal
+  Law Graph Window**, and **PeerCompute Multiplayer Workbench + Pooled GPU/CPU
+  Compute Execution** in ULG Workshop
+  (`src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js`,
+  `radiationHydroFusionGpu.js`, `workshopAssemblyCompiler.js`,
+  `workshopMultiphysicsGpu.js`, `workshopEshkolDistiller.js`,
+  `workshopUrlState.js`, `workshopPeerComputeMultiplayer.js`,
+  `src/demos/workshopLawGraphModal.js`, `workshopMultiplayerUi.js`,
+  `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`, `workshop.html`,
+  `tests/workshopPeerComputeAndLawGraph.{test,native.test}.mjs` — local feature
+  branch commit only):
+  - `u235-critical-drop`: dynamically wakes `unifiedMhdPlasmaEmGpu` on GPU
+    strictly from live prompt-gamma Compton electron recoil currents and Spitzer
+    ionized-air fireball plasma (`154.8–480.1 kA/m²`, `0.029–0.090 T`, HUD
+    `EM/MHD⚡`, `em-mhd` + `plasma-mhd` `WAKE`), staying strictly dormant (`0`
+    passes, `0 T`, `0 A/m²`) when cold, subcritical, or `U-238`.
+  - `deuterium-xray-fusion`: activates EM/MHD strictly on ionizing drives
+    (`>= 8,000 K`) with race-free ping-pong 3D Biermann-battery magnetic field
+    evolution, flux compression, Spitzer resistive diffusion, Ampère `J`,
+    Lorentz `J×B`, and magnetized Larmor alpha trapping (`370.61 T`, `1.35 TA/m²`,
+    bit-exact Strip-All-Labels, vs `0` on 300 K cold control).
+  - Dedicated 19-Family Full Law Graph modal displays all 19 distinct ULG
+    physical law families simultaneously across 5 tiers with live status, entity
+    scoping, filtering, equations, operator IDs, and Dark/Paper Light/mobile
+    support while preserving 12-node sidebar backward compatibility.
+  - PeerCompute multiplayer dogfoods `peercomputeCore.js` (`NodeKernel`,
+    `ComputeManager`, `StateManager`, `ReservationLedger`,
+    `SpatialTileLeaseBroker`, `GPUHubManager`) for shared collaborative editing,
+    disjoint personal spatial bench zones in shared 3D space (with Solo Lock /
+    Open Collab toggle and live 3D zone overlays), and CAS-sharded pooled GPU
+    compute execution (`3` remote + `2` local WebGPU Eshkol sweep shards across
+    2 live browser pages) with automatic local failover on peer disconnect. See
+    [`plan/log/detail/feat--workshop-peercompute-mp-lawgraph-emmhd.md`](detail/feat--workshop-peercompute-mp-lawgraph-emmhd.md).
+
 - Added Workshop Preset 18 **Deuterium Sphere X-Ray Fusion (ICF)**
   (`src/runtime/unified/operators/radiationHydroFusionGpu.js`,
   `workshopMaterialPhysics.js`, `workshopAssemblyCompiler.js`,

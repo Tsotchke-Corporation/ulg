@@ -2982,6 +2982,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   let totalFissionEnergyJ = 0;
   let peakFissionPowerSeenW = 0;
   let peakKeffSeen = 0;
+  let emDynamicActive = Boolean(compiled.activePhysics.em);
+  let emWakeReason = compiled.activePhysics.em
+    ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : 'static-sources')
+    : '';
   const radFireballState = {
     active: false,
     triggered: false,
@@ -3035,7 +3039,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   // Star Spec Dormant-Law Zero-Overhead: never compile unused EM/Neutronics/FVM pipelines when a law group
   // is physically dormant (zero fissile/fertile species, zero EM/Seebeck/coil sources, zero fluid cavities).
-  const emOp = compiled.activePhysics.em
+  // For nuclear / high-energy assemblies (`emDynamicCapable`), arm `emOp` with `active: false` (`0` GPU passes
+  // while cold/subcritical) so prompt-gamma Compton EMP + Spitzer air plasma MHD can wake dynamically on GPU!
+  const emCapable = Boolean(
+    compiled.activePhysics.em
+    || compiled.activePhysics.emDynamicCapable
+    || compiled.activePhysics.neutronics
+  );
+  const emOp = emCapable
     ? lawGraph.registerOperator(createUnifiedMhdPlasmaEmOperator(world, {
       useSolidVoxels: true,
       bodiesBuf,
@@ -3043,7 +3054,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       pcgIters: 80,
       vecPotSweeps: 14,
       enableEshkolClosures: eshkolClosuresEnabled,
-      active: true,
+      active: Boolean(compiled.activePhysics.em),
       after: [rasterOp.id]
     }))
     : null;
@@ -3465,7 +3476,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       maxSolidTempK: initMaxT,
       emPeakJ: 0,
       emPeakBT: 0,
+      emMagEnergyJ: 0,
       emLorentzTorqueNm: 0,
+      emActiveLive: Boolean(compiled.activePhysics.em),
+      emWakeReason,
       fusionPowerW: 0,
       fvmPeakPressurePa: compiled.environment.ambientPressurePa,
       fvmPeakTempK: compiled.environment.ambientTempK,
@@ -3489,6 +3503,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       contactCount: 0,
       totalHeatPowerW: 0,
       activePhysics: compiled.activePhysics,
+      activePhysicsLive: Object.freeze({ ...compiled.activePhysics, em: Boolean(compiled.activePhysics.em) }),
       eshkolReceipt: null,
       mpm: mpmOp.getTelemetry(),
       chemistry: chemOp.getTelemetry(),
@@ -3714,6 +3729,11 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         const icfT = lastIcfTelemetry;
         let maxBodyT = icfT?.peakTempK || icfCfg.tempInitK;
         for (const b of compiled.bodies) maxBodyT = Math.max(maxBodyT, b.avgTempK);
+        const icfMhdOn = Boolean(icfT?.mhdActive || (icfT?.emPeakBT || 0) > 1e-6);
+        if (icfMhdOn) {
+          emDynamicActive = true;
+          emWakeReason = 'icf-biermann-mhd';
+        }
         lastTelemetry = {
           ...lastTelemetry,
           simTimeS,
@@ -3721,6 +3741,15 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           stepCount,
           totalKeJ: icfT?.kineticEnergyJ || 0,
           maxSolidTempK: maxBodyT,
+          emPeakJ: icfT?.emPeakJ || 0,
+          emPeakBT: icfT?.emPeakBT || 0,
+          emMagEnergyJ: icfT?.magEnergyJ || 0,
+          emActiveLive: Boolean(compiled.activePhysics.em || icfMhdOn),
+          emWakeReason: icfMhdOn ? 'icf-biermann-mhd' : emWakeReason,
+          activePhysicsLive: Object.freeze({
+            ...compiled.activePhysics,
+            em: Boolean(compiled.activePhysics.em || icfMhdOn)
+          }),
           fusionPowerW: icfT?.fusionPowerW || 0,
           fvmPeakPressurePa: Math.max(dynEnv.ambientPressurePa, icfT?.peakPressurePa || 0),
           fvmPeakTempK: Math.max(dynEnv.ambientTempK, icfT?.coreTempK || 0),
@@ -4175,7 +4204,46 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           chartOriginM[1] + rawDomMax[1] * chartScaleM,
           chartOriginM[2] + rawDomMax[2] * chartScaleM
         ];
+      // Dynamic first-principles EM/MHD wake controller (zero preset/material-name checks):
+      // wakes `emOp` strictly when live GPU physical state exhibits a prompt nuclear excursion
+      // (Karzas-Latter prompt-gamma Compton electron recoil EMP) or thermally ionized air plasma
+      // (T > 4,500 K Spitzer conductivity in atmosphere). Remains strictly dormant (0 GPU passes,
+      // 0 T, 0 A/m^2) on cold, subcritical, or non-fissile controls!
+      const livePromptPowerW = Math.max(stepFissW, radFireballState.active ? (radFireballState.lastStepPowerW || 0) : 0);
+      const liveIonizedPlasma = mArr[9] > 4500.0 && dynEnv.ambientPressurePa > 100.0;
+      const empTriggeredNow = Boolean(livePromptPowerW > 1.0e5 || radFireballState.active || liveIonizedPlasma);
+      if (emOp && (compiled.activePhysics.em || empTriggeredNow)) {
+        if (!emDynamicActive && empTriggeredNow) {
+          emDynamicActive = true;
+        }
+        if (radFireballState.active || livePromptPowerW > 1.0e5) {
+          emWakeReason = 'compton-emp-plasma-mhd';
+        } else if (liveIonizedPlasma) {
+          emWakeReason = 'spitzer-plasma-mhd';
+        }
+        if (typeof emOp.setActive === 'function') emOp.setActive(true);
+        if (typeof emOp.setEmpState === 'function') {
+          const empOrigin = radFireballState.triggered ? radFireballState.origin : hotPos;
+          const empRadiusM = Math.max(0.55, radFireballState.active ? radFireballState.rRadM : 1.25);
+          const bEarthT = Math.max(
+            0,
+            Number(compiled.environment?.geomagneticFieldT) || (dynEnv.ambientPressurePa > 1000.0 ? 5.0e-5 : 0.0)
+          );
+          emOp.setEmpState({
+            active: empTriggeredNow,
+            origin: empOrigin,
+            radiusM: empRadiusM,
+            powerW: livePromptPowerW,
+            bEarthT,
+            floorY: dynEnv.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6
+          });
+        }
+      }
+
       const keScale = isIdentityChart ? 1.0 : (scaleChart.energyScaleJ || 1.0);
+      const liveEmPeakJ = Math.max(mArr[4], lastIcfTelemetry?.emPeakJ || 0);
+      const liveEmPeakBT = Math.max(mArr[5], lastIcfTelemetry?.emPeakBT || 0);
+      const liveEmOn = Boolean(compiled.activePhysics.em || emDynamicActive || lastIcfTelemetry?.mhdActive);
       lastTelemetry = {
         schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
         simTimeS,
@@ -4187,9 +4255,12 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         maxSpeedMS: mArr[1] * (isIdentityChart ? 1.0 : (scaleChart.velocityScaleMS || 1.0)),
         maxOmegaRadS: mArr[2] / timeScaleS,
         maxSolidTempK: Math.max(mArr[3], mpmTel?.maxTempK || 0),
-        emPeakJ: mArr[4],
-        emPeakBT: mArr[5],
+        emPeakJ: liveEmPeakJ,
+        emPeakBT: liveEmPeakBT,
+        emMagEnergyJ: lastIcfTelemetry?.magEnergyJ || 0,
         emLorentzTorqueNm: mArr[6],
+        emActiveLive: liveEmOn,
+        emWakeReason: lastIcfTelemetry?.mhdActive ? 'icf-biermann-mhd' : emWakeReason,
         fusionPowerW: Math.max(mArr[7], lastIcfTelemetry?.fusionPowerW || 0),
         fvmPeakPressurePa: Math.max(mArr[8], lastIcfTelemetry?.peakPressurePa || 0),
         fvmPeakTempK: Math.max(mArr[9], lastIcfTelemetry?.coreTempK || 0),
@@ -4213,6 +4284,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         contactCount: Math.round(mArr[15]),
         totalHeatPowerW: mArr[16],
         activePhysics: compiled.activePhysics,
+        activePhysicsLive: Object.freeze({ ...compiled.activePhysics, em: liveEmOn }),
         eshkolReceipt: decodeEshkolReceiptWords(rArr, { enabled: eshkolClosuresEnabled }),
         mpm: mpmTel,
         chemistry: chemTel,
@@ -4290,6 +4362,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     totalFissionEnergyJ = 0;
     peakFissionPowerSeenW = 0;
     peakKeffSeen = 0;
+    emDynamicActive = Boolean(compiled.activePhysics.em);
+    emWakeReason = compiled.activePhysics.em
+      ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : 'static-sources')
+      : '';
+    if (emOp) {
+      if (typeof emOp.setActive === 'function') emOp.setActive(Boolean(compiled.activePhysics.em));
+      if (typeof emOp.setEmpState === 'function') emOp.setEmpState({ active: false, powerW: 0 });
+    }
     radFireballState.active = false;
     radFireballState.triggered = false;
     radFireballState.detTimeS = 0;

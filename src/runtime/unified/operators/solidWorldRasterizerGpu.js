@@ -380,7 +380,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    if (b.thermo.y < 0.05) { continue; }
+    if (b.thermo.y < 0.05 || s.state.z >= 0.999) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
     let r_bound = length(s.scale_inner.xyz) + max_ds + 0.08;
@@ -409,8 +409,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    // Fully melted rigid body whose mass transferred to MLS-MPM continuum no longer occupies rigid solid voxels!
-    if (b.thermo.y < 0.05) { continue; }
+    // Fully melted/fractured rigid body or shattered sub-primitive no longer occupies rigid solid voxels!
+    if (b.thermo.y < 0.05 || s.state.z >= 0.999) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
     let r_bound = length(s.scale_inner.xyz) + max_ds + 0.06;

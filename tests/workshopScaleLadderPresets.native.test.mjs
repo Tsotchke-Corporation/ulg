@@ -366,16 +366,18 @@ test('ULG Workshop 40-OOM Scale-Ladder Default Machines (10..17): live Vulkan GP
       }
     }
 
+    // Always verify u235-critical-drop camera-invariant L=0 multi-TJ blast at BOTH zoomed-out dt=25ms AND default dt=16.7ms rAF
+    // (never gate physics discrepancy/dt-invariance/CFL-sanity assertions behind SHOT_DIR!).
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.waitForTimeout(350);
+    const saveCanvasPng = async (filename) => {
+      if (!SHOT_DIR) return;
+      const png = await page.evaluate(() => window.__ulgWorkshop.capturePng?.() || '');
+      assert.ok(png.startsWith('data:image/png;base64,') && png.length > 2000, `${filename} must be non-empty`);
+      fs.writeFileSync(path.join(SHOT_DIR, filename), Buffer.from(png.slice('data:image/png;base64,'.length), 'base64'));
+    };
     if (SHOT_DIR) {
-      // Also capture u235-critical-drop ground-zero, 100m avenue, 1km civic tower, AND zoomed-out dt=25ms multi-km blast!
-      await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
-      await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
-      await page.waitForTimeout(350);
-      const saveCanvasPng = async (filename) => {
-        const png = await page.evaluate(() => window.__ulgWorkshop.capturePng?.() || '');
-        assert.ok(png.startsWith('data:image/png;base64,') && png.length > 2000, `${filename} must be non-empty`);
-        fs.writeFileSync(path.join(SHOT_DIR, filename), Buffer.from(png.slice('data:image/png;base64,'.length), 'base64'));
-      };
       await saveCanvasPng('u235-critical-drop-groundzero-canvas.png');
       await page.evaluate(() => {
         window.__ulgWorkshop.setCamera({ target: [100, 3.0, 0], distance: 32, yaw: -1.42, pitch: 0.24 });
@@ -387,38 +389,107 @@ test('ULG Workshop 40-OOM Scale-Ladder Default Machines (10..17): live Vulkan GP
       });
       await page.waitForTimeout(200);
       await saveCanvasPng('u235-critical-drop-1km-station-canvas.png');
-      // Verify zoomed-out Start Simulation (L=7, 122m) preserves L=0 camera-invariant U-235 core & massive multi-km expansion!
-      const zoomedBlast = await page.evaluate(async () => {
-        window.__ulgWorkshop.setCamera({ target: [0, 0.5, 0], distance: 325, yaw: 0.62, pitch: 0.42 });
-        window.__ulgWorkshop.setMode('simulate');
-        window.__ulgWorkshop.setPlaying?.(false);
-        let tel = null;
-        for (let f = 0; f < 45; f += 1) {
-          tel = await window.__ulgWorkshop.stepOnce(1, 0.025);
-        }
-        const spanX = tel?.gridDomainMaxM && tel?.gridDomainMinM ? (tel.gridDomainMaxM[0] - tel.gridDomainMinM[0]) : 0;
-        const plumeYM = tel?.fvmPlumeMaxYM || 0;
-        window.__ulgWorkshop.setCamera({
-          target: [0, Math.max(120, plumeYM * 0.35), 0],
-          distance: Math.max(1200, spanX * 0.72),
-          yaw: 0.85,
-          pitch: 0.22
-        });
-        return {
-          isIdentityChart: Boolean(window.__ulgWorkshop.getCompiled()?.scaleChart?.isIdentityChart),
-          peakLevels: tel?.schroederTree?.activeLevelCount || 1,
-          spanX,
-          plumeYM,
-          pBar: (tel?.fvmPeakPressurePa || 0) / 1e5
-        };
-      });
-      await page.waitForTimeout(160);
-      console.log('[u235-zoomed-blast]', JSON.stringify(zoomedBlast));
-      assert.equal(zoomedBlast.isIdentityChart, true, 'Zoomed-out u235-critical-drop must stay on L=0 camera-invariant identity chart');
-      assert.ok(zoomedBlast.peakLevels >= 10 && zoomedBlast.spanX >= 2000 && zoomedBlast.plumeYM >= 500,
-        `Zoomed-out u235-critical-drop at dt=25ms must produce massive multi-km expansion (levels=${zoomedBlast.peakLevels}, spanX=${zoomedBlast.spanX}m, plumeYM=${zoomedBlast.plumeYM}m)`);
-      await saveCanvasPng('u235-critical-drop-multikm-blast-canvas.png');
     }
+    // Verify zoomed-out Start Simulation (L=7, 122m) preserves L=0 camera-invariant U-235 core & massive multi-km expansion!
+    const zoomedBlast = await page.evaluate(async () => {
+      window.__ulgWorkshop.setCamera({ target: [0, 0.5, 0], distance: 325, yaw: 0.62, pitch: 0.42 });
+      window.__ulgWorkshop.setMode('simulate');
+      window.__ulgWorkshop.setPlaying?.(false);
+      let tel = null;
+      let peakAerosolKgM3 = 0;
+      for (let f = 0; f < 45; f += 1) {
+        tel = await window.__ulgWorkshop.stepOnce(1, 0.025);
+        peakAerosolKgM3 = Math.max(peakAerosolKgM3, Number(tel?.fvmPeakAerosolKgM3) || 0);
+      }
+      const spanX = tel?.gridDomainMaxM && tel?.gridDomainMinM ? (tel.gridDomainMaxM[0] - tel.gridDomainMinM[0]) : 0;
+      const plumeYM = tel?.fvmPlumeMaxYM || 0;
+      window.__ulgWorkshop.setCamera({
+        target: [0, Math.max(120, plumeYM * 0.35), 0],
+        distance: Math.max(1200, spanX * 0.72),
+        yaw: 0.85,
+        pitch: 0.22
+      });
+      return {
+        isIdentityChart: Boolean(window.__ulgWorkshop.getCompiled()?.scaleChart?.isIdentityChart),
+        peakLevels: tel?.schroederTree?.activeLevelCount || 1,
+        spanX,
+        plumeYM,
+        pBar: (tel?.fvmPeakPressurePa || 0) / 1e5,
+        peakAerosolKgM3,
+        totalFissionTJ: (tel?.totalFissionEnergyJ || 0) / 1e12
+      };
+    });
+    await page.waitForTimeout(160);
+    console.log('[u235-zoomed-blast]', JSON.stringify(zoomedBlast));
+    assert.equal(zoomedBlast.isIdentityChart, true, 'Zoomed-out u235-critical-drop must stay on L=0 camera-invariant identity chart');
+    assert.ok(
+      zoomedBlast.peakLevels >= 10 && zoomedBlast.spanX >= 2000 && zoomedBlast.plumeYM >= 500
+      && zoomedBlast.totalFissionTJ >= 50 && zoomedBlast.totalFissionTJ <= 500
+      && zoomedBlast.peakAerosolKgM3 > 0.01 && zoomedBlast.peakAerosolKgM3 < 50,
+      `Zoomed-out u235-critical-drop at dt=25ms must produce physical multi-km expansion, 50..500 TJ yield, and CFL-stable aerosol (${JSON.stringify(zoomedBlast)})`
+    );
+    await saveCanvasPng('u235-critical-drop-multikm-blast-canvas.png');
+
+    // Also prove DEFAULT dt=16.7ms real rAF produces the exact same multi-TJ multi-km expansion cloud,
+    // shatters/collapses close-to-mid-range buildings into 3D MPM rubble, and keeps 2 km tower causally standing at t=1.5s!
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop&sim=true`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => (window.__ulgWorkshop?.getTelemetry?.()?.simTimeS || 0) >= 1.5, { timeout: 30_000 });
+    const defaultDtBlast = await page.evaluate(() => {
+      const tel = window.__ulgWorkshop.getTelemetry();
+      const compiled = window.__ulgWorkshop.getCompiled();
+      const spanX = tel?.gridDomainMaxM && tel?.gridDomainMinM ? (tel.gridDomainMaxM[0] - tel.gridDomainMinM[0]) : 0;
+      const plumeYM = tel?.fvmPlumeMaxYM || 0;
+      let rangeMoved = 0;
+      let rangeFractured = 0;
+      let far2kmTowerIntact = 1.0;
+      for (let i = 0; i < (tel?.bodies?.length || 0); i += 1) {
+        const b = tel.bodies[i];
+        const bDesc = compiled.bodies[i];
+        if (!bDesc) continue;
+        const rM = Math.hypot(bDesc.pos[0], bDesc.pos[2]);
+        if (rM < 80) continue;
+        const moved = Math.hypot(b.vel[0], b.vel[1], b.vel[2]) > 0.5 || b.intactFrac < 0.95;
+        if (moved) rangeMoved += 1;
+        if (b.fractured || b.melted || b.vaporized || b.intactFrac < 0.05) rangeFractured += 1;
+        if (rM > 1800 && bDesc.initMass > 50000) far2kmTowerIntact = Math.min(far2kmTowerIntact, b.intactFrac);
+      }
+      window.__ulgWorkshop.setCamera({
+        target: [0, Math.max(180, plumeYM * 0.45), 0],
+        distance: Math.max(2200, spanX * 0.72),
+        yaw: 0.55,
+        pitch: 0.28
+      });
+      return {
+        dtMs: window.__ulgWorkshop.getSimDt() * 1000,
+        simTimeS: tel?.simTimeS || 0,
+        peakLevels: tel?.schroederTree?.activeLevelCount || 1,
+        spanX,
+        plumeYM,
+        peakAerosolKgM3: Number(tel?.fvmPeakAerosolKgM3) || 0,
+        totalFissionTJ: (tel?.totalFissionEnergyJ || 0) / 1e12,
+        rangeMoved,
+        rangeFractured,
+        mpmFracturedCount: tel?.mpm?.fracturedCount || 0,
+        far2kmTowerIntact
+      };
+    });
+    await page.waitForTimeout(140);
+    console.log('[u235-default-dt-blast]', JSON.stringify(defaultDtBlast));
+    assert.ok(Math.abs(defaultDtBlast.dtMs - 16.6667) < 0.2, `Default u235-critical-drop dt must stay ~16.7ms (got ${defaultDtBlast.dtMs})`);
+    assert.ok(
+      defaultDtBlast.peakLevels >= 10 && defaultDtBlast.spanX >= 2000 && defaultDtBlast.plumeYM >= 450
+      && defaultDtBlast.totalFissionTJ >= 50 && defaultDtBlast.totalFissionTJ <= 500
+      && defaultDtBlast.peakAerosolKgM3 > 0.01 && defaultDtBlast.peakAerosolKgM3 < 50
+      && defaultDtBlast.rangeMoved >= 6 && defaultDtBlast.rangeFractured >= 6
+      && defaultDtBlast.mpmFracturedCount >= 250 && defaultDtBlast.far2kmTowerIntact >= 0.70,
+      `Default dt=16.7ms u235-critical-drop must produce physical multi-TJ multi-km cloud, shatter 100m..500m buildings into MPM rubble, and keep 2km tower causally intact at t~1.5s (${JSON.stringify(defaultDtBlast)})`
+    );
+    const yieldRelDiff = Math.abs(defaultDtBlast.totalFissionTJ - zoomedBlast.totalFissionTJ) / Math.max(1e-6, zoomedBlast.totalFissionTJ);
+    assert.ok(
+      yieldRelDiff < 0.15,
+      `Supercritical energy release must be dt-invariant between 16.7ms (${defaultDtBlast.totalFissionTJ.toFixed(2)} TJ) and 25ms (${zoomedBlast.totalFissionTJ.toFixed(2)} TJ); relDiff=${(yieldRelDiff * 100).toFixed(2)}%`
+    );
+    await saveCanvasPng('u235-critical-drop-default16ms-multikm-canvas.png');
 
     assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);

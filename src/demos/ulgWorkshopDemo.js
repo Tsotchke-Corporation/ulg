@@ -33,6 +33,13 @@ import {
 } from '../runtime/material/materialCatalogStore.js';
 import { createUlgMaterialPolytopeSelector } from './ulgMaterialPolytopeSelector.js';
 import {
+  createDefaultEmSensorState,
+  formatEmSensorShortBadge,
+  mountEmSpectrumSensorWidget,
+  normalizeEmSensorWindow,
+  resolveEmSensorPreset
+} from './ulgEmSpectrumSensor.js';
+import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
   WORKSHOP_ENVIRONMENTS,
@@ -359,9 +366,14 @@ export async function mountUlgWorkshopDemo() {
   const chkEnvGravity = $('chk-env-gravity');
   const tabBtnInspector = $('tab-btn-inspector');
   const tabBtnLawGraph = $('tab-btn-law-graph');
+  const tabBtnEm = $('tab-btn-em');
   const tabLawCount = $('tab-law-count');
+  const tabEmBadge = $('tab-em-badge');
+  const emCardBadge = $('em-card-badge');
   const cardInspector = $('card-inspector');
   const cardLawGraph = $('card-law-graph');
+  const cardEmSensor = $('card-em-sensor');
+  const emSensorMount = $('workshop-em-sensor-mount');
   const lawGraphEntityBadge = $('law-graph-entity-badge');
   const lawGraphSvg = $('law-graph-svg');
   const lawGraphDetail = $('law-graph-detail');
@@ -374,6 +386,7 @@ export async function mountUlgWorkshopDemo() {
   const hudBodies = $('hud-bodies');
   const hudScale = $('hud-scale');
   const hudPhysics = $('hud-physics');
+  const hudEm = $('hud-em');
   const hudFps = $('hud-fps');
   const hudTrack = $('hud-track');
   const hudTrackZoom = $('hud-track-zoom');
@@ -536,6 +549,14 @@ export async function mountUlgWorkshopDemo() {
   }
   let activeTool = 'orbit'; // 'orbit' | 'grab' | 'heat' | 'cryo'
   let overlayMode = 0;
+  let emSensorState = urlOpts.emSensor
+    ? normalizeEmSensorWindow(urlOpts.emSensor.log10LambdaMin, urlOpts.emSensor.log10LambdaMax, {
+      active: urlOpts.emSensor.active,
+      preset: urlOpts.emSensor.preset,
+      gain: urlOpts.emSensor.gain
+    })
+    : createDefaultEmSensorState();
+  let emSensorWidget = null;
   let assemblyEpoch = 1;
   let partSeq = 1;
   let inspectorDirty = false;
@@ -995,6 +1016,7 @@ export async function mountUlgWorkshopDemo() {
         presetId: resolvedId,
         sim: false,
         dtSec: simDtSec,
+        emSensor: emSensorState,
         baseSearch
       }));
     }
@@ -1003,6 +1025,7 @@ export async function mountUlgWorkshopDemo() {
         presetId: resolvedId,
         sim: true,
         dtSec: simDtSec,
+        emSensor: emSensorState,
         baseSearch
       }));
     }
@@ -1125,7 +1148,8 @@ export async function mountUlgWorkshopDemo() {
         empty: isEmpty,
         sim: isSim,
         dtSec: simDtSec,
-        scaleM: workingScaleM
+        scaleM: workingScaleM,
+        emSensor: emSensorState
       });
       if (nextHref !== window.location.href) {
         window.history.replaceState(null, '', nextHref);
@@ -1147,6 +1171,11 @@ export async function mountUlgWorkshopDemo() {
     }
     if (sc && !sc.isIdentityChart && Number.isFinite(sc.chartScaleM) && sc.chartScaleM > 0) {
       return clampWorkshopScaleM(Math.max(workingScaleM, sc.chartScaleM));
+    }
+    // Star Spec Camera-Invariance: zooming out to inspect downrange structures on a lab-core (L=0) assembly
+    // must NOT silently switch the dt slider into a 200 ms geo regime that the L=0 solver clamps back to 25 ms!
+    if (assembly.parts.length > 0 && sc && sc.isIdentityChart) {
+      return 1.0;
     }
     return clampWorkshopScaleM(workingScaleM);
   }
@@ -1290,15 +1319,69 @@ export async function mountUlgWorkshopDemo() {
     if (chkEnvGravity) chkEnvGravity.checked = Boolean(resolvedEnv.gravityEnabled);
   }
 
+  function syncEmSensorBadges() {
+    const shortLbl = formatEmSensorShortBadge(emSensorState);
+    if (tabEmBadge) tabEmBadge.textContent = shortLbl;
+    if (emCardBadge) emCardBadge.textContent = shortLbl;
+    if (hudEm) {
+      hudEm.textContent = `🌈 EM: ${shortLbl}`;
+      hudEm.classList.toggle('active', Boolean(emSensorState.active));
+    }
+  }
+
+  function applyEmSensorState(nextState, { syncUrl = true, syncWidget = true } = {}) {
+    emSensorState = normalizeEmSensorWindow(nextState.log10LambdaMin, nextState.log10LambdaMax, {
+      active: nextState.active,
+      preset: nextState.preset,
+      gain: nextState.gain
+    });
+    if (syncWidget && emSensorWidget) {
+      emSensorWidget.setState(emSensorState, { silent: true });
+    }
+    syncEmSensorBadges();
+    if (syncUrl) syncBrowserUrl({});
+    renderCurrentFrame();
+    return { ...emSensorState };
+  }
+
+  function setEmSensorWindow(minLog10, maxLog10, { active = null, preset = 'custom', gain = emSensorState.gain, syncUrl = true } = {}) {
+    const next = normalizeEmSensorWindow(minLog10, maxLog10, { active, preset, gain });
+    return applyEmSensorState(next, { syncUrl, syncWidget: true });
+  }
+
+  function setEmSensorPreset(key, { gain = emSensorState.gain, syncUrl = true } = {}) {
+    const next = resolveEmSensorPreset(key, { gain });
+    if (!next) return { ...emSensorState };
+    return applyEmSensorState(next, { syncUrl, syncWidget: true });
+  }
+
+  if (emSensorMount) {
+    emSensorWidget = mountEmSpectrumSensorWidget(emSensorMount, {
+      initialState: emSensorState,
+      showGain: true,
+      idPrefix: 'ws-em',
+      tipText: 'Observatory Tip: Switch to 🔥 Thermal IR to see warm solids, friction & plumes; 🔭 JWST IR to pierce smoke & dust clouds; ☢️ X-Ray / γ to radiograph live fission & fusion cores through steel vessels; 📡 21cm Radio for live |J|/|B| coils & neutral H I; 🌌 CMB μW for cosmological T_CMB(z).',
+      onChange: (next) => {
+        applyEmSensorState(next, { syncUrl: true, syncWidget: false });
+      }
+    });
+  }
+  syncEmSensorBadges();
+
   function setRightDockTab(nextTab) {
-    rightDockTab = nextTab === 'laws' ? 'laws' : 'inspector';
+    rightDockTab = nextTab === 'laws' ? 'laws' : (nextTab === 'em' ? 'em' : 'inspector');
+    const isInsp = rightDockTab === 'inspector';
     const isLaws = rightDockTab === 'laws';
-    tabBtnInspector?.classList.toggle('active', !isLaws);
+    const isEm = rightDockTab === 'em';
+    tabBtnInspector?.classList.toggle('active', isInsp);
     tabBtnLawGraph?.classList.toggle('active', isLaws);
-    tabBtnInspector?.setAttribute('aria-selected', !isLaws ? 'true' : 'false');
+    tabBtnEm?.classList.toggle('active', isEm);
+    tabBtnInspector?.setAttribute('aria-selected', isInsp ? 'true' : 'false');
     tabBtnLawGraph?.setAttribute('aria-selected', isLaws ? 'true' : 'false');
-    cardInspector?.classList.toggle('hidden', isLaws);
+    tabBtnEm?.setAttribute('aria-selected', isEm ? 'true' : 'false');
+    cardInspector?.classList.toggle('hidden', !isInsp);
     cardLawGraph?.classList.toggle('hidden', !isLaws);
+    cardEmSensor?.classList.toggle('hidden', !isEm);
     if (isLaws) {
       renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
     }
@@ -2361,9 +2444,11 @@ export async function mountUlgWorkshopDemo() {
       telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
     }
     const nucW = (tel.nucFissionPowerW || 0) + (tel.fusionPowerW || 0);
+    const fissE = Number(tel.totalFissionEnergyJ) || 0;
+    const eTag = fissE >= 1e6 ? ` · E=${fmtSi(fissE, 'J')}` : '';
     telNuc.textContent = (tel.nucPeakKInf || 0) > 0.01
-      ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}`
-      : `${fmtSi(nucW, 'W')}`;
+      ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}${eTag}`
+      : `${fmtSi(nucW, 'W')}${eTag}`;
     renderEntityLawGraph(tel);
   }
 
@@ -3940,6 +4025,7 @@ export async function mountUlgWorkshopDemo() {
         gizmoHoverAxis: -1,
         toolIndicator: xrSimToolIndicator,
         overlayMode,
+        emSensor: emSensorState,
         lightTheme: isLightThemeNow(),
         wingsOverlay: wingsOv,
         xrOverlay: xrActiveOverlay,
@@ -4199,6 +4285,11 @@ export async function mountUlgWorkshopDemo() {
         });
       } else if (nextOpts.resolvedPreset && nextOpts.resolvedPreset.id !== assembly.id) {
         loadAssembly(nextOpts.resolvedPreset);
+      }
+      if (nextOpts.emSensor) {
+        applyEmSensorState(nextOpts.emSensor, { syncUrl: false, syncWidget: true });
+      } else {
+        applyEmSensorState(createDefaultEmSensorState(), { syncUrl: false, syncWidget: true });
       }
       if (nextOpts.autoStartSim && assembly.parts.length > 0 && mode !== 'simulate') {
         setMode('simulate');
@@ -4547,6 +4638,11 @@ export async function mountUlgWorkshopDemo() {
 
   tabBtnInspector?.addEventListener('click', () => setRightDockTab('inspector'), { signal: sig });
   tabBtnLawGraph?.addEventListener('click', () => setRightDockTab('laws'), { signal: sig });
+  tabBtnEm?.addEventListener('click', () => setRightDockTab('em'), { signal: sig });
+  hudEm?.addEventListener('click', () => {
+    setRightDockTab('em');
+    if (window.innerWidth <= 900) setMobileDrawer('right');
+  }, { signal: sig });
 
   function setEnvironmentFlags({ floorEnabled, gravityEnabled } = {}) {
     flushActiveInspectorEdit();
@@ -5616,6 +5712,7 @@ export async function mountUlgWorkshopDemo() {
           gizmoHoverAxis: activeGizmoAxis,
           toolIndicator,
           overlayMode,
+          emSensor: emSensorState,
           lightTheme: isLightThemeNow(),
           wingsOverlay: wingsOv,
           xrEyeView: {
@@ -5646,6 +5743,7 @@ export async function mountUlgWorkshopDemo() {
       toolIndicator,
       trackedOverlay,
       overlayMode,
+      emSensor: emSensorState,
       lightTheme: isLightThemeNow(),
       wingsOverlay: wingsOv
     });
@@ -5727,6 +5825,8 @@ export async function mountUlgWorkshopDemo() {
     if (scaleUrlSyncTimer) clearTimeout(scaleUrlSyncTimer);
     eshkolLawPanel?.dispose?.();
     eshkolLawPanel = null;
+    emSensorWidget?.dispose?.();
+    emSensorWidget = null;
     activeCompiledEshkolLaw = null;
     if (eshkolLawReadout) {
       eshkolLawReadout.textContent = 'Default canonical laws active';
@@ -5807,6 +5907,9 @@ export async function mountUlgWorkshopDemo() {
     getEntityLawGraph: (partIdx = null) => computeCurrentEntityLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
     setRightDockTab,
     getRightDockTab: () => rightDockTab,
+    getEmSensorState: () => ({ ...emSensorState }),
+    setEmSensorWindow,
+    setEmSensorPreset,
     getEnvironmentFlags: () => {
       const r = resolveWorkshopEnvironmentSettings(assembly);
       const live = (mode === 'simulate' && session && typeof session.getEnvironment === 'function') ? session.getEnvironment() : null;
@@ -5837,13 +5940,14 @@ export async function mountUlgWorkshopDemo() {
     setWorkingScaleM,
     focusCameraOnWorkingScale,
     loadAssembly,
-    getPresetUrl: (presetId = null, { sim = mode === 'simulate', dtSec = simDtSec } = {}) => buildWorkshopPresetUrl(
+    getPresetUrl: (presetId = null, { sim = mode === 'simulate', dtSec = simDtSec, emSensor = emSensorState } = {}) => buildWorkshopPresetUrl(
       window.location.href,
       {
         presetId: presetId || (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id),
         empty: false,
         sim,
-        dtSec
+        dtSec,
+        emSensor
       }
     ),
     getSimDt: () => simDtSec,

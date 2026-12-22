@@ -464,10 +464,27 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         });
         return { distM, bodyCount: atDist.length };
       });
-      const rangeBodyCount = compiled.bodies.filter((b) => {
+      const rangeBodies = compiled.bodies.filter((b) => {
         const p0 = initPos.get(b.bodyIdx) || [0, 0, 0];
         return Math.hypot(p0[0], p0[2]) >= 50.0;
-      }).length;
+      });
+      const rangeBodyCount = rangeBodies.length;
+      let rangeBlastCollapsedCount = 0;
+      let farRangeSurvivingCount = 0;
+      for (const b of rangeBodies) {
+        const p0 = initPos.get(b.bodyIdx) || [0, 0, 0];
+        const r0 = Math.hypot(p0[0], p0[2]);
+        const est = endStateByBody.get(b.bodyIdx);
+        if (!est) continue;
+        if (r0 <= 1100.0 && est.intactFrac < 0.25 && !est.melted && !est.vaporized) {
+          rangeBlastCollapsedCount += 1;
+        }
+        if (r0 >= 1800.0 && est.intactFrac >= 0.70 && !est.melted && !est.vaporized) {
+          farRangeSurvivingCount += 1;
+        }
+      }
+      const finalTel = window.__ulgWorkshop.getTelemetry();
+      const totalFissionEnergyJ = Number(finalTel?.totalFissionEnergyJ) || 0;
       // Verify extended wheel zoom-out past old 12 m limit!
       const canvas = document.getElementById('ws-canvas');
       const camBefore = window.__ulgWorkshop.getCamera();
@@ -483,6 +500,9 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         partCount: asm.parts.length,
         propCount: propIndices.length,
         rangeBodyCount,
+        rangeBlastCollapsedCount,
+        farRangeSurvivingCount,
+        totalFissionEnergyJ,
         rangeStations,
         disconnectedWeldSplits: compiled.disconnectedWeldSplits.length,
         isIdentityChart: Boolean(compiled.scaleChart?.isIdentityChart),
@@ -557,8 +577,16 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       `Blast wave must knock over / displace >= 20/24 props (knocked=${liveUiRun.knockedCount}/${liveUiRun.propCount}, maxDisp=${liveUiRun.maxPropDispM.toFixed(3)}m, maxTilt=${liveUiRun.maxPropTiltDeg.toFixed(1)}deg)`
     );
     assert.ok(
-      liveUiRun.outerPropCount === 6 && liveUiRun.outerKnockedCount >= 4 && liveUiRun.outerIntactCount >= 4,
-      `Dynamically expanded shockwave must knock over intact outer-ring targets (knocked=${liveUiRun.outerKnockedCount}/${liveUiRun.outerPropCount}, intact=${liveUiRun.outerIntactCount}/${liveUiRun.outerPropCount})`
+      liveUiRun.outerPropCount === 6 && liveUiRun.outerKnockedCount >= 4,
+      `Dynamically expanded shockwave must violently displace outer-ring targets (knocked=${liveUiRun.outerKnockedCount}/${liveUiRun.outerPropCount})`
+    );
+    assert.ok(
+      liveUiRun.totalFissionEnergyJ >= 50e12 && liveUiRun.totalFissionEnergyJ <= 500e12,
+      `Supercritical U-235 drop must release multi-TJ conserved Gate-1 fission energy (got ${(liveUiRun.totalFissionEnergyJ / 1e12).toFixed(2)} TJ)`
+    );
+    assert.ok(
+      liveUiRun.rangeBlastCollapsedCount >= 6 && liveUiRun.farRangeSurvivingCount >= 2,
+      `Multi-km blast wave must collapse 100m..1km buildings mechanically (collapsed=${liveUiRun.rangeBlastCollapsedCount}) while leaving 2km structures standing intact (farSurviving=${liveUiRun.farRangeSurvivingCount})`
     );
     assert.ok(
       liveUiRun.maxVaporizedBodies >= 3 && liveUiRun.closeDestroyedCount >= 6,

@@ -10,6 +10,46 @@ preserving.
 
 ## 2026-12-22
 
+- Shared ULG's Full-Spectrum Dual-Caret EM Sensor Stack (`10⁻¹³ m` Gamma →
+  `10¹ m` Radio) across ULG Universes, Unified MPM/Isosurface renderers, and
+  ULG Workshop (`src/visualization/ulgEmSpectrumWgsl.js`,
+  `src/demos/ulgEmSpectrumSensor.js`, `ulgUniversesRenderer.js`,
+  `ulgUniversesDemo.js`, `unifiedWorldRenderer.js`, `workshopUrlState.js`,
+  `workshop.html`, `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js` — local
+  commit only): extracted ONE canonical Planck + multi-band WGSL mapper
+  (`buildEmSensorWgsl`, `0.00` bit-exact Visible passthrough) and ONE
+  strict-DOM dual-caret widget (`7` presets + exposure gain + `?em=` URL
+  deep-linking + clickable `#hud-em` badge), wired live GPU physical channels
+  across Workshop solids, MPM rubble/melt, Schroeder volumetric raymarching
+  (JWST/Thermal IR smoke-piercing & Stefan–Boltzmann `T`-contrast, 21 cm Radio
+  `|J|/|B|` & coils, X-Ray/γ radiographic penetration through solid steel
+  reactor vessels), and all 5 astrophysical modes (`T_CMB(z)`, dark matter EM
+  silence).
+
+- Fixed supercritical energy release & `dt`-consistent multi-km expansion cloud in
+  `u235-critical-drop` (and any open-air prompt-supercritical metallic core) on
+  `feat/workshop-continuous-zoom-dt-stellar` (local commit only): replaced the
+  accidental `dt = 25 ms` FVM CFL diamond blowup with a bit-symmetric per-face
+  3D explicit CFL flux limiter (`cfl_face_lim`, exact `F(L->R) == -F(R->L)`,
+  `1.000` on subsonic flows), added conserved vaporized-core mass/aerosol
+  conservation in `multigroupNeutronicsGpu.js` plus a conserved Gate-1 `eFissJ`
+  Bethe–Tait radiative plasma reservoir (`radFireballState`) depositing
+  isotropically across outer Schroeder levels (`L2..L_k`) with Berger–Colella
+  buffer-ring continuity and Mach-stem ground-scour dust entrainment, removed
+  the `56 m` (`activeLevelCount < 6`) plume cap, locked `getEffectiveDtScaleM`
+  camera-invariant on `L=0` assemblies, added Jiménez IGN volumetric raymarch
+  jitter & richer multi-km `vol_scale` (`0.12`) optics + `E=` HUD readout
+  (`114.75 TJ` bit-matched across default `16.7 ms` and `25.0 ms`, `11–12L`
+  `3.58–7.17 km` span, `plumeYM = 553–669 m`, `0` activation on all
+  subcritical/U-238/contained controls); wired live multi-level Schroeder FVM
+  sub-voxel FSI and Rankine–Hugoniot + Gibson–Ashby/Kirchhoff structural
+  fracture (`schroeder_body_blast_fsi`, `mpm_spawn_fractured_subs`, tumbling
+  multi-km 3D MPM rubble and glass shards across `solidWorldRasterizerGpu.js`,
+  `unifiedMlsMpmContinuumGpu.js`, and `ulgWorkshopRenderer.js`) so `100 m–1 km`
+  buildings shatter and collapse causally on shock arrival while the `2 km`
+  tower stands with blown-out glass facades; and brought `plan/STATUS.md` up to
+  date alongside branch logs.
+
 - Added 8 default machines across the 40-OOM scale ladder (`10..17`: 15 nm
   `nano-atp-synthase`, 6 nm `nano-diamondoid-gears`, 220 m `hoover-dam-hydro`,
   9 AU `protoplanetary-disk-planet`, 1 ly `stellar-nebula-star`, 1 AU

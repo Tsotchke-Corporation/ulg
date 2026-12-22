@@ -1,0 +1,354 @@
+// ============================================================================
+// ULG Shared Full-Spectrum Dual-Caret EM Sensor Stack Widget
+// Re-exports canonical math/presets/WGSL from `../visualization/ulgEmSpectrumWgsl.js`
+// and provides ONE reusable strict-DOM dual-caret interactive UI control.
+// ============================================================================
+
+import {
+  EM_DEFAULT_MAX,
+  EM_DEFAULT_MIN,
+  EM_LOG10_MAX,
+  EM_LOG10_MIN,
+  EM_LOG10_SPAN,
+  EM_MIN_WINDOW_DECADES,
+  EM_SENSOR_PRESETS,
+  EM_SENSOR_PRESET_ORDER,
+  EM_SENSOR_WGSL,
+  ULG_EM_SPECTRUM_WGSL_SCHEMA,
+  buildEmSensorWgsl,
+  createDefaultEmSensorState,
+  formatEmSensorQueryParam,
+  formatEmSensorReadout,
+  formatEmSensorShortBadge,
+  formatEmWavelengthShort,
+  normalizeEmSensorWindow,
+  packEmSensorUniformVec4,
+  parseEmSensorQueryParam,
+  resolveEmSensorPreset
+} from '../visualization/ulgEmSpectrumWgsl.js';
+
+export const ULG_EM_SPECTRUM_SENSOR_SCHEMA = 'ulg.em-spectrum-sensor.v1';
+
+export {
+  EM_DEFAULT_MAX,
+  EM_DEFAULT_MIN,
+  EM_LOG10_MAX,
+  EM_LOG10_MIN,
+  EM_LOG10_SPAN,
+  EM_MIN_WINDOW_DECADES,
+  EM_SENSOR_PRESETS,
+  EM_SENSOR_PRESET_ORDER,
+  EM_SENSOR_WGSL,
+  ULG_EM_SPECTRUM_WGSL_SCHEMA,
+  buildEmSensorWgsl,
+  createDefaultEmSensorState,
+  formatEmSensorQueryParam,
+  formatEmSensorReadout,
+  formatEmSensorShortBadge,
+  formatEmWavelengthShort,
+  normalizeEmSensorWindow,
+  packEmSensorUniformVec4,
+  parseEmSensorQueryParam,
+  resolveEmSensorPreset
+};
+
+/**
+ * Mount ULG's reusable strict-DOM (`createElement` + `textContent`) Full-Spectrum Dual-Caret EM Sensor Stack widget
+ * inside `container`. Supports pointer-capture drag of λ_min caret, λ_max caret, or the
+ * whole spectral passband window, keyboard arrow nudging, gain slider, and all 7 presets.
+ */
+export function mountEmSpectrumSensorWidget(container, {
+  initialState = null,
+  showGain = true,
+  tipText = '',
+  idPrefix = 'ulg-em',
+  onChange = null
+} = {}) {
+  if (!container) {
+    throw new Error('mountEmSpectrumSensorWidget requires a valid DOM container');
+  }
+  const doc = container.ownerDocument;
+  const abortCtrl = new AbortController();
+  const sig = abortCtrl.signal;
+
+  const mk = (tag, attrs = null, text = null) => {
+    const node = doc.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+      }
+    }
+    if (text !== null && text !== undefined) node.textContent = String(text);
+    return node;
+  };
+
+  let state = initialState
+    ? normalizeEmSensorWindow(initialState.log10LambdaMin, initialState.log10LambdaMax, {
+      active: initialState.active,
+      preset: initialState.preset,
+      gain: initialState.gain
+    })
+    : createDefaultEmSensorState();
+
+  const root = mk('div', { class: 'ulg-em-widget', id: `${idPrefix}-widget` });
+
+  const head = mk('div', { class: 'ulg-em-head' });
+  const readoutEl = mk('span', { class: 'ulg-em-readout', id: `${idPrefix}-readout` }, formatEmSensorReadout(state));
+  head.appendChild(readoutEl);
+  root.appendChild(head);
+
+  const trackEl = mk('div', {
+    class: 'ulg-em-track',
+    id: `${idPrefix}-track`,
+    title: 'Drag left/right carets [λ_min, λ_max] or slide the spectral window across 14 decades of EM wavelengths'
+  });
+  const windowEl = mk('div', { class: 'ulg-em-window', id: `${idPrefix}-window` });
+  const caretMinEl = mk('div', {
+    class: 'ulg-em-caret',
+    id: `${idPrefix}-caret-min`,
+    role: 'slider',
+    tabindex: '0',
+    'aria-label': 'Short-wavelength caret λ_min (log10 meters)',
+    'aria-valuemin': String(EM_LOG10_MIN),
+    'aria-valuemax': String(EM_LOG10_MAX),
+    title: 'Short-wavelength caret λ_min (Violet/Blue)'
+  }, '◀');
+  const caretMaxEl = mk('div', {
+    class: 'ulg-em-caret',
+    id: `${idPrefix}-caret-max`,
+    role: 'slider',
+    tabindex: '0',
+    'aria-label': 'Long-wavelength caret λ_max (log10 meters)',
+    'aria-valuemin': String(EM_LOG10_MIN),
+    'aria-valuemax': String(EM_LOG10_MAX),
+    title: 'Long-wavelength caret λ_max (Red)'
+  }, '▶');
+  trackEl.append(windowEl, caretMinEl, caretMaxEl);
+  root.appendChild(trackEl);
+
+  const ticksEl = mk('div', { class: 'ulg-em-ticks' });
+  const tickSpecs = [
+    ['γ 10⁻¹³m', false],
+    ['X-Ray', false],
+    ['UV', false],
+    ['VIS', true],
+    ['IR', false],
+    ['μW', false],
+    ['Radio 10m', false]
+  ];
+  for (const [txt, isVis] of tickSpecs) {
+    ticksEl.appendChild(mk('span', isVis ? { class: 'ulg-em-tick-vis' } : null, txt));
+  }
+  root.appendChild(ticksEl);
+
+  const secLbl = mk('div', { class: 'ulg-em-section-label' }, 'Spectral Band Presets');
+  root.appendChild(secLbl);
+
+  const presetsEl = mk('div', { class: 'ulg-em-presets', id: `${idPrefix}-presets`, role: 'group', 'aria-label': 'EM Spectral Band Presets' });
+  const presetButtons = new Map();
+  for (const key of EM_SENSOR_PRESET_ORDER) {
+    const p = EM_SENSOR_PRESETS[key];
+    const btn = mk('button', {
+      type: 'button',
+      'data-em-preset': key,
+      title: p.label,
+      'aria-pressed': state.preset === key ? 'true' : 'false'
+    }, p.buttonLabel);
+    btn.addEventListener('click', () => {
+      setPreset(key);
+    }, { signal: sig });
+    presetsEl.appendChild(btn);
+    presetButtons.set(key, btn);
+  }
+  root.appendChild(presetsEl);
+
+  let gainInput = null;
+  let gainReadout = null;
+  if (showGain) {
+    const gainRow = mk('div', { class: 'ulg-em-gain-row' });
+    const gainHdr = mk('div', { class: 'ulg-em-gain-head' });
+    gainHdr.appendChild(mk('label', { for: `${idPrefix}-gain` }, 'Sensor Gain / Exposure'));
+    gainReadout = mk('span', { class: 'ulg-em-gain-val', id: `${idPrefix}-gain-val` }, `${state.gain.toFixed(2)}×`);
+    gainHdr.appendChild(gainReadout);
+    gainInput = mk('input', {
+      id: `${idPrefix}-gain`,
+      type: 'range',
+      min: '0.3',
+      max: '3.0',
+      step: '0.05',
+      value: String(state.gain),
+      'aria-label': 'EM Sensor Exposure Gain'
+    });
+    gainInput.addEventListener('input', () => {
+      const nextG = Number(gainInput.value);
+      setWindow(state.log10LambdaMin, state.log10LambdaMax, {
+        active: state.active,
+        preset: state.preset,
+        gain: nextG
+      });
+    }, { signal: sig });
+    gainRow.append(gainHdr, gainInput);
+    root.appendChild(gainRow);
+  }
+
+  if (tipText) {
+    const tipEl = mk('div', { class: 'ulg-em-tip' }, tipText);
+    root.appendChild(tipEl);
+  }
+
+  container.replaceChildren(root);
+
+  function syncUi() {
+    const pMin = Math.max(0, Math.min(1, (state.log10LambdaMin - EM_LOG10_MIN) / EM_LOG10_SPAN)) * 100;
+    const pMax = Math.max(0, Math.min(1, (state.log10LambdaMax - EM_LOG10_MIN) / EM_LOG10_SPAN)) * 100;
+    caretMinEl.style.left = `${pMin.toFixed(2)}%`;
+    caretMaxEl.style.left = `${pMax.toFixed(2)}%`;
+    caretMinEl.setAttribute('aria-valuenow', state.log10LambdaMin.toFixed(2));
+    caretMaxEl.setAttribute('aria-valuenow', state.log10LambdaMax.toFixed(2));
+    windowEl.style.left = `${pMin.toFixed(2)}%`;
+    windowEl.style.width = `${Math.max(0.8, pMax - pMin).toFixed(2)}%`;
+    readoutEl.textContent = formatEmSensorReadout(state);
+    for (const [key, btn] of presetButtons.entries()) {
+      const isCur = key === state.preset;
+      btn.classList.toggle('active', isCur);
+      btn.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+    }
+    if (gainInput) {
+      gainInput.value = state.gain.toFixed(2);
+      gainInput.disabled = !state.active;
+    }
+    if (gainReadout) {
+      gainReadout.textContent = `${state.gain.toFixed(2)}×`;
+    }
+  }
+
+  function emit() {
+    syncUi();
+    if (typeof onChange === 'function') {
+      onChange({ ...state });
+    }
+  }
+
+  function setWindow(minLog10, maxLog10, { active = null, preset = 'custom', gain = state.gain, silent = false } = {}) {
+    state = normalizeEmSensorWindow(minLog10, maxLog10, { active, preset, gain });
+    if (silent) syncUi();
+    else emit();
+    return { ...state };
+  }
+
+  function setPreset(key, { gain = state.gain, silent = false } = {}) {
+    const resolved = resolveEmSensorPreset(key, { gain });
+    if (!resolved) return { ...state };
+    state = resolved;
+    if (silent) syncUi();
+    else emit();
+    return { ...state };
+  }
+
+  function setState(nextState, { silent = true } = {}) {
+    if (!nextState) return { ...state };
+    state = normalizeEmSensorWindow(nextState.log10LambdaMin, nextState.log10LambdaMax, {
+      active: nextState.active,
+      preset: nextState.preset,
+      gain: nextState.gain
+    });
+    if (silent) syncUi();
+    else emit();
+    return { ...state };
+  }
+
+  let dragMode = null;
+  let dragStartLog = 0;
+  let dragOrigMin = EM_DEFAULT_MIN;
+  let dragOrigMax = EM_DEFAULT_MAX;
+
+  const clientXToLog10 = (clientX) => {
+    const r = trackEl.getBoundingClientRect();
+    const t = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    return EM_LOG10_MIN + t * EM_LOG10_SPAN;
+  };
+
+  const startDrag = (mode, ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    dragMode = mode;
+    dragStartLog = clientXToLog10(ev.clientX);
+    dragOrigMin = state.log10LambdaMin;
+    dragOrigMax = state.log10LambdaMax;
+    try { trackEl.setPointerCapture?.(ev.pointerId); } catch {}
+  };
+
+  caretMinEl.addEventListener('pointerdown', (e) => startDrag('min', e), { signal: sig });
+  caretMaxEl.addEventListener('pointerdown', (e) => startDrag('max', e), { signal: sig });
+  windowEl.addEventListener('pointerdown', (e) => startDrag('window', e), { signal: sig });
+  trackEl.addEventListener('pointerdown', (e) => {
+    if (e.target === caretMinEl || e.target === caretMaxEl || e.target === windowEl) return;
+    const clickLog = clientXToLog10(e.clientX);
+    const dMin = Math.abs(clickLog - state.log10LambdaMin);
+    const dMax = Math.abs(clickLog - state.log10LambdaMax);
+    const mode = dMin <= dMax ? 'min' : 'max';
+    startDrag(mode, e);
+    if (mode === 'min') {
+      setWindow(Math.min(clickLog, state.log10LambdaMax - EM_MIN_WINDOW_DECADES), state.log10LambdaMax, { active: true, preset: 'custom' });
+    } else {
+      setWindow(state.log10LambdaMin, Math.max(clickLog, state.log10LambdaMin + EM_MIN_WINDOW_DECADES), { active: true, preset: 'custom' });
+    }
+  }, { signal: sig });
+
+  trackEl.addEventListener('pointermove', (e) => {
+    if (!dragMode) return;
+    const cur = clientXToLog10(e.clientX);
+    if (dragMode === 'min') {
+      setWindow(Math.min(cur, state.log10LambdaMax - EM_MIN_WINDOW_DECADES), state.log10LambdaMax, { active: true, preset: 'custom' });
+    } else if (dragMode === 'max') {
+      setWindow(state.log10LambdaMin, Math.max(cur, state.log10LambdaMin + EM_MIN_WINDOW_DECADES), { active: true, preset: 'custom' });
+    } else if (dragMode === 'window') {
+      const spanW = dragOrigMax - dragOrigMin;
+      const delta = cur - dragStartLog;
+      const nextMin = Math.max(EM_LOG10_MIN, Math.min(EM_LOG10_MAX - spanW, dragOrigMin + delta));
+      setWindow(nextMin, nextMin + spanW, { active: true, preset: 'custom' });
+    }
+  }, { signal: sig });
+
+  const endDrag = (e) => {
+    if (!dragMode) return;
+    dragMode = null;
+    try { trackEl.releasePointerCapture?.(e.pointerId); } catch {}
+  };
+  trackEl.addEventListener('pointerup', endDrag, { signal: sig });
+  trackEl.addEventListener('pointercancel', endDrag, { signal: sig });
+
+  const onCaretKey = (which, ev) => {
+    const step = ev.shiftKey ? 0.5 : 0.15;
+    let delta = 0;
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') delta = -step;
+    else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') delta = step;
+    else return;
+    ev.preventDefault();
+    if (which === 'min') {
+      setWindow(Math.min(state.log10LambdaMin + delta, state.log10LambdaMax - EM_MIN_WINDOW_DECADES), state.log10LambdaMax, { active: true, preset: 'custom' });
+    } else {
+      setWindow(state.log10LambdaMin, Math.max(state.log10LambdaMax + delta, state.log10LambdaMin + EM_MIN_WINDOW_DECADES), { active: true, preset: 'custom' });
+    }
+  };
+  caretMinEl.addEventListener('keydown', (e) => onCaretKey('min', e), { signal: sig });
+  caretMaxEl.addEventListener('keydown', (e) => onCaretKey('max', e), { signal: sig });
+
+  syncUi();
+
+  return {
+    schema: ULG_EM_SPECTRUM_SENSOR_SCHEMA,
+    root,
+    getState: () => ({ ...state }),
+    setState,
+    setWindow,
+    setPreset,
+    syncUi,
+    dispose() {
+      abortCtrl.abort();
+      if (root.parentNode === container) {
+        container.removeChild(root);
+      }
+    }
+  };
+}

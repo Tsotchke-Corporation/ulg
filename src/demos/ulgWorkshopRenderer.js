@@ -17,6 +17,10 @@
 //   - Strictly <= 5 storage buffers/stage, Apple Metal & Vulkan WGSL safe.
 
 import { ULG_MATERIAL_PBR_WGSL } from '../visualization/ulgMaterialPbrWgsl.js';
+import {
+  buildEmSensorWgsl,
+  packEmSensorUniformVec4
+} from '../visualization/ulgEmSpectrumWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../runtime/shared/webgpuCompat.js';
 import {
   UNIFIED_FLUID_ABI_WGSL,
@@ -663,7 +667,9 @@ function buildToolReticleMesh() {
 
 // ---- WGSL Shaders ----
 
-const FRAME_UNIFORMS_BYTES = 352;
+const FRAME_UNIFORMS_BYTES = 368;
+
+const WORKSHOP_EM_SENSOR_WGSL = buildEmSensorWgsl('fr.em_sensor');
 
 const WORKSHOP_RENDER_UNIFORMS_WGSL = /* wgsl */ `
 struct FrameUniforms {
@@ -681,6 +687,7 @@ struct FrameUniforms {
   sim_xform: vec4<f32>,        // xyz = (simOrigin - renderOrigin) / renderScale, w = simScale / renderScale
   grid_params: vec4<f32>,      // x = floor_y_render, y = grid_minor_render, z = grid_major_render, w = grid_extent_render
   grid_origin: vec4<f32>,      // x = phase_minor_x, y = phase_minor_z, z = phase_major_x, w = phase_major_z
+  em_sensor: vec4<f32>,        // x = log10LambdaMin [-13..+1], y = log10LambdaMax, z = sensorActive (0|1), w = gain
 };
 `;
 
@@ -688,6 +695,7 @@ const WORKSHOP_PBR_SOLID_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${WORKSHOP_MAT_ROW_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 struct WorkshopBody {
   pos_m: vec4<f32>,
@@ -736,6 +744,8 @@ struct VsOut {
   @location(2) @interpolate(flat) mat_idx: u32,
   @location(3) @interpolate(flat) temp_k: f32,
   @location(4) @interpolate(flat) selected: f32,
+  @location(5) @interpolate(flat) damage: f32,
+  @location(6) @interpolate(flat) em_mag_curr: vec2<f32>, // x = |M| (T), y = |I_coil| (A)
 };
 
 @vertex
@@ -745,8 +755,9 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   let s = subs[sub_idx];
   let bi = min(u32(max(0.0, round(s.sub_meta.x))), max(1u, arrayLength(&bodies)) - 1u);
   let b = bodies[bi];
-  // Rigid bodies whose mass transferred to MLS-MPM molten continuum (intactFrac < 0.05) render strictly via UNIFIED_MELT_ISO_RENDER_WGSL!
-  if (b.thermo.y < 0.05) {
+  // Rigid bodies whose mass transferred to MLS-MPM continuum (intactFrac < 0.05) or individually shattered
+  // sub-primitives (state.z >= 0.999) render strictly via ULG's MPM rubble/droplet/isosurface pipelines!
+  if (b.thermo.y < 0.05 || s.state.z >= 0.999) {
     var hidden: VsOut;
     hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     hidden.wpos = vec3<f32>(0.0);
@@ -754,6 +765,8 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     hidden.mat_idx = 0u;
     hidden.temp_k = 300.0;
     hidden.selected = 0.0;
+    hidden.damage = 0.0;
+    hidden.em_mag_curr = vec2<f32>(0.0);
     return hidden;
   }
   let wp_sub = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
@@ -826,6 +839,8 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   // Honest per-sub temperature tracking (preserves cryo Nb3Sn 4.2 K vs hot W vessel on same welded body!)
   out.temp_k = max(1.8, s.state.x + (b.thermo.x - s.state.y));
   out.selected = select(select(0.0, 0.7, is_multi), 1.0, is_primary);
+  out.damage = clamp(max(s.state.z, 1.0 - b.thermo.y), 0.0, 1.0);
+  out.em_mag_curr = vec2<f32>(length(s.mag_curr.xyz), abs(s.mag_curr.w));
   return out;
 }
 
@@ -843,16 +858,59 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   let sky_hor = select(vec3<f32>(0.08, 0.11, 0.16), vec3<f32>(0.46, 0.48, 0.48), is_light);
   let ground = select(vec3<f32>(0.04, 0.05, 0.06), vec3<f32>(0.16, 0.16, 0.15), is_light);
 
-  let direct1 = ulg_pbr_direct(n, v, l1, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(2.85, 2.75, 2.55));
-  let direct2 = ulg_pbr_direct(n, v, l2, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, vec3<f32>(0.95, 1.05, 1.25));
-  let env = ulg_pbr_env_hemi(n, v, m.pbr0.xyz, m.pbr1.xyz, m.pbr0.w, m.pbr1.w, sky_zen, sky_hor, ground);
+  var albedo_m = m.pbr0.xyz;
+  var rough_m = m.pbr1.w;
+  if (in.damage > 0.05) {
+    albedo_m = albedo_m * mix(1.0, 0.44, in.damage);
+    rough_m = clamp(rough_m + in.damage * 0.42, 0.08, 0.96);
+  }
+  let direct1 = ulg_pbr_direct(n, v, l1, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(2.85, 2.75, 2.55));
+  let direct2 = ulg_pbr_direct(n, v, l2, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(0.95, 1.05, 1.25));
+  let env = ulg_pbr_env_hemi(n, v, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, sky_zen, sky_hor, ground);
   let thermal_em = ulg_thermal_emission_lin(in.temp_k, m.optics.y);
 
   var col = direct1 + direct2 + env + thermal_em;
+  if (fr.em_sensor.z > 0.5) {
+    let t_solid = max(2.7, in.temp_k);
+    let ndv_em = clamp(max(0.0, dot(n, v)), 0.0, 1.0);
+    let rim_em = pow(max(0.0, 1.0 - ndv_em), 1.8);
+    let l_min_em = min(fr.em_sensor.x, fr.em_sensor.y);
+    let l_max_em = max(l_min_em + 0.12, max(fr.em_sensor.x, fr.em_sensor.y));
+    let l_mid_em = 0.5 * (l_min_em + l_max_em);
+    let is_xray_band = l_max_em < -7.8;
+    let is_ir_band = l_mid_em > -6.0 && l_mid_em < -3.6;
+    // Physical UV/X-ray thermal tails + Gate 1-2 electromagnetic/magnetic/superconducting Radio + nuclear Gamma
+    let uv_s = smoothstep(2400.0, 8500.0, t_solid) * 1.15;
+    let xr_s = smoothstep(8000.0, 24000.0, t_solid) * 1.35;
+    let mag_sig = clamp(in.em_mag_curr.x * 0.65 + m.em1.x * 0.22, 0.0, 1.15);
+    let coil_sig = clamp(log(1.0 + in.em_mag_curr.y * 0.005) * 0.35, 0.0, 1.35);
+    let sc_sig = select(0.0, 0.45, m.em0.w > 0.5);
+    let rad_s = clamp(mag_sig + coil_sig + sc_sig, 0.0, 1.65);
+    let is_fissile = (m.nuc0.x + m.nuc0.y) > 1.0e-4 && m.nuc1.y > 1.0;
+    let gam_s = select(0.0, 0.42 + 1.65 * smoothstep(320.0, 2200.0, t_solid), is_fissile);
+    col = em_sensor_map_rgb(col, t_solid, uv_s, xr_s, rad_s, gam_s);
+    // Physical Stefan-Boltzmann dynamic range compression in IR bands (300 K room-temp solids read dim/cool
+    // while 450-3000 K heated vessels, flames & cores blaze brightly instead of saturating uniformly at 300 K!)
+    if (is_ir_band) {
+      let t_dyn = clamp(pow(t_solid / 540.0, 2.35), 0.14, 3.6);
+      let hot_shift = smoothstep(380.0, 1400.0, t_solid);
+      let ir_tint = mix(vec3<f32>(0.72, 0.24, 0.48), vec3<f32>(1.15, 0.98, 0.72), hot_shift);
+      col = col * t_dyn * ir_tint;
+    }
+    // Crisp Beer-Lambert radiographic silhouette on non-emitting structural housings in X-Ray / Gamma mode
+    if (is_xray_band) {
+      let rho_norm = clamp(m.mech.x / 18500.0, 0.05, 1.0);
+      let xray_shell = vec3<f32>(0.06, 0.18, 0.30) * (0.18 + 0.82 * rho_norm) * (0.24 + 0.95 * rim_em);
+      col = col + xray_shell;
+    }
+    // Preserve readable 3D shading across non-visible EM bands
+    let lam_n = 0.48 + 0.52 * clamp(dot(n, l1) * 0.5 + 0.5, 0.0, 1.0);
+    col = col * mix(1.0, lam_n, select(0.45, 0.20, is_xray_band));
+  }
   if (in.selected > 0.35) {
     let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.0);
     let is_primary = in.selected > 0.85;
-    if (is_light) {
+    if (is_light && fr.em_sensor.z < 0.5) {
       let tint = select(vec3<f32>(0.02, 0.52, 0.46), vec3<f32>(0.02, 0.36, 0.78), is_primary);
       col = mix(col, tint, 0.28 + 0.52 * rim);
     } else {
@@ -869,6 +927,7 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
 const WORKSHOP_FLOOR_BACKDROP_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
 
@@ -898,7 +957,13 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
   let t = clamp(rd.y * 0.95 + 0.45, 0.0, 1.0);
   let bot = select(vec3<f32>(0.035, 0.045, 0.065), vec3<f32>(0.86, 0.84, 0.80), is_light);
   let top = select(vec3<f32>(0.085, 0.12, 0.19), vec3<f32>(0.96, 0.95, 0.92), is_light);
-  return vec4<f32>(mix(bot, top, t), 1.0);
+  var sky = mix(bot, top, t);
+  if (fr.em_sensor.z > 0.5) {
+    // True 2.725 K Cosmic Microwave Background sky response (glows softly in CMB mm band, dark observatory sky elsewhere!)
+    let sky_em = em_sensor_map_rgb(sky * 0.15, 2.725, 0.0, 0.0, 0.0, 0.0) * 0.24;
+    sky = ulg_linear_to_srgb(ulg_aces_filmic(sky_em + vec3<f32>(0.002, 0.004, 0.008)));
+  }
+  return vec4<f32>(sky, 1.0);
 }
 
 struct FlOut {
@@ -955,6 +1020,15 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x + fr.grid_origin.z));
   col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * 0.45 * fade);
   col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * 0.45 * fade);
+  if (fr.em_sensor.z > 0.5) {
+    // 300 K laboratory bench baseline under active EM passband: dim dark-indigo/cool baseline so heated parts pop!
+    let l_mid_f = 0.5 * (fr.em_sensor.x + fr.em_sensor.y);
+    let is_ir_f = l_mid_f > -6.0 && l_mid_f < -3.6;
+    let floor_base_scale = select(0.08, 0.035, is_ir_f);
+    let floor_em = em_sensor_map_rgb(col_lin * 0.15, 300.0, 0.0, 0.0, 0.0, 0.0) * floor_base_scale;
+    let grid_hint = vec3<f32>(0.025, 0.055, 0.095) * ((line_min * 0.25 + line_maj * 0.65) * fade);
+    col_lin = floor_em + grid_hint;
+  }
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col_lin)), 1.0);
 }
 `;
@@ -966,6 +1040,7 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
 const WORKSHOP_VOLUMETRIC_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_NEUTRON_ABI_WGSL}
@@ -1020,7 +1095,7 @@ fn schroeder_find_finest_level(p: vec3<f32>, active_levels: u32) -> u32 {
   return active_levels - 1u;
 }
 
-fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
+fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: bool) -> VolSample {
   let ld = ss_tree.levels[lv_idx];
   let nx = ss_tree.dims.x;
   let ny = ss_tree.dims.y;
@@ -1105,6 +1180,136 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   var emit = vec3<f32>(0.0);
   var sigma_t = 0.0;
 
+  let em_active = fr.em_sensor.z > 0.5;
+  if (em_active) {
+    // Full-Spectrum Volumetric EM Sensor Mode (10^-13 m Gamma -> 10^1 m Radio):
+    //   - JWST / Thermal IR pierces Mie smoke/dust (mie_vis_atten -> 0.18) and reveals live 3D thermal plumes >= 315 K!
+    //   - 21 cm Radio / Synchrotron reveals live 3D EM current |J| and magnetic field |B|!
+    //   - UV reveals live Cherenkov, N2+ air fluorescence, fusion plasma, and hot ionized fireballs!
+    //   - X-Ray / Gamma reveals live 3D fission flux (phi1 + phi2), fusion Bremsstrahlung, and > 8,000 K plasma,
+    //     penetrating solid steel containment walls with physical radiographic attenuation (behind_wall -> 0.55)!
+    let l_min_v = min(fr.em_sensor.x, fr.em_sensor.y);
+    let l_max_v = max(l_min_v + 0.12, max(fr.em_sensor.x, fr.em_sensor.y));
+    let l_mid_v = 0.5 * (l_min_v + l_max_v);
+    let is_xray_band_v = l_max_v < -7.8;
+    let wall_atten = select(1.0, 0.55, behind_wall);
+    let t_amb_v = max(200.0, ss_tree.ambient.y);
+    let vol_scale_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
+
+    var vis_v = vec3<f32>(0.0);
+    var uv_v = 0.0;
+    var xr_v = 0.0;
+    var rad_v = 0.0;
+    var gam_v = 0.0;
+    var t_emit_v = 2.7;
+    var sigma_v = 0.0;
+
+    if (!behind_wall) {
+      // 1. Live 3D EM |J|, |B| -> Radio / Synchrotron + Plasma UV/X-Ray/Gamma
+      if (mode == 0u || mode == 1u) {
+        if (j_mag > 10.0) {
+          let jf_v = clamp(log(1.0 + j_mag * 0.004) * 0.58, 0.0, 1.5);
+          rad_v += jf_v;
+          vis_v += vec3<f32>(0.06, 0.72, 1.35) * jf_v * 0.5;
+          sigma_v += jf_v * 0.42;
+        }
+        if (b_mag > 0.015) {
+          let bf_v = clamp(b_mag * 0.82, 0.0, 1.35);
+          rad_v += bf_v;
+          sigma_v += bf_v * 0.28;
+        }
+      }
+      // 2. Live 3D Fluid Temperature (even invisible warm air/steam plumes > T_amb + 14 K glow in Thermal/JWST IR!)
+      if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
+        let dt_fl = max(0.0, t_fl - t_amb_v);
+        if (dt_fl > 14.0) {
+          t_emit_v = max(t_emit_v, t_fl);
+          let hot_w = clamp(dt_fl / 240.0, 0.06, 1.85);
+          sigma_v += hot_w * 0.55 * w_fl * vol_scale_v;
+          if (t_fl > 680.0) {
+            vis_v += blackbody_plasma_lin(t_fl) * clamp((t_fl - 650.0) / 2000.0, 0.0, 2.0);
+          }
+          if (t_fl > 3600.0) {
+            uv_v += clamp((t_fl - 3600.0) / 7000.0, 0.0, 1.6);
+          }
+          if (t_fl > 9500.0) {
+            xr_v += clamp((t_fl - 9500.0) / 18000.0, 0.0, 1.8);
+          }
+        }
+        // Mie smoke/dust veil: optically thick in Visible, pierces smoothly in JWST IR / Thermal IR / Radio / X-Ray!
+        if (rho_aer > 0.0006) {
+          let mie_vis_atten = clamp(1.0 - smoothstep(-6.0, -4.4, l_mid_v) * 0.80 - smoothstep(-4.4, -2.0, l_mid_v) * 0.18, 0.03, 1.0)
+            * select(1.0, 0.03, is_xray_band_v);
+          let aer_n_v = smoothstep(0.0006, 0.006, rho_aer);
+          let s_sm_v = clamp(aer_n_v * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale_v * mie_vis_atten;
+          t_emit_v = max(t_emit_v, max(t_amb_v, t_fl));
+          vis_v += vec3<f32>(0.55, 0.52, 0.48) * mie_vis_atten;
+          sigma_v += s_sm_v;
+        }
+        // Compressible blast shockwave front compression heating & synchrotron ionization
+        if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
+          let p_ov_v = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.6);
+          t_emit_v = max(t_emit_v, max(t_fl, 420.0));
+          rad_v += p_ov_v * 0.35;
+          sigma_v += p_ov_v * 0.24 * w_fl * vol_scale_v;
+        }
+      }
+    }
+
+    // 3. Penetrating High-Energy Emitters (visible both in open air AND radiographically through opaque walls in X-Ray/Gamma!)
+    if ((mode == 0u || mode == 1u) && p_ne > 1.0e18 && p_ti > 500.0) {
+      let pf_v = clamp(p_ti / 10000.0, 0.15, 1.8);
+      t_emit_v = max(t_emit_v, max(20000.0, p_ti * 11604.0));
+      uv_v += pf_v * 1.15;
+      xr_v += pf_v * 1.85;
+      gam_v += pf_v * 1.35;
+      if (!behind_wall) { rad_v += pf_v * 0.65; }
+      sigma_v += pf_v * 0.85 * wall_atten;
+    }
+    if (behind_wall && (mode == 0u || mode == 2u) && w_fl > 0.08 && t_fl > 8000.0) {
+      let xhot = clamp((t_fl - 8000.0) / 18000.0, 0.0, 1.6);
+      xr_v += xhot * 1.4;
+      sigma_v += xhot * 0.45 * vol_scale_v * wall_atten;
+    }
+    if (mode == 0u || mode == 3u) {
+      let phi_tot = phi1 + phi2;
+      let in_water_v = (eos_mode == 0u) && (w_fl > 0.05) && (rho_h2o >= 5.0);
+      // Localize prompt Gamma & X-Ray emission tightly to the active high-flux core (water moderator / fuel core
+      // phi > 4e15 or prompt open-air core phi > 1e18) with steep power-law HDR falloff so ambient room air stays crystal-clear!
+      let phi_thresh = select(1.0e18, 4.0e15, in_water_v || behind_wall);
+      if (phi_tot > phi_thresh) {
+        let log_n = clamp(log(phi_tot / phi_thresh) / 9.5, 0.0, 1.0);
+        let nf_g = pow(log_n, 2.2) * 1.95;
+        gam_v += nf_g * 1.75;
+        xr_v += nf_g * 1.20;
+        if (!behind_wall) {
+          if (in_water_v) {
+            uv_v += nf_g * 1.45;
+          } else if (phi_tot > 2.0e17) {
+            uv_v += pow(clamp((phi_tot - 2.0e17) / 4.0e20, 0.0, 1.0), 0.55) * 1.8;
+          }
+        }
+        sigma_v += nf_g * 0.62 * wall_atten;
+      }
+    }
+
+    if (sigma_v <= 1.0e-4) {
+      return VolSample(vec3<f32>(0.0), 0.0);
+    }
+    var mapped_v = em_sensor_map_rgb(vis_v, t_emit_v, uv_v, xr_v, rad_v, gam_v) * wall_atten;
+    if (l_mid_v > -6.0 && l_mid_v < -3.6 && t_emit_v > 10.0) {
+      let t_dyn_v = clamp(pow(t_emit_v / 520.0, 2.0), 0.16, 3.2);
+      let hot_v = smoothstep(360.0, 1400.0, t_emit_v);
+      mapped_v = mapped_v * t_dyn_v * mix(vec3<f32>(0.85, 0.30, 0.45), vec3<f32>(1.15, 0.96, 0.70), hot_v);
+    }
+    let lum_v = dot(mapped_v, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if (lum_v < 0.008) {
+      return VolSample(vec3<f32>(0.0), 0.0);
+    }
+    let eff_sigma = sigma_v * clamp(lum_v * 1.15, 0.04, 1.45);
+    return VolSample(mapped_v * eff_sigma, eff_sigma);
+  }
+
   // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance, m^-1 Beer-Lambert extinction)
   if (mode == 0u || mode == 1u) {
     if (j_mag > 15.0) {
@@ -1128,10 +1333,11 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   }
 
   // 2. Fluid Fireball Plasma, Billowing Smoke/Aerosol Mushroom Plume, Shockwave Front, Combustion & Steam
-  //    Preserve conserved column optical depth across coarse multi-km Schroeder levels (dx > 1 m -> vol_scale < 1,
-  //    strictly 1.0 for all L0..L3 lab levels dx <= 1.0 m so lab optics are 100% unchanged and km-scale clouds stay sculpted!)
+  //    Preserve rich, opaque, 3D-sculpted column optical depth across coarse multi-km Schroeder levels
+  //    (strictly 1.0 for all L0..L3 lab levels dx <= 1.0 m; gentle 0.12 column attenuation at multi-km scales
+  //    so giant cumulus mushroom clouds stay crisp, luminous, and self-shadowed with zero floor-grid bleed!)
   let t_amb = max(200.0, ss_tree.ambient.y);
-  let vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.90);
+  let vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
   if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
     if (t_fl > 680.0) {
       // Incandescent blackbody fireball / hot rising plasma torus
@@ -1174,7 +1380,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
           let sfc = fluid_cells[sidx];
           if (sfc.prim.w > 0.5) {
             let ra_s = max(0.0, sfc.aux.y);
-            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.90);
+            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.12);
             tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * s_vol * tap_ds[st];
           }
         }
@@ -1183,9 +1389,10 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
       let stem_col = select(vec3<f32>(0.07, 0.07, 0.08), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
       let cap_col = select(vec3<f32>(0.95, 0.90, 0.83), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
       let lit_smoke = mix(stem_col, cap_col, clamp(0.06 + 0.94 * sun_trans, 0.0, 1.0));
-      let ember_f = smoothstep(580.0, 1400.0, t_fl);
-      let bb_ember = blackbody_plasma_lin(max(850.0, t_fl)) * (1.35 + 0.85 * ember_f);
-      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92);
+      // Warm incandescent orange-gold inner glow when heated by the core fireball (600-6000 K) without bleaching to chalk!
+      let ember_f = smoothstep(520.0, 2600.0, t_fl);
+      let bb_ember = blackbody_plasma_lin(clamp(t_fl, 950.0, 4600.0)) * (1.10 + 0.85 * ember_f);
+      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.88);
       emit += smoke_rad * s_sm;
       sigma_t += s_sm;
     }
@@ -1212,13 +1419,13 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
       sigma_t += s_liq;
     }
 
-    // Translucent compressible blast shockwave shell (P > 1.45 * P_amb in open air!)
-    if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.45) {
-      let p_over = clamp(log(p_fl / p_amb) * 0.48, 0.0, 1.6);
-      let warm = clamp((t_fl - 380.0) / 680.0, 0.0, 1.0);
-      let sh_col = mix(vec3<f32>(0.76, 0.90, 1.18), vec3<f32>(2.25, 1.15, 0.34), warm);
-      let s_sh = p_over * 0.18 * w_fl * vol_scale;
-      emit += sh_col * (0.75 + 0.75 * p_over) * s_sh;
+    // Translucent compressible blast shockwave shell (P > 1.25 * P_amb in open air!)
+    if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
+      let p_over = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.8);
+      let warm = clamp((t_fl - 360.0) / 720.0, 0.0, 1.0);
+      let sh_col = mix(vec3<f32>(0.78, 0.92, 1.22), vec3<f32>(2.40, 1.28, 0.42), warm);
+      let s_sh = p_over * 0.24 * w_fl * vol_scale;
+      emit += sh_col * (0.85 + 0.85 * p_over) * s_sh;
       sigma_t += s_sh;
     }
   }
@@ -1276,19 +1483,30 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   let tmin = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.02));
   var tmax = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
 
-  // Clip ray against opaque solid & floor depth buffer so volumetric fields NEVER X-ray through opaque walls!
+  // Clip ray against opaque solid & floor depth buffer so volumetric fields NEVER X-ray through opaque walls
+  // in Human Visible / IR / UV / Radio modes — while in X-Ray / Gamma mode (em_sensor active & lambda_max < 16 nm),
+  // allow penetrating nuclear & fusion gamma/X-ray emission to shine radiographically through opaque vessels!
   let dims = textureDimensions(depth_tex);
   let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
   let scene_z = textureLoad(depth_tex, pix, 0);
+  let is_xray_pen = (fr.em_sensor.z > 0.5) && (max(fr.em_sensor.x, fr.em_sensor.y) < -7.8);
+  var t_scene_hit = tmax + 1.0;
   if (scene_z < 0.9998) {
     let p_hit = unproj(in.ndc, scene_z);
     let t_scene = dot(p_hit - ro_render, rd) * inv_sim_s;
-    tmax = min(tmax, t_scene + 0.015);
+    t_scene_hit = t_scene + 0.015;
+    if (!is_xray_pen) {
+      tmax = min(tmax, t_scene_hit);
+    }
   }
   if (tmax <= tmin) { discard; }
 
   let ray_len = tmax - tmin;
-  var t = tmin;
+  // Jiménez (2014) per-pixel interleaved gradient noise start jitter eliminates coarse-voxel raymarch slicing bands!
+  let ign = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+  let lv_init = schroeder_find_finest_level(ro + rd * tmin, active_levels);
+  let ds_init = min(max(0.05, ss_tree.levels[lv_init].domain_max.w * 0.75), ray_len);
+  var t = min(tmax, tmin + ds_init * ign * 0.85);
   var accum = vec3<f32>(0.0);
   var trans = 1.0;
 
@@ -1305,8 +1523,9 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
     let ds_level = max(0.05, ld.domain_max.w * 0.75);
     let ds = min(select(ds_level, max(ds_level, ds_cover), lv >= 3u), tmax - t);
     let p = ro + rd * (t + 0.5 * ds);
+    let behind_wall = is_xray_pen && ((t + 0.5 * ds) > t_scene_hit);
 
-    var smp = schroeder_sample_level(p, lv, mode);
+    var smp = schroeder_sample_level(p, lv, mode, behind_wall);
     let d_x = min(p.x - ld.domain_min.x, ld.domain_max.x - p.x) / max(1.0e-4, ld.spacing.x);
     let d_z = min(p.z - ld.domain_min.z, ld.domain_max.z - p.z) / max(1.0e-4, ld.spacing.z);
     let d_y = (ld.domain_max.y - p.y) / max(1.0e-4, ld.spacing.y);
@@ -1314,7 +1533,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 
     if (lv + 1u < active_levels && d_edge < 2.0) {
       // Seamless 2-cell cross-fade into parent Schroeder level (ZERO visible level seams!)
-      let parent_smp = schroeder_sample_level(p, lv + 1u, mode);
+      let parent_smp = schroeder_sample_level(p, lv + 1u, mode, behind_wall);
       let w_fine = smoothstep(0.0, 2.0, d_edge);
       smp.emit = mix(parent_smp.emit, smp.emit, w_fine);
       smp.sigma_t = mix(parent_smp.sigma_t, smp.sigma_t, w_fine);
@@ -1347,6 +1566,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
 // Live GPU-Advected Guiding-Center Plasma Tracer Filaments (reads `world.tracerBuf` directly — zero fake sin(t)!)
 const WORKSHOP_TRACER_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 struct UnifiedTracer {
   pos_t: vec4<f32>,
@@ -1387,7 +1607,12 @@ fn vs_tracer(@builtin(vertex_index) vid: u32) -> TrOut {
   out.clip = vec4<f32>(clip.x + q.x * sz, clip.y + q.y * sz, clip.z, clip.w);
   out.uv = q;
   let hot = clamp(tr.pos_t.w / 14000.0, 0.0, 1.0);
-  out.col = vec4<f32>(mix(vec3<f32>(0.55, 0.88, 1.0), vec3<f32>(1.0, 0.96, 0.72), hot), 0.92);
+  var tr_col = mix(vec3<f32>(0.55, 0.88, 1.0), vec3<f32>(1.0, 0.96, 0.72), hot);
+  if (fr.em_sensor.z > 0.5) {
+    let t_tr = max(1000.0, tr.pos_t.w * 11604.0);
+    tr_col = em_sensor_map_rgb(tr_col, t_tr, 0.9 + hot * 0.8, 1.1 + hot * 1.2, 0.65, 0.5 + hot * 1.1);
+  }
+  out.col = vec4<f32>(tr_col, 0.92);
   return out;
 }
 
@@ -1407,6 +1632,7 @@ fn fs_tracer(in: TrOut) -> @location(0) vec4<f32> {
 const WORKSHOP_STELLAR_HYDRO_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
+${WORKSHOP_EM_SENSOR_WGSL}
 
 struct StellarHydroRenderUniforms {
   hydro_xform: vec4<f32>, // xyz = (hydroOriginM - renderOrigin) / renderScale, w = hydroScaleM / renderScale
@@ -1469,6 +1695,12 @@ fn vs_stellar_hydro(
   var min_ndc = 0.009;
   var max_ndc = 0.060;
   var core_w = 0.35;
+  var em_temp_k = 5778.0;
+  var em_uv = 0.0;
+  var em_xr = 0.0;
+  var em_rad = 0.0;
+  var em_gam = 0.0;
+  var is_dark_matter = false;
 
   if (astro_mode == 0u) {
     // Self-Gravitating Stellar Hydro (64 B = 4 vec4s)
@@ -1511,6 +1743,11 @@ fn vs_stellar_hydro(
     let crowd_atten = mix(1.0, 0.42, smoothstep(0.45, 0.95, dens_w));
     alpha_out = clamp(sh.params.y * crowd_atten * (0.48 + 0.58 * dens_w + 0.40 * fusion_glow), 0.025, 0.60);
     core_w = clamp(thick_star * 0.58 + fusion_glow * 0.42, 0.0, 1.0);
+    em_temp_k = pow(10.0, clamp(log_t, 0.5, 8.8));
+    em_uv = x_ion * 0.85 + smoothstep(3.8, 5.2, log_t) * 0.95;
+    em_xr = smoothstep(5.5, 7.6, log_t) * 1.45 + fusion_glow * 0.90;
+    em_rad = f_mol * 0.95 + (1.0 - x_ion) * 0.55;
+    em_gam = fusion_glow * 1.65 + sn_flash * 2.00;
   } else if (astro_mode == 1u) {
     // Protoplanetary Disk Gas-Drag Pebbles (64 B = 4 vec4s: p0=pos/m, p2=[tempK, iceFrac, dragHeat, rAu], p3=[accBody, clump, seed, active])
     let th = hydro_raw[base + 2u];
@@ -1533,6 +1770,8 @@ fn vs_stellar_hydro(
     max_ndc = 0.036;
     alpha_out = clamp(sh.params.y * (0.72 + 0.40 * hot_inner), 0.10, 0.68);
     core_w = 0.45 + 0.35 * hot_inner;
+    em_temp_k = max(20.0, temp_k);
+    em_rad = 0.18 + ice_f * 0.62;
   } else if (astro_mode == 2u) {
     // Galactic Particle-Mesh (32 B = 2 vec4s: p0=[x,y,z,m], p1=[vx,vy,vz,popTag])
     let vp = hydro_raw[base + 1u];
@@ -1545,14 +1784,20 @@ fn vs_stellar_hydro(
       max_ndc = 0.095;
       alpha_out = 0.88;
       core_w = 0.95;
+      em_temp_k = 1.5e6;
+      em_uv = 1.6;
+      em_xr = 2.2;
+      em_rad = 1.9;
+      em_gam = 1.8;
     } else if (pop < -0.5) {
-      // Subtle translucent dark-matter halo tracer
+      // Subtle translucent dark-matter halo tracer (strictly electromagnetically dark under real EM bands!)
       col = vec3<f32>(0.24, 0.22, 0.62);
       world_r = sh.params.x * 1.45;
       min_ndc = 0.007;
       max_ndc = 0.032;
       alpha_out = 0.09;
       core_w = 0.12;
+      is_dark_matter = true;
     } else if (pop < 0.28) {
       // Warm golden central bulge stars
       col = mix(vec3<f32>(1.00, 0.72, 0.32), vec3<f32>(1.00, 0.92, 0.70), clamp(pop / 0.28, 0.0, 1.0)) * 1.25;
@@ -1561,6 +1806,7 @@ fn vs_stellar_hydro(
       max_ndc = 0.044;
       alpha_out = 0.34;
       core_w = 0.68;
+      em_temp_k = 4200.0;
     } else if (pop > 0.80) {
       // Star-forming magenta-pink H-II emission knots along spiral arms
       col = mix(vec3<f32>(1.00, 0.32, 0.68), vec3<f32>(0.64, 0.86, 1.00), clamp((pop - 0.80) / 0.20, 0.0, 1.0)) * 1.38;
@@ -1569,6 +1815,10 @@ fn vs_stellar_hydro(
       max_ndc = 0.052;
       alpha_out = 0.42;
       core_w = 0.72;
+      em_temp_k = 340.0;
+      em_uv = 1.65;
+      em_xr = 0.35;
+      em_rad = 1.15;
     } else {
       // Young sapphire-blue / ivory OB spiral-arm disk stars
       let t_arm = clamp((pop - 0.28) / 0.52, 0.0, 1.0);
@@ -1578,6 +1828,9 @@ fn vs_stellar_hydro(
       max_ndc = 0.042;
       alpha_out = 0.32;
       core_w = 0.58;
+      em_temp_k = mix(5800.0, 16000.0, t_arm);
+      em_uv = 0.45 + 0.75 * t_arm;
+      em_rad = 0.88;
     }
   } else if (astro_mode == 3u) {
     // Supergalactic FLRW 3D-FFT TreePM Cosmic Web (64 B = 4 vec4s: p0=[x,y,z,m] in Mpc, p1=[vx,vy,vz,overdensity])
@@ -1601,6 +1854,12 @@ fn vs_stellar_hydro(
     max_ndc = 0.048;
     alpha_out = clamp(sh.params.y * (0.28 + 0.92 * log_d), 0.05, 0.72);
     core_w = 0.25 + 0.68 * log_d;
+    // Live FLRW CMB T(z) = 2.7255 / aScale + virial ICM cluster X-rays + 21 cm H I cosmic filaments!
+    em_temp_k = 2.7255 / max(0.02, sh.extra.y);
+    em_xr = pow(log_d, 2.2) * 1.85;
+    em_rad = 0.25 + log_d * 0.95;
+    em_uv = smoothstep(0.65, 0.98, log_d) * 0.75;
+    em_gam = smoothstep(0.82, 0.99, log_d) * 1.10;
   } else {
     // Mode 4: Protoplanetary Protostar & Orbiting Rigid Planetesimal Embryo Spheres (32 B = 2 vec4s: [x,y,z,r], [r,g,b,kind])
     let cinfo = hydro_raw[base + 1u];
@@ -1610,6 +1869,19 @@ fn vs_stellar_hydro(
     max_ndc = select(0.075, 0.140, cinfo.w < 0.5);
     alpha_out = select(0.85, 0.96, cinfo.w < 0.5);
     core_w = select(0.72, 0.98, cinfo.w < 0.5);
+    let is_star_e = cinfo.w < 0.5;
+    em_temp_k = select(mix(110.0, 580.0, clamp(cinfo.x, 0.0, 1.0)), 4800.0, is_star_e);
+    em_uv = select(0.0, 0.68, is_star_e);
+    em_xr = select(0.0, 0.45, is_star_e);
+  }
+
+  if (fr.em_sensor.z > 0.5) {
+    if (is_dark_matter) {
+      col = vec3<f32>(0.0);
+      alpha_out = 0.0;
+    } else {
+      col = em_sensor_map_rgb(col, em_temp_k, em_uv, em_xr, em_rad, em_gam);
+    }
   }
 
   let clip_c = fr.vp * vec4<f32>(p_render, 1.0);
@@ -2060,7 +2332,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const mpmRenderUniformBuf = device.createBuffer({
-    size: 224,
+    size: 256,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const meltGridUniformBuf = device.createBuffer({
@@ -2350,6 +2622,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     toolIndicator = null,
     trackedOverlay = null,
     overlayMode = 0,
+    emSensor = null,
     lightTheme = false,
     wingsOverlay = null,
     xrOverlay = null,
@@ -2726,7 +2999,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         simScale * invRenderScale
       ];
 
-    // Pack FrameUniforms (352 B = 88 words)
+    // Pack FrameUniforms (368 B = 92 words)
+    const emVec = packEmSensorUniformVec4(emSensor);
     const ab = new ArrayBuffer(FRAME_UNIFORMS_BYTES);
     const f32 = new Float32Array(ab);
     const u32 = new Uint32Array(ab);
@@ -2755,6 +3029,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     f32[76] = simXform[0]; f32[77] = simXform[1]; f32[78] = simXform[2]; f32[79] = simXform[3];
     f32[80] = floorYRender; f32[81] = floorMinorRender; f32[82] = floorMajorRender; f32[83] = floorExtentRender;
     f32[84] = phaseMinX; f32[85] = phaseMinZ; f32[86] = phaseMajX; f32[87] = phaseMajZ;
+    f32[88] = emVec[0]; f32[89] = emVec[1]; f32[90] = emVec[2]; f32[91] = emVec[3];
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 
     if (!cachedSolidBg || cachedSolidKey?.b !== bodiesBuf || cachedSolidKey?.s !== subsBuf || cachedSolidKey?.m !== matBuf) {
@@ -2834,7 +3109,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     // Canonical ULG MLS-MPM Deforming/Fracturing Solids + Depth-Writing 3D Molten Isosurface!
     const wld = session?.world;
     if (wld?.hasMpm && wld.mpmCapacity > 0) {
-      const mru = new Float32Array(56);
+      const mru = new Float32Array(64);
       // Compose sim-chart -> render-chart transform into VP for MPM shaders when rendering off-lab scale!
       let mpmVp = vp;
       let mpmInvVp = invVp;
@@ -2862,6 +3137,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       mru[40] = envZen[0]; mru[41] = envZen[1]; mru[42] = envZen[2]; mru[43] = 0;
       mru[44] = envHor[0]; mru[45] = envHor[1]; mru[46] = envHor[2]; mru[47] = 0;
       mru[48] = envGnd[0]; mru[49] = envGnd[1]; mru[50] = envGnd[2]; mru[51] = 0;
+      mru[56] = emVec[0]; mru[57] = emVec[1]; mru[58] = emVec[2]; mru[59] = emVec[3];
       device.queue.writeBuffer(mpmRenderUniformBuf, 0, mru);
 
       const mg = wld.mpmMeltGrid;

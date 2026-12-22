@@ -25,7 +25,10 @@ import {
   GPU_BUFFER_USAGE
 } from './unifiedAbi.js';
 import { ULG_MATERIAL_PBR_WGSL } from '../../visualization/ulgMaterialPbrWgsl.js';
+import { buildEmSensorWgsl } from '../../visualization/ulgEmSpectrumWgsl.js';
 import { configureCompatibleWebGpuCanvas } from '../shared/webgpuCompat.js';
+
+const UNIFIED_RU_EM_SENSOR_WGSL = buildEmSensorWgsl('ru.em_sensor');
 
 export const ULG_UNIFIED_WORLD_RENDERER_SCHEMA = 'ulg.unified.world-renderer.v1';
 
@@ -451,6 +454,7 @@ export const UNIFIED_MPM_SOLID_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
+${UNIFIED_RU_EM_SENSOR_WGSL}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -461,6 +465,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  em_sensor: vec4<f32>, // x=log10LambdaMin, y=log10LambdaMax, z=active(0|1), w=gain (default 0 => bit-exact visible)
 };
 
 @group(0) @binding(0) var<uniform> ru: RenderUniforms;
@@ -659,6 +664,13 @@ fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @locatio
           + ulg_pbr_env_hemi(n, v, albedo, f0, metallic, roughness, ru.env0.xyz * li, ru.env1.xyz * li, ru.env2.xyz * li);
 
   col += ulg_planck_emission_lin(in.mstate.x);
+  if (ru.em_sensor.z > 0.5) {
+    let t_mpm = max(2.7, in.mstate.x);
+    let uv_m = smoothstep(2600.0, 9000.0, t_mpm) * 1.1;
+    let xr_m = smoothstep(9000.0, 26000.0, t_mpm) * 1.3;
+    let gam_m = select(0.0, 0.25 + smoothstep(500.0, 3500.0, t_mpm) * 0.85, (mat.nuc.y + mat.nuc.w) > 1.0e-30);
+    col = em_sensor_map_rgb(col, t_mpm, uv_m, xr_m, 0.0, gam_m);
+  }
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
 }
 `;
@@ -670,6 +682,7 @@ fn fs_mpm_solid(in: MpmVsOut, @builtin(front_facing) is_front: bool) -> @locatio
 export const UNIFIED_MELT_ISO_RENDER_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_RU_EM_SENSOR_WGSL}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -680,6 +693,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  em_sensor: vec4<f32>,
 };
 
 struct MeltGridUniform {
@@ -888,6 +902,12 @@ fn fs_melt_iso(in: MeltVsOut) -> MeltFragOut {
   let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
   let em_tone = em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
   col += em_tone;
+  if (ru.em_sensor.z > 0.5) {
+    let uv_m = smoothstep(2600.0, 9000.0, t_k) * 1.1;
+    let xr_m = smoothstep(9000.0, 26000.0, t_k) * 1.3;
+    let gam_m = select(0.0, 0.35 + smoothstep(600.0, 4000.0, t_k) * 0.95, (mat.nuc.y + mat.nuc.w) > 1.0e-30);
+    col = em_sensor_map_rgb(col, t_k, uv_m, xr_m, 0.0, gam_m);
+  }
   let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
   out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);
   out.depth = clamp(clip_h.z / max(1.0e-5, clip_h.w), 0.0, 0.999999);
@@ -904,6 +924,7 @@ export const UNIFIED_MPM_MELT_DROPLET_WGSL = /* wgsl */ `
 ${ULG_MATERIAL_PBR_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
+${UNIFIED_RU_EM_SENSOR_WGSL}
 
 struct RenderUniforms {
   vp: mat4x4<f32>,
@@ -914,6 +935,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  em_sensor: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> ru: RenderUniforms;
@@ -1052,6 +1074,13 @@ fn fs_mpm_melt_droplet(in: DropVsOut) -> DropFragOut {
   let em_raw = ulg_planck_emission_lin(in.center_t.w);
   let em_luma = max(1.0e-4, dot(em_raw, vec3<f32>(0.2126, 0.7152, 0.0722)));
   col += em_raw * (2.6 / (2.6 + em_luma)) * kirchhoff_eps;
+  if (ru.em_sensor.z > 0.5) {
+    let t_d = max(2.7, in.center_t.w);
+    let uv_m = smoothstep(2600.0, 9000.0, t_d) * 1.1;
+    let xr_m = smoothstep(9000.0, 26000.0, t_d) * 1.3;
+    let gam_m = select(0.0, 0.35 + smoothstep(600.0, 4000.0, t_d) * 0.95, (mat.nuc.y + mat.nuc.w) > 1.0e-30);
+    col = em_sensor_map_rgb(col, t_d, uv_m, xr_m, 0.0, gam_m);
+  }
 
   let clip_h = ru.vp * vec4<f32>(p_hit, 1.0);
   out.color = vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col)), 1.0);

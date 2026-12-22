@@ -1424,18 +1424,36 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
       }
     } else if (fc.prim.w > 0.5) {
-      // Open fluid / air cell: deposit real prompt radiation & vapor-fireball energy into FVM total energy cons1.x!
-      let rho_f = max(0.05, fc.cons0.x);
+      // Open fluid / air cell: deposit real prompt radiation, soft-X-ray fireball air absorption
+      // (NIST XCOM sea-level air mass attenuation for multi-keV nuclear fireball X-rays, strictly gated on
+      // prompt-supercritical fast flux phi1 > 1e16 so subcritical/U-238/steady-reactor air stays 0), and
+      // conserved vaporized-core metallic plasma mass + metal-oxide aerosol into FVM total energy cons1.x!
+      var rho_f = max(0.05, fc.cons0.x);
       let rho_h2o_f = max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w);
       let eos_mode_f = u32(round(grid.mode_p.x));
       let is_air_f = (eos_mode_f != 0u) || (rho_h2o_f < 1.0);
       let cv_f = select(4186.0, 717.5, is_air_f);
       let ke_f = 0.5 * dot(fc.cons0.yzw, fc.cons0.yzw) / rho_f;
-      let max_e_int = rho_f * cv_f * select(2200.0, 50000.0, is_air_f);
       let cur_e_int = max(0.0, fc.cons1.x - ke_f);
+
+      // Conserved vaporized metallic core mass + oxide aerosol expanding directly into adjacent open-air voxels
+      // during prompt supercritical flash vaporization (nb_q_sum > 1e8 W/m^3 -> T_core >> T_boil)
+      var drho_vap = 0.0;
+      if (is_air_f && grid.mode_p.y > 1000.0 && nb_q_sum > 1.0e8) {
+        let e_vap_nb = (nb_q_sum * (1.0 / 6.0)) * dt;
+        drho_vap = clamp(e_vap_nb / 1.8e6, 0.0, max(0.0, 180.0 - rho_f));
+        if (drho_vap > 0.0) {
+          rho_f = rho_f + drho_vap;
+          fc.cons0.x = rho_f;
+          fc.cons1.z = fc.cons1.z + drho_vap;
+          fc.aux.y = min(rho_f * 0.65, max(0.0, fc.aux.y) + drho_vap * 0.22);
+        }
+      }
+
+      let max_e_int = rho_f * cv_f * select(2200.0, 50000.0, is_air_f);
       let q_fluid_dep = q_rad_vol + select(0.0, q_vapor_fireball, is_air_f);
       let de_rad = clamp(q_fluid_dep * dt, 0.0, max(0.0, max_e_int - cur_e_int));
-      if (de_rad > 1.0e-3) {
+      if (de_rad > 1.0e-3 || drho_vap > 0.0) {
         let next_e_int = cur_e_int + de_rad;
         fc.cons1.x = ke_f + next_e_int;
         if (is_air_f) {

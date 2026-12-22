@@ -1495,3 +1495,41 @@ invariants:
       name: "hasLabCorePart"
     decision:
       path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-fvm-symmetric-cfl-face-limiter
+    kind: authority
+    severity: critical
+    incident: "At dt = 22..25 ms on supercritical open-air detonations, unsplit 6-neighbor explicit HLLC fluxes exceeded 3D CFL stability before supersonic substeps ramped up, causing density pileup to 1,200 kg/m^3, aerosol saturation to 1,020 kg/m^3, and Cartesian diamond blowups. Must apply a bit-symmetric per-face 3D CFL limiter (cfl_face_lim = min(1.0, 0.28 / (s_face_max * dt * inv_d))) preserving exact F(L->R) == -F(R->L) conservation and 1.000 subsonic parity."
+    config:
+      name: "cfl_face_lim"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+
+  - id: workshop-conserved-supercritical-radiative-fireball
+    kind: authority
+    severity: critical
+    incident: "Prompt-supercritical metallic excursions previously discarded >99.9% of fission energy at the 1.2 kg/m^3 * 50,000 K core air clamp (~2 MJ instead of ~100 TJ) and capped plumeAtBoundary at 56 m, leaving default dt=16.7 ms with a tiny 5 m puff that never reached 100 m..2 km test-range buildings. Must conserve the Gate 1 eFissJ Bethe-Tait vaporized-core radiative reservoir (radFireballState) isotropically across outer Schroeder levels with Berger-Colella buffer-ring continuity, dt-consistency across 5..25 ms, and strict zero activation on subcritical/U-238/contained assemblies."
+    config:
+      name: "radFireballState"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-schroeder-blast-structural-fracture
+    kind: authority
+    severity: critical
+    incident: "Buildings and vehicles 100 m..2 km from a multi-TJ supercritical blast previously remained unrealistically intact (sliding tens of meters as unbreakable rigid blocks) because step_voxel_fvm_fsi only coupled voxelized L0 faces with a 500 kN cap and mpm_spawn_melted_rigid only triggered on thermal T > T_melt. Must sample the finest covering Schroeder fluid level per body (schroeder_body_blast_fsi), apply Rankine-Hugoniot overpressure + dynamic wind + Gibson-Ashby/Kirchhoff Gate 1-2 structural fracture per sub-primitive and progressive body collapse, and spawn real tumbling multi-km 3D MPM rubble and glass shards."
+    config:
+      name: "schroeder_body_blast_fsi"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: shared-em-spectrum-sensor-dogfooding
+    kind: authority
+    severity: critical
+    incident: "Strict ULG Dogfooding (Rule 6): ULG Universes, ULG Workshop, and Unified MPM/Isosurface World Renderers must share ONE canonical overflow-safe Full-Spectrum EM Sensor spectral mapper (buildEmSensorWgsl in src/visualization/ulgEmSpectrumWgsl.js) and ONE strict-DOM dual-caret widget (mountEmSpectrumSensorWidget in src/demos/ulgEmSpectrumSensor.js) with bit-exact visible passthrough (em_sensor.z < 0.5) and zero innerHTML."
+    config:
+      name: "buildEmSensorWgsl"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+    forbidden_override:
+      pattern: "fn\\s+em_planck_response\\s*\\("

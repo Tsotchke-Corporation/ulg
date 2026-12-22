@@ -3,6 +3,11 @@
 // Pure JS (zero DOM dependencies) — shared by `ulgWorkshopDemo.js` and Node tests.
 // ============================================================================
 
+import {
+  formatEmSensorQueryParam,
+  parseEmSensorQueryParam
+} from '../../visualization/ulgEmSpectrumWgsl.js';
+
 export const WORKSHOP_CAMERA_MIN_DIST = 0.6;
 export const WORKSHOP_CAMERA_MAX_DIST = 48.0;
 export const WORKSHOP_CAMERA_ABS_MIN_DIST = 1e-16;
@@ -574,6 +579,9 @@ export function parseWorkshopUrlOptions(
   const rawScale = query.has('scale') ? query.get('scale') : hashParams.get('scale');
   const parsedScaleM = parseWorkshopScaleParam(rawScale);
 
+  const rawEm = query.has('em') ? query.get('em') : hashParams.get('em');
+  const parsedEmSensor = parseEmSensorQueryParam(rawEm);
+
   return {
     startEmpty,
     rawPreset: rawPreset == null ? null : String(rawPreset),
@@ -584,11 +592,13 @@ export function parseWorkshopUrlOptions(
     simDtSec: parsedDtS ?? WORKSHOP_SIM_DT_DEFAULT_S,
     hasCustomDt: parsedDtS !== null,
     workingScaleM: parsedScaleM ?? 1.0,
-    hasCustomScale: parsedScaleM !== null
+    hasCustomScale: parsedScaleM !== null,
+    emSensor: parsedEmSensor,
+    hasCustomEmSensor: Boolean(parsedEmSensor && parsedEmSensor.active)
   };
 }
 
-export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null, scaleM = null } = {}) {
+export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null } = {}) {
   const url = new URL(String(currentHref || 'http://localhost/workshop.html'));
   if (empty) {
     url.searchParams.delete('preset');
@@ -622,10 +632,18 @@ export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = f
       url.searchParams.delete('scale');
     }
   }
+  if (emSensor !== null && emSensor !== undefined) {
+    const emToken = formatEmSensorQueryParam(emSensor);
+    if (emToken) {
+      url.searchParams.set('em', emToken);
+    } else {
+      url.searchParams.delete('em');
+    }
+  }
   return url.toString();
 }
 
-export function buildWorkshopRelativePresetHref({ presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, baseSearch = '' } = {}) {
+export function buildWorkshopRelativePresetHref({ presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, baseSearch = '' } = {}) {
   const params = new URLSearchParams(String(baseSearch || ''));
   if (empty) {
     params.delete('preset');
@@ -657,6 +675,14 @@ export function buildWorkshopRelativePresetHref({ presetId = null, empty = false
       params.set('scale', safeScale.toExponential(2));
     } else {
       params.delete('scale');
+    }
+  }
+  if (emSensor !== null && emSensor !== undefined) {
+    const emToken = formatEmSensorQueryParam(emSensor);
+    if (emToken) {
+      params.set('em', emToken);
+    } else {
+      params.delete('em');
     }
   }
   const qs = params.toString();

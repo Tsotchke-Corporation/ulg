@@ -176,15 +176,90 @@
       .right-dock { border-left: 1px solid var(--border); }
       .right-dock[data-mode="simulate"] .drawer-hdr { order: -5; }
       .right-dock[data-mode="simulate"] #right-dock-tabs { order: -4; }
-      .right-dock[data-mode="simulate"] #card-law-graph { order: -3; }
+      .right-dock[data-mode="simulate"] #card-law-graph,
+      .right-dock[data-mode="simulate"] #card-em-sensor { order: -3; }
       .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
       .right-dock[data-mode="simulate"] #card-tools { order: -1; }
       .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
       .right-dock[data-mode="simulate"] #card-eshkol-live-law { order: 1; }
       .dock-tabs {
-        display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex-shrink: 0;
       }
-      .dock-tabs .btn { font-size: 10.5px; padding: 4px 6px; min-height: 26px; }
+      .dock-tabs .btn { font-size: 10px; padding: 4px 5px; min-height: 26px; }
+      .ulg-em-widget { display: flex; flex-direction: column; gap: 6px; }
+      .ulg-em-head {
+        display: flex; justify-content: space-between; align-items: center; gap: 6px;
+        font-family: ui-monospace, monospace; font-size: 10px;
+      }
+      .ulg-em-readout { color: var(--cyan); font-weight: 700; line-height: 1.3; }
+      .ulg-em-track {
+        position: relative; height: 28px; border-radius: 7px;
+        background: linear-gradient(90deg,
+          #3b0764 0%, #6d28d9 16%, #2563eb 34%,
+          #06b6d4 46%, #22c55e 48.5%, #eab308 50%, #ef4444 51.5%,
+          #991b1b 64%, #78350f 78%, #1e293b 100%);
+        border: 1px solid var(--border); user-select: none; touch-action: none; cursor: pointer;
+      }
+      .ulg-em-window {
+        position: absolute; top: 2px; bottom: 2px; border-radius: 4px;
+        background: linear-gradient(90deg, rgba(139,92,246,0.78), rgba(56,189,248,0.78), rgba(34,197,94,0.78), rgba(250,204,21,0.78), rgba(239,68,68,0.82));
+        border: 1.5px solid #ffffff; box-shadow: 0 0 10px rgba(56, 189, 248, 0.5); cursor: grab;
+      }
+      .ulg-em-caret {
+        position: absolute; top: -4px; bottom: -4px; width: 14px; margin-left: -7px;
+        border-radius: 5px; background: #f8fafc; border: 2px solid #0284c7;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); cursor: ew-resize;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 9px; color: #0f172a; font-weight: 900;
+      }
+      .ulg-em-ticks {
+        display: flex; justify-content: space-between;
+        font-family: ui-monospace, monospace; font-size: 8.5px; color: var(--muted);
+      }
+      .ulg-em-tick-vis { color: var(--accent); font-weight: 700; }
+      .ulg-em-section-label {
+        font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+      }
+      .ulg-em-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+      .ulg-em-presets button {
+        appearance: none; border: 1px solid var(--border); background: rgba(12, 22, 36, 0.85);
+        color: var(--text); font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 700;
+        padding: 4px 7px; border-radius: 5px; cursor: pointer;
+      }
+      .ulg-em-presets button:hover, .ulg-em-presets button.active {
+        border-color: var(--cyan); background: rgba(56, 189, 248, 0.24); color: #ffffff;
+      }
+      .ulg-em-gain-row { display: flex; flex-direction: column; gap: 3px; }
+      .ulg-em-gain-head {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
+      }
+      .ulg-em-gain-val { color: var(--text); font-weight: 700; }
+      .ulg-em-tip {
+        font-size: 9.5px; line-height: 1.4; color: var(--muted);
+        background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border); border-radius: 6px; padding: 6px 7px;
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-presets button,
+      html[data-ulg-theme="paper"] .ulg-em-presets button,
+      html[data-ulg-theme-mode="light"] .ulg-em-presets button {
+        background: rgba(255, 254, 250, 0.94); color: var(--text);
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-presets button.active,
+      html[data-ulg-theme="paper"] .ulg-em-presets button.active,
+      html[data-ulg-theme-mode="light"] .ulg-em-presets button.active {
+        background: rgba(14, 111, 140, 0.16); border-color: #0e6f8c; color: #0f172a;
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-tip,
+      html[data-ulg-theme="paper"] .ulg-em-tip,
+      html[data-ulg-theme-mode="light"] .ulg-em-tip {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .hud-chip.hud-em {
+        pointer-events: auto; cursor: pointer;
+      }
+      .hud-chip.hud-em.active {
+        border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+      }
       .law-graph-legend {
         display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
         font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
@@ -820,6 +895,7 @@
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
             <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
             <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
+            <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
             <div id="hud-fps" class="hud-chip">READY</div>
             <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
             <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
@@ -864,7 +940,12 @@
           <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Inspector View">
             <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Inspector</button>
             <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Law Graph</span><span id="tab-law-count" class="badge">0/12</span></button>
+            <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
           </div>
+          <section id="card-em-sensor" class="card hidden" role="tabpanel" aria-label="Full-Spectrum EM Sensor Stack">
+            <h3><span>🌈 Full-Spectrum EM Sensor</span><span id="em-card-badge" class="badge">VIS</span></h3>
+            <div id="workshop-em-sensor-mount"></div>
+          </section>
           <section id="card-law-graph" class="card hidden" role="tabpanel" aria-label="Entity Law Graph">
             <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
             <div class="law-graph-legend">

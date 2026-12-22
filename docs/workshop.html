@@ -234,9 +234,49 @@
         font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
       }
       .ulg-em-gain-val { color: var(--text); font-weight: 700; }
+      .ulg-em-fieldlines {
+        display: flex; flex-direction: column; gap: 4px;
+        padding: 6px 7px; border-radius: 6px;
+        border: 1px solid var(--border); background: rgba(12, 22, 36, 0.55);
+      }
+      .ulg-em-fl-row {
+        display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+      }
+      .ulg-em-fl-toggle {
+        display: flex; align-items: center; gap: 5px; cursor: pointer;
+        font-size: 10px; font-weight: 700; color: var(--text); font-family: ui-monospace, monospace;
+      }
+      .ulg-em-fl-modes { display: flex; gap: 3px; }
+      .ulg-em-fl-modes button {
+        appearance: none; border: 1px solid var(--border); background: rgba(12, 22, 36, 0.85);
+        color: var(--muted); font-family: ui-monospace, monospace; font-size: 9px; font-weight: 700;
+        padding: 2px 6px; border-radius: 4px; cursor: pointer;
+      }
+      .ulg-em-fl-modes button:hover, .ulg-em-fl-modes button.active {
+        border-color: var(--cyan); background: rgba(56, 189, 248, 0.24); color: #ffffff;
+      }
+      .ulg-em-fl-legend {
+        font-size: 9px; line-height: 1.3; color: var(--muted); font-family: ui-monospace, monospace;
+      }
+      .ulg-em-fl-legend.active { color: var(--cyan); }
       .ulg-em-tip {
         font-size: 9.5px; line-height: 1.4; color: var(--muted);
         background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border); border-radius: 6px; padding: 6px 7px;
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-fieldlines,
+      html[data-ulg-theme="paper"] .ulg-em-fieldlines,
+      html[data-ulg-theme-mode="light"] .ulg-em-fieldlines {
+        background: rgba(14, 111, 140, 0.05);
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-fl-modes button,
+      html[data-ulg-theme="paper"] .ulg-em-fl-modes button,
+      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button {
+        background: rgba(255, 254, 250, 0.94); color: var(--text);
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-fl-modes button.active,
+      html[data-ulg-theme="paper"] .ulg-em-fl-modes button.active,
+      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button.active {
+        background: rgba(14, 111, 140, 0.16); border-color: #0e6f8c; color: #0f172a;
       }
       html[data-ulg-theme="paper-light"] .ulg-em-presets button,
       html[data-ulg-theme="paper"] .ulg-em-presets button,
@@ -954,7 +994,7 @@
         .ws-mp-stats-grid { grid-template-columns: repeat(2, 1fr); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-BeniQlHp.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-DDUXCpCh.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>

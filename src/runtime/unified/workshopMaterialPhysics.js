@@ -61,9 +61,9 @@ import {
 
 export const ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA = 'ulg.workshop.material-physics-bank.v1';
 
-// 10 x vec4<f32> = 40 floats = 160 bytes per material row (16-byte aligned for WebGPU)
-export const WORKSHOP_MAT_ROW_FLOATS = 40;
-export const WORKSHOP_MAT_ROW_BYTES = 160;
+// 11 x vec4<f32> = 44 floats = 176 bytes per material row (16-byte aligned for WebGPU)
+export const WORKSHOP_MAT_ROW_FLOATS = 44;
+export const WORKSHOP_MAT_ROW_BYTES = 176;
 export const MAX_WORKSHOP_MATERIALS = 64;
 
 const N_AVOGADRO = 6.02214076e23;
@@ -123,7 +123,7 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'SiC', label: 'Silicon Carbide (SiC)', category: 'insulator' })
 ]);
 
-// Shared WGSL struct matching `WORKSHOP_MAT_ROW_FLOATS = 40` (10 x vec4<f32> = 160 B)
+// Shared WGSL struct matching `WORKSHOP_MAT_ROW_FLOATS = 44` (11 x vec4<f32> = 176 B)
 export const WORKSHOP_MAT_ROW_WGSL = /* wgsl */ `
 struct WorkshopMatRow {
   mech: vec4<f32>,    // x = rho_solid (kg/m^3), y = youngs_eff_norm, z = pugh_ratio, w = yield_stress_norm
@@ -136,6 +136,7 @@ struct WorkshopMatRow {
   em1: vec4<f32>,     // x = m_sat_t (remanent B_r max in T), y = curie_t_k, z = rel_mu, w = chi_mag
   nuc0: vec4<f32>,    // x = macro_sig_f1 (1/m), y = macro_sig_f2 (1/m), z = macro_sig_a1 (1/m), w = macro_sig_a2 (1/m)
   nuc1: vec4<f32>,    // x = macro_sig_s12 (1/m), y = nu_fiss, z = e_fiss_j, w = inv_3d_transport (1/m)
+  fus: vec4<f32>,     // x = n_D/n_e, y = n_T/n_e, z = n_He3/n_e, w = condensed_ne_e20 (10^20 m^-3; 0 if non-fusing)
 };
 `;
 
@@ -1297,6 +1298,19 @@ export function buildWorkshopMaterialGpuBank(materialKeys = []) {
     packed[o + 37] = m.nuclear.nuFiss;
     packed[o + 38] = m.nuclear.eFissJ;
     packed[o + 39] = m.nuclear.macroSigTr;
+    // [10] fus: Gate 1 light-isotope fusion fuel ratios relative to plasma electron density n_e
+    const fus = deriveMaterialFusionFuelFractions(m);
+    const invZOverA = fus.meanIonMassAmu / Math.max(1.0, fus.avgZ);
+    const xD = fus.isFusionFuel ? clamp((fus.fD / 2.014102) * invZOverA, 0.0, 1.0) : 0.0;
+    const xT = fus.isFusionFuel ? clamp((fus.fT / 3.016049) * invZOverA, 0.0, 1.0) : 0.0;
+    const xHe3 = fus.isFusionFuel ? clamp((fus.fHe3 / 3.016029) * invZOverA, 0.0, 1.0) : 0.0;
+    const neCondE20 = fus.isFusionFuel
+      ? clamp((Math.max(1.0, m.rhoSolid) * fus.avgZ) / (Math.max(1.0, fus.meanIonMassAmu) * 1.6605391e-7), 0.1, 1.0e9)
+      : 0.0;
+    packed[o + 40] = xD;
+    packed[o + 41] = xT;
+    packed[o + 42] = xHe3;
+    packed[o + 43] = neCondE20;
   }
 
   return Object.freeze({

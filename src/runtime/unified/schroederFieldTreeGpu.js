@@ -434,7 +434,9 @@ fn schroeder_restrict_em(@builtin(global_invocation_id) gid: vec3<u32>) {
   var w_tot = 0.0;
   var b_acc = vec4<f32>(0.0);
   var j_acc = vec4<f32>(0.0);
-  var t_acc = vec4<f32>(0.0);
+  var t_acc = vec3<f32>(0.0);
+  var best_ne = 0.0;
+  var best_fuel_code = 0.0;
   for (var sz = i0.z; sz <= i1.z; sz = sz + 1i) {
     let oz = max(0.0, min(d1.z, cp.src_min.z + f32(sz + 1i) * cp.src_dx.z) - max(d0.z, cp.src_min.z + f32(sz) * cp.src_dx.z));
     if (oz <= 0.0) { continue; }
@@ -449,7 +451,11 @@ fn schroeder_restrict_em(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ec = em_atlas[sc_idx(src_slot, u32(sx), u32(sy), u32(sz))];
         b_acc = b_acc + ec.b_psi * ov;
         j_acc = j_acc + ec.j_eta * ov;
-        t_acc = t_acc + ec.te_ti * ov;
+        t_acc = t_acc + ec.te_ti.xyz * ov;
+        if (ec.te_ti.z > best_ne) {
+          best_ne = ec.te_ti.z;
+          best_fuel_code = ec.te_ti.w;
+        }
       }
     }
   }
@@ -459,7 +465,7 @@ fn schroeder_restrict_em(@builtin(global_invocation_id) gid: vec3<u32>) {
   var out_e: UnifiedEmCell;
   out_e.b_psi = b_acc * inv_w;
   out_e.j_eta = j_acc * inv_w;
-  out_e.te_ti = t_acc * inv_w;
+  out_e.te_ti = vec4<f32>(t_acc * inv_w, best_fuel_code);
   em_atlas[dst_idx] = out_e;
 }
 

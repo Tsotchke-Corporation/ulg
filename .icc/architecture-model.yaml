@@ -1617,3 +1617,47 @@ invariants:
       path: "src/runtime/unified/workshopPeerComputeMultiplayer.js"
     forbidden_override:
       pattern: "ort-wasm|onnxruntime|wllama"
+
+  - id: workshop-em-plasma-spitzer-faraday-ohmic-pinch-fusion
+    kind: authority
+    severity: critical
+    incident: "EM/MHD previously failed to emergently trigger fusion because PCG ignored Spitzer plasma conductivity (leaving ionized gas insulating), Faraday -dA/dt and |dB|/(mu0*L) inductive drive were absent, Ohmic heating and reversible Lorentz magnetic pinch did not heat plasma from cold-start (20 eV) or break down Gate-1 light isotopes (H@H-2, H@H-3, He@He-3, 6LiD), and Bosch-Hale fusion only ran on hardcoded 12 keV dt_plasma cavities. Must couple live effective_voxel_sigma into AMG-PCG, compute 1st-Law Lenz-conserved Ohmic + ion-acoustic anomalous heating, reversible Bennett/adiabatic pinch compression, race-free diffusive isotope mixing, and multi-fuel Eshkol Chebyshev Bosch-Hale fusion strictly from Gate-1 voxel composition with zero preset checks or role tags."
+    config:
+      name: "effective_voxel_sigma"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
+    forbidden_override:
+      pattern: "preset\\s*===\\s*['\"]fusion-tokamak|role:\\s*['\"]fusion-core"
+
+  - id: workshop-em-two-way-fvm-mpm-coupling
+    kind: authority
+    severity: high
+    incident: "EM/MHD previously solved J and B in an isolated voxel buffer without injecting Lorentz J x B momentum or Ohmic heating into Compressible Multiphase FVM or MLS-MPM continuum solvers. Must execute GPU couple_voxel_fvm_em_mhd and mpm_couple_em_mhd passes gated strictly on live EM activity while staying <= 7 storage buffers per compute stage."
+    config:
+      name: "couple_voxel_fvm_em_mhd"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+    forbidden_override:
+      pattern: "preset\\s*===\\s*['\"]fusion-tokamak"
+
+  - id: workshop-icf-external-coil-maglif-ohmic-pinch
+    kind: authority
+    severity: critical
+    incident: "Capsule-scale radiationHydroFusionGpu previously ignored external Biot-Savart coils and magnets, could not ignite pure-EM pinch fusion without X-rays, and lacked MagLIF Ohmic preheat and full 3D J x B Lorentz pinch acceleration. Must compile exact analytical externalEm coil/magnet fields in workshopAssemblyCompiler.js and evolve eval_ext_coil_b_field, 3D J = curl(B)/mu0, Spitzer+anomalous Ohmic heating, and Lorentz pinch acceleration in radiationHydroFusionGpu.js with zero role tags or preset branches."
+    config:
+      name: "eval_ext_coil_b_field"
+    decision:
+      path: "src/runtime/unified/operators/radiationHydroFusionGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"]maglif-coil|preset\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-em-field-lines-gpu-streamlines
+    kind: authority
+    severity: high
+    incident: "EM field line visualization in Workshop must be toggled directly from the shared strict-DOM EM component (mountEmSpectrumSensorWidget) and traced zero-copy on GPU via em_trace_field_lines directly from live session.emBuf or capsule ICF hydroGridBuf (B and J vectors) with zero hardcoded dipole curves and zero innerHTML."
+    config:
+      name: "em_trace_field_lines"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+    forbidden_override:
+      pattern: "innerHTML\\s*="

@@ -37,7 +37,7 @@ import {
   UNIFIED_MELT_ISO_RENDER_WGSL,
   UNIFIED_MPM_MELT_DROPLET_WGSL
 } from '../runtime/unified/unifiedWorldRenderer.js';
-import { WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
+import { WORKSHOP_MAT_ROW_BYTES, WORKSHOP_MAT_ROW_WGSL } from '../runtime/unified/workshopMaterialPhysics.js';
 import { buildSymmetricGearProfile2D } from '../runtime/unified/workshopMeshPpfGpu.js';
 import {
   buildWingsRenderBuffers,
@@ -2117,6 +2117,197 @@ fn fs_overlay(in: OvOut) -> @location(0) vec4<f32> {
 }
 `;
 
+// Zero-Copy 100% GPU-Native 3D EM Field Lines Tracer (RK2 forward+backward streamlines + directional arrowheads)
+// Reads live GPU vector fields directly from EITHER macroscopic `session.emBuf` (UnifiedEmCell, stride=3, b=0, j=1)
+// OR capsule-scale ICF/MagLIF `hydroGridBuf` (stride=4, b=2, j=3) with strictly 2 storage buffers and @workgroup_size(64).
+const EM_FL_SEEDS_X = 8;
+const EM_FL_SEEDS_Y = 6;
+const EM_FL_SEEDS_Z = 8;
+const EM_FL_SEEDS_PER_FIELD = EM_FL_SEEDS_X * EM_FL_SEEDS_Y * EM_FL_SEEDS_Z; // 384
+const EM_FL_MAX_STREAMS = EM_FL_SEEDS_PER_FIELD * 2; // 768 (B + J)
+const EM_FL_SEGS_PER_STREAM = 30; // 14 fwd + 14 bwd + 2 arrowhead wings
+const EM_FL_VERTS_PER_STREAM = EM_FL_SEGS_PER_STREAM * 2; // 60 vertices (28 B each -> overlayLinePipe)
+const EM_FL_FLOATS_PER_VERT = 7;
+
+const WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL = /* wgsl */ `
+struct EmFieldLineParams {
+  dims: vec4<u32>,         // x=nx, y=ny, z=nz, w=stride_vec4 (3=UnifiedEmCell, 4=IcfHydroGrid)
+  seeds: vec4<u32>,        // x=sx, y=sy, z=sz, w=flags (bit0=B, bit1=J, bits2..3=b_off, bits4..5=j_off)
+  dom_min: vec4<f32>,      // xyz=domain_min_local, w=step_len_local
+  dom_span: vec4<f32>,     // xyz=domain_span_local, w=time_s
+  render_xform: vec4<f32>, // xyz=(simOrigin - renderOrigin)*invRenderScale, w=simScale*invRenderScale
+  style: vec4<f32>,        // x=b_min_thresh, y=j_min_thresh, z=light_theme(0/1), w=arrow_len_local
+};
+
+@group(0) @binding(0) var<uniform> fp: EmFieldLineParams;
+@group(0) @binding(1) var<storage, read> em_field_src: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> out_verts: array<f32>;
+
+fn em_fl_sample(p_loc: vec3<f32>, vec_off: u32) -> vec3<f32> {
+  let nx = fp.dims.x;
+  let ny = fp.dims.y;
+  let nz = fp.dims.z;
+  let stride = fp.dims.w;
+  let u = ((p_loc - fp.dom_min.xyz) / max(fp.dom_span.xyz, vec3<f32>(1.0e-9)))
+    * vec3<f32>(f32(nx), f32(ny), f32(nz)) - vec3<f32>(0.5);
+  let ix0 = u32(clamp(floor(u.x), 0.0, f32(nx - 1u)));
+  let iy0 = u32(clamp(floor(u.y), 0.0, f32(ny - 1u)));
+  let iz0 = u32(clamp(floor(u.z), 0.0, f32(nz - 1u)));
+  let ix1 = min(nx - 1u, ix0 + 1u);
+  let iy1 = min(ny - 1u, iy0 + 1u);
+  let iz1 = min(nz - 1u, iz0 + 1u);
+  let fx = clamp(u.x - f32(ix0), 0.0, 1.0);
+  let fy = clamp(u.y - f32(iy0), 0.0, 1.0);
+  let fz = clamp(u.z - f32(iz0), 0.0, 1.0);
+
+  let c000 = em_field_src[((iz0 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
+  let c100 = em_field_src[((iz0 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
+  let c010 = em_field_src[((iz0 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
+  let c110 = em_field_src[((iz0 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
+  let c001 = em_field_src[((iz1 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
+  let c101 = em_field_src[((iz1 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
+  let c011 = em_field_src[((iz1 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
+  let c111 = em_field_src[((iz1 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
+
+  let c00 = mix(c000, c100, fx);
+  let c10 = mix(c010, c110, fx);
+  let c01 = mix(c001, c101, fx);
+  let c11 = mix(c011, c111, fx);
+  return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+}
+
+fn em_fl_write_seg(base_v: u32, p0_loc: vec3<f32>, p1_loc: vec3<f32>, c0: vec4<f32>, c1: vec4<f32>) {
+  let r0 = p0_loc * fp.render_xform.w + fp.render_xform.xyz;
+  let r1 = p1_loc * fp.render_xform.w + fp.render_xform.xyz;
+  let o0 = base_v * 7u;
+  out_verts[o0 + 0u] = r0.x; out_verts[o0 + 1u] = r0.y; out_verts[o0 + 2u] = r0.z;
+  out_verts[o0 + 3u] = c0.x; out_verts[o0 + 4u] = c0.y; out_verts[o0 + 5u] = c0.z; out_verts[o0 + 6u] = c0.w;
+  let o1 = (base_v + 1u) * 7u;
+  out_verts[o1 + 0u] = r1.x; out_verts[o1 + 1u] = r1.y; out_verts[o1 + 2u] = r1.z;
+  out_verts[o1 + 3u] = c1.x; out_verts[o1 + 4u] = c1.y; out_verts[o1 + 5u] = c1.z; out_verts[o1 + 6u] = c1.w;
+}
+
+fn em_fl_color(mag: f32, is_j: bool, phase_t: f32, taper: f32) -> vec4<f32> {
+  let is_light = fp.style.z > 0.5;
+  let pulse = 0.80 + 0.20 * sin(phase_t * 6.2831853 - fp.dom_span.w * 4.2);
+  if (!is_j) {
+    let t = clamp((log(max(1.0e-5, mag)) * 0.43429448 + 5.0) / 7.5, 0.0, 1.0);
+    let col_dark = mix(vec3<f32>(0.08, 0.78, 0.98), vec3<f32>(1.0, 0.88, 0.36), smoothstep(0.15, 0.92, t));
+    let col_light = mix(vec3<f32>(0.02, 0.45, 0.70), vec3<f32>(0.78, 0.36, 0.04), smoothstep(0.15, 0.92, t));
+    let rgb = select(col_dark, col_light, is_light) * select(pulse, 0.92 + 0.08 * pulse, is_light);
+    let a = clamp((0.36 + 0.54 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.95);
+    return vec4<f32>(rgb, a);
+  }
+  let t = clamp((log(max(1.0, mag)) * 0.43429448 - 0.5) / 8.5, 0.0, 1.0);
+  let col_dark = mix(vec3<f32>(0.90, 0.28, 0.96), vec3<f32>(1.0, 0.76, 0.22), smoothstep(0.15, 0.92, t));
+  let col_light = mix(vec3<f32>(0.68, 0.08, 0.56), vec3<f32>(0.84, 0.30, 0.04), smoothstep(0.15, 0.92, t));
+  let rgb = select(col_dark, col_light, is_light) * select(pulse, 0.92 + 0.08 * pulse, is_light);
+  let a = clamp((0.36 + 0.54 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.95);
+  return vec4<f32>(rgb, a);
+}
+
+@compute @workgroup_size(64)
+fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let sx = fp.seeds.x;
+  let sy = fp.seeds.y;
+  let sz = fp.seeds.z;
+  let per_field = sx * sy * sz;
+  let flags = fp.seeds.w;
+  let do_b = (flags & 1u) != 0u;
+  let do_j = (flags & 2u) != 0u;
+  let total_streams = select(per_field, per_field * 2u, do_b && do_j);
+  let sid = gid.x;
+  if (sid >= total_streams) { return; }
+
+  let is_j = select(!do_b, sid >= per_field, do_b && do_j);
+  let local_id = select(sid, sid - per_field, do_b && do_j && is_j);
+  let iz = local_id / (sx * sy);
+  let rem = local_id - iz * (sx * sy);
+  let iy = rem / sx;
+  let ix = rem - iy * sx;
+
+  let b_off = (flags >> 2u) & 3u;
+  let j_off = (flags >> 4u) & 3u;
+  let vec_off = select(b_off, j_off, is_j);
+  let thresh = select(fp.style.x, fp.style.y, is_j);
+
+  // Subtle spatial offset between B and J seed lattices when both are visible so lines never overlap identically
+  let j_jitter = select(vec3<f32>(0.0), vec3<f32>(0.22, 0.22, 0.22), is_j && do_b);
+  let u_seed = (vec3<f32>(f32(ix), f32(iy), f32(iz)) + vec3<f32>(0.5) + j_jitter)
+    / vec3<f32>(f32(sx), f32(sy), f32(sz));
+  let u_clamped = clamp(vec3<f32>(0.07) + u_seed * 0.86, vec3<f32>(0.05), vec3<f32>(0.95));
+  let p0 = fp.dom_min.xyz + u_clamped * fp.dom_span.xyz;
+  let dom_max = fp.dom_min.xyz + fp.dom_span.xyz;
+  let base_stream_v = sid * 60u;
+
+  let f_seed = em_fl_sample(p0, vec_off);
+  let m_seed = length(f_seed);
+  if (!(m_seed >= thresh)) {
+    let zc = vec4<f32>(0.0);
+    for (var k = 0u; k < 30u; k = k + 1u) {
+      em_fl_write_seg(base_stream_v + k * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zc, zc);
+    }
+    return;
+  }
+
+  let step_len = max(1.0e-7, fp.dom_min.w);
+  let zero_c = vec4<f32>(0.0);
+
+  // Trace 14 RK2 midpoint segments forward (+F) and 14 backward (-F)
+  for (var dir_i = 0u; dir_i < 2u; dir_i = dir_i + 1u) {
+    let dir_sign = select(1.0, -1.0, dir_i == 1u);
+    var p = p0;
+    var alive = true;
+    for (var s = 0u; s < 14u; s = s + 1u) {
+      let seg_idx = dir_i * 14u + s;
+      if (!alive) {
+        em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
+        continue;
+      }
+      let f0 = em_fl_sample(p, vec_off);
+      let m0 = length(f0);
+      if (!(m0 >= thresh * 0.35)) {
+        alive = false;
+        em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
+        continue;
+      }
+      let d0 = (f0 / m0) * dir_sign;
+      let p_mid = p + d0 * (0.5 * step_len);
+      let f1 = em_fl_sample(p_mid, vec_off);
+      let m1 = length(f1);
+      let d1 = select(d0, (f1 / max(1.0e-20, m1)) * dir_sign, m1 >= thresh * 0.25);
+      let p_next = p + d1 * step_len;
+      let in_box = all(p_next >= fp.dom_min.xyz) && all(p_next <= dom_max);
+      if (!in_box) {
+        alive = false;
+        em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
+        continue;
+      }
+      let taper0 = 1.0 - f32(s) / 14.5;
+      let taper1 = 1.0 - f32(s + 1u) / 14.5;
+      let ph0 = dir_sign * f32(s) * 0.16;
+      let ph1 = dir_sign * f32(s + 1u) * 0.16;
+      let c0 = em_fl_color(m0, is_j, ph0, taper0);
+      let c1 = em_fl_color(max(m0 * 0.5, m1), is_j, ph1, taper1);
+      em_fl_write_seg(base_stream_v + seg_idx * 2u, p, p_next, c0, c1);
+      p = p_next;
+    }
+  }
+
+  // Directional polarity chevron arrowhead at seed midpoint p0 pointing along +F/|F|
+  let t_hat = f_seed / m_seed;
+  let ref_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(t_hat.y) > 0.85);
+  let perp = normalize(cross(t_hat, ref_up));
+  let alen = max(1.0e-7, fp.style.w);
+  let tip = p0 + t_hat * (0.45 * alen);
+  let wing_a = tip - t_hat * alen + perp * (0.46 * alen);
+  let wing_b = tip - t_hat * alen - perp * (0.46 * alen);
+  let ca = em_fl_color(m_seed * 1.4, is_j, 0.0, 1.0);
+  em_fl_write_seg(base_stream_v + 56u, tip, wing_a, ca, ca);
+  em_fl_write_seg(base_stream_v + 58u, tip, wing_b, ca, ca);
+}
+`;
+
 export function createWorkshopRendererWebGpu(device, canvas) {
   const context = canvas.getContext('webgpu');
   const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: false });
@@ -2451,7 +2642,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
   const buildMatBuf = device.createBuffer({
-    size: 64 * 160,
+    size: 64 * WORKSHOP_MAT_ROW_BYTES,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
 
@@ -2538,6 +2729,25 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let xrOverlayLineCap = 0;
   let xrOverlayFaceBuf = null;
   let xrOverlayFaceCap = 0;
+
+  // Zero-Copy GPU 3D EM Field Lines compute tracer (writes directly into overlayLinePipe-compatible vertex buffer!)
+  const emFieldLinesMod = device.createShaderModule({ label: 'ulg-ws-em-field-lines-wgsl', code: WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL });
+  const emFieldLinesPipe = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module: emFieldLinesMod, entryPoint: 'em_trace_field_lines' }
+  });
+  const emFieldLineUniformBuf = device.createBuffer({
+    label: 'ulg-ws-em-field-line-uniforms',
+    size: 96,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const emFieldLineVertsBuf = device.createBuffer({
+    label: 'ulg-ws-em-field-line-verts',
+    size: EM_FL_MAX_STREAMS * EM_FL_VERTS_PER_STREAM * EM_FL_FLOATS_PER_VERT * 4,
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.VERTEX
+  });
+  let cachedEmFlSrcBuf = null;
+  let cachedEmFlBg = null;
 
   function uploadOverlayBuf(slot, data) {
     if (!data || data.byteLength === 0) return null;
@@ -2717,6 +2927,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     trackedOverlay = null,
     overlayMode = 0,
     emSensor = null,
+    emFieldLines = null,
     lightTheme = false,
     wingsOverlay = null,
     xrOverlay = null,
@@ -2785,7 +2996,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const buildExtraSubs = [];
 
     if (!session && compiled) {
-      const mBytes = Math.min(compiled.materialBank.packed.byteLength, 64 * 160);
+      const mBytes = Math.min(compiled.materialBank.packed.byteLength, 64 * WORKSHOP_MAT_ROW_BYTES);
       if (mBytes > 0) device.queue.writeBuffer(buildMatBuf, 0, compiled.materialBank.packed.buffer, compiled.materialBank.packed.byteOffset, mBytes);
       if (!useDirectRenderChartBuild) {
         const bBytes = Math.min(compiled.bodiesPacked.byteLength, MAX_WORKSHOP_BODIES * WORKSHOP_BODY_BYTES);
@@ -3356,7 +3567,88 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const hasWingsOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
     const hasXrOverlays = xrOvLineVertCount > 0 || xrOvFaceVertCount > 0;
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
-    if (transDraws.length > 0 || hasStellarHydro || hasIcfHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
+
+    // Zero-Copy GPU 3D EM Field Lines Compute Pass (when toggled ON in the EM component!)
+    let emFieldLineVertCount = 0;
+    if (Boolean(emFieldLines?.enabled) && session) {
+      const flMode = emFieldLines.mode === 'b' || emFieldLines.mode === 'j' ? emFieldLines.mode : 'both';
+      const doB = flMode === 'b' || flMode === 'both';
+      const doJ = flMode === 'j' || flMode === 'both';
+      const useIcfMhd = Boolean(hasIcfHydro && typeof icfObj.getHydroGridBuffer === 'function' && icfObj.getHydroGridBuffer());
+      const flSrcBuf = useIcfMhd ? icfObj.getHydroGridBuffer() : (session.emBuf || null);
+      if (flSrcBuf && (doB || doJ)) {
+        let nxFl = 1; let nyFl = 1; let nzFl = 1; let strideVec4 = 3;
+        let bOff = 0; let jOff = 1;
+        let domMinX = 0; let domMinY = 0; let domMinZ = 0;
+        let spanX = 1; let spanY = 1; let spanZ = 1;
+        let xfOx = 0; let xfOy = 0; let xfOz = 0; let xfScale = 1;
+        if (useIcfMhd) {
+          const icfCfg = icfObj.config;
+          const gd = icfObj.gridDim || 32;
+          const bh = icfObj.boxHalfSim || 1.65;
+          nxFl = gd; nyFl = gd; nzFl = gd; strideVec4 = 4; bOff = 2; jOff = 3;
+          domMinX = -bh; domMinY = -bh; domMinZ = -bh;
+          spanX = 2.0 * bh; spanY = 2.0 * bh; spanZ = 2.0 * bh;
+          const rM = Math.max(1e-9, icfCfg.radiusM || 1.2e-3);
+          xfOx = (icfCfg.originM[0] - renderOrigin[0]) * invRenderScale;
+          xfOy = (icfCfg.originM[1] - renderOrigin[1]) * invRenderScale;
+          xfOz = (icfCfg.originM[2] - renderOrigin[2]) * invRenderScale;
+          xfScale = rM * invRenderScale;
+        } else {
+          nxFl = Math.max(1, g.nx || 24);
+          nyFl = Math.max(1, g.ny || 18);
+          nzFl = Math.max(1, g.nz || 24);
+          strideVec4 = 3; bOff = 0; jOff = 1;
+          domMinX = g.domainMinM[0]; domMinY = g.domainMinM[1]; domMinZ = g.domainMinM[2];
+          spanX = Math.max(1e-5, g.domainMaxM[0] - g.domainMinM[0]);
+          spanY = Math.max(1e-5, g.domainMaxM[1] - g.domainMinM[1]);
+          spanZ = Math.max(1e-5, g.domainMaxM[2] - g.domainMinM[2]);
+          xfOx = (simOrigin[0] - renderOrigin[0]) * invRenderScale;
+          xfOy = (simOrigin[1] - renderOrigin[1]) * invRenderScale;
+          xfOz = (simOrigin[2] - renderOrigin[2]) * invRenderScale;
+          xfScale = simScale * invRenderScale;
+        }
+        const minSpan = Math.min(spanX, spanY, spanZ);
+        const stepLen = minSpan * 0.032;
+        const arrowLen = minSpan * 0.030;
+        const flFlags = (doB ? 1 : 0) | (doJ ? 2 : 0) | ((bOff & 3) << 2) | ((jOff & 3) << 4);
+        const flAb = new ArrayBuffer(96);
+        const flU = new Uint32Array(flAb);
+        const flF = new Float32Array(flAb);
+        flU[0] = nxFl >>> 0; flU[1] = nyFl >>> 0; flU[2] = nzFl >>> 0; flU[3] = strideVec4 >>> 0;
+        flU[4] = EM_FL_SEEDS_X; flU[5] = EM_FL_SEEDS_Y; flU[6] = EM_FL_SEEDS_Z; flU[7] = flFlags >>> 0;
+        const flTimeS = (typeof performance !== 'undefined' ? performance.now() * 0.001 : 0);
+        flF[8] = domMinX; flF[9] = domMinY; flF[10] = domMinZ; flF[11] = stepLen;
+        flF[12] = spanX; flF[13] = spanY; flF[14] = spanZ; flF[15] = flTimeS;
+        flF[16] = xfOx; flF[17] = xfOy; flF[18] = xfOz; flF[19] = xfScale;
+        flF[20] = useIcfMhd ? 1.0e-3 : 1.0e-5; // B threshold (T)
+        flF[21] = useIcfMhd ? 1.0e4 : 5.0;     // J threshold (A/m^2)
+        flF[22] = lightTheme ? 1.0 : 0.0;
+        flF[23] = arrowLen;
+        device.queue.writeBuffer(emFieldLineUniformBuf, 0, flAb);
+
+        if (cachedEmFlSrcBuf !== flSrcBuf) {
+          cachedEmFlSrcBuf = flSrcBuf;
+          cachedEmFlBg = device.createBindGroup({
+            layout: emFieldLinesPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: emFieldLineUniformBuf } },
+              { binding: 1, resource: { buffer: flSrcBuf } },
+              { binding: 2, resource: { buffer: emFieldLineVertsBuf } }
+            ]
+          });
+        }
+        const totalStreams = (doB && doJ) ? EM_FL_MAX_STREAMS : EM_FL_SEEDS_PER_FIELD;
+        const cpFl = enc.beginComputePass();
+        cpFl.setPipeline(emFieldLinesPipe);
+        cpFl.setBindGroup(0, cachedEmFlBg);
+        cpFl.dispatchWorkgroups(Math.ceil(totalStreams / 64));
+        cpFl.end();
+        emFieldLineVertCount = totalStreams * EM_FL_VERTS_PER_STREAM;
+      }
+    }
+
+    if (transDraws.length > 0 || hasStellarHydro || hasIcfHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays || emFieldLineVertCount > 0) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -3555,6 +3847,12 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setVertexBuffer(0, ovLineGpu);
         pass3.draw(ovLineVertCount);
       }
+      if (emFieldLineVertCount > 0) {
+        pass3.setPipeline(overlayLinePipe);
+        pass3.setBindGroup(0, bgOverlayLine);
+        pass3.setVertexBuffer(0, emFieldLineVertsBuf);
+        pass3.draw(emFieldLineVertCount);
+      }
       pass3.end();
     }
 
@@ -3637,7 +3935,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, icfHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, icfHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf, emFieldLineUniformBuf, emFieldLineVertsBuf]) {
       try { b.destroy(); } catch {}
     }
   }

@@ -1356,11 +1356,32 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let b_m = length(ec.b_psi.xyz);
       max_j = max(max_j, j_m);
       max_b = max(max_b, b_m);
-      if (!in_child && ec.te_ti.z > 1.0e18 && ec.te_ti.z < 1.0e24 && ec.te_ti.y > 200.0 && ec.te_ti.y < 2.0e5) {
-        let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.01, 1.0e3);
-        let sv_dt = bosch_hale_dt_m3s(ec.te_ti.y * 1.0e-3);
-        let sv22 = clamp(sv_dt * 1.0e22, 0.0, 1.0e5);
-        sum_fus += 0.25 * (ne20 * ne20) * sv22 * 2.81983e6 * dvol;
+      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.z < 1.0e24 && ec.te_ti.y > 100.0 && ec.te_ti.y < 2.0e5 && ec.te_ti.w > 0.5) {
+        let fcode = u32(round(clamp(ec.te_ti.w, 0.0, 2000000.0)));
+        let xd = f32(fcode & 127u) * 0.01;
+        let xt = f32((fcode >> 7u) & 127u) * 0.01;
+        let xh3 = f32((fcode >> 14u) & 127u) * 0.01;
+        let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.001, 1.0e3);
+        let nd20 = ne20 * xd;
+        let nt20 = ne20 * xt;
+        let nh320 = ne20 * xh3;
+        let ti_kev_r = ec.te_ti.y * 1.0e-3;
+        var p_fus_cell = 0.0;
+        if (nd20 > 1.0e-5 && nt20 > 1.0e-5) {
+          let sv22_dt = clamp(bosch_hale_dt_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += (nd20 * nt20) * sv22_dt * 2.81983e6;
+        }
+        if (nd20 > 1.0e-5) {
+          let sv_dd = bosch_hale_dd_m3s(ti_kev_r);
+          let sv22_ddp = clamp(sv_dd.x * 1.0e22, 0.0, 1.0e5);
+          let sv22_ddn = clamp(sv_dd.y * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += 0.5 * (nd20 * nd20) * (sv22_ddp * 6.45677e5 + sv22_ddn * 5.23911e5);
+        }
+        if (nd20 > 1.0e-5 && nh320 > 1.0e-5) {
+          let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += (nd20 * nh320) * sv22_h3 * 2.93999e6;
+        }
+        sum_fus += p_fus_cell * dvol;
       }
       if (is_outer && in_outer_shell) {
         bnd_max_em = max(bnd_max_em, b_m);
@@ -1378,7 +1399,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
         let u_fl = length(fc.cons0.yzw) / rho_fl;
         let uy_fl = fc.cons0.z / rho_fl;
         let aer_fl = max(0.0, fc.aux.y);
-        let c_fl = sqrt(1.40 * 287.0 * clamp(fc.prim.y, 200.0, 50000.0));
+        let c_fl = sqrt(1.40 * 287.0 * clamp(fc.prim.y, 200.0, 2.0e6));
         max_fvel = max(max_fvel, u_fl);
         max_wave = max(max_wave, u_fl + c_fl);
         max_aer_all = max(max_aer_all, aer_fl);
@@ -2173,10 +2194,13 @@ function buildInitialFieldArrays(compiled) {
 
         if (fillId === 3) {
           const eo = idx * 12;
-          emInit[eo + 8] = 12000.0;
-          emInit[eo + 9] = 12000.0;
+          // Cold-start vessel (< 400 K) seeds 20 eV post-breakdown plasma so EM/MHD Ohmic + pinch heating
+          // proves genuine cold-start ignition; pre-heated hot reactor vessels (>= 400 K) seed 12 keV burn!
+          const initEv = fillTempK < 400.0 ? 20.0 : 12000.0;
+          emInit[eo + 8] = initEv;
+          emInit[eo + 9] = initEv;
           emInit[eo + 10] = 1.2e20;
-          emInit[eo + 11] = 0.0;
+          emInit[eo + 11] = 50.0 + 50.0 * 128.0; // exact packed 50% D / 50% T fuel code (6450)
           plasmaSites.push([x, y, z]);
         }
 
@@ -2778,6 +2802,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       kappaXrayM2Kg: icfCfg.kappaXrayM2Kg,
       originM: icfCfg.originM,
       emittersSi: icfCfg.emittersSi,
+      externalEm: icfCfg.externalEm || null,
       eshkolTableBuf: world.eshkolTableBuf,
       eshkolReceiptBuf,
       enableEshkolClosures: eshkolClosuresEnabled,
@@ -3052,7 +3077,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       bodiesBuf,
       eshkolReceiptBuf,
       pcgIters: 80,
-      vecPotSweeps: 14,
+      vecPotSweeps: 20,
       enableEshkolClosures: eshkolClosuresEnabled,
       active: Boolean(compiled.activePhysics.em),
       after: [rasterOp.id]
@@ -3081,6 +3106,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       eshkolReceiptBuf,
       cflAcousticCap: compiled.eosMode === 0 ? 480.0 : 450.0,
       enableEshkolClosures: eshkolClosuresEnabled,
+      emCouplingActive: Boolean(compiled.activePhysics.em),
       active: true,
       after: fvmAfter
     }))
@@ -3141,7 +3167,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   // Run MPM Continuum BEFORE Rigid-PPF so two-way molten debris reaction wrenches (splash, buoyancy, drag, heat)
   // accumulated by `mpm_couple_rigid_voxels` into `world.wrenchBuf` are consumed by `predict_bodies_se3` on the same frame!
-  const mpmAfter = [rasterOp.id, ...(fvmOp ? [fvmOp.id] : []), schroederBlastFsiOp.id, chemOp.id];
+  const mpmAfter = [rasterOp.id, ...(emOp ? [emOp.id] : []), ...(fvmOp ? [fvmOp.id] : []), schroederBlastFsiOp.id, chemOp.id];
   const mpmOp = lawGraph.registerOperator(createUnifiedMlsMpmContinuumOperator(world, {
     after: mpmAfter,
     substeps: compiled.continuumParts.length > 0 ? 12 : 4,
@@ -3151,6 +3177,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     velDragS1: 0.08,
     ambientTempK: compiled.environment.ambientTempK,
     enableShellSpawning: false,
+    emCouplingActive: Boolean(compiled.activePhysics.em),
     rigidBodiesBuf: compiled.bodyCount > 0 ? bodiesBuf : null,
     rigidSubsBuf: compiled.subCount > 0 ? subsBuf : null,
     rigidBodyCount: compiled.bodyCount,
@@ -3730,9 +3757,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         let maxBodyT = icfT?.peakTempK || icfCfg.tempInitK;
         for (const b of compiled.bodies) maxBodyT = Math.max(maxBodyT, b.avgTempK);
         const icfMhdOn = Boolean(icfT?.mhdActive || (icfT?.emPeakBT || 0) > 1e-6);
+        const icfWakeTag = icfCfg?.externalEm?.hasExternalEm ? 'icf-maglif-pinch-mhd' : 'icf-biermann-mhd';
         if (icfMhdOn) {
           emDynamicActive = true;
-          emWakeReason = 'icf-biermann-mhd';
+          emWakeReason = icfWakeTag;
         }
         lastTelemetry = {
           ...lastTelemetry,
@@ -3745,7 +3773,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           emPeakBT: icfT?.emPeakBT || 0,
           emMagEnergyJ: icfT?.magEnergyJ || 0,
           emActiveLive: Boolean(compiled.activePhysics.em || icfMhdOn),
-          emWakeReason: icfMhdOn ? 'icf-biermann-mhd' : emWakeReason,
+          emWakeReason: icfMhdOn ? icfWakeTag : emWakeReason,
           activePhysicsLive: Object.freeze({
             ...compiled.activePhysics,
             em: Boolean(compiled.activePhysics.em || icfMhdOn)
@@ -4222,6 +4250,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           emWakeReason = 'spitzer-plasma-mhd';
         }
         if (typeof emOp.setActive === 'function') emOp.setActive(true);
+        if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: true });
+        if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: true });
         if (typeof emOp.setEmpState === 'function') {
           const empOrigin = radFireballState.triggered ? radFireballState.origin : hotPos;
           const empRadiusM = Math.max(0.55, radFireballState.active ? radFireballState.rRadM : 1.25);
@@ -4260,7 +4290,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         emMagEnergyJ: lastIcfTelemetry?.magEnergyJ || 0,
         emLorentzTorqueNm: mArr[6],
         emActiveLive: liveEmOn,
-        emWakeReason: lastIcfTelemetry?.mhdActive ? 'icf-biermann-mhd' : emWakeReason,
+        emWakeReason: lastIcfTelemetry?.mhdActive
+          ? (icfCfg?.externalEm?.hasExternalEm ? 'icf-maglif-pinch-mhd' : 'icf-biermann-mhd')
+          : emWakeReason,
         fusionPowerW: Math.max(mArr[7], lastIcfTelemetry?.fusionPowerW || 0),
         fvmPeakPressurePa: Math.max(mArr[8], lastIcfTelemetry?.peakPressurePa || 0),
         fvmPeakTempK: Math.max(mArr[9], lastIcfTelemetry?.coreTempK || 0),
@@ -4669,7 +4701,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         engine: icfHydroEngine,
         config: icfCfg,
         count: icfHydroEngine.count,
+        gridDim: icfHydroEngine.gridDim,
+        boxHalfSim: icfHydroEngine.boxHalfSim,
         getResidentBuffer: () => icfHydroEngine.getResidentBuffer(),
+        getHydroGridBuffer: () => icfHydroEngine.getHydroGridBuffer(),
         getTelemetry: () => lastIcfTelemetry || icfHydroEngine.getTelemetry()
       };
     },

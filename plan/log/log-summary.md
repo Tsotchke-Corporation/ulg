@@ -10,6 +10,45 @@ preserving.
 
 ## 2026-12-22
 
+- Fixed **all 8 EM/MHD blockers preventing emergent first-principles fusion
+  ignition** in ULG Workshop and added a **3D GPU EM Field Lines toggle** (`B` /
+  `J` / `B+J` RK2 streamlines + polarity chevrons) inside the shared EM
+  component (`workshopMaterialPhysics.js`, `unifiedAbi.js`,
+  `solidWorldRasterizerGpu.js`, `schroederFieldTreeGpu.js`,
+  `unifiedMhdPlasmaEmGpu.js`, `compressibleMultiphaseFvmGpu.js`,
+  `unifiedMlsMpmContinuumGpu.js`, `radiationHydroFusionGpu.js`,
+  `workshopAssemblyCompiler.js`, `workshopMultiphysicsGpu.js`,
+  `ulgEmSpectrumSensor.js`, `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`,
+  `workshop.html`, `tests/workshopEmergentEmMhdFusion.{test,native.test}.mjs` —
+  local feature branch `feat/workshop-emergent-em-mhd-fusion`, strict
+  publication hold active):
+  - Propagated Gate-1 light-isotope fusion ratios `(n_D/n_e, n_T/n_e, n_He3/n_e,
+    condensed_ne_e20)` through `WorkshopMatRow` (`176 B`) and
+    `UnifiedSolidVoxel` (`112 B`), coupled live Spitzer plasma conductivity into
+    AMG-PCG, implemented Faraday–Lenz induction (`-dA/dt` + `|dB|/(μ₀L)`),
+    Paschen/Townsend & Saha breakdown, 1st-Law Lenz Ohmic + ion-acoustic
+    anomalous heating, reversible Bennett/adiabatic pinch compression, race-free
+    Jacobi diffusive `D–T` isotope mixing, and multi-fuel Eshkol Chebyshev
+    Bosch–Hale (`D–T`, `D–D`, `D–³He`), proving cold-start `20 eV` Tokamak
+    ignition (`3.405 MW` vs quenched `0 W`), pure Gate-1 `H@H-2` coil pinch
+    (`7.61 kW`, bit-exact Strip-All-Labels, `0.00002%` translation invariance),
+    `H@H-2 + H@H-3` diffusive D–T surge (`949.5 kW`), `⁶LiD` (`1.14 kW`), and
+    strict `0 W` on `0 A`, `H@H-1`, and `Fe` controls.
+  - Wired two-way EM/MHD ↔ FVM (`couple_voxel_fvm_em_mhd`, `50,000 K` vs `300 K`)
+    and EM/MHD ↔ MLS-MPM (`mpm_couple_em_mhd`, `2,615 K / 40–58 kJ`), coupled
+    analytical Biot–Savart/Curie external coils into capsule-scale
+    `radiationHydroFusionGpu` (pure-EM `3.5 MA` coil + `300 K` `D₂` gas-puff
+    ignition `4.41 MW / 25.2 MK / 5,988 T` with `0` X-rays vs `0 W` on `H-1` /
+    `0 A`; MagLIF `2,418 T / 75–93 J` `26×` magnetic energy boost), added
+    per-`GPUDevice` `WeakMap` compute pipeline caching, and mounted the
+    zero-copy GPU `em_trace_field_lines` toggle in the EM component for both
+    macroscopic `emBuf` and capsule ICF `hydroGridBuf`.
+  - Verified **7/7** sequential headless Vulkan suites PASS (`XID_OOM=0`,
+    `ZERO_HEADLESS_CHROME`), full host `npm test` (`6,365 pass / 0 fail`),
+    `npm run build` (`53M dist/`, `0` AI/WASM bloat), 4 new incident invariants
+    in `.icc/architecture-model.yaml`, and all ICC verification gates. See
+    [`plan/log/detail/feat--workshop-emergent-em-mhd-fusion.md`](detail/feat--workshop-emergent-em-mhd-fusion.md).
+
 - Added **First-Principles Dynamic EM/MHD Wake (`u235-critical-drop` &
   `deuterium-xray-fusion`)**, a **Dedicated Expandable 19-Family Full Universal
   Law Graph Window**, and **PeerCompute Multiplayer Workbench + Pooled GPU/CPU

@@ -221,6 +221,8 @@ struct IcfParams {
   sim0: vec4<f32>,     // x = dt_sim, y = dt_si_s, z = box_half_sim, w = length_scale_m (L0 = R0)
   mat0: vec4<f32>,     // x = rho0_kg_m3, y = mean_ion_mass_amu, z = avg_z, w = kappa_xray_m2_kg
   mat1: vec4<f32>,     // x = init_temp_k, y = init_f_d, z = init_f_t, w = init_f_he3
+  em0: vec4<f32>,      // xyz = external coil/magnet B_ext (T), w = inductive pinch current I_pinch (A)
+  em1: vec4<f32>,      // xyz = unit pinch axis, w = has_ext_em (1.0/0.0)
 };
 
 struct IcfParticle {
@@ -289,24 +291,32 @@ fn icf_read_grid_a(ix: i32, iy: i32, iz: i32) -> vec4<f32> {
   if (ix < 0 || ix >= 32 || iy < 0 || iy >= 32 || iz < 0 || iz >= 32) {
     return vec4<f32>(0.0);
   }
-  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 3u + 0u];
+  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 4u + 0u];
 }
 
 fn icf_read_grid_b(ix: i32, iy: i32, iz: i32) -> vec4<f32> {
   if (ix < 0 || ix >= 32 || iy < 0 || iy >= 32 || iz < 0 || iz >= 32) {
     return vec4<f32>(0.0);
   }
-  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 3u + 1u];
+  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 4u + 1u];
 }
 
 fn icf_read_grid_c(ix: i32, iy: i32, iz: i32) -> vec4<f32> {
   if (ix < 0 || ix >= 32 || iy < 0 || iy >= 32 || iz < 0 || iz >= 32) {
     return vec4<f32>(0.0);
   }
-  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 3u + 2u];
+  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 4u + 2u];
 }
 
-fn icf_sample_mhd_bj(u_in: vec3<f32>) -> vec4<f32> {
+fn icf_read_grid_d(ix: i32, iy: i32, iz: i32) -> vec4<f32> {
+  if (ix < 0 || ix >= 32 || iy < 0 || iy >= 32 || iz < 0 || iz >= 32) {
+    return vec4<f32>(0.0);
+  }
+  return hydro_grid_ro[cell_idx(u32(ix), u32(iy), u32(iz)) * 4u + 3u];
+}
+
+// Sample (B_x, B_y, B_z, sigma_spitzer) from slot 2
+fn icf_sample_mhd_bs(u_in: vec3<f32>) -> vec4<f32> {
   if (any(u_in < vec3<f32>(0.0)) || any(u_in > vec3<f32>(30.999))) {
     return vec4<f32>(0.0);
   }
@@ -329,6 +339,32 @@ fn icf_sample_mhd_bj(u_in: vec3<f32>) -> vec4<f32> {
   let c01 = mix(c001, c101, fx);
   let c11 = mix(c011, c111, fx);
   return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+}
+
+// Sample exact 3D Ampere current vector (J_x, J_y, J_z, |J|) from slot 3
+fn icf_sample_mhd_j(u_in: vec3<f32>) -> vec4<f32> {
+  if (any(u_in < vec3<f32>(0.0)) || any(u_in > vec3<f32>(30.999))) {
+    return vec4<f32>(0.0);
+  }
+  let ix = i32(floor(u_in.x));
+  let iy = i32(floor(u_in.y));
+  let iz = i32(floor(u_in.z));
+  let fx = u_in.x - f32(ix);
+  let fy = u_in.y - f32(iy);
+  let fz = u_in.z - f32(iz);
+  let d000 = icf_read_grid_d(ix, iy, iz);
+  let d100 = icf_read_grid_d(ix + 1, iy, iz);
+  let d010 = icf_read_grid_d(ix, iy + 1, iz);
+  let d110 = icf_read_grid_d(ix + 1, iy + 1, iz);
+  let d001 = icf_read_grid_d(ix, iy, iz + 1);
+  let d101 = icf_read_grid_d(ix + 1, iy, iz + 1);
+  let d011 = icf_read_grid_d(ix, iy + 1, iz + 1);
+  let d111 = icf_read_grid_d(ix + 1, iy + 1, iz + 1);
+  let d00 = mix(d000, d100, fx);
+  let d10 = mix(d010, d110, fx);
+  let d01 = mix(d001, d101, fx);
+  let d11 = mix(d011, d111, fx);
+  return mix(mix(d00, d10, fy), mix(d01, d11, fy), fz);
 }
 
 fn icf_sample_mp(u_in: vec3<f32>) -> vec2<f32> {
@@ -614,7 +650,23 @@ fn icf_integrate(
       let v_rel_cell2 = dot(v_cell_rel, v_cell_rel);
       let du_shock_sub = 0.5 * (1.0 - damp_rel * damp_rel) * v_rel_cell2;
 
-      var u_pre_fus = max(1e-7, u_sim + du_xray + du_pdv + du_shock_grid + du_shock_sub);
+      // Exact Spitzer + Ion-Acoustic Drift Anomalous Ohmic Joule Heating from live 3D MHD (J = curl(B)/mu_0)!
+      // Strictly 0 when J == 0 or plasma is cold non-ionized (zero change to cold 300 K controls!).
+      let mhd_bs = select(vec4<f32>(0.0), icf_sample_mhd_bs(u_vec), in_grid);
+      let mhd_j = select(vec4<f32>(0.0), icf_sample_mhd_j(u_vec), in_grid);
+      var du_ohm = 0.0;
+      if (mhd_bs.w > 1.0 && mhd_j.w > 1.0) {
+        let eta_sp_p = 1.0 / max(1.0, mhd_bs.w);
+        let n_e_loc = max(1.0e18, (rho_si / max(1e-28, ion_mass_kg)) * avg_z);
+        let v_drift_p = mhd_j.w / (n_e_loc * 1.602176634e-19);
+        let cs_si_p = max(100.0, cs_sim * ICF_VEL_UNIT);
+        let anom_icf = 1.0 + clamp((v_drift_p / cs_si_p) * (v_drift_p / cs_si_p), 0.0, 200.0);
+        let p_ohm_wm3 = (eta_sp_p * anom_icf) * dot(mhd_j.xyz, mhd_j.xyz);
+        let du_ohm_raw = ((p_ohm_wm3 / max(1e-3, rho_si)) * dt_si) / ICF_U_UNIT;
+        du_ohm = du_ohm_raw / (1.0 + du_ohm_raw * 0.04);
+      }
+
+      var u_pre_fus = max(1e-7, u_sim + du_xray + du_ohm + du_pdv + du_shock_grid + du_shock_sub);
       let tr1 = icf_u_sim_to_temp_k(u_pre_fus, ion_mass_kg, avg_z);
       temp_k = tr1.x;
       r_spec = tr1.y;
@@ -697,13 +749,11 @@ fn icf_integrate(
 
       // Local charged-particle stopping fraction f_dep = rhoR / (rhoR + rhoR_alpha)
       // plus magnetized Larmor-radius confinement boost when Biermann-battery |B| > 5 T!
-      let mhd_bj = select(vec4<f32>(0.0), icf_sample_mhd_bj(u_vec), in_grid);
-      let b_mag_t = length(mhd_bj.xyz);
-      let j_mag_loc = max(0.0, mhd_bj.w);
+      let b_mag_t = length(mhd_bs.xyz);
       let r_core_eff = max(0.12 * l0_m, length(rel_pos) * l0_m);
       let rho_r_local = rho_si * r_core_eff;
-      // Magnetized alpha trapping ratio R / r_Larmor ~ B * R / 0.27 T*m (3.5 MeV alpha rigidity)
-      let mag_trap_boost = clamp((b_mag_t * r_core_eff) / 0.27, 0.0, 0.35);
+      // Magnetized alpha trapping ratio R / r_Larmor ~ B * R / 0.27 T*m (3.5 MeV alpha rigidity, MagLIF!)
+      let mag_trap_boost = clamp((b_mag_t * r_core_eff) / 0.27, 0.0, 0.45);
       let f_chg_trap = clamp((rho_r_local / (rho_r_local + 1.8)) + mag_trap_boost * (1.0 - rho_r_local / (rho_r_local + 1.8)), 0.15, 0.99);
       let f_neu_trap = clamp(rho_r_local / (rho_r_local + 60.0), 0.0, 0.20);
         let e_dep_si_per_kg = (e_chg_vol * f_chg_trap + e_neu_vol * f_neu_trap) / max(1e-3, rho_si);
@@ -750,17 +800,17 @@ fn icf_integrate(
       let rho_grad_eff = max(pm.w * 0.45, 0.50 * mp_here.x + 0.50 * grad_p_m.w);
       let acc_press_grad = select(vec3<f32>(0.0), (-grad_p_m.xyz / max(1e-6, rho_grad_eff)) * 0.92, in_grid);
 
-      // Physical Lorentz magnetic pressure & pinch acceleration a_L = (J x B) / rho in sim units!
-      let mhd_sample = select(vec4<f32>(0.0), icf_sample_mhd_bj(u_vec), in_grid);
-      let b_loc_t = mhd_sample.xyz;
-      let j_loc_mag = max(0.0, mhd_sample.w);
+      // Exact 3D Lorentz magnetic pinch acceleration a_L = (J x B) / rho from true Ampere J = curl(B)/mu_0!
+      // 100% translation-invariant, ZERO radial rel_pos hack!
+      let b_loc_t = mhd_bs.xyz;
+      let j_loc_vec = mhd_j.xyz;
+      let j_loc_mag = mhd_j.w;
       var acc_lorentz_sim = vec3<f32>(0.0);
       if (j_loc_mag > 1.0 && dot(b_loc_t, b_loc_t) > 1e-6) {
-        let j_dir = normalize(cross(b_loc_t, select(vec3<f32>(0.0, 1.0, 0.0), rel_pos, length(rel_pos) > 1e-4)) + vec3<f32>(1e-6, 0.0, 0.0));
-        let a_l_si = cross(j_dir * j_loc_mag, b_loc_t) / max(1e-2, rho_si);
+        let a_l_si = cross(j_loc_vec, b_loc_t) / max(1e-2, rho_si);
         let a_l_raw = a_l_si * (l0_m / ICF_U_UNIT);
         let a_l_len = length(a_l_raw);
-        let a_l_cap = min(220.0, 0.25 / max(1e-5, dt_sim));
+        let a_l_cap = min(320.0, 0.30 / max(1e-5, dt_sim));
         acc_lorentz_sim = select(a_l_raw, a_l_raw * (a_l_cap / a_l_len), a_l_len > a_l_cap);
       }
 
@@ -888,6 +938,8 @@ struct IcfParams {
   sim0: vec4<f32>,
   mat0: vec4<f32>,
   mat1: vec4<f32>,
+  em0: vec4<f32>,
+  em1: vec4<f32>,
 };
 
 struct IcfParticle {
@@ -1072,19 +1124,20 @@ fn icf_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vx = (f32(atomicLoad(&hydro_accum[hb + 5u])) / ICF_Q_MOM) * inv_m;
     let vy = (f32(atomicLoad(&hydro_accum[hb + 6u])) / ICF_Q_MOM) * inv_m;
     let vz = (f32(atomicLoad(&hydro_accum[hb + 7u])) / ICF_Q_MOM) * inv_m;
-    hydro_grid[c * 3u + 0u] = vec4<f32>(m_h, p_sum, cx, cy);
-    hydro_grid[c * 3u + 1u] = vec4<f32>(vx, vy, vz, cz);
+    hydro_grid[c * 4u + 0u] = vec4<f32>(m_h, p_sum, cx, cy);
+    hydro_grid[c * 4u + 1u] = vec4<f32>(vx, vy, vz, cz);
   } else {
-    hydro_grid[c * 3u + 0u] = vec4<f32>(0.0);
-    hydro_grid[c * 3u + 1u] = vec4<f32>(0.0);
+    hydro_grid[c * 4u + 0u] = vec4<f32>(0.0);
+    hydro_grid[c * 4u + 1u] = vec4<f32>(0.0);
   }
 }
 `;
 
-// Dedicated 3-storage-buffer 3D Biermann-Battery & Spitzer Resistive ICF Plasma MHD Pass (`@workgroup_size(64)`):
+// Dedicated 3-storage-buffer 3D Biermann-Battery, External Coil/MagLIF Pinch, & Spitzer Resistive ICF Plasma MHD Pass (`@workgroup_size(64)`):
 //   dB/dt = (k_B / (e * n_e)) * (grad T_e x grad n_e) - B * div(v) + (eta_Spitzer / mu_0) * laplacian(B)
-//   J = curl(B) / mu_0
-// Strictly gated on physical plasma ionization (T > 8,000 K) -> identically 0 T & 0 A/m^2 on cold 20 K / 300 K controls!
+//   J = curl(B) / mu_0 (full 3D vector stored in hydro_grid[c*4+3])
+// Strictly gated on physical plasma ionization (Saha T > 8,000 K OR external inductive coil/magnet breakdown)
+// -> identically 0 T & 0 A/m^2 on cold 20 K / 300 K zero-EM controls!
 const ICF_MHD_WGSL = /* wgsl */ `
 const ICF_N: u32 = ${ICF_GRID_N}u;
 const ICF_CELLS: u32 = ${ICF_GRID_CELLS}u;
@@ -1102,6 +1155,8 @@ struct IcfParams {
   sim0: vec4<f32>,
   mat0: vec4<f32>,
   mat1: vec4<f32>,
+  em0: vec4<f32>,
+  em1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: IcfParams;
@@ -1134,8 +1189,8 @@ fn mhd_atomic_add_f32(slot: u32, delta: f32) {
   }
 }
 
-fn mhd_cell_te_ne_ion(c: u32, cell_vol_sim: f32, rho0: f32, ion_mass_kg: f32, avg_z: f32) -> vec3<f32> {
-  let a = hydro_grid[c * 3u + 0u];
+fn mhd_cell_te_ne_ion(c: u32, cell_vol_sim: f32, rho0: f32, ion_mass_kg: f32, avg_z: f32, ext_ion_floor: f32) -> vec3<f32> {
+  let a = hydro_grid[c * 4u + 0u];
   let m_h = a.x;
   if (!(m_h > 1e-6)) { return vec3<f32>(0.0); }
   let rho_si = (m_h / max(1e-7, cell_vol_sim)) * rho0;
@@ -1143,12 +1198,35 @@ fn mhd_cell_te_ne_ion(c: u32, cell_vol_sim: f32, rho0: f32, ion_mass_kg: f32, av
   let u_si = u_sim * ICF_U_UNIT;
   let r_neut = ICF_KB / max(1e-28, ion_mass_kg);
   let t_neut = u_si / (1.5 * r_neut);
-  let ion_f = smoothstep(8000.0, 45000.0, t_neut);
+  let ion_f = max(smoothstep(8000.0, 45000.0, t_neut), ext_ion_floor);
   let r_spec = r_neut * (1.0 + avg_z * ion_f);
   let t_k = clamp(u_si / (1.5 * r_spec), 4.0, 1.5e9);
   // Scaled electron density n25_e = n_e / 1e25 (overflow-safe in f32!)
   let n25_e = (rho_si * avg_z * ion_f) / (max(0.5, params.mat0.y) * 0.016605391);
   return vec3<f32>(t_k, n25_e, ion_f);
+}
+
+fn eval_ext_coil_b_field(ix: u32, iy: u32, iz: u32, box_half: f32, cell_w_sim: f32, l0_m: f32) -> vec3<f32> {
+  var b_ext = params.em0.xyz;
+  let i_pinch = params.em0.w;
+  if (i_pinch > 1.0e3) {
+    let p_rel_m = (vec3<f32>(f32(ix) + 0.5, f32(iy) + 0.5, f32(iz) + 0.5) * cell_w_sim - vec3<f32>(box_half)) * l0_m;
+    let ax = normalize(params.em1.xyz + vec3<f32>(0.0, 1.0e-7, 0.0));
+    let r_perp_v = p_rel_m - ax * dot(p_rel_m, ax);
+    let r_perp = length(r_perp_v);
+    if (r_perp > 1.0e-9) {
+      // Exact Ampere azimuthal Z-pinch magnetic envelope B_theta = mu_0 * I / (2 * pi * r) outside core skin,
+      // tapering smoothly inside r < 0.55*R0 so curl(B_theta)/mu_0 drives real inward Lorentz J x B pinch!
+      let r_core = 0.55 * l0_m;
+      let b_th_mag = select(
+        (ICF_MU0 * i_pinch * r_perp) / (6.2831853 * r_core * r_core),
+        (ICF_MU0 * i_pinch) / (6.2831853 * r_perp),
+        r_perp >= r_core
+      );
+      b_ext = b_ext + normalize(cross(ax, r_perp_v)) * clamp(b_th_mag, 0.0, 12000.0);
+    }
+  }
+  return clamp(b_ext, vec3<f32>(-12000.0), vec3<f32>(12000.0));
 }
 
 @compute @workgroup_size(64)
@@ -1175,26 +1253,34 @@ fn icf_mhd_step(
     let dx_m = max(1e-9, cell_w_sim * l0_m);
     let dvol_m3 = dx_m * dx_m * dx_m;
 
-    let st_c = mhd_cell_te_ne_ion(c, cell_vol_sim, rho0, ion_mass_kg, avg_z);
+    let has_ext_em = params.em1.w > 0.5;
+    let b_ext_cell = select(vec3<f32>(0.0), eval_ext_coil_b_field(ix, iy, iz, box_half, cell_w_sim, l0_m), has_ext_em);
+    let b_ext_mag = length(b_ext_cell);
+    // Inductive breakdown ionization strictly when strong external coil/magnet EM drive is present
+    let ext_ion_floor = select(0.0, smoothstep(0.5, 5.0, b_ext_mag), has_ext_em);
+
+    let st_c = mhd_cell_te_ne_ion(c, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
     let t_k = st_c.x;
     let n25_e = st_c.y;
     let ion_f = st_c.z;
 
-    var b_next = vec3<f32>(0.0);
+    var b_next = b_ext_cell;
+    var j_vec = vec3<f32>(0.0);
     var j_mag = 0.0;
     var sigma_s = 0.0;
 
-    if (ion_f > 1e-4 && n25_e > 1e-6 && ix > 0u && ix + 1u < ICF_N && iy > 0u && iy + 1u < ICF_N && iz > 0u && iz + 1u < ICF_N) {
+    let is_interior = ix > 0u && ix + 1u < ICF_N && iy > 0u && iy + 1u < ICF_N && iz > 0u && iz + 1u < ICF_N;
+    if (ion_f > 1e-4 && n25_e > 1e-6 && is_interior) {
       let cxm = mhd_cidx(ix - 1u, iy, iz); let cxp = mhd_cidx(ix + 1u, iy, iz);
       let cym = mhd_cidx(ix, iy - 1u, iz); let cyp = mhd_cidx(ix, iy + 1u, iz);
       let czm = mhd_cidx(ix, iy, iz - 1u); let czp = mhd_cidx(ix, iy, iz + 1u);
 
-      let sxm = mhd_cell_te_ne_ion(cxm, cell_vol_sim, rho0, ion_mass_kg, avg_z);
-      let sxp = mhd_cell_te_ne_ion(cxp, cell_vol_sim, rho0, ion_mass_kg, avg_z);
-      let sym = mhd_cell_te_ne_ion(cym, cell_vol_sim, rho0, ion_mass_kg, avg_z);
-      let syp = mhd_cell_te_ne_ion(cyp, cell_vol_sim, rho0, ion_mass_kg, avg_z);
-      let szm = mhd_cell_te_ne_ion(czm, cell_vol_sim, rho0, ion_mass_kg, avg_z);
-      let szp = mhd_cell_te_ne_ion(czp, cell_vol_sim, rho0, ion_mass_kg, avg_z);
+      let sxm = mhd_cell_te_ne_ion(cxm, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
+      let sxp = mhd_cell_te_ne_ion(cxp, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
+      let sym = mhd_cell_te_ne_ion(cym, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
+      let syp = mhd_cell_te_ne_ion(cyp, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
+      let szm = mhd_cell_te_ne_ion(czm, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
+      let szp = mhd_cell_te_ne_ion(czp, cell_vol_sim, rho0, ion_mass_kg, avg_z, ext_ion_floor);
 
       let inv_2dx = 0.5 / dx_m;
       let grad_t = vec3<f32>(sxp.x - sxm.x, syp.x - sym.x, szp.x - szm.x) * inv_2dx;
@@ -1207,10 +1293,10 @@ fn icf_mhd_step(
       // Exact SI Biermann battery source: dB/dt = (k_B / e) * (grad T_e x grad ln(n_e)) [T/s]
       let db_biermann = ICF_KB_OVER_E * cross(grad_t, grad_ln_ne);
 
-      // Frozen-in compression amplification -B * div(v) (flux compression during spherical implosion!)
-      let vxm = hydro_grid[cxm * 3u + 1u].x; let vxp = hydro_grid[cxp * 3u + 1u].x;
-      let vym = hydro_grid[cym * 3u + 1u].y; let vyp = hydro_grid[cyp * 3u + 1u].y;
-      let vzm = hydro_grid[czm * 3u + 1u].z; let vzp = hydro_grid[czp * 3u + 1u].z;
+      // Frozen-in compression amplification -B * div(v) (flux compression during implosion — MagLIF!)
+      let vxm = hydro_grid[cxm * 4u + 1u].x; let vxp = hydro_grid[cxp * 4u + 1u].x;
+      let vym = hydro_grid[cym * 4u + 1u].y; let vyp = hydro_grid[cyp * 4u + 1u].y;
+      let vzm = hydro_grid[czm * 4u + 1u].z; let vzp = hydro_grid[czp * 4u + 1u].z;
       let div_v_si = ((vxp - vxm) + (vyp - vym) + (vzp - vzm)) * ICF_VEL_UNIT * inv_2dx;
 
       // Exact Spitzer plasma conductivity sigma_S(T_e) = T_eV^(3/2) / (5.2e-5 * Z * ln_Lambda) [S/m]
@@ -1228,11 +1314,11 @@ fn icf_mhd_step(
       ) / 6.0;
       let diff_alpha = clamp((6.0 * d_mag * dt_si) / (dx_m * dx_m), 0.0, 0.45);
       let b_diff = mix(b_prev, b_nb_avg, diff_alpha);
-      // CFL-safe flux compression factor exp(-clamp(div_v * dt, -0.25, 0.25))
+      // CFL-safe flux compression factor exp(-clamp(div_v * dt * 2/3, -0.25, 0.25))
       let comp_fac = exp(clamp(-div_v_si * dt_si * 0.6666667, -0.25, 0.25));
-      b_next = clamp(b_diff * comp_fac + db_biermann * dt_si, vec3<f32>(-2500.0), vec3<f32>(2500.0));
+      b_next = clamp(b_diff * comp_fac + db_biermann * dt_si, vec3<f32>(-12000.0), vec3<f32>(12000.0));
 
-      // Exact Ampere current density J = curl(B) / mu_0 [A/m^2]
+      // Exact 3D Ampere current density J = curl(B) / mu_0 [A/m^2]
       let bxm = mhd_prev[cxm].xyz; let bxp = mhd_prev[cxp].xyz;
       let bym = mhd_prev[cym].xyz; let byp = mhd_prev[cyp].xyz;
       let bzm = mhd_prev[czm].xyz; let bzp = mhd_prev[czp].xyz;
@@ -1241,7 +1327,7 @@ fn icf_mhd_step(
         (bzp.x - bzm.x) - (bxp.z - bxm.z),
         (bxp.y - bxm.y) - (byp.x - bym.x)
       ) * inv_2dx;
-      let j_vec = curl_b / ICF_MU0;
+      j_vec = curl_b / ICF_MU0;
       j_mag = length(j_vec);
       let b_mag = length(b_next);
       loc_eb = (0.5 * dot(b_next, b_next) / ICF_MU0) * dvol_m3;
@@ -1252,9 +1338,13 @@ fn icf_mhd_step(
       mhd_atomic_max_pos_f32(41u, j_mag);
       mhd_atomic_max_pos_f32(43u, sigma_s);
       mhd_atomic_max_pos_f32(44u, hall_p);
+    } else if (has_ext_em && b_ext_mag > 1e-4) {
+      loc_eb = (0.5 * dot(b_next, b_next) / ICF_MU0) * dvol_m3;
+      mhd_atomic_max_pos_f32(40u, b_ext_mag);
     }
 
-    hydro_grid[c * 3u + 2u] = vec4<f32>(b_next, j_mag);
+    hydro_grid[c * 4u + 2u] = vec4<f32>(b_next, sigma_s);
+    hydro_grid[c * 4u + 3u] = vec4<f32>(j_vec, j_mag);
     mhd_next[c] = vec4<f32>(b_next, sigma_s);
   }
 
@@ -1382,6 +1472,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
   kappaXrayM2Kg = 28.0,
   originM = [0, 0, 0],
   emittersSi = [],
+  externalEm = null,
   eshkolTableBuf = null,
   eshkolReceiptBuf = null,
   enableEshkolClosures = true,
@@ -1430,7 +1521,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
   });
   const hydroGridBuf = device.createBuffer({
     label: `${label}-hydro-grid`,
-    size: ICF_GRID_CELLS * 3 * 16,
+    size: ICF_GRID_CELLS * 4 * 16,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
   const mhdStateBufA = device.createBuffer({
@@ -1443,11 +1534,69 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     size: ICF_GRID_CELLS * 16,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
-  device.queue.writeBuffer(mhdStateBufA, 0, new Float32Array(ICF_GRID_CELLS * 4));
-  device.queue.writeBuffer(mhdStateBufB, 0, new Float32Array(ICF_GRID_CELLS * 4));
+  const buildMhdSeedArray = (ext) => {
+    const arr = new Float32Array(ICF_GRID_CELLS * 4);
+    if (!ext || !ext.hasExternalEm) return arr;
+    const bx = Number(ext.bExtT?.[0]) || 0;
+    const by = Number(ext.bExtT?.[1]) || 0;
+    const bz = Number(ext.bExtT?.[2]) || 0;
+    const iPinch = Math.max(0, Number(ext.pinchCurrentA) || 0);
+    const ax0 = Number(ext.pinchAxis?.[0]) || 0;
+    const ax1 = Number(ext.pinchAxis?.[1]) || 1;
+    const ax2 = Number(ext.pinchAxis?.[2]) || 0;
+    const axLen = Math.hypot(ax0, ax1, ax2) || 1;
+    const ax = ax0 / axLen; const ay = ax1 / axLen; const az = ax2 / axLen;
+    const cellW = (2.0 * boxHalfSim) / ICF_GRID_N;
+    const rCore = 0.55 * l0M;
+    for (let iz = 0; iz < ICF_GRID_N; iz += 1) {
+      const pz = ((iz + 0.5) * cellW - boxHalfSim) * l0M;
+      for (let iy = 0; iy < ICF_GRID_N; iy += 1) {
+        const py = ((iy + 0.5) * cellW - boxHalfSim) * l0M;
+        for (let ix = 0; ix < ICF_GRID_N; ix += 1) {
+          const px = ((ix + 0.5) * cellW - boxHalfSim) * l0M;
+          let b0 = bx; let b1 = by; let b2 = bz;
+          if (iPinch > 1e3) {
+            const proj = px * ax + py * ay + pz * az;
+            const rpx = px - ax * proj;
+            const rpy = py - ay * proj;
+            const rpz = pz - az * proj;
+            const rp = Math.hypot(rpx, rpy, rpz);
+            if (rp > 1e-9) {
+              const cx = ay * rpz - az * rpy;
+              const cy = az * rpx - ax * rpz;
+              const cz = ax * rpy - ay * rpx;
+              const cl = Math.hypot(cx, cy, cz) || 1;
+              const bTh = rp >= rCore
+                ? (1.2566370614e-6 * iPinch) / (6.2831853 * rp)
+                : (1.2566370614e-6 * iPinch * rp) / (6.2831853 * rCore * rCore);
+              const bCl = Math.min(12000.0, bTh);
+              b0 += (cx / cl) * bCl;
+              b1 += (cy / cl) * bCl;
+              b2 += (cz / cl) * bCl;
+            }
+          }
+          const c = (iz * ICF_GRID_N + iy) * ICF_GRID_N + ix;
+          arr[c * 4 + 0] = Math.max(-12000, Math.min(12000, b0));
+          arr[c * 4 + 1] = Math.max(-12000, Math.min(12000, b1));
+          arr[c * 4 + 2] = Math.max(-12000, Math.min(12000, b2));
+          arr[c * 4 + 3] = 0.0;
+        }
+      }
+    }
+    return arr;
+  };
+  let extEmState = externalEm ? {
+    bExtT: [...(externalEm.bExtT || [0, 0, 0])],
+    pinchCurrentA: Math.max(0, Number(externalEm.pinchCurrentA) || 0),
+    pinchAxis: [...(externalEm.pinchAxis || [0, 1, 0])],
+    hasExternalEm: Boolean(externalEm.hasExternalEm)
+  } : { bExtT: [0, 0, 0], pinchCurrentA: 0, pinchAxis: [0, 1, 0], hasExternalEm: false };
+  const initialMhdSeed = buildMhdSeedArray(extEmState);
+  device.queue.writeBuffer(mhdStateBufA, 0, initialMhdSeed);
+  device.queue.writeBuffer(mhdStateBufB, 0, initialMhdSeed);
   const paramsBuf = device.createBuffer({
     label: `${label}-params`,
-    size: 64,
+    size: 96,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
   const emittersBuf = device.createBuffer({
@@ -1555,9 +1704,9 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
   let disposed = false;
   let mappingRead = false;
 
-  const paramsAb = new ArrayBuffer(64);
+  const paramsAb = new ArrayBuffer(96);
   const paramsU32 = new Uint32Array(paramsAb, 0, 4);
-  const paramsF32 = new Float32Array(paramsAb, 16, 12);
+  const paramsF32 = new Float32Array(paramsAb, 16, 20);
 
   const classifyStage = ({
     xrayDriveFluxWM2,
@@ -1579,8 +1728,14 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     if (xrayDriveFluxWM2 >= 1.0e14 && r50M < l0M * 0.74) {
       return { id: 'spherical-implosion', label: 'Ablative Spherical Implosion' };
     }
+    if (extEmState.hasExternalEm && r50M < l0M * 0.78) {
+      return { id: 'em-pinch-implosion', label: 'Magneto-Inertial Pinch Implosion' };
+    }
     if (xrayDriveFluxWM2 >= 1.0e14) {
       return { id: 'xray-ablation', label: 'X-Ray Photo-Ablation' };
+    }
+    if (extEmState.hasExternalEm && coreTempK >= 8000.0) {
+      return { id: 'em-ohmic-preheat', label: 'Inductive Ohmic Preheat' };
     }
     return { id: 'cryogenic-target', label: 'Cryogenic Target Equilibrium' };
   };
@@ -1686,6 +1841,14 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     paramsF32[9] = fD;
     paramsF32[10] = fT;
     paramsF32[11] = fHe3;
+    paramsF32[12] = Number(extEmState.bExtT?.[0]) || 0;
+    paramsF32[13] = Number(extEmState.bExtT?.[1]) || 0;
+    paramsF32[14] = Number(extEmState.bExtT?.[2]) || 0;
+    paramsF32[15] = Math.max(0, Number(extEmState.pinchCurrentA) || 0);
+    paramsF32[16] = Number(extEmState.pinchAxis?.[0]) || 0;
+    paramsF32[17] = Number(extEmState.pinchAxis?.[1]) || 1;
+    paramsF32[18] = Number(extEmState.pinchAxis?.[2]) || 0;
+    paramsF32[19] = extEmState.hasExternalEm ? 1.0 : 0.0;
     device.queue.writeBuffer(paramsBuf, 0, paramsAb);
 
     const encoder = device.createCommandEncoder({ label: `${label}-step-${stepIndex}` });
@@ -1904,8 +2067,9 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     ignited = false;
     device.queue.writeBuffer(particlesBufA, 0, seedParticles);
     device.queue.writeBuffer(particlesBufB, 0, seedParticles);
-    device.queue.writeBuffer(mhdStateBufA, 0, new Float32Array(ICF_GRID_CELLS * 4));
-    device.queue.writeBuffer(mhdStateBufB, 0, new Float32Array(ICF_GRID_CELLS * 4));
+    const resetMhdSeed = buildMhdSeedArray(extEmState);
+    device.queue.writeBuffer(mhdStateBufA, 0, resetMhdSeed);
+    device.queue.writeBuffer(mhdStateBufB, 0, resetMhdSeed);
     device.queue.writeBuffer(telemetryBuf, 0, new Uint32Array(ICF_TELEMETRY_WORDS));
     if (ownEshkolReceipt) {
       device.queue.writeBuffer(activeEshkolReceiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
@@ -1986,7 +2150,11 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     radiusM: l0M,
     rho0KgM3: rho0,
     originM: [...initOriginM],
+    gridDim: ICF_GRID_N,
+    boxHalfSim,
+    boxHalfM: boxHalfSim * l0M,
     getResidentBuffer: () => (ping === 0 ? particlesBufA : particlesBufB),
+    getHydroGridBuffer: () => hydroGridBuf,
     getTelemetry: () => lastTelemetry,
     updateEmitters,
     step,

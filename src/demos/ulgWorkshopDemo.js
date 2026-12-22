@@ -393,9 +393,15 @@ export async function mountUlgWorkshopDemo() {
 
   // Clear and populate static selects cleanly via DOM API (idempotent on remount!)
   selPreset.replaceChildren();
-  for (const p of presets) {
-    selPreset.appendChild(el('option', { value: p.id }, p.name));
-  }
+  const labGroup = el('optgroup', { label: 'Lab-Scale Emergent Machines (1–9 · 1 m)' });
+  const ladderGroup = el('optgroup', { label: '40-OOM Scale-Ladder Defaults (10–17 · 6 nm → 200 Mpc)' });
+  presets.forEach((p, idx) => {
+    const opt = el('option', { value: p.id }, p.name);
+    if (idx < 9) labGroup.appendChild(opt);
+    else ladderGroup.appendChild(opt);
+  });
+  selPreset.appendChild(labGroup);
+  if (ladderGroup.childElementCount > 0) selPreset.appendChild(ladderGroup);
   function populateMaterialSelect(selectEl, { includeAuto = false } = {}) {
     if (!selectEl) return;
     const prevVal = selectEl.value;
@@ -925,6 +931,19 @@ export async function mountUlgWorkshopDemo() {
       if (ext > maxExt) maxExt = ext;
     }
     let frameParts = assembly.parts;
+    const cpScale = compiledPreview?.scaleChart;
+    const cpDomSpan = compiledPreview?.domainMaxM && compiledPreview?.domainMinM
+      ? Math.max(
+        compiledPreview.domainMaxM[0] - compiledPreview.domainMinM[0],
+        compiledPreview.domainMaxM[2] - compiledPreview.domainMinM[2]
+      )
+      : 0;
+    const cpFullSpan = compiledPreview?.assemblyBoundsMaxM && compiledPreview?.assemblyBoundsMinM
+      ? Math.max(
+        compiledPreview.assemblyBoundsMaxM[0] - compiledPreview.assemblyBoundsMinM[0],
+        compiledPreview.assemblyBoundsMaxM[2] - compiledPreview.assemblyBoundsMinM[2]
+      )
+      : 0;
     if (maxExt / Math.max(WORKSHOP_MIN_HALF_EXTENT_M, minExt) > 1e5) {
       const selParts = [...multiSelected].map((i) => assembly.parts[i]).filter(Boolean);
       if (selParts.length > 0) {
@@ -937,6 +956,14 @@ export async function mountUlgWorkshopDemo() {
         });
         if (near.length > 0) frameParts = near;
       }
+    } else if (cpScale?.isIdentityChart && cpDomSpan > 0 && cpFullSpan > Math.max(30.0, cpDomSpan * 4.0)) {
+      // Wide-range test arena around a compact lab-scale core (e.g. ground zero + 100 m..2 km buildings):
+      // frame the active core arena on load so the user sees the mechanism clearly while zooming smoothly out to the horizon!
+      const coreCx = 0.5 * (compiledPreview.domainMinM[0] + compiledPreview.domainMaxM[0]);
+      const coreCz = 0.5 * (compiledPreview.domainMinM[2] + compiledPreview.domainMaxM[2]);
+      const coreRadius = Math.max(4.5, cpDomSpan * 1.4);
+      const nearCore = assembly.parts.filter((p) => Math.hypot(p.pos[0] - coreCx, p.pos[2] - coreCz) <= coreRadius);
+      if (nearCore.length > 0) frameParts = nearCore;
     }
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const p of frameParts) {
@@ -1111,10 +1138,13 @@ export async function mountUlgWorkshopDemo() {
 
   function getEffectiveDtScaleM() {
     const shCfg = session?.selfGravitatingHydro?.config || compiledPreview?.selfGravitatingHydroConfig;
-    if (shCfg && Number.isFinite(shCfg.boundingRadiusM) && shCfg.boundingRadiusM > 0) {
-      return clampWorkshopScaleM(shCfg.boundingRadiusM * 2.0);
-    }
     const sc = session?.scaleChart || compiledPreview?.scaleChart;
+    if (shCfg && Number.isFinite(shCfg.boundingRadiusM) && shCfg.boundingRadiusM > 0) {
+      const chartSpan = (sc && !sc.isIdentityChart && Number.isFinite(sc.chartScaleM) && sc.chartScaleM > 0)
+        ? sc.chartScaleM
+        : 0;
+      return clampWorkshopScaleM(Math.max(shCfg.boundingRadiusM * 2.0, chartSpan));
+    }
     if (sc && !sc.isIdentityChart && Number.isFinite(sc.chartScaleM) && sc.chartScaleM > 0) {
       return clampWorkshopScaleM(Math.max(workingScaleM, sc.chartScaleM));
     }
@@ -1122,6 +1152,9 @@ export async function mountUlgWorkshopDemo() {
   }
 
   let activeDtBounds = getWorkshopSimDtBoundsForScale(getEffectiveDtScaleM());
+  if (!urlOpts.hasCustomDt && !activeDtBounds.isLab) {
+    simDtSec = activeDtBounds.defaultS;
+  }
   function dtSecToSliderPos(dtS) {
     const lo = Math.log(activeDtBounds.minS);
     const hi = Math.log(activeDtBounds.maxS);
@@ -1212,12 +1245,16 @@ export async function mountUlgWorkshopDemo() {
       : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag}`;
     const laws = [];
     if (compiledPreview.activePhysics.selfGravitatingHydro) {
-      laws.push('SS-GRAV', 'HYDRO', 'EOS', 'FUSION');
+      const reg = compiledPreview.activePhysics.astroRegime;
+      if (reg === 'protoplanetary-disk') laws.push('PROTO-DISK', 'SNOW-LINE', 'ACCRETION');
+      else if (reg === 'galactic-pm') laws.push('SS-MULTIPOLE', 'NFW-DM', 'SMBH');
+      else if (reg === 'cosmology-treepm') laws.push('FLRW-TREEPM', '3D-FFT', 'P(k)');
+      else laws.push('SS-GRAV', 'HYDRO', 'EOS', 'FUSION');
     }
     if (compiledPreview.bodyCount > 0 || !compiledPreview.activePhysics.selfGravitatingHydro) {
       laws.push('PPF');
     }
-    if (!compiledPreview.activePhysics.selfGravitatingHydro && compiledPreview.scaleChart && compiledPreview.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
+    if (compiledPreview.bodyCount > 0 && compiledPreview.scaleChart && compiledPreview.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
     if (compiledPreview.activePhysics.em) laws.push('EM/MHD');
     if (compiledPreview.activePhysics.neutronics) laws.push('NUC-2G');
     if (compiledPreview.activePhysics.fluid) laws.push('FVM-FSI');
@@ -2240,7 +2277,43 @@ export async function mountUlgWorkshopDemo() {
   function updateTelemetryDom(tel) {
     if (!tel) return;
     const sh = tel.stellarHydro;
-    if (sh) {
+    if (sh && !(tel.bodyCount > 0)) {
+      if (sh.astroRegime === 'protoplanetary-disk') {
+        telKe.textContent = `${fmtNum(sh.totalMassSolar, 2)} M☉ Star · ${sh.embryoCount || 18} Embryos`;
+        telVel.textContent = `${sh.activePebbles || 0} pebbles · ${sh.accretedPebbles || 0} accreted`;
+        telTemp.textContent = `${Math.round(sh.coreTempK || 200)} K · ${sh.stage?.label || 'Protoplanetary Disk'}`;
+        telContacts.textContent = String(tel.contactCount || 0);
+        telEm.textContent = `Snow Line ${fmtNum(sh.snowLineAu || 2.7, 2)} AU`;
+        telTau.textContent = `Mean R ${fmtNum(sh.meanRadiusAu || 3.0, 2)} AU`;
+        telFvm.textContent = `Rocky ${sh.rockyPebbles || 0} · Icy ${sh.icyPebbles || 0}`;
+        telNuc.textContent = `${fmtNum((sh.fusionPowerW || 3.828e26) / 3.828e26, 2)} L☉`;
+        renderEntityLawGraph(tel);
+        return;
+      }
+      if (sh.astroRegime === 'galactic-pm') {
+        telKe.textContent = `${fmtSi(sh.totalMassSolar || 3e11, 'M☉')} · ${sh.particleCount || 4096} bodies`;
+        telVel.textContent = `Step ${sh.stepIndex || 0} · SS Multipole`;
+        telTemp.textContent = sh.stage?.label || 'Spiral Galaxy (SS + NFW DM)';
+        telContacts.textContent = '0';
+        telEm.textContent = `NFW DM ${Math.round((sh.darkMatterFraction ?? 0.85) * 100)}%`;
+        telTau.textContent = `Halo M ${Math.round(sh.darkMatterHaloMass || 2800)}`;
+        telFvm.textContent = `R ${formatSiLengthM(sh.liveRadiusM || sh.boundingRadiusM, 2)}`;
+        telNuc.textContent = 'SMBH + H-II Arms';
+        renderEntityLawGraph(tel);
+        return;
+      }
+      if (sh.astroRegime === 'cosmology-treepm') {
+        telKe.textContent = `a=${fmtNum(sh.scaleFactorA || 0.08, 3)} · z=${fmtNum(sh.redshiftZ ?? 11.5, 2)}`;
+        telVel.textContent = `H/H₀=${fmtNum(sh.hOverH0 || 1.0, 2)} · ${sh.particleCount || 4096} pts`;
+        telTemp.textContent = `T_CMB ${fmtNum(sh.coreTempK || 34, 1)} K · ${sh.stage?.label || 'Cosmic Web'}`;
+        telContacts.textContent = String(sh.pkModes || 0);
+        telEm.textContent = `δ_max=${fmtNum(sh.maxOverdensity || 1.0, 2)}`;
+        telTau.textContent = `σ_δ=${fmtNum(sh.sigmaDensity || 0, 3)}`;
+        telFvm.textContent = `${Math.round(sh.boxLengthMpc || 200)} Mpc FLRW TreePM`;
+        telNuc.textContent = `P(k) D=${fmtNum(sh.linearGrowthRatio || 1.0, 2)}×`;
+        renderEntityLawGraph(tel);
+        return;
+      }
       telKe.textContent = `${fmtNum(sh.totalMassSolar, 2)} M☉ · t_ff ${formatSiTimeS(sh.freeFallTimeS)}`;
       telVel.textContent = `${sh.fusingCount || 0}/${sh.particleCount || 0} fusing`;
       const tCore = Number(sh.coreTempK) || 0;
@@ -2388,7 +2461,8 @@ export async function mountUlgWorkshopDemo() {
     workingScaleM = clampWorkshopScaleM(
       candidate.workingScaleM ?? (nextCompiled.scaleChart?.isIdentityChart ? 1.0 : nextCompiled.scaleChart.chartScaleM)
     );
-    if (!urlOpts.hasCustomDt) userPinnedDt = false;
+    // Explicitly loading a new machine/template adopts that machine's scale-regime dt (initial URL ?dt= stays honored at boot)
+    userPinnedDt = false;
     assemblyEpoch += 1;
     const isKnownPreset = presets.some((p) => p.id === assembly.id);
     if (isKnownPreset) selPreset.value = assembly.id;
@@ -2404,6 +2478,7 @@ export async function mountUlgWorkshopDemo() {
     renderPartsList();
     syncInspectorFromSelection();
     frameCameraToAssembly();
+    syncSimDtScaleProfile({ autoAdoptDefault: true, forceReset: !userPinnedDt });
     wingsCtrl?.onPartSelectionChanged?.();
     closeMobileDrawers();
     syncBrowserUrl({
@@ -5716,6 +5791,18 @@ export async function mountUlgWorkshopDemo() {
       : null),
     trackPartIndex,
     frameCamera: (opts = {}) => frameCameraToAssembly(opts),
+    setCamera: ({ target = null, distance = null, yaw = null, pitch = null } = {}) => {
+      if (Array.isArray(target) && target.length >= 3 && target.every(Number.isFinite)) {
+        camera.target = [target[0], target[1], target[2]];
+      }
+      if (Number.isFinite(distance) && distance > 0) camera.distance = distance;
+      if (Number.isFinite(yaw)) camera.yaw = yaw;
+      if (Number.isFinite(pitch)) camera.pitch = pitch;
+      sanitizeWorkshopCamera();
+      syncWorkingScaleFromCamera({ syncUrl: false });
+      renderCurrentFrame();
+      return { ...camera, target: [...camera.target] };
+    },
     clearTrackedObject: () => clearSimTrackTarget({ silent: true }),
     getEntityLawGraph: (partIdx = null) => computeCurrentEntityLawGraph(partIdx, mode === 'simulate' && session ? session.getTelemetry() : null),
     setRightDockTab,

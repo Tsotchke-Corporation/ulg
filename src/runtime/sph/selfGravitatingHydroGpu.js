@@ -1135,12 +1135,18 @@ export function createSelfGravitatingHydroEngine({
       telemetryMapInFlight = true;
       try {
         await telemetryStagingBuf.mapAsync(1);
-        const snap = new Uint32Array(telemetryStagingBuf.getMappedRange().slice(0));
-        telemetryStagingBuf.unmap();
-        if (snap[14] > 4 && Math.pow(10, (snap[0] || 1400) / 1000) >= 1.5e8) {
-          hadNuclearBounce = true;
+        if (!disposed) {
+          const snap = new Uint32Array(telemetryStagingBuf.getMappedRange().slice(0));
+          try { telemetryStagingBuf.unmap(); } catch {}
+          if (snap[14] > 4 && Math.pow(10, (snap[0] || 1400) / 1000) >= 1.5e8) {
+            hadNuclearBounce = true;
+          }
+          lastTelemetry = decodeHydroTelemetry(snap, particleCount, totalMassSolar, hadNuclearBounce, boxHalf);
+        } else {
+          try { telemetryStagingBuf.unmap(); } catch {}
         }
-        lastTelemetry = decodeHydroTelemetry(snap, particleCount, totalMassSolar, hadNuclearBounce, boxHalf);
+      } catch (err) {
+        if (!disposed && err?.name !== 'AbortError') throw err;
       } finally {
         telemetryMapInFlight = false;
       }

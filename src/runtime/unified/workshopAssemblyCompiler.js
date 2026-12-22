@@ -62,8 +62,10 @@ const WORKSHOP_KB_SI = 1.380649e-23;
 const WORKSHOP_NA_SI = 6.02214076e23;
 export const WORKSHOP_SOLAR_MASS_KG = 1.98847e30;
 export const WORKSHOP_SELF_GRAV_CLOUD_MIN_R_M = 1e7; // Planetary/stellar/interstellar self-gravitating compressible fluid threshold (10 Mm)
-export const WORKSHOP_MIN_DENSITY_KGM3 = 1e-26;
+export const WORKSHOP_MIN_DENSITY_KGM3 = 1e-30;
 export const WORKSHOP_MAX_DENSITY_KGM3 = 1e18;
+export const WORKSHOP_GALACTIC_SCALE_MIN_R_M = 5e18;  // ~530 ly -> Galactic SS-multipole + NFW DM halo regime
+export const WORKSHOP_COSMIC_SCALE_MIN_R_M = 5e22;    // ~1.6 Mpc -> Supergalactic FLRW 3D-FFT TreePM regime
 
 // Exact GPU binary strides (all 16-byte vec4 aligned)
 export const WORKSHOP_BODY_FLOATS = 32; // 8 x vec4<f32> = 128 B
@@ -312,8 +314,10 @@ function jacobiSymmetric3x3(I) {
       }
     }
   }
+  const trI = Math.abs(A[0]) + Math.abs(A[4]) + Math.abs(A[8]);
+  const minEig = trI > 1e-4 ? 1e-5 : Math.max(1e-24, trI * 1e-4);
   return {
-    diag: [Math.max(1e-5, A[0]), Math.max(1e-5, A[4]), Math.max(1e-5, A[8])],
+    diag: [Math.max(minEig, A[0]), Math.max(minEig, A[4]), Math.max(minEig, A[8])],
     quat: mat3ToQuat(V)
   };
 }
@@ -347,10 +351,12 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
   let vol = 0;
   let ix = 0, iy = 0, iz = 0;
 
+  const mFloorFor = (v) => (rhoSolid < 1.0 ? Math.max(1e-30, v * rhoSolid) : Math.max(1e-4 * s3Floor, v * rhoSolid));
+
   if (shape === 'Sphere') {
     const r = Math.max(minExt, (sx + sy + sz) / 3);
     vol = (4 / 3) * Math.PI * r * r * r;
-    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+    const m = mFloorFor(vol);
     ix = 0.4 * m * r * r;
     iy = ix;
     iz = ix;
@@ -360,7 +366,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const r = 0.5 * (sx + sz);
     const h = 2 * sy;
     vol = Math.PI * r * r * h * (shape === 'Gear' ? 0.92 : 1.0);
-    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+    const m = mFloorFor(vol);
     iy = 0.5 * m * r * r;
     ix = (1 / 12) * m * (3 * r * r + h * h);
     iz = ix;
@@ -371,7 +377,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const rIn = rOut * innerR;
     const h = 2 * sy;
     vol = Math.max(1e-6 * s3Floor, Math.PI * (rOut * rOut - rIn * rIn) * h);
-    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+    const m = mFloorFor(vol);
     iy = 0.5 * m * (rOut * rOut + rIn * rIn);
     ix = (1 / 12) * m * (3 * (rOut * rOut + rIn * rIn) + h * h);
     iz = ix;
@@ -382,7 +388,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const R = labScale ? Math.max(0.02, rOut * 0.72) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, rOut * 0.72);
     const rMinor = labScale ? Math.max(0.012, Math.min(sy, rOut * 0.28)) : Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Math.min(sy, rOut * 0.28));
     vol = 2 * Math.PI * Math.PI * R * rMinor * rMinor;
-    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+    const m = mFloorFor(vol);
     iy = m * (R * R + 0.75 * rMinor * rMinor);
     ix = m * (0.5 * R * R + 0.625 * rMinor * rMinor);
     iz = ix;
@@ -392,7 +398,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
     const r = 0.5 * (sx + sz);
     const h = 2 * sy;
     vol = (1 / 3) * Math.PI * r * r * h;
-    const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+    const m = mFloorFor(vol);
     // Exact centroidal moments of a solid right circular cone (COM at h/4 above base => y = -0.5 * sy)
     iy = 0.3 * m * r * r;
     ix = 0.15 * m * r * r + 0.0375 * m * h * h;
@@ -401,7 +407,7 @@ export function computePrimitiveVolumeAndInertia(prim, rhoSolid) {
   }
   // Box or Blade (solid rectangular cuboid of half-extents sx, sy, sz)
   vol = 8 * sx * sy * sz;
-  const m = Math.max(1e-4 * s3Floor, vol * rhoSolid);
+  const m = mFloorFor(vol);
   ix = (1 / 3) * m * (sy * sy + sz * sz);
   iy = (1 / 3) * m * (sx * sx + sz * sz);
   iz = (1 / 3) * m * (sx * sx + sy * sy);
@@ -586,6 +592,7 @@ export function computePartGasCloudJeansPhysics(part, matIn = null, envIn = null
   const isAboveBoiling = tempK > effGasTempK;
   const isSelfGravitatingGasCloud = Boolean(
     !part?.isStatic
+    && !part?.weldGroupId
     && rEffM >= WORKSHOP_SELF_GRAV_CLOUD_MIN_R_M
     && (hasExplicitGasRho || isAboveBoiling)
   );
@@ -1092,6 +1099,8 @@ export function resolveWorkshopScaleChart(assembly) {
 
   let allLabExtent = true;
   let allNearOrigin = true;
+  let allMeterRange = true;
+  let hasLabCorePart = false;
   let minPartLevel = Infinity;
   let maxPartLevel = -Infinity;
   const partLevels = new Array(parts.length);
@@ -1107,18 +1116,22 @@ export function resolveWorkshopScaleChart(assembly) {
     if (maxExt < 0.005 || maxExt > 6.0) allLabExtent = false;
     const maxPos = Math.max(Math.abs(p.pos?.[0] || 0), Math.abs(p.pos?.[1] || 0), Math.abs(p.pos?.[2] || 0));
     if (maxPos > 24.0 || (p.pos?.[1] || 0) < -0.5) allNearOrigin = false;
+    if (maxExt < 0.005 || maxExt > 64.0 || maxPos > 5000.0 || (p.pos?.[1] || 0) < -0.5) allMeterRange = false;
     const lv = partDyadicScaleLevel(p);
     partLevels[i] = lv;
+    if (lv >= -2 && lv <= 2 && maxPos <= 24.0) hasLabCorePart = true;
     if (lv < minPartLevel) minPartLevel = lv;
     if (lv > maxPartLevel) maxPartLevel = lv;
   }
 
   const explicitIsLab = explicitWorkingScaleM === null || (explicitWorkingScaleM >= 0.1 && explicitWorkingScaleM <= 10.0);
   // Star Spec Camera-Invariance: when physical parts exist, the simulation's Schroeder chart
-  // MUST anchor strictly to the physical parts (median part dyadic scale), NEVER to camera zoom (`workingScaleM`)!
-  // Only an empty canvas (`parts.length === 0`) uses `explicitWorkingScaleM` to choose its chart level.
+  // MUST anchor strictly to the physical parts, NEVER to camera zoom (`workingScaleM`)!
+  // Preserve bit-exact L=0 identity chart both for standard lab benches AND for wide meter-scale
+  // test ranges (e.g. a lab-scale core surrounded by real-scale buildings/vehicles out to <= 5 km,
+  // where f32 precision at 2 km is 0.24 mm << g_hat = 2.0 mm!).
   const isIdentityChart = parts.length > 0
-    ? (allLabExtent && allNearOrigin)
+    ? ((allLabExtent && allNearOrigin) || (allMeterRange && hasLabCorePart))
     : explicitIsLab;
 
   let globalBaseLevel = 0;
@@ -1137,7 +1150,7 @@ export function resolveWorkshopScaleChart(assembly) {
   const chartScaleM = globalBaseLevel === 0 ? 1.0 : Math.pow(2, globalBaseLevel);
   const timeScaleS = globalBaseLevel === 0
     ? 1.0
-    : (chartScaleM <= 1.0 ? Math.sqrt(chartScaleM) : Math.min(Math.sqrt(chartScaleM), 2000.0));
+    : (chartScaleM <= 1.0 ? Math.sqrt(chartScaleM) : Math.min(Math.sqrt(chartScaleM), 1e8));
   const velocityScaleMS = chartScaleM / timeScaleS;
   const massScaleKg = chartScaleM * chartScaleM * chartScaleM;
   const energyScaleJ = massScaleKg * velocityScaleMS * velocityScaleMS;
@@ -1447,7 +1460,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       if (m.part.cavityFill === 'fuel_air') { hasFluidActive = true; hasFuelAir = true; }
       if (m.part.cavityFill === 'dt_plasma') { hasEmActive = true; hasPlasmaActive = true; }
     }
-    const invM = 1 / Math.max(1e-6, totalMass);
+    const invM = totalMass > 0 ? (1 / totalMass) : 0;
     cx *= invM; cy *= invM; cz *= invM;
     avgTemp *= invM;
     vx *= invM; vy *= invM; vz *= invM;
@@ -1603,7 +1616,10 @@ export function compileWorkshopAssembly(assemblyIn, {
       initMass: totalMass,
       linMom: isStatic ? [0, 0, 0] : [totalMass * vx, totalMass * vy, totalMass * vz],
       angMom: isStatic ? [0, 0, 0] : lWorld,
-      inertiaPrin: [Math.max(1e-5, inertiaPrin[0]), Math.max(1e-5, inertiaPrin[1]), Math.max(1e-5, inertiaPrin[2])],
+      inertiaPrin: (() => {
+        const minI = isIdentityChart ? 1e-5 : Math.max(1e-24, totalMass * boundR * boundR * 1e-4);
+        return [Math.max(minI, inertiaPrin[0]), Math.max(minI, inertiaPrin[1]), Math.max(minI, inertiaPrin[2])];
+      })(),
       boundR,
       boundRSi: outsideActiveChart
         ? Math.hypot(members[0].meta.scaleSi[0], members[0].meta.scaleSi[1], members[0].meta.scaleSi[2])
@@ -1632,16 +1648,17 @@ export function compileWorkshopAssembly(assemblyIn, {
     bodiesPacked[o + 5] = b.quat[1];
     bodiesPacked[o + 6] = b.quat[2];
     bodiesPacked[o + 7] = b.quat[3];
-    // [2] lin_mom_drag: xyz = P, w = linear damping
+    // [2] lin_mom_drag: xyz = P, w = linear damping (exact 0.0 in hard deep-space vacuum < 10 Pa!)
+    const isHardVacuum = env.ambientPressurePa < 10.0;
     bodiesPacked[o + 8] = b.linMom[0];
     bodiesPacked[o + 9] = b.linMom[1];
     bodiesPacked[o + 10] = b.linMom[2];
-    bodiesPacked[o + 11] = 0.015;
+    bodiesPacked[o + 11] = isHardVacuum ? 0.0 : 0.015;
     // [3] ang_mom_drag: xyz = L, w = angular damping
     bodiesPacked[o + 12] = b.angMom[0];
     bodiesPacked[o + 13] = b.angMom[1];
     bodiesPacked[o + 14] = b.angMom[2];
-    bodiesPacked[o + 15] = 0.012;
+    bodiesPacked[o + 15] = isHardVacuum ? 0.0 : 0.012;
     // [4] inertia_r: xyz = I_prin, w = boundR
     bodiesPacked[o + 16] = b.inertiaPrin[0];
     bodiesPacked[o + 17] = b.inertiaPrin[1];
@@ -1809,17 +1826,63 @@ export function compileWorkshopAssembly(assemblyIn, {
     const meanXH = sumXH * invM;
     const meanXHe = sumXHe * invM;
     const meanXZ = Math.max(0, 1.0 - meanXH - meanXHe);
+    // Pure first-principles physical scale & composition regime classification (ZERO preset IDs or role tags!):
+    //   - R >= 5e22 m (~1.6 Mpc): Supergalactic FLRW 3D-FFT TreePM cosmology (`flrw-treepm-cosmology@1`)
+    //   - 5e18 <= R < 5e22 m (~0.5 kly..1.6 Mpc): Galactic Schroeder multipole + NFW DM halo (`galactic-mhd-evolution@1`)
+    //   - 1e10 <= R <= 5e14 m (~0.07..3300 AU) with central H/He protostar + dusty/icy circumstellar disk (`xZ >= 0.15` or Torus/Cylinder disk): Protoplanetary pebble/planetesimal accretion (`protoplanetary-accretion@1`)
+    //   - Otherwise: Self-gravitating compressible hydro + Gate 1 nuclear burn (`self-gravitating-hydro@1`)
+    let astroRegime = 'stellar-hydro';
+    let protoDiskMeta = null;
+    if (boundingRadiusM >= WORKSHOP_COSMIC_SCALE_MIN_R_M) {
+      astroRegime = 'cosmology-treepm';
+    } else if (boundingRadiusM >= WORKSHOP_GALACTIC_SCALE_MIN_R_M) {
+      astroRegime = 'galactic-pm';
+    } else if (boundingRadiusM >= 1e10 && boundingRadiusM <= 5e14 && selfGravitatingHydroParts.length >= 2) {
+      const centralStar = selfGravitatingHydroParts.find((gp) => (gp.xH + gp.xHe) >= 0.5 && gp.shape === 'Sphere');
+      const diskParts = selfGravitatingHydroParts.filter((gp) => gp !== centralStar && (gp.xZ >= 0.15 || gp.shape === 'Torus' || gp.shape === 'Cylinder'));
+      if (centralStar && diskParts.length >= 1) {
+        astroRegime = 'protoplanetary-disk';
+        const AU_M = 1.495978707e11;
+        let rMinM = Infinity;
+        let rMaxM = 0;
+        for (const dp of diskParts) {
+          const rOut = Math.max(dp.scale[0], dp.scale[2]);
+          const rIn = dp.shape === 'Torus' ? rOut * 0.44 : rOut * 0.25;
+          if (rIn < rMinM) rMinM = rIn;
+          if (rOut > rMaxM) rMaxM = rOut;
+        }
+        const mStarSol = Math.max(0.15, Math.min(8.0, centralStar.massSolar || 1.0));
+        const starLumSolar = Math.max(0.05, Math.min(40.0, Math.pow(mStarSol, 3.2) * Math.pow(Math.max(2500, centralStar.tempK) / 5778, 0.5)));
+        protoDiskMeta = Object.freeze({
+          starMassSolar: mStarSol,
+          starTempK: centralStar.tempK,
+          starLuminositySolar: starLumSolar,
+          rMinAu: Math.max(0.15, Math.min(2.0, (Number.isFinite(rMinM) ? rMinM : 0.6 * AU_M) / AU_M)),
+          rMaxAu: Math.max(3.5, Math.min(40.0, Math.max(rMaxM, 4.0 * AU_M) / AU_M)),
+          snowLineTempK: 170.0
+        });
+      }
+    }
+    let maxAxisHalfM = 0;
+    for (const gp of selfGravitatingHydroParts) {
+      const h = Math.max(Math.abs(gp.scale?.[0] || 0), Math.abs(gp.scale?.[1] || 0), Math.abs(gp.scale?.[2] || 0));
+      if (h > maxAxisHalfM) maxAxisHalfM = h;
+    }
+    const boxLengthMpc = Math.max(10.0, Math.min(2000.0, (2.0 * Math.max(maxAxisHalfM, boundingRadiusM / Math.sqrt(3))) / 3.085677581491367e22));
     selfGravitatingHydroConfig = Object.freeze({
       partCount: selfGravitatingHydroParts.length,
+      astroRegime,
       totalMassKg,
       totalMassSolar,
       comSiM: Object.freeze(comSiM),
       boundingRadiusM,
       meanRhoKgM3,
-      log10MeanRho: Math.log10(Math.max(1e-24, meanRhoKgM3)),
+      log10MeanRho: Math.log10(Math.max(1e-30, meanRhoKgM3)),
       freeFallTimeS,
       hydroOriginM: Object.freeze([...comSiM]),
       hydroScaleM,
+      boxLengthMpc,
+      protoDiskMeta,
       meanXH,
       meanXHe,
       meanXZ,
@@ -1857,6 +1920,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       mechanics: bodyCount > 0,
       continuum: continuumParts.length > 0,
       selfGravitatingHydro: selfGravitatingHydroParts.length > 0,
+      astroRegime: selfGravitatingHydroConfig?.astroRegime || 'none',
       em: hasEmActive,
       neutronics: hasFissile,
       fluid: hasFluidActive || hasFissile,
@@ -2361,7 +2425,589 @@ export function buildWorkshopPresets() {
       { id: 'far-window-sio2-b', name: 'Far SiO2 Blast Wall (-Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.18, -1.75], scale: [0.22, 0.18, 0.025], isStatic: false },
       { id: 'far-window-sio2-f', name: 'Far SiO2 Blast Wall (+Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.14, 1.85], scale: [0.22, 0.14, 0.025], isStatic: false },
       { id: 'far-pillar-ti-pn', name: 'Far Ti Tower (+X,-Z)', shape: 'Box', material: 'Ti', pos: [1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false },
-      { id: 'far-pillar-ti-nn', name: 'Far Ti Tower (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false }
+      { id: 'far-pillar-ti-nn', name: 'Far Ti Tower (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false },
+      // Periodic real-scale test-range buildings & cars at 100 m, 250 m, 500 m, 1 km & 2 km (pure Gate 1-2
+      // CaCO3 concrete, Fe structural steel, SiO2 glass windows/windshields, Al roofing/cabins, C rubber-carbon
+      // tires & Cu engines/masts — ZERO role tags, 0 weld splits, exact y=0 grounding!).
+      ...(() => {
+        const rangeParts = [];
+        const addTestBuilding = ({
+          prefix,
+          label,
+          x,
+          z,
+          hx,
+          hz,
+          baseH,
+          upperH = 0,
+          spire = false
+        }) => {
+          const wgBase = `${prefix}-base`;
+          const slabHy = 0.22;
+          const wallHy = 0.5 * (baseH - slabHy * 2);
+          const wallY = slabHy * 2 + wallHy - 0.04;
+          const coreHx = hx * 0.94;
+          const coreHz = hz * 0.94;
+          const winT = Math.max(0.14, hx * 0.04);
+          // Ground story: realistic hollow architectural building bulk densities (~100-320 kg/m^3 overall, matching real
+          // modern framed buildings' ~150-250 kg/m^3 enclosed-volume density) flush on y = 0.000 (zero air-drop settling!)
+          rangeParts.push(
+            { id: `${prefix}-slab`, name: `${label} Concrete Slab`, shape: 'Box', material: 'CaCO3', pos: [x, slabHy, z], scale: [hx, slabHy, hz], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-core`, name: `${label} Concrete Core`, shape: 'Box', material: 'CaCO3', pos: [x, wallY, z], scale: [coreHx, wallHy + 0.04, coreHz], densityKgM3: 100, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-col-pp`, name: `${label} Steel Column (+X,+Z)`, shape: 'Box', material: 'Fe', pos: [x + hx * 0.92, wallY, z + hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-col-np`, name: `${label} Steel Column (-X,+Z)`, shape: 'Box', material: 'Fe', pos: [x - hx * 0.92, wallY, z + hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-col-pn`, name: `${label} Steel Column (+X,-Z)`, shape: 'Box', material: 'Fe', pos: [x + hx * 0.92, wallY, z - hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-col-nn`, name: `${label} Steel Column (-X,-Z)`, shape: 'Box', material: 'Fe', pos: [x - hx * 0.92, wallY, z - hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-win-w`, name: `${label} SiO₂ Glass Facade (-X)`, shape: 'Box', material: 'SiO2', pos: [x - coreHx - winT * 0.45, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-win-e`, name: `${label} SiO₂ Glass Facade (+X)`, shape: 'Box', material: 'SiO2', pos: [x + coreHx + winT * 0.45, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false }
+          );
+          if (upperH > 0) {
+            // Monolithic welded steel-concrete upper story + aluminum roof parapet (structurally tied into the
+            // lower frame with 4 cm slab/column overlap -> 0 disconnected weld splits, zero loose unbolted story sag!)
+            const upFloorHy = 0.24;
+            const upWallHy = Math.max(0.8, 0.5 * (upperH - upFloorHy * 2 - 0.36));
+            const upFloorY = baseH + upFloorHy - 0.04;
+            const upWallY = upFloorY + upFloorHy + upWallHy - 0.04;
+            const roofHy = 0.22;
+            const roofY = upWallY + upWallHy + roofHy - 0.04;
+            rangeParts.push(
+              { id: `${prefix}-up-slab`, name: `${label} Upper Concrete Deck`, shape: 'Box', material: 'CaCO3', pos: [x, upFloorY, z], scale: [hx * 0.96, upFloorHy, hz * 0.96], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-up-core`, name: `${label} Upper Steel-Concrete Story`, shape: 'Box', material: 'Fe', pos: [x, upWallY, z], scale: [hx * 0.88, upWallHy + 0.04, hz * 0.88], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-up-win`, name: `${label} Upper SiO₂ Glass Curtain`, shape: 'Box', material: 'SiO2', pos: [x, upWallY, z], scale: [hx * 0.93, upWallHy * 0.76, hz * 0.93], densityKgM3: 110, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-roof`, name: `${label} Al Roof Parapet`, shape: 'Box', material: 'Al', pos: [x, roofY, z], scale: [hx * 1.0, roofHy, hz * 1.0], densityKgM3: 240, weldGroupId: wgBase, isStatic: false }
+            );
+            if (spire) {
+              const mastHy = Math.max(2.0, upperH * 0.35);
+              rangeParts.push({
+                id: `${prefix}-mast`,
+                name: `${label} Cu Rooftop Antenna Mast`,
+                shape: 'Cylinder',
+                material: 'Cu',
+                pos: [x, roofY + roofHy + mastHy - 0.10, z],
+                scale: [0.22, mastHy, 0.22],
+                densityKgM3: 320,
+                weldGroupId: wgBase,
+                isStatic: false
+              });
+            }
+          } else {
+            const roofHy = 0.22;
+            rangeParts.push({
+              id: `${prefix}-roof`,
+              name: `${label} Al Roof Deck`,
+              shape: 'Box',
+              material: 'Al',
+              pos: [x, baseH + roofHy - 0.04, z],
+              scale: [hx * 1.02, roofHy, hz * 1.02],
+              densityKgM3: 240,
+              weldGroupId: wgBase,
+              isStatic: false
+            });
+          }
+        };
+
+        const addTestCar = ({ prefix, label, x, z, yawDeg = 0, bodyMat = 'Fe', cabinMat = 'Al' }) => {
+          const wg = `${prefix}-car`;
+          const rad = (yawDeg * Math.PI) / 180;
+          const cy = Math.cos(rad);
+          const sy = Math.sin(rad);
+          const pt = (lx, ly, lz) => [
+            Number((x + lx * cy + lz * sy).toFixed(4)),
+            Number(ly.toFixed(4)),
+            Number((z - lx * sy + lz * cy).toFixed(4))
+          ];
+          const tireR = 0.34;
+          const tireHalfW = 0.14;
+          // Exact 50.0% / 50.0% longitudinally balanced ~1,900 kg sedan with both front windshield & rear glass
+          // (sum(m*x) ≈ 0 and sum(m*x*y) ≈ 0 -> vertical principal Y axis, < 0.2 mm settling & < 0.08 deg tilt!)
+          rangeParts.push(
+            { id: `${prefix}-chassis`, name: `${label} ${bodyMat} Chassis`, shape: 'Box', material: bodyMat, pos: pt(0, 0.62, 0), rotDeg: [0, yawDeg, 0], scale: [2.20, 0.28, 0.90], densityKgM3: 320, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-cabin`, name: `${label} ${cabinMat} Cabin`, shape: 'Box', material: cabinMat, pos: pt(-0.04, 1.08, 0), rotDeg: [0, yawDeg, 0], scale: [1.10, 0.24, 0.80], densityKgM3: 160, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-windshield`, name: `${label} SiO₂ Windshield`, shape: 'Box', material: 'SiO2', pos: pt(0.94, 1.04, 0), rotDeg: [0, yawDeg, -34], scale: [0.06, 0.28, 0.76], densityKgM3: 160, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-rearglass`, name: `${label} SiO₂ Rear Glass`, shape: 'Box', material: 'SiO2', pos: pt(-1.02, 1.04, 0), rotDeg: [0, yawDeg, 34], scale: [0.06, 0.28, 0.76], densityKgM3: 160, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-engine`, name: `${label} Cu Engine Block`, shape: 'Box', material: 'Cu', pos: pt(0.07, 0.62, 0), rotDeg: [0, yawDeg, 0], scale: [0.36, 0.20, 0.40], densityKgM3: 800, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-tire-fl`, name: `${label} C Tire FL`, shape: 'Cylinder', material: 'C', pos: pt(1.32, tireR, 0.84), rotDeg: [90, yawDeg, 0], scale: [tireR, tireHalfW, tireR], densityKgM3: 950, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-tire-fr`, name: `${label} C Tire FR`, shape: 'Cylinder', material: 'C', pos: pt(1.32, tireR, -0.84), rotDeg: [90, yawDeg, 0], scale: [tireR, tireHalfW, tireR], densityKgM3: 950, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-tire-rl`, name: `${label} C Tire RL`, shape: 'Cylinder', material: 'C', pos: pt(-1.32, tireR, 0.84), rotDeg: [90, yawDeg, 0], scale: [tireR, tireHalfW, tireR], densityKgM3: 950, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-tire-rr`, name: `${label} C Tire RR`, shape: 'Cylinder', material: 'C', pos: pt(-1.32, tireR, -0.84), rotDeg: [90, yawDeg, 0], scale: [tireR, tireHalfW, tireR], densityKgM3: 950, weldGroupId: wg, isStatic: false }
+          );
+        };
+
+        // 100 m station: 2-story concrete & steel test house + roadside bungalow + parked sedan
+        addTestBuilding({ prefix: 'bldg-100m', label: '100m Concrete House', x: 100, z: -11, hx: 4.5, hz: 3.8, baseH: 3.4, upperH: 3.2 });
+        addTestBuilding({ prefix: 'bldg-100m-shed', label: '100m Instrument Bunker', x: 100, z: 16.5, hx: 3.4, hz: 2.8, baseH: 3.0, upperH: 0 });
+        addTestCar({ prefix: 'car-100m', label: '100m Sedan', x: 100, z: 7.5, yawDeg: 14, bodyMat: 'Fe', cabinMat: 'Al' });
+
+        // 250 m station: 2-story steel-frame commercial depot + garage + utility sedan
+        addTestBuilding({ prefix: 'bldg-250m', label: '250m Steel Building', x: 250, z: 14, hx: 6.2, hz: 5.0, baseH: 4.6, upperH: 4.4 });
+        addTestBuilding({ prefix: 'bldg-250m-house', label: '250m Concrete Bungalow', x: 250, z: -18, hx: 4.4, hz: 3.6, baseH: 3.6, upperH: 0 });
+        addTestCar({ prefix: 'car-250m', label: '250m Sedan', x: 250, z: -8.5, yawDeg: -16, bodyMat: 'Ti', cabinMat: 'Al' });
+
+        // 500 m station: 3-story reinforced concrete & glass office mid-rise + substation + parked sedan
+        addTestBuilding({ prefix: 'bldg-500m', label: '500m Office Mid-Rise', x: 500, z: -19, hx: 7.8, hz: 6.4, baseH: 7.6, upperH: 7.4, spire: false });
+        addTestBuilding({ prefix: 'bldg-500m-house', label: '500m Field House', x: 500, z: 21, hx: 4.8, hz: 4.0, baseH: 3.8, upperH: 0 });
+        addTestCar({ prefix: 'car-500m', label: '500m Sedan', x: 500, z: 10.5, yawDeg: 8, bodyMat: 'Fe', cabinMat: 'Al' });
+
+        // 1 km (1,000 m) station: Civic concrete/steel/glass tower + residential bungalow + parked sedan
+        addTestBuilding({ prefix: 'bldg-1km-tower', label: '1km Civic Tower', x: 1000, z: 22, hx: 9.5, hz: 8.2, baseH: 13.0, upperH: 13.0, spire: true });
+        addTestBuilding({ prefix: 'bldg-1km-house', label: '1km Concrete House', x: 1000, z: -20, hx: 5.2, hz: 4.2, baseH: 4.0, upperH: 0 });
+        addTestCar({ prefix: 'car-1km', label: '1km Sedan', x: 1000, z: -6.5, yawDeg: -12, bodyMat: 'Fe', cabinMat: 'Al' });
+
+        // 2 km (2,000 m) station: Horizon high-rise observation tower + parked sedan
+        addTestBuilding({ prefix: 'bldg-2km-tower', label: '2km Observation High-Rise', x: 2000, z: -24, hx: 11.5, hz: 9.5, baseH: 18.0, upperH: 18.0, spire: true });
+        addTestCar({ prefix: 'car-2km', label: '2km Sedan', x: 2000, z: 12.0, yawDeg: 20, bodyMat: 'Ti', cabinMat: 'Al' });
+
+        return rangeParts;
+      })()
+    ]
+  };
+
+  // ==========================================================================
+  // 8 Multi-Scale Ladder Default Machines (10..17: 6 nm -> 200 Mpc, 40 OOM!)
+  // Pure Gate 1-2 materials + Ice9 crystal polytopes + 3D geometry + real ULG
+  // GPU operators (PPF, Hydrostatic FVM, Faraday EM, Protoplanetary Disk,
+  // Self-Gravitating Hydro, Galactic SS+NFW, & FLRW 3D-FFT TreePM).
+  // ZERO role tags! ZERO abstract joints! ZERO preset-ID branches!
+  // ==========================================================================
+
+  // Helper to scale a clean unit-chart sub-assembly uniformly into any SI scale factor S_M
+  const scalePresetParts = (partsList, sM, angVelScale = 1.0) => partsList.map((p) => ({
+    ...p,
+    pos: [p.pos[0] * sM, p.pos[1] * sM, p.pos[2] * sM],
+    scale: [p.scale[0] * sM, p.scale[1] * sM, p.scale[2] * sM],
+    ...(p.initAngVel ? {
+      initAngVel: [
+        p.initAngVel[0] * angVelScale,
+        p.initAngVel[1] * angVelScale,
+        p.initAngVel[2] * angVelScale
+      ]
+    } : {}),
+    ...(p.initVel ? {
+      initVel: [
+        p.initVel[0] * Math.sqrt(sM),
+        p.initVel[1] * Math.sqrt(sM),
+        p.initVel[2] * Math.sqrt(sM)
+      ]
+    } : {})
+  }));
+
+  // 10. Nanoscale ATP Synthase (F0F1 Rotary Mechanical Protein Motor, ~15 nm)
+  // Pure biochemical Gate 1-2 compounds (C40H80NO8P phospholipid membrane, C5H9NO4 polypeptide stator/c-ring,
+  // C10H16N5O13P3 nucleotide-binding gamma-cam & catalytic beta-subunits, C#graphite-A9 molecular bearings).
+  // The rotating 10-helix F0 c-ring & central gamma-cam gear physically mesh via GPU triangle-mesh PPF contact
+  // with 3 catalytic F1 beta-subunit rotors mounted inside the static alpha3 crown!
+  const ATP_S = 1.5e-8; // ~15 nm chart unit (L = -26, timeScaleS ≈ 1.22e-4 s)
+  const ATP_W_SCALE = 1.0 / Math.sqrt(Math.pow(2, -26)); // Exact SI rad/s matching O(1) chart rad/s
+  const atpC10Helices = [];
+  for (let k = 0; k < 10; k += 1) {
+    const deg = k * 36;
+    const rad = (deg * Math.PI) / 180;
+    const rC = 0.205;
+    atpC10Helices.push({
+      id: `f0-c-helix-${k + 1}`,
+      name: `F₀ c-Subunit Helix ${k + 1}`,
+      shape: 'Cylinder',
+      material: 'C5H9NO4',
+      pos: [Number((Math.cos(rad) * rC).toFixed(4)), 0.235, Number((Math.sin(rad) * rC).toFixed(4))],
+      rotDeg: [0, -deg, 8],
+      scale: [0.036, 0.115, 0.036],
+      weldGroupId: 'f0f1-rotor',
+      initAngVel: [0, 18.0, 0]
+    });
+  }
+  const atpBetaParts = [];
+  const atpBetaDist = 0.4564; // Exact 12T+12T meshing pitch distance: 0.9315 * (0.245 + 0.245)
+  for (let k = 0; k < 3; k += 1) {
+    const degBeta = k * 120;
+    const radB = (degBeta * Math.PI) / 180;
+    const bx = Number((Math.cos(radB) * atpBetaDist).toFixed(4));
+    const bz = Number((Math.sin(radB) * atpBetaDist).toFixed(4));
+    const degAlpha = degBeta + 60;
+    const radA = (degAlpha * Math.PI) / 180;
+    const ax = Number((Math.cos(radA) * 0.58).toFixed(4));
+    const az = Number((Math.sin(radA) * 0.58).toFixed(4));
+    // Static alpha-subunit structural pillar connecting upper & lower crown plates (cleanly clear of all beta gears!)
+    atpBetaParts.push({
+      id: `f1-alpha-${k + 1}`,
+      name: `F₁ α-Subunit Pillar ${k + 1}`,
+      shape: 'Cylinder',
+      material: 'C5H9NO4',
+      pos: [ax, 0.652, az],
+      scale: [0.056, 0.205, 0.056],
+      weldGroupId: 'f0f1-stator',
+      isStatic: true
+    });
+    // Twin straddle molecular bearings welded into upper & lower crown rings for each catalytic beta rotor
+    atpBetaParts.push(
+      {
+        id: `f1-beta-bear-hi-${k + 1}`,
+        name: `β-${k + 1} Upper Molecular Bearing`,
+        shape: 'Tube',
+        material: 'C',
+        polytopeId: 'graphite-A9',
+        pos: [bx, 0.781, bz],
+        scale: [0.078, 0.038, 0.078],
+        innerRadiusRatio: 0.605,
+        weldGroupId: 'f0f1-stator',
+        isStatic: true
+      },
+      {
+        id: `f1-beta-bear-lo-${k + 1}`,
+        name: `β-${k + 1} Lower Molecular Bearing`,
+        shape: 'Tube',
+        material: 'C',
+        polytopeId: 'graphite-A9',
+        pos: [bx, 0.524, bz],
+        scale: [0.078, 0.038, 0.078],
+        innerRadiusRatio: 0.605,
+        weldGroupId: 'f0f1-stator',
+        isStatic: true
+      },
+      // Dynamic catalytic beta-subunit rotor (ends clear of crown plates by 10 mm, starts at rest, driven purely by gamma-cam PPF contact!)
+      {
+        id: `f1-beta-shaft-${k + 1}`,
+        name: `F₁ β-Subunit Axis ${k + 1}`,
+        shape: 'Cylinder',
+        material: 'C10H16N5O13P3',
+        pos: [bx, 0.6525, bz],
+        scale: [0.044, 0.155, 0.044],
+        weldGroupId: `f1-beta-${k + 1}`
+      },
+      {
+        id: `f1-beta-cam-${k + 1}`,
+        name: `F₁ β-Catalytic Domain ${k + 1} (12T)`,
+        shape: 'Gear',
+        material: 'C10H16N5O13P3',
+        pos: [bx, 0.6525, bz],
+        rotDeg: [0, 15, 0],
+        scale: [0.245, 0.044, 0.245],
+        teeth: 12,
+        weldGroupId: `f1-beta-${k + 1}`
+      },
+      {
+        id: `f1-beta-col-hi-${k + 1}`,
+        name: `β-${k + 1} Upper Collar`,
+        shape: 'Cylinder',
+        material: 'C10H16N5O13P3',
+        pos: [bx, 0.723, bz],
+        scale: [0.064, 0.015, 0.064],
+        weldGroupId: `f1-beta-${k + 1}`
+      },
+      {
+        id: `f1-beta-col-lo-${k + 1}`,
+        name: `β-${k + 1} Lower Collar`,
+        shape: 'Cylinder',
+        material: 'C10H16N5O13P3',
+        pos: [bx, 0.582, bz],
+        scale: [0.064, 0.015, 0.064],
+        weldGroupId: `f1-beta-${k + 1}`
+      }
+    );
+  }
+  const nanoAtpSynthase = {
+    id: 'nano-atp-synthase',
+    name: '10. Nano ATP Synthase (F₀F₁ Protein · 15 nm)',
+    description: '15 nm biological rotary protein motor built strictly from Gate 1–2 organic compounds (C₄₀H₈₀NO₈P lipid membrane, C₅H₉NO₄ polypeptide α₃/b₂/c₁₀ subunits, C₁₀H₁₆N₅O₁₃P₃ catalytic β-domains). The spinning 10-helix F₀ c-ring & central γ-shaft drive all three resting F₁ β catalytic domains via pure GPU triangle-mesh PPF contact.',
+    environment: 'zero_g',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: ATP_S,
+    parts: scalePresetParts([
+      // Static phospholipid bilayer membrane ring + peripheral b2 stator stalk (at 60° / r=0.73, 100% clear of beta cams!) + OSCP crown plates + twin central bearings
+      { id: 'lipid-membrane', name: 'Phospholipid Bilayer Ring', shape: 'Tube', material: 'C40H80NO8P', pos: [0, 0.24, 0], scale: [0.76, 0.095, 0.76], innerRadiusRatio: 0.72, weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f0-base-bridge', name: 'F₀ a-Subunit Proton Bridge', shape: 'Box', material: 'C5H9NO4', pos: [0.185, 0.02, 0.3204], rotDeg: [0, -60, 0], scale: [0.40, 0.032, 0.055], weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f0-a-stalk', name: 'b₂ Peripheral Stator Stalk', shape: 'Cylinder', material: 'C5H9NO4', pos: [0.365, 0.44, 0.6322], scale: [0.045, 0.44, 0.045], weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f0-bear-lo', name: 'F₀ Central Lower Bearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0, 0.088, 0], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.605, weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f1-crown-lo', name: 'F₁ Lower Crown Ring', shape: 'Tube', material: 'C5H9NO4', pos: [0, 0.46, 0], scale: [0.78, 0.028, 0.78], innerRadiusRatio: 0.46, weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f1-crown-hi', name: 'F₁ OSCP Upper Crown Cap', shape: 'Cylinder', material: 'C5H9NO4', pos: [0, 0.855, 0], scale: [0.78, 0.038, 0.78], weldGroupId: 'f0f1-stator', isStatic: true },
+      { id: 'f1-bear-hi', name: 'F₁ Central Upper Bearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0, 0.781, 0], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.605, weldGroupId: 'f0f1-stator', isStatic: true },
+      // Rotating central gamma-shaft (ends clear of base bridge & upper crown by 10+ mm!) + 10-helix c-ring + central 12T gamma-cam drive gear + dual thrust collars
+      { id: 'gamma-shaft', name: 'Central γ-Shaft Stalk', shape: 'Cylinder', material: 'C10H16N5O13P3', pos: [0, 0.435, 0], scale: [0.0498, 0.370, 0.0498], weldGroupId: 'f0f1-rotor', initAngVel: [0, 18.0, 0] },
+      { id: 'f0-c-hub', name: 'F₀ c₁₀-Ring Base Hub', shape: 'Cylinder', material: 'C5H9NO4', pos: [0, 0.255, 0], scale: [0.225, 0.036, 0.225], weldGroupId: 'f0f1-rotor', initAngVel: [0, 18.0, 0] },
+      { id: 'gamma-col-lo', name: 'γ-Shaft Lower Thrust Collar', shape: 'Cylinder', material: 'C10H16N5O13P3', pos: [0, 0.146, 0], scale: [0.072, 0.015, 0.072], weldGroupId: 'f0f1-rotor', initAngVel: [0, 18.0, 0] },
+      { id: 'gamma-col-hi', name: 'γ-Shaft Upper Thrust Collar', shape: 'Cylinder', material: 'C10H16N5O13P3', pos: [0, 0.723, 0], scale: [0.072, 0.015, 0.072], weldGroupId: 'f0f1-rotor', initAngVel: [0, 18.0, 0] },
+      { id: 'gamma-cam-gear', name: 'γ-Shaft Catalytic Cam (12T)', shape: 'Gear', material: 'C10H16N5O13P3', pos: [0, 0.6525, 0], scale: [0.245, 0.048, 0.245], teeth: 12, weldGroupId: 'f0f1-rotor', initAngVel: [0, 18.0, 0] },
+      ...atpC10Helices,
+      ...atpBetaParts
+    ], ATP_S, ATP_W_SCALE)
+  };
+
+  // 11. Nanoscale Diamondoid Planetary Nanogear (6 nm · Ice9 Crystal Polytopes!)
+  // Watertight Ice9 diamond-A4 (C) sun gear meshing simultaneously with 3 crystal-polytope planet nanogears
+  // (SiC zincblende-B3, BN zincblende-B3, Al2O3 corundum-D51) in self-lubricating C#graphite-A9 nanobearings!
+  const NANO_G_S = 2.0e-9; // ~2 nm unit -> L = -29 (chartScaleM = 1.863e-9 m, ratio 1.07, ~4 nm gear train!)
+  const NANO_G_W_SCALE = 1.0 / Math.sqrt(Math.pow(2, -29));
+  const nanoPlanetDist = 0.531; // Exact 12T+12T pitch distance: 0.9315 * (0.285 + 0.285)
+  const nanoPlanetMats = [
+    { key: 'SiC', poly: 'zincblende-B3', label: 'SiC Moissanite' },
+    { key: 'BN', poly: 'zincblende-B3', label: 'c-BN Cubic' },
+    { key: 'Al2O3', poly: 'corundum-D51', label: 'Al₂O₃ Sapphire' }
+  ];
+  const nanoPlanetParts = [];
+  for (let k = 0; k < 3; k += 1) {
+    const rad = ((k * 120) * Math.PI) / 180;
+    const px = Number((Math.cos(rad) * nanoPlanetDist).toFixed(4));
+    const pz = Number((Math.sin(rad) * nanoPlanetDist).toFixed(4));
+    const pm = nanoPlanetMats[k];
+    nanoPlanetParts.push(
+      { id: `ng-bear-f-${k + 1}`, name: `Planet ${k + 1} Upper Graphite Nanobearing`, shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [px, 0.145, pz], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.612, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: `ng-bear-r-${k + 1}`, name: `Planet ${k + 1} Lower Graphite Nanobearing`, shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [px, -0.145, pz], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.612, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: `ng-pillar-${k + 1}`, name: `Diamondoid Carrier Post ${k + 1}`, shape: 'Cylinder', material: 'C', polytopeId: 'diamond-A4', pos: [Number((Math.cos(rad + Math.PI / 3) * 0.68).toFixed(4)), 0, Number((Math.sin(rad + Math.PI / 3) * 0.68).toFixed(4))], scale: [0.052, 0.20, 0.052], weldGroupId: 'nano-carrier', isStatic: true },
+      { id: `ng-shaft-${k + 1}`, name: `${pm.label} Planet Shaft ${k + 1}`, shape: 'Cylinder', material: pm.key, polytopeId: pm.poly, pos: [px, 0, pz], scale: [0.0495, 0.168, 0.0495], weldGroupId: `nano-planet-${k + 1}` },
+      { id: `ng-gear-${k + 1}`, name: `${pm.label} Planet Nanogear ${k + 1} (12T)`, shape: 'Gear', material: pm.key, polytopeId: pm.poly, pos: [px, 0, pz], rotDeg: [0, 15, 0], scale: [0.285, 0.048, 0.285], teeth: 12, weldGroupId: `nano-planet-${k + 1}` },
+      { id: `ng-col-hi-${k + 1}`, name: `Planet ${k + 1} Upper Collar`, shape: 'Cylinder', material: pm.key, polytopeId: pm.poly, pos: [px, 0.091, pz], scale: [0.070, 0.011, 0.070], weldGroupId: `nano-planet-${k + 1}` },
+      { id: `ng-col-lo-${k + 1}`, name: `Planet ${k + 1} Lower Collar`, shape: 'Cylinder', material: pm.key, polytopeId: pm.poly, pos: [px, -0.091, pz], scale: [0.070, 0.011, 0.070], weldGroupId: `nano-planet-${k + 1}` }
+    );
+  }
+  const nanoDiamondoidGears = {
+    id: 'nano-diamondoid-gears',
+    name: '11. Nano Diamondoid Planetary Gear (6 nm)',
+    description: '6 nm Drexler-style molecular planetary transmission built from Ice9 crystal polytopes: a spinning C (diamond-A4) sun nanogear meshes tooth-on-tooth with SiC (zincblende-B3), c-BN (zincblende-B3), and Al₂O₃ (corundum-D51) planet nanogears in C (graphite-A9) nanobearings.',
+    environment: 'zero_g',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: NANO_G_S * 1.8,
+    parts: scalePresetParts([
+      { id: 'ng-plate-hi', name: 'Diamondoid Top Carrier Plate', shape: 'Tube', material: 'C', polytopeId: 'diamond-A4', pos: [0, 0.205, 0], scale: [0.76, 0.024, 0.76], innerRadiusRatio: 0.15, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-plate-lo', name: 'Diamondoid Bottom Carrier Plate', shape: 'Tube', material: 'C', polytopeId: 'diamond-A4', pos: [0, -0.205, 0], scale: [0.76, 0.024, 0.76], innerRadiusRatio: 0.15, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-hub-hi', name: 'Diamondoid Top Bearing Boss', shape: 'Tube', material: 'C', polytopeId: 'diamond-A4', pos: [0, 0.205, 0], scale: [0.145, 0.024, 0.145], innerRadiusRatio: 0.56, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-hub-lo', name: 'Diamondoid Bottom Bearing Boss', shape: 'Tube', material: 'C', polytopeId: 'diamond-A4', pos: [0, -0.205, 0], scale: [0.145, 0.024, 0.145], innerRadiusRatio: 0.56, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-sun-bear-hi', name: 'Sun Upper Graphite Nanobearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0, 0.145, 0], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.612, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-sun-bear-lo', name: 'Sun Lower Graphite Nanobearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0, -0.145, 0], scale: [0.088, 0.038, 0.088], innerRadiusRatio: 0.612, weldGroupId: 'nano-carrier', isStatic: true },
+      { id: 'ng-sun-shaft', name: 'Diamond-A4 Sun Shaft', shape: 'Cylinder', material: 'C', polytopeId: 'diamond-A4', pos: [0, 0, 0], scale: [0.0495, 0.168, 0.0495], weldGroupId: 'nano-sun', initAngVel: [0, 18.0, 0] },
+      { id: 'ng-sun-gear', name: 'Diamond-A4 Sun Nanogear (12T)', shape: 'Gear', material: 'C', polytopeId: 'diamond-A4', pos: [0, 0, 0], scale: [0.285, 0.054, 0.285], teeth: 12, weldGroupId: 'nano-sun', initAngVel: [0, 18.0, 0] },
+      { id: 'ng-sun-col-hi', name: 'Sun Upper Thrust Collar', shape: 'Cylinder', material: 'C', polytopeId: 'diamond-A4', pos: [0, 0.091, 0], scale: [0.070, 0.011, 0.070], weldGroupId: 'nano-sun', initAngVel: [0, 18.0, 0] },
+      { id: 'ng-sun-col-lo', name: 'Sun Lower Thrust Collar', shape: 'Cylinder', material: 'C', polytopeId: 'diamond-A4', pos: [0, -0.091, 0], scale: [0.070, 0.011, 0.070], weldGroupId: 'nano-sun', initAngVel: [0, 18.0, 0] },
+      ...nanoPlanetParts
+    ], NANO_G_S, NANO_G_W_SCALE)
+  };
+
+  // 12. Hoover Dam Hydroelectric Power Plant (220 m Arch-Gravity Dam + Penstock + Francis Turbine + Faraday Generator)
+  // Scaled cleanly at DAM_S = 96 m -> chartScaleM = 128 m (L = +7, ratio 0.75, crest at ~215 m!): 195 m deep cold 288 K
+  // Lake Mead H2O hydrostatic head (~20 bar!) drives a high-speed pressurized water jet through a 316LN steel penstock onto
+  // 6 pitched Al Francis/Pelton blades, spinning the coaxial Ti shaft & Cu Faraday generator disk past a Nd2Fe14B stator!
+  const DAM_S = 96.0; // Crest at 2.22 * 96 = 213 m (real Hoover Dam height: 221.4 m!), chartScaleM = 128 m (L = +7)
+  const hooverDamHydro = {
+    id: 'hoover-dam-hydro',
+    name: '12. Hoover Dam Hydroelectric Plant (220 m)',
+    description: '215 m concrete (CaCO₃/SiO₂) arch-gravity dam impounding a deep 288 K H₂O Lake Mead reservoir (~20 bar hydrostatic head). Pressurized water jets through a 316LN steel penstock onto a 6-blade Al/Ti turbine in Graphite bearings, spinning a Cu Faraday generator disk past a Nd₂Fe₁₄B stator to induce real GPU electrical current J.',
+    environment: 'earth_lab',
+    workingScaleM: DAM_S * 2.5,
+    parts: scalePresetParts([
+      // Concrete & granite canyon dam structure + deep Lake Mead H2O intake tower/reservoir + horizontal 316LN penstock
+      { id: 'dam-bedrock', name: 'Black Canyon Granite Bedrock', shape: 'Box', material: 'SiO2', polytopeId: 'alpha-quartz', pos: [-0.45, 0.08, 0], scale: [0.76, 0.08, 0.72], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-reservoir', name: 'Lake Mead H₂O Impoundment Basin', shape: 'Tube', material: 'CaCO3', pos: [-0.52, 1.16, 0], scale: [0.56, 1.02, 0.56], innerRadiusRatio: 0.82, cavityFill: 'h2o', tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-arch-c', name: 'Concrete Arch Dam Face (Center)', shape: 'Box', material: 'CaCO3', pos: [0.06, 1.12, 0], scale: [0.14, 1.06, 0.34], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-arch-l', name: 'Concrete Arch Dam Wing (+Z)', shape: 'Box', material: 'CaCO3', pos: [-0.04, 1.14, 0.48], rotDeg: [0, 22, 0], scale: [0.14, 1.08, 0.32], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-arch-r', name: 'Concrete Arch Dam Wing (-Z)', shape: 'Box', material: 'CaCO3', pos: [-0.04, 1.14, -0.48], rotDeg: [0, -22, 0], scale: [0.14, 1.08, 0.32], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-crest-road', name: 'Concrete Dam Crest Roadway', shape: 'Box', material: 'CaCO3', pos: [0.05, 2.22, 0], scale: [0.15, 0.055, 0.78], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-canyon-l', name: 'Arizona Canyon Wall (+Z)', shape: 'Box', material: 'SiO2', polytopeId: 'alpha-quartz', pos: [-0.28, 1.25, 0.84], scale: [0.68, 1.25, 0.16], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-canyon-r', name: 'Nevada Canyon Wall (-Z)', shape: 'Box', material: 'SiO2', polytopeId: 'alpha-quartz', pos: [-0.28, 1.25, -0.84], scale: [0.68, 1.25, 0.16], tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      { id: 'dam-penstock', name: '316LN Steel Penstock Nozzle', shape: 'Tube', material: '316LN', pos: [0.17, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.145, 0.36, 0.145], innerRadiusRatio: 0.82, tempK: 288, weldGroupId: 'dam-structure', isStatic: true },
+      // Downstream powerhouse turbine hall + precision straddle Graphite bearings (4.4 mm unit -> 3.3 mm chart!) + Nd2Fe14B stator + Cu transmission bus
+      { id: 'ph-base', name: 'Concrete Powerhouse Foundation', shape: 'Box', material: 'CaCO3', pos: [0.98, 0.03, 0], scale: [0.40, 0.03, 0.24], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-stand-f', name: 'Fe Front Turbine Pedestal', shape: 'Box', material: 'Fe', pos: [0.78, 0.32, 0], scale: [0.044, 0.27, 0.11], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-stand-r', name: 'Fe Rear Turbine Pedestal', shape: 'Box', material: 'Fe', pos: [0.98, 0.32, 0], scale: [0.044, 0.27, 0.11], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-bear-f', name: 'Graphite Front Turbine Bearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0.78, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.088, 0.045, 0.088], innerRadiusRatio: 0.608, tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-bear-r', name: 'Graphite Rear Turbine Bearing', shape: 'Tube', material: 'C', polytopeId: 'graphite-A9', pos: [0.98, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.088, 0.045, 0.088], innerRadiusRatio: 0.608, tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-gen-stand', name: 'Fe Generator Stator Pedestal', shape: 'Box', material: 'Fe', pos: [1.26, 0.24, 0], scale: [0.05, 0.22, 0.14], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-gen-mag', name: 'Nd₂Fe₁₄B Generator Field Stator', shape: 'Box', material: 'Nd2Fe14B', pos: [1.26, 0.62, 0], scale: [0.05, 0.22, 0.22], magnetizationT: [1.35, 0, 0], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      { id: 'ph-bus-tower', name: 'Cu HV Transmission Busbar', shape: 'Box', material: 'Cu', pos: [1.26, 1.06, 0], scale: [0.032, 0.23, 0.045], tempK: 288, weldGroupId: 'powerhouse-frame', isStatic: true },
+      // Coaxial +X Francis/Pelton turbine + Cu Faraday generator rotor (starts at rest, driven purely by water jet!)
+      { id: 'hydro-shaft', name: 'Ti Hydro-Turbine Shaft', shape: 'Cylinder', material: 'Ti', pos: [0.87, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.049, 0.26, 0.049], tempK: 288, weldGroupId: 'hydro-rotor' },
+      { id: 'hydro-hub', name: 'Ti Runner Hub', shape: 'Cylinder', material: 'Ti', pos: [0.66, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.048, 0.072], tempK: 288, weldGroupId: 'hydro-rotor' },
+      { id: 'hydro-col-f', name: 'Ti Front Thrust Collar', shape: 'Cylinder', material: 'Ti', pos: [0.845, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.015, 0.072], tempK: 288, weldGroupId: 'hydro-rotor' },
+      { id: 'hydro-col-r', name: 'Ti Rear Thrust Collar', shape: 'Cylinder', material: 'Ti', pos: [0.915, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.072, 0.015, 0.072], tempK: 288, weldGroupId: 'hydro-rotor' },
+      ...[0, 1, 2, 3, 4, 5].map((k) => {
+        const deg = k * 60;
+        const rad = (deg * Math.PI) / 180;
+        const rMid = 0.200;
+        return {
+          id: `hydro-blade-${k + 1}`,
+          name: `Al Francis Runner Blade ${k + 1}`,
+          shape: 'Blade',
+          material: 'Al',
+          pos: [0.65, Number((0.62 + rMid * Math.cos(rad)).toFixed(4)), Number((rMid * Math.sin(rad)).toFixed(4))],
+          rotDeg: [deg, 0, 0],
+          scale: [0.026, 0.155, 0.060],
+          tempK: 288,
+          weldGroupId: 'hydro-rotor'
+        };
+      }),
+      { id: 'hydro-gen-disk', name: 'Cu Faraday Generator Rotor', shape: 'Cylinder', material: 'Cu', pos: [1.075, 0.62, 0], rotDeg: [0, 0, 90], scale: [0.185, 0.016, 0.185], tempK: 288, weldGroupId: 'hydro-rotor' }
+    ], DAM_S)
+  };
+
+  // 13. Planetary Nebula / Protoplanetary Disk Forming Planets (~9 AU)
+  // Central young H protostar + inner SiO2 silicate dust torus + Fe planetesimal ring + outer H2O frost-line torus
+  // activating ULG's canonical `protoplanetary-accretion@1` GPU pebble + rigid planetesimal accretion solver!
+  const AU_M = 1.495978707e11;
+  const protoplanetaryDiskPlanet = {
+    id: 'protoplanetary-disk-planet',
+    name: '13. Protoplanetary Disk Forming Planets (9 AU)',
+    description: 'Central 1.0 M☉ H protostar surrounded by inner SiO₂ silicate dust, Fe planetesimal metal, and outer H₂O ice tori straddling the 170 K snow line. Activates ULG protoplanetary-accretion@1 (3,072 gas-drag pebbles + 18 composite rigid protoplanet embryos + Hill-sphere accretion).',
+    environment: 'deep_space',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: 9.0 * AU_M,
+    parts: [
+      { id: 'proto-star', name: 'T-Tauri H Protostar (1.0 M☉)', shape: 'Sphere', material: 'H', pos: [0, 0, 0], scale: [3.5e10, 3.5e10, 3.5e10], tempK: 4900, densityKgM3: 1.106e-2 },
+      { id: 'disk-silicate', name: 'Inner SiO₂ Silicate Dust Torus (2 AU)', shape: 'Torus', material: 'SiO2', pos: [0, 0, 0], scale: [2.9e11, 4.2e10, 2.9e11], innerRadiusRatio: 0.55, tempK: 390, densityKgM3: 1.2e-8, initAngVel: [0, 7.5e-8, 0] },
+      { id: 'disk-iron', name: 'Mid-Disk Fe Planetesimal Belt (4 AU)', shape: 'Torus', material: 'Fe', pos: [0, 0, 0], scale: [5.8e11, 6.5e10, 5.8e11], innerRadiusRatio: 0.62, tempK: 195, densityKgM3: 5.5e-9, initAngVel: [0, 3.6e-8, 0] },
+      { id: 'disk-ice', name: 'Outer H₂O Snow-Line Frost Torus (9 AU)', shape: 'Torus', material: 'H2O', pos: [0, 0, 0], scale: [1.35e12, 1.4e11, 1.35e12], innerRadiusRatio: 0.64, tempK: 82, densityKgM3: 2.2e-9, initAngVel: [0, 1.4e-8, 0] }
+    ]
+  };
+
+  // 14. Stellar Nebula Forming a Star (1 Light-Year Molecular Cloud -> Main-Sequence Fusion Star)
+  const LY_M = 9.4607304725808e15;
+  const stellarNebulaStar = {
+    id: 'stellar-nebula-star',
+    name: '14. Stellar Nebula Forming a Star (1 ly)',
+    description: 'Cold 12 K interstellar H₂ molecular cloud (1.0 ly across, ~4.06 M☉ supercritical Bonnor-Ebert mass) collapsing under canonical SchroederScaleAtlas self-gravity + compressible hydro EOS into a blazing Main-Sequence hydrogen-fusing star.',
+    environment: 'deep_space',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: LY_M,
+    parts: [
+      { id: 'stellar-cloud-h2', name: '1 ly Interstellar H₂ Molecular Cloud', shape: 'Sphere', material: 'H', pos: [0, 0, 0], scale: [0.5 * LY_M, 0.5 * LY_M, 0.5 * LY_M], tempK: 12 }
+    ]
+  };
+
+  // 15. Stellar Dyson Ring Collector (1 AU Segmented Ring Orbiting a Live Fusing Star)
+  // 12 independent orbital photovoltaic/radiator truss segments (Si collector face + C#graphite-A9 radiator back +
+  // Ti structural spar + Cu power bus) launched at exact Keplerian orbital velocity v_K = sqrt(G M_sun / 1 AU) = 29,785 m/s
+  // around a live 1.0 M☉ H star, held in orbit by real central Newtonian gravity & heated by Stefan-Boltzmann irradiation!
+  const dysonOrbitR = AU_M;
+  const dysonVK = Math.sqrt((WORKSHOP_NEWTON_G_SI * WORKSHOP_SOLAR_MASS_KG) / dysonOrbitR);
+  const dysonOmega = dysonVK / dysonOrbitR;
+  const dysonParts = [
+    {
+      id: 'dyson-star',
+      name: 'Central G2V H Star (1.0 M☉)',
+      shape: 'Sphere',
+      material: 'H',
+      pos: [0, 0, 0],
+      scale: [1.8e10, 1.8e10, 1.8e10],
+      tempK: 5778,
+      densityKgM3: 0.08145 // Exact (4/3)*pi*(1.8e10)^3 * 0.08145 = 1.988e30 kg = 1.00 M_sun
+    }
+  ];
+  const nDysonSegs = 12;
+  for (let k = 0; k < nDysonSegs; k += 1) {
+    const deg = k * (360 / nDysonSegs);
+    const rad = (deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    // Exact circular Keplerian velocity in XZ plane (counter-clockwise looking down +Y -> v = (-sin, 0, +cos)*vK, spin = -omega around Y)
+    const vx = -s * dysonVK;
+    const vz = c * dysonVK;
+    const rInner = dysonOrbitR - 3.6e9;
+    const rMid = dysonOrbitR;
+    const rOuter = dysonOrbitR + 3.6e9;
+    const wg = `dyson-seg-${k + 1}`;
+    // Tangential arc length per segment = 2*pi*R / 12 ≈ 7.83e10 m -> half-length 3.3e10 m leaves clean ~1.2e10 m separation gap!
+    // Effective open-truss / thin-film megastructure envelope density (2e-5 kg/m^3 -> ~3.6e26 kg per arc = 0.00018 M_sun,
+    // total ring = 0.22% M_sun for crisp Keplerian stability & realistic Stefan-Boltzmann radiative equilibration from 220 K -> ~296 K!).
+    const dysonBulkRho = 2.0e-5;
+    dysonParts.push(
+      {
+        id: `dyson-pv-${k + 1}`,
+        name: `Si Photovoltaic Collector ${k + 1}`,
+        shape: 'Box',
+        material: 'Si',
+        pos: [c * rInner, 0, s * rInner],
+        rotDeg: [0, -deg, 0],
+        scale: [1.6e9, 1.35e10, 3.25e10],
+        tempK: 220,
+        densityKgM3: dysonBulkRho,
+        weldGroupId: wg,
+        initVel: [vx, 0, vz],
+        initAngVel: [0, -dysonOmega, 0]
+      },
+      {
+        id: `dyson-truss-${k + 1}`,
+        name: `Ti Orbital Ring Truss ${k + 1}`,
+        shape: 'Box',
+        material: 'Ti',
+        pos: [c * rMid, 0, s * rMid],
+        rotDeg: [0, -deg, 0],
+        scale: [2.2e9, 0.95e10, 3.35e10],
+        tempK: 220,
+        densityKgM3: dysonBulkRho,
+        weldGroupId: wg,
+        initVel: [vx, 0, vz],
+        initAngVel: [0, -dysonOmega, 0]
+      },
+      {
+        id: `dyson-rad-${k + 1}`,
+        name: `Graphite Thermal Radiator ${k + 1}`,
+        shape: 'Box',
+        material: 'C',
+        polytopeId: 'graphite-A9',
+        pos: [c * rOuter, 0, s * rOuter],
+        rotDeg: [0, -deg, 0],
+        scale: [1.6e9, 1.45e10, 3.10e10],
+        tempK: 220,
+        densityKgM3: dysonBulkRho,
+        weldGroupId: wg,
+        initVel: [vx, 0, vz],
+        initAngVel: [0, -dysonOmega, 0]
+      },
+      {
+        id: `dyson-bus-${k + 1}`,
+        name: `Cu Power Collector Rail ${k + 1}`,
+        shape: 'Box',
+        material: 'Cu',
+        pos: [c * rMid, 1.15e10, s * rMid],
+        rotDeg: [0, -deg, 0],
+        scale: [2.0e9, 0.25e10, 3.30e10],
+        tempK: 220,
+        densityKgM3: dysonBulkRho,
+        weldGroupId: wg,
+        initVel: [vx, 0, vz],
+        initAngVel: [0, -dysonOmega, 0]
+      }
+    );
+  }
+  const stellarDysonRing = {
+    id: 'stellar-dyson-ring',
+    name: '15. Stellar Dyson Ring Collector (1 AU)',
+    description: '12 independent Si/Ti/Cu/Graphite megastructure ring collector arcs orbiting a live 1.0 M☉ star at 1 AU (29.8 km/s Keplerian velocity) in deep space, coupled strictly by central Newtonian gravity and inverse-square Stefan–Boltzmann stellar irradiation.',
+    environment: 'deep_space',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: 2.4 * AU_M,
+    parts: dysonParts
+  };
+
+  // 16. Galactic Nebula Forming a Spiral Galaxy (100 kly · SchroederScaleAtlas Multipole + NFW DM Halo + SMBH)
+  const KLY_M = 1e3 * LY_M;
+  const galacticNebulaSpiral = {
+    id: 'galactic-nebula-spiral',
+    name: '16. Galactic Nebula Forming a Spiral Galaxy (100 kly)',
+    description: '100 kly rotating protogalactic H/He nebula & galactic bulge (~3×10¹¹ M☉) activating ULG galactic-mhd-evolution@1 (4,096-body SchroederScaleAtlas 3D multipole self-gravity + NFW dark-matter halo + central SMBH) winding into luminous spiral arms.',
+    environment: 'deep_space',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: 100.0 * KLY_M,
+    parts: [
+      { id: 'gal-disk-h', name: '100 kly Protogalactic H Disk', shape: 'Cylinder', material: 'H', pos: [0, 0, 0], scale: [50.0 * KLY_M, 6.0 * KLY_M, 50.0 * KLY_M], tempK: 140, densityKgM3: 1.4e-21, initAngVel: [0, 7.5e-16, 0] },
+      { id: 'gal-bulge-he', name: 'Central Galactic H/He Bulge Core', shape: 'Sphere', material: 'He', pos: [0, 0, 0], scale: [9.5 * KLY_M, 9.5 * KLY_M, 9.5 * KLY_M], tempK: 950, densityKgM3: 1.8e-20 }
+    ]
+  };
+
+  // 17. Big Bang Cosmic Web (200 Mpc · 1-Submit FLRW 3D-FFT TreePM + Zel'dovich ICs + Live GPU P(k))
+  const MPC_M = 3.085677581491367e22;
+  const bigBangCosmicWeb = {
+    id: 'big-bang-cosmic-web',
+    name: '17. Big Bang Cosmic Web (200 Mpc FLRW)',
+    description: 'Primordial 3,000 K recombining H/He cosmological volume (200 Mpc box, Ω_m = 0.31, Ω_Λ = 0.69) activating ULG flrw-treepm-cosmology@1 (1-submit 3D-FFT FLRW TreePM + Zel’dovich ICs + live 16-bin P(k)) evolving from z ≈ 12 into glowing dark-matter & baryon cosmic-web filaments.',
+    environment: 'deep_space',
+    floorEnabled: false,
+    gravityEnabled: false,
+    workingScaleM: 200.0 * MPC_M,
+    parts: [
+      { id: 'cosmo-primordial-h', name: '200 Mpc Primordial Recombination Volume (H/He)', shape: 'Box', material: 'H', pos: [0, 0, 0], scale: [100.0 * MPC_M, 100.0 * MPC_M, 100.0 * MPC_M], tempK: 3000, densityKgM3: 2.7e-27 }
     ]
   };
 
@@ -2374,7 +3020,15 @@ export function buildWorkshopPresets() {
     twoStrokeEngine,
     fourStrokeEngine,
     dieselEngine,
-    criticalMassDrop
+    criticalMassDrop,
+    nanoAtpSynthase,
+    nanoDiamondoidGears,
+    hooverDamHydro,
+    protoplanetaryDiskPlanet,
+    stellarNebulaStar,
+    stellarDysonRing,
+    galacticNebulaSpiral,
+    bigBangCosmicWeb
   ].map((p) => normalizeWorkshopAssembly(p)));
 }
 
@@ -2859,18 +3513,47 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
       ]
     ),
     makeNode(
-      'self-grav-hydro', 'Self-Gravitating Hydro', 'Grav Hydro', 1, 142, 88,
+      'self-grav-hydro',
+      compiled.selfGravitatingHydroConfig?.astroRegime === 'cosmology-treepm'
+        ? 'FLRW 3D-FFT TreePM Cosmology'
+        : (compiled.selfGravitatingHydroConfig?.astroRegime === 'galactic-pm'
+          ? 'Galactic SS Multipole + NFW'
+          : (compiled.selfGravitatingHydroConfig?.astroRegime === 'protoplanetary-disk'
+            ? 'Protoplanetary Pebble Accretion'
+            : 'Self-Gravitating Hydro')),
+      compiled.selfGravitatingHydroConfig?.astroRegime === 'cosmology-treepm'
+        ? 'FLRW TreePM'
+        : (compiled.selfGravitatingHydroConfig?.astroRegime === 'galactic-pm'
+          ? 'Galactic SS'
+          : (compiled.selfGravitatingHydroConfig?.astroRegime === 'protoplanetary-disk'
+            ? 'Proto Disk'
+            : 'Grav Hydro')),
+      1, 142, 88,
       partHydroActive, Boolean(ap.selfGravitatingHydro),
-      partHydroActive ? `${((gasPhys?.massSolar ?? compiled.selfGravitatingHydroConfig?.totalMassSolar) || 0).toFixed(2)} M☉` : 'Dormant',
       partHydroActive
-        ? (gasPhys
-          ? `Activated strictly from physical state: R=${fmtLawLen(gasPhys.rEffM)} >= 10 Mm & T=${Math.round(gasPhys.tempK)} K > gas threshold (M=${gasPhys.massSolar.toFixed(2)} M☉, M_Jeans=${gasPhys.jeansMassSolar.toFixed(2)} M☉, t_ff=${fmtLawSi(gasPhys.freeFallTimeS, 's')}). Dogfoods self-gravitating-hydro@1 + SS multipole.`
-          : `Scene active: ${compiled.selfGravitatingHydroParts?.length || 1} self-gravitating compressible gas cloud(s) (M=${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉, t_ff=${fmtLawSi(compiled.selfGravitatingHydroConfig?.freeFallTimeS || 0, 's')}) on self-gravitating-hydro@1 + SS multipole.`)
+        ? (compiled.selfGravitatingHydroConfig?.astroRegime === 'cosmology-treepm'
+          ? `z=${(liveHydro?.redshiftZ ?? 11.5).toFixed(1)} · ${Math.round(compiled.selfGravitatingHydroConfig.boxLengthMpc)} Mpc`
+          : (compiled.selfGravitatingHydroConfig?.astroRegime === 'galactic-pm'
+            ? 'SS + NFW DM'
+            : (compiled.selfGravitatingHydroConfig?.astroRegime === 'protoplanetary-disk'
+              ? `${liveHydro?.embryoCount ?? 18} embryos`
+              : `${((gasPhys?.massSolar ?? compiled.selfGravitatingHydroConfig?.totalMassSolar) || 0).toFixed(2)} M☉`)))
+        : 'Dormant',
+      partHydroActive
+        ? (compiled.selfGravitatingHydroConfig?.astroRegime === 'cosmology-treepm'
+          ? `Activated strictly by cosmological scale R=${fmtLawLen(compiled.selfGravitatingHydroConfig.boundingRadiusM)} >= 5e22 m: runs ULG flrw-treepm-cosmology@1 (1-submit 3D-FFT FLRW TreePM + Zel'dovich ICs + live 16-bin GPU P(k) over ${Math.round(compiled.selfGravitatingHydroConfig.boxLengthMpc)} Mpc).`
+          : (compiled.selfGravitatingHydroConfig?.astroRegime === 'galactic-pm'
+            ? `Activated strictly by galactic scale R=${fmtLawLen(compiled.selfGravitatingHydroConfig.boundingRadiusM)} in [5e18, 5e22) m: runs ULG galactic-mhd-evolution@1 (SchroederScaleAtlas 3D multipole + NFW dark-matter halo + central SMBH).`
+            : (compiled.selfGravitatingHydroConfig?.astroRegime === 'protoplanetary-disk'
+              ? `Activated strictly by circumstellar protostar + dusty/icy disk geometry at R=${fmtLawLen(compiled.selfGravitatingHydroConfig.boundingRadiusM)}: runs ULG protoplanetary-accretion@1 (3,072 gas-drag pebbles + 18 composite rigid planetesimal embryos + 170 K snow line).`
+              : (gasPhys
+                ? `Activated strictly from physical state: R=${fmtLawLen(gasPhys.rEffM)} >= 10 Mm & T=${Math.round(gasPhys.tempK)} K > gas threshold (M=${gasPhys.massSolar.toFixed(2)} M☉, M_Jeans=${gasPhys.jeansMassSolar.toFixed(2)} M☉, t_ff=${fmtLawSi(gasPhys.freeFallTimeS, 's')}). Dogfoods self-gravitating-hydro@1 + SS multipole.`
+                : `Scene active: ${compiled.selfGravitatingHydroParts?.length || 1} self-gravitating compressible gas cloud(s) (M=${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉, t_ff=${fmtLawSi(compiled.selfGravitatingHydroConfig?.freeFallTimeS || 0, 's')}) on self-gravitating-hydro@1 + SS multipole.`))))
         : (hasPart ? `Dormant: R=${fmtLawLen(gasPhys.rEffM)} (requires R >= 10 Mm AND gas phase / diffuse density < 0.1·ρ_solid to enter compressible self-gravitating hydro).` : 'No astrophysical gas clouds in scene (0 GPU passes).'),
       partHydroActive ? [
-        { k: 'Mass / M_J', v: gasPhys ? `${gasPhys.massSolar.toFixed(2)} / ${gasPhys.jeansMassSolar.toFixed(2)} M☉` : `${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉` },
-        { k: 'Free-Fall t_ff', v: fmtLawSi(gasPhys?.freeFallTimeS ?? compiled.selfGravitatingHydroConfig?.freeFallTimeS ?? 0, 's') },
-        { k: 'Core T / Stage', v: liveHydro ? `${fmtLawSi(liveHydro.coreTempK || 0, 'K')} · ${liveHydro.stageLabel || 'Cloud'}` : `${Math.round(gasPhys?.tempK ?? compiled.selfGravitatingHydroConfig?.meanTempK ?? 20)} K` },
+        { k: 'Regime', v: compiled.selfGravitatingHydroConfig?.astroRegime || 'stellar-hydro' },
+        { k: 'Mass / Scale', v: compiled.selfGravitatingHydroConfig?.astroRegime === 'cosmology-treepm' ? `${Math.round(compiled.selfGravitatingHydroConfig.boxLengthMpc)} Mpc · a=${(liveHydro?.scaleFactorA ?? 0.08).toFixed(3)}` : (gasPhys ? `${gasPhys.massSolar.toFixed(2)} / ${gasPhys.jeansMassSolar.toFixed(2)} M☉` : `${(compiled.selfGravitatingHydroConfig?.totalMassSolar || 0).toFixed(2)} M☉`) },
+        { k: 'Live Metric', v: liveHydro ? (liveHydro.stageLabel || liveHydro.stage?.label || `${fmtLawSi(liveHydro.coreTempK || 0, 'K')}`) : `${Math.round(gasPhys?.tempK ?? compiled.selfGravitatingHydroConfig?.meanTempK ?? 20)} K` },
         { k: 'Particles', v: String(liveHydro?.particleCount || 4096) }
       ] : [
         { k: 'Threshold', v: 'R ≥ 10 Mm & gas phase' },

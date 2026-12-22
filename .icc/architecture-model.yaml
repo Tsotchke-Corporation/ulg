@@ -1457,3 +1457,41 @@ invariants:
       name: "resolveSimulatedHydroCloudState"
     decision:
       path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: protoplanetary-disk-live-gpu-rigid-bodies-binding
+    kind: authority
+    severity: critical
+    incident: "Protoplanetary disk pebbles previously received host-copied starPos that reset to [0,0,0] whenever readTelemetry was false, had artificial lab-frame linearDrag spiraling orbiting embryos into the protostar, lacked zero-momentum barycentric initial conditions, and rendered body 0 fixed at [0,0,0] while pebbles rendered in world coordinates, causing pebbles to orbit the empty spot the star used to occupy. Must bind rigidSession.getResidentBodiesBuffer() directly into step_protoplanetary_pebbles via RigidBodyFrame, co-move gas drag with live star_vel, zero linearDrag on orbital embryos with exact zero-momentum barycentric ICs, and align getEmbryoRenderSpheres to the world pebble frame."
+    config:
+      name: "getResidentRigidBodiesBuffer"
+    decision:
+      path: "src/runtime/astrophysics/protoplanetaryDiskFormationGpu.js"
+
+  - id: workshop-40oom-scale-ladder-canonical-astro-regimes
+    kind: authority
+    severity: critical
+    incident: "Multi-scale Workshop presets spanning nanoscale molecular motors (6-15 nm), 220 m hydroelectric dams, protoplanetary disks, stellar nebulae, Dyson rings, spiral galaxies, and 200 Mpc cosmic-web cosmology must never duplicate private astrophysical solvers or use preset-name/role-tag branches. Must compose ULG canonical createProtoplanetaryDiskFormationSessionWebGpu, createSelfGravitatingHydroEngine, createGalacticParticleMeshEngineWebGpu, and createSupergalacticTreePmSessionWebGpu strictly from physical scale and material state."
+    config:
+      name: "createProtoplanetaryDiskFormationSessionWebGpu"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](dyson|dam|protein|galaxy|cosmos)|preset\\s*===\\s*['\"](hoover|protoplanetary|galactic|big-bang|nano-atp)"
+
+  - id: workshop-hydrostatic-fvm-chart-scale
+    kind: authority
+    severity: high
+    incident: "Macroscopic gravity-driven liquid reservoirs on off-lab Schroeder charts (e.g. a 220 m hydroelectric dam on L=+7) previously computed vertical hydrostatic body forces using dimensionless chart spacing without multiplying by chartScaleM, collapsing 20 bar hydrostatic head down to 1 bar. Must pass chartScaleM via VoxelFvmParams.p4.x to scale hydrostatic buoyancy g_hydro = grid.spacing_g.w * vf.p4.x while remaining bit-exact (1.0) at lab scale L=0."
+    config:
+      name: "g_hydro"
+    decision:
+      path: "src/runtime/unified/operators/compressibleMultiphaseFvmGpu.js"
+
+  - id: workshop-camera-invariant-lab-core-scale-chart
+    kind: authority
+    severity: critical
+    incident: "Zooming out to 100 m..2 km before starting u235-critical-drop (or placing periodic downrange test buildings and cars at 100 m..2 km alongside a cm-scale U-235 core) previously allowed camera workingScaleM to override the L=0 identity chart, coarsening core neutronics and destroying supercritical multi-km blast expansion. Must keep resolveWorkshopScaleChart anchored to L=0 identity whenever meter-range assemblies contain a lab-scale core regardless of camera zoom."
+    config:
+      name: "hasLabCorePart"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"

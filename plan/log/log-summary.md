@@ -8,6 +8,23 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-22
+
+- Added 8 default machines across the 40-OOM scale ladder (`10..17`: 15 nm
+  `nano-atp-synthase`, 6 nm `nano-diamondoid-gears`, 220 m `hoover-dam-hydro`,
+  9 AU `protoplanetary-disk-planet`, 1 ly `stellar-nebula-star`, 1 AU
+  `stellar-dyson-ring`, 100 kly `galactic-nebula-spiral`, 200 Mpc
+  `big-bang-cosmic-web`) dogfooding ULG's canonical PPF, hydrostatic FVM
+  (`chartScaleM`), Faraday EM, protoplanetary disk, self-gravitating hydro,
+  galactic `SS`+NFW, and FLRW 3D-FFT TreePM engines; added 14 realistic-material
+  downrange buildings & sedans at `100 m..2 km` to `u235-critical-drop` while
+  fixing camera-invariant `L=0` chart preservation (`14` Schroeder levels /
+  `28.7 km` multi-km blast expansion at `dt = 25 ms`); and fixed protoplanetary
+  disk N-body drift by binding `rigidSession.getResidentBodiesBuffer()` directly
+  into `step_protoplanetary_pebbles` with zero-momentum barycentric ICs, zero
+  lab-frame orbital drag, and world-frame-aligned star/embryo/pebble rendering
+  (local commit only).
+
 ## 2026-12-21
 
 - Fixed Simulate-mode picking, orbit tracking, and zoom-in on evolved/collapsed

@@ -289,12 +289,12 @@ export function getWorkshopSimDtBoundsForScale(scaleM = 1.0) {
       isLab: false,
       minS: 0.001,
       maxS: 3600.0,
-      defaultS: 1.0,
+      defaultS: 0.2,
       presets: Object.freeze([
         Object.freeze({ label: '0.1s', dtS: 0.1, dtMs: null, title: '0.1 s per step' }),
+        Object.freeze({ label: '0.2s', dtS: 0.2, dtMs: null, title: '0.2 s per step (smooth real-time macro)' }),
         Object.freeze({ label: '1s', dtS: 1.0, dtMs: null, title: '1.0 s per step' }),
-        Object.freeze({ label: '10s', dtS: 10.0, dtMs: null, title: '10 s per step' }),
-        Object.freeze({ label: '1min', dtS: 60.0, dtMs: null, title: '1 minute per step' })
+        Object.freeze({ label: '10s', dtS: 10.0, dtMs: null, title: '10 s per step' })
       ])
     });
   }
@@ -470,7 +470,41 @@ export const WORKSHOP_PRESET_ALIASES = Object.freeze({
   criticality: 'u235-critical-drop',
   'critical-mass': 'u235-critical-drop',
   u235: 'u235-critical-drop',
-  'u235-drop': 'u235-critical-drop'
+  'u235-drop': 'u235-critical-drop',
+  '10': 'nano-atp-synthase',
+  atp: 'nano-atp-synthase',
+  'atp-synthase': 'nano-atp-synthase',
+  protein: 'nano-atp-synthase',
+  nanomotor: 'nano-atp-synthase',
+  '11': 'nano-diamondoid-gears',
+  nanogear: 'nano-diamondoid-gears',
+  diamondoid: 'nano-diamondoid-gears',
+  'nano-gears': 'nano-diamondoid-gears',
+  '12': 'hoover-dam-hydro',
+  hoover: 'hoover-dam-hydro',
+  'hoover-dam': 'hoover-dam-hydro',
+  dam: 'hoover-dam-hydro',
+  hydro: 'hoover-dam-hydro',
+  '13': 'protoplanetary-disk-planet',
+  planet: 'protoplanetary-disk-planet',
+  protoplanetary: 'protoplanetary-disk-planet',
+  'planetary-nebula': 'protoplanetary-disk-planet',
+  '14': 'stellar-nebula-star',
+  star: 'stellar-nebula-star',
+  'stellar-nebula': 'stellar-nebula-star',
+  nebula: 'stellar-nebula-star',
+  '15': 'stellar-dyson-ring',
+  dyson: 'stellar-dyson-ring',
+  'dyson-ring': 'stellar-dyson-ring',
+  '16': 'galactic-nebula-spiral',
+  galaxy: 'galactic-nebula-spiral',
+  'galactic-nebula': 'galactic-nebula-spiral',
+  'spiral-galaxy': 'galactic-nebula-spiral',
+  '17': 'big-bang-cosmic-web',
+  'big-bang': 'big-bang-cosmic-web',
+  bigbang: 'big-bang-cosmic-web',
+  'cosmic-web': 'big-bang-cosmic-web',
+  cosmology: 'big-bang-cosmic-web'
 });
 
 export function parseWorkshopBooleanParam(raw) {

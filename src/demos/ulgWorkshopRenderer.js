@@ -160,7 +160,7 @@ export function buildCameraViewProj(camera, aspect) {
   ]);
   const fovRad = 0.72;
   const near = isFloatingOrigin ? Math.max(1e-4, distRender * 0.0025) : 0.05;
-  const far = isFloatingOrigin ? Math.max(400.0, distRender * 4000.0) : 2000.0;
+  const far = isFloatingOrigin ? Math.max(400.0, distRender * 4000.0) : 6000.0;
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -1044,6 +1044,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   var q_comb = 0.0;
   var rho_aer = 0.0;
   var rho_h2o = 0.0;
+  var spd_fl = 0.0;
   var phi1 = 0.0;
   var phi2 = 0.0;
   var j_mag = 0.0;
@@ -1072,6 +1073,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
           q_comb = q_comb + max(0.0, fc.aux.w) * wt;
           rho_aer = rho_aer + max(0.0, fc.aux.y) * wt;
           rho_h2o = rho_h2o + max(0.0, fc.cons0.x - fc.cons1.z - fc.cons1.w) * wt;
+          spd_fl = spd_fl + (length(fc.cons0.yzw) / max(0.05, fc.cons0.x)) * wt;
         }
         if (mode == 0u || mode == 3u) {
           let nc = n_cells[idx];
@@ -1097,6 +1099,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     q_comb = q_comb * inv_wf;
     rho_aer = rho_aer * inv_wf;
     rho_h2o = rho_h2o * inv_wf;
+    spd_fl = spd_fl * inv_wf;
   }
 
   var emit = vec3<f32>(0.0);
@@ -1125,17 +1128,20 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
   }
 
   // 2. Fluid Fireball Plasma, Billowing Smoke/Aerosol Mushroom Plume, Shockwave Front, Combustion & Steam
+  //    Preserve conserved column optical depth across coarse multi-km Schroeder levels (dx > 1 m -> vol_scale < 1,
+  //    strictly 1.0 for all L0..L3 lab levels dx <= 1.0 m so lab optics are 100% unchanged and km-scale clouds stay sculpted!)
   let t_amb = max(200.0, ss_tree.ambient.y);
+  let vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.90);
   if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
     if (t_fl > 680.0) {
       // Incandescent blackbody fireball / hot rising plasma torus
       let tf = clamp((t_fl - 650.0) / 2000.0, 0.0, 2.4);
-      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl;
+      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl * vol_scale;
       emit += blackbody_plasma_lin(t_fl) * (0.95 + 0.70 * tf) * s_fb;
       sigma_t += s_fb;
     } else if (q_comb > 5.0e3 || (t_fl > 620.0 && eos_mode == 1u)) {
       let ff = clamp((t_fl - 560.0) / 1400.0, 0.0, 1.2);
-      let s_f = ff * 0.72 * w_fl;
+      let s_f = ff * 0.72 * w_fl * vol_scale;
       emit += vec3<f32>(1.90, 0.48, 0.05) * ff * s_f;
       sigma_t += s_f;
     }
@@ -1146,7 +1152,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
     if (rho_aer > 0.0006) {
       let aer_n = smoothstep(0.0006, 0.006, rho_aer);
-      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl;
+      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale;
       let is_light_bg = fr.light_dir.w > 0.5;
       let sun_dir = normalize(fr.light_dir.xyz);
       let step_b = max(0.22, ld.domain_max.w);
@@ -1168,7 +1174,8 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
           let sfc = fluid_cells[sidx];
           if (sfc.prim.w > 0.5) {
             let ra_s = max(0.0, sfc.aux.y);
-            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * tap_ds[st];
+            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.90);
+            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * s_vol * tap_ds[st];
           }
         }
       }
@@ -1187,14 +1194,22 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
     let is_wilson = (eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0);
     if (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0) {
       let sf = clamp(z_fl * 0.75, 0.0, 0.85);
-      let s_s = sf * 0.42 * w_fl;
+      let s_s = sf * 0.42 * w_fl * vol_scale;
       emit += vec3<f32>(0.74, 0.85, 0.96) * sf * s_s;
       sigma_t += s_s;
     } else if (is_wilson) {
       let wf = clamp((p_amb * 0.82 - p_fl) / (0.28 * p_amb), 0.0, 1.0);
-      let s_w = wf * 0.42 * w_fl;
+      let s_w = wf * 0.42 * w_fl * vol_scale;
       emit += vec3<f32>(0.90, 0.95, 1.00) * s_w;
       sigma_t += s_w;
+    } else if (eos_mode == 0u && rho_h2o > 25.0 && z_fl <= 0.25 && t_fl <= 370.0) {
+      // Physical liquid H2O optical scattering & high-speed whitewater froth aeration (e.g. hydro reservoir & penstock jet!)
+      let liq_f = clamp(rho_h2o / 420.0, 0.0, 1.0);
+      let foam_f = clamp((spd_fl - 4.0) / 28.0, 0.0, 1.0);
+      let water_col = mix(vec3<f32>(0.05, 0.36, 0.68), vec3<f32>(0.84, 0.94, 1.00), foam_f * 0.80);
+      let s_liq = liq_f * (0.48 + 0.95 * foam_f) * w_fl;
+      emit += water_col * (0.76 + 0.62 * foam_f) * s_liq;
+      sigma_t += s_liq;
     }
 
     // Translucent compressible blast shockwave shell (P > 1.45 * P_amb in open air!)
@@ -1202,7 +1217,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32) -> VolSample {
       let p_over = clamp(log(p_fl / p_amb) * 0.48, 0.0, 1.6);
       let warm = clamp((t_fl - 380.0) / 680.0, 0.0, 1.0);
       let sh_col = mix(vec3<f32>(0.76, 0.90, 1.18), vec3<f32>(2.25, 1.15, 0.34), warm);
-      let s_sh = p_over * 0.18 * w_fl;
+      let s_sh = p_over * 0.18 * w_fl * vol_scale;
       emit += sh_col * (0.75 + 0.75 * p_over) * s_sh;
       sigma_t += s_sh;
     }
@@ -1395,7 +1410,8 @@ ${ULG_MATERIAL_PBR_WGSL}
 
 struct StellarHydroRenderUniforms {
   hydro_xform: vec4<f32>, // xyz = (hydroOriginM - renderOrigin) / renderScale, w = hydroScaleM / renderScale
-  params: vec4<f32>,      // x = pt_size_world, y = alpha_gain, z = teff_log10, w = particle_count
+  params: vec4<f32>,      // x = pt_size_world, y = alpha_gain, z = teff_log10_or_param, w = particle_count
+  extra: vec4<f32>,       // x = astroMode (0=stellar-hydro, 1=proto-disk, 2=galactic-pm, 3=cosmo-treepm, 4=embryo-spheres), y = scaleParam, z = boxHalf, w = reserved
 };
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
@@ -1429,8 +1445,10 @@ fn vs_stellar_hydro(
   @builtin(instance_index) iid: u32
 ) -> ShOut {
   var out: ShOut;
-  let max_p = arrayLength(&hydro_raw) / 4u;
-  if (iid >= max_p) {
+  let astro_mode = u32(round(sh.extra.x));
+  let stride_v4 = select(4u, 2u, astro_mode == 2u || astro_mode == 4u);
+  let max_p = arrayLength(&hydro_raw) / stride_v4;
+  if (iid >= max_p || f32(iid) >= sh.params.w) {
     out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.uv = vec2<f32>(0.0);
     out.col = vec4<f32>(0.0);
@@ -1442,46 +1460,158 @@ fn vs_stellar_hydro(
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
   );
   let uv = corners[vid % 6u];
-  let base = iid * 4u;
+  let base = iid * stride_v4;
   let pm = hydro_raw[base + 0u];
-  let th = hydro_raw[base + 2u];
-  let st = hydro_raw[base + 3u];
+  var p_render = sh.hydro_xform.xyz + pm.xyz * sh.hydro_xform.w;
+  var col = vec3<f32>(1.0);
+  var alpha_out = sh.params.y;
+  var world_r = sh.params.x;
+  var min_ndc = 0.009;
+  var max_ndc = 0.060;
+  var core_w = 0.35;
 
-  let p_render = sh.hydro_xform.xyz + pm.xyz * sh.hydro_xform.w;
-  let log_t = th.x;
-  let log_rho = th.y;
-  let log_eps = th.w;
-  let f_mol = clamp(st.x, 0.0, 1.0);
-  let x_ion = clamp(st.y, 0.0, 1.0);
+  if (astro_mode == 0u) {
+    // Self-Gravitating Stellar Hydro (64 B = 4 vec4s)
+    let th = hydro_raw[base + 2u];
+    let st = hydro_raw[base + 3u];
+    let log_t = th.x;
+    let log_rho = th.y;
+    let log_eps = th.w;
+    let f_mol = clamp(st.x, 0.0, 1.0);
+    let x_ion = clamp(st.y, 0.0, 1.0);
 
-  let fusion_glow = smoothstep(-0.8, 4.2, log_eps);
-  let dens_w = clamp((log_rho + 18.0) / 22.0, 0.12, 1.0);
-  let thick_star = smoothstep(3.05, 3.85, log_t);
-  let teff_log = select(3.76, sh.params.z, sh.params.z > 2.5);
-  let t_phot = clamp(mix(teff_log, clamp(log_t - 2.35, 3.0, 4.7), 0.36), 3.0, 4.65);
+    let fusion_glow = smoothstep(-0.8, 4.2, log_eps);
+    let dens_w = clamp((log_rho + 18.0) / 22.0, 0.12, 1.0);
+    let thick_star = smoothstep(3.05, 3.85, log_t);
+    let teff_log = select(3.76, sh.params.z, sh.params.z > 2.5);
+    let t_phot = clamp(mix(teff_log, clamp(log_t - 2.35, 3.0, 4.7), 0.36), 3.0, 4.65);
 
-  let c_bd = vec3<f32>(0.76, 0.16, 0.28);
-  let c_rsg = vec3<f32>(1.00, 0.22, 0.06);
-  let c_sun = vec3<f32>(1.00, 0.74, 0.26);
-  let c_ob = vec3<f32>(0.40, 0.76, 1.00);
-  var phot_col = mix(c_bd, c_rsg, smoothstep(3.05, 3.48, t_phot));
-  phot_col = mix(phot_col, c_sun, smoothstep(3.52, 3.82, t_phot));
-  phot_col = mix(phot_col, c_ob, smoothstep(3.88, 4.38, t_phot));
+    let c_bd = vec3<f32>(0.76, 0.16, 0.28);
+    let c_rsg = vec3<f32>(1.00, 0.22, 0.06);
+    let c_sun = vec3<f32>(1.00, 0.74, 0.26);
+    let c_ob = vec3<f32>(0.40, 0.76, 1.00);
+    var phot_col = mix(c_bd, c_rsg, smoothstep(3.05, 3.48, t_phot));
+    phot_col = mix(phot_col, c_sun, smoothstep(3.52, 3.82, t_phot));
+    phot_col = mix(phot_col, c_ob, smoothstep(3.88, 4.38, t_phot));
 
-  let env_t = clamp((log_t - 4.6) / 2.6, 0.0, 1.0);
-  let core_tint = mix(vec3<f32>(1.0, 0.90, 0.66), vec3<f32>(0.80, 0.95, 1.0), smoothstep(3.85, 4.30, teff_log));
-  let solar_mid = mix(phot_col * (0.76 + 0.55 * env_t), core_tint, smoothstep(0.50, 0.98, env_t) * 0.75);
-  let sn_flash = smoothstep(7.7, 8.6, log_t);
-  let star_col = mix(solar_mid, vec3<f32>(0.76, 0.94, 1.0), clamp(fusion_glow * 0.45 + sn_flash * 0.85, 0.0, 1.0));
-  let cold_neb = mix(vec3<f32>(0.28, 0.38, 0.96), vec3<f32>(0.74, 0.34, 0.92), 1.0 - f_mol * 0.55);
-  let cloud_base = mix(cold_neb, stellar_blackbody_rgb(log_t), smoothstep(2.05, 2.85, log_t));
-  let cloud_col = mix(cloud_base, vec3<f32>(0.54, 0.90, 1.0), clamp(fusion_glow * 0.48 + x_ion * 0.20, 0.0, 0.74));
-  let col = mix(cloud_col, star_col, thick_star) * (0.86 + 0.78 * fusion_glow + 0.40 * sn_flash);
+    let env_t = clamp((log_t - 4.6) / 2.6, 0.0, 1.0);
+    let core_tint = mix(vec3<f32>(1.0, 0.90, 0.66), vec3<f32>(0.80, 0.95, 1.0), smoothstep(3.85, 4.30, teff_log));
+    let solar_mid = mix(phot_col * (0.76 + 0.55 * env_t), core_tint, smoothstep(0.50, 0.98, env_t) * 0.75);
+    let sn_flash = smoothstep(7.7, 8.6, log_t);
+    let star_col = mix(solar_mid, vec3<f32>(0.76, 0.94, 1.0), clamp(fusion_glow * 0.45 + sn_flash * 0.85, 0.0, 1.0));
+    let cold_neb = mix(vec3<f32>(0.28, 0.38, 0.96), vec3<f32>(0.74, 0.34, 0.92), 1.0 - f_mol * 0.55);
+    let cloud_base = mix(cold_neb, stellar_blackbody_rgb(log_t), smoothstep(2.05, 2.85, log_t));
+    let cloud_col = mix(cloud_base, vec3<f32>(0.54, 0.90, 1.0), clamp(fusion_glow * 0.48 + x_ion * 0.20, 0.0, 0.74));
+    col = mix(cloud_col, star_col, thick_star) * (0.86 + 0.78 * fusion_glow + 0.40 * sn_flash);
 
-  // Physically compact parcel radii: wispy diffuse cold H2 nebula gas shrinks smoothly into a dense,
-  // luminous stellar photosphere as density rises — crisp both at 1 ly overview and in close-up zoom!
-  let compact_fac = mix(1.25, 0.56, smoothstep(0.35, 0.92, dens_w));
-  let world_r = sh.params.x * compact_fac * (1.0 + 0.34 * fusion_glow);
+    let compact_fac = mix(1.25, 0.56, smoothstep(0.35, 0.92, dens_w));
+    world_r = sh.params.x * compact_fac * (1.0 + 0.34 * fusion_glow);
+    min_ndc = select(0.009, 0.015, thick_star > 0.35 || fusion_glow > 0.15);
+    max_ndc = select(0.060, 0.088, fusion_glow > 0.25);
+    let crowd_atten = mix(1.0, 0.42, smoothstep(0.45, 0.95, dens_w));
+    alpha_out = clamp(sh.params.y * crowd_atten * (0.48 + 0.58 * dens_w + 0.40 * fusion_glow), 0.025, 0.60);
+    core_w = clamp(thick_star * 0.58 + fusion_glow * 0.42, 0.0, 1.0);
+  } else if (astro_mode == 1u) {
+    // Protoplanetary Disk Gas-Drag Pebbles (64 B = 4 vec4s: p0=pos/m, p2=[tempK, iceFrac, dragHeat, rAu], p3=[accBody, clump, seed, active])
+    let th = hydro_raw[base + 2u];
+    let info = hydro_raw[base + 3u];
+    if (info.w < 0.5 || pm.w <= 0.0) {
+      out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.uv = vec2<f32>(0.0);
+      out.col = vec4<f32>(0.0);
+      out.core_w = 0.0;
+      return out;
+    }
+    let temp_k = th.x;
+    let ice_f = clamp(th.y, 0.0, 1.0);
+    let hot_inner = smoothstep(240.0, 950.0, temp_k);
+    let rocky_col = mix(vec3<f32>(0.96, 0.54, 0.20), vec3<f32>(1.00, 0.90, 0.55), hot_inner);
+    let icy_col = mix(vec3<f32>(0.36, 0.72, 1.00), vec3<f32>(0.72, 0.90, 1.00), smoothstep(45.0, 165.0, temp_k));
+    col = mix(rocky_col, icy_col, ice_f) * (0.95 + 0.45 * hot_inner);
+    world_r = sh.params.x * mix(0.85, 1.15, ice_f);
+    min_ndc = 0.008;
+    max_ndc = 0.036;
+    alpha_out = clamp(sh.params.y * (0.72 + 0.40 * hot_inner), 0.10, 0.68);
+    core_w = 0.45 + 0.35 * hot_inner;
+  } else if (astro_mode == 2u) {
+    // Galactic Particle-Mesh (32 B = 2 vec4s: p0=[x,y,z,m], p1=[vx,vy,vz,popTag])
+    let vp = hydro_raw[base + 1u];
+    let pop = vp.w;
+    if (iid == 0u) {
+      // Blazing central SMBH galactic nucleus
+      col = vec3<f32>(1.00, 0.94, 0.78) * 2.2;
+      world_r = sh.params.x * 3.8;
+      min_ndc = 0.022;
+      max_ndc = 0.095;
+      alpha_out = 0.88;
+      core_w = 0.95;
+    } else if (pop < -0.5) {
+      // Subtle translucent dark-matter halo tracer
+      col = vec3<f32>(0.24, 0.22, 0.62);
+      world_r = sh.params.x * 1.45;
+      min_ndc = 0.007;
+      max_ndc = 0.032;
+      alpha_out = 0.09;
+      core_w = 0.12;
+    } else if (pop < 0.28) {
+      // Warm golden central bulge stars
+      col = mix(vec3<f32>(1.00, 0.72, 0.32), vec3<f32>(1.00, 0.92, 0.70), clamp(pop / 0.28, 0.0, 1.0)) * 1.25;
+      world_r = sh.params.x * 1.05;
+      min_ndc = 0.009;
+      max_ndc = 0.044;
+      alpha_out = 0.34;
+      core_w = 0.68;
+    } else if (pop > 0.80) {
+      // Star-forming magenta-pink H-II emission knots along spiral arms
+      col = mix(vec3<f32>(1.00, 0.32, 0.68), vec3<f32>(0.64, 0.86, 1.00), clamp((pop - 0.80) / 0.20, 0.0, 1.0)) * 1.38;
+      world_r = sh.params.x * 1.28;
+      min_ndc = 0.010;
+      max_ndc = 0.052;
+      alpha_out = 0.42;
+      core_w = 0.72;
+    } else {
+      // Young sapphire-blue / ivory OB spiral-arm disk stars
+      let t_arm = clamp((pop - 0.28) / 0.52, 0.0, 1.0);
+      col = mix(vec3<f32>(0.92, 0.90, 0.98), vec3<f32>(0.38, 0.74, 1.00), t_arm) * 1.18;
+      world_r = sh.params.x * 0.98;
+      min_ndc = 0.008;
+      max_ndc = 0.042;
+      alpha_out = 0.32;
+      core_w = 0.58;
+    }
+  } else if (astro_mode == 3u) {
+    // Supergalactic FLRW 3D-FFT TreePM Cosmic Web (64 B = 4 vec4s: p0=[x,y,z,m] in Mpc, p1=[vx,vy,vz,overdensity])
+    let vp = hydro_raw[base + 1u];
+    let delta = max(0.05, vp.w);
+    let log_d = clamp(log(delta + 0.15) * 0.42 + 0.35, 0.0, 1.0);
+    // Physical FLRW comoving box centered on hydro_xform.xyz
+    let box_half = max(1.0, sh.extra.z);
+    let rel_mpc = pm.xyz - vec3<f32>(box_half);
+    p_render = sh.hydro_xform.xyz + rel_mpc * sh.hydro_xform.w;
+    let c_void = vec3<f32>(0.16, 0.18, 0.58);
+    let c_fil = vec3<f32>(0.36, 0.68, 1.00);
+    let c_web = vec3<f32>(0.86, 0.44, 0.96);
+    let c_node = vec3<f32>(1.00, 0.92, 0.64);
+    var web_c = mix(c_void, c_fil, smoothstep(0.10, 0.48, log_d));
+    web_c = mix(web_c, c_web, smoothstep(0.45, 0.74, log_d));
+    web_c = mix(web_c, c_node, smoothstep(0.72, 0.98, log_d));
+    col = web_c * (0.75 + 1.25 * log_d);
+    world_r = sh.params.x * mix(1.15, 0.72, log_d);
+    min_ndc = 0.008;
+    max_ndc = 0.048;
+    alpha_out = clamp(sh.params.y * (0.28 + 0.92 * log_d), 0.05, 0.72);
+    core_w = 0.25 + 0.68 * log_d;
+  } else {
+    // Mode 4: Protoplanetary Protostar & Orbiting Rigid Planetesimal Embryo Spheres (32 B = 2 vec4s: [x,y,z,r], [r,g,b,kind])
+    let cinfo = hydro_raw[base + 1u];
+    col = cinfo.xyz * select(1.35, 2.25, cinfo.w < 0.5);
+    world_r = max(sh.params.x, pm.w * sh.hydro_xform.w * select(1.4, 1.8, cinfo.w < 0.5));
+    min_ndc = select(0.016, 0.036, cinfo.w < 0.5);
+    max_ndc = select(0.075, 0.140, cinfo.w < 0.5);
+    alpha_out = select(0.85, 0.96, cinfo.w < 0.5);
+    core_w = select(0.72, 0.98, cinfo.w < 0.5);
+  }
+
   let clip_c = fr.vp * vec4<f32>(p_render, 1.0);
   if (clip_c.w <= 1.0e-5) {
     out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -1490,21 +1620,14 @@ fn vs_stellar_hydro(
     out.core_w = 0.0;
     return out;
   }
-  // Project true world radius to clip space with tight close-up bounds so stars stay radiant & chromatic
-  // from 1 ly overview all the way into close-up inspection without giant blown-out polka dots!
   let focal_x = length(vec3<f32>(fr.vp[0][0], fr.vp[1][0], fr.vp[2][0]));
   let focal_y = length(vec3<f32>(fr.vp[0][1], fr.vp[1][1], fr.vp[2][1]));
-  let min_ndc = select(0.009, 0.015, thick_star > 0.35 || fusion_glow > 0.15);
-  let max_ndc = select(0.060, 0.088, fusion_glow > 0.25);
   let sx = clamp((world_r * focal_x) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
   let sy = clamp((world_r * focal_y) / clip_c.w, min_ndc, max_ndc) * clip_c.w;
   out.clip = vec4<f32>(clip_c.x + uv.x * sx, clip_c.y + uv.y * sy, clip_c.z, clip_c.w);
   out.uv = uv;
-  // Optical-depth self-attenuation keeps dense stellar cores richly colored instead of flat chalk white
-  let crowd_atten = mix(1.0, 0.42, smoothstep(0.45, 0.95, dens_w));
-  let a = sh.params.y * crowd_atten * (0.48 + 0.58 * dens_w + 0.40 * fusion_glow);
-  out.col = vec4<f32>(col, clamp(a, 0.025, 0.60));
-  out.core_w = clamp(thick_star * 0.58 + fusion_glow * 0.42, 0.0, 1.0);
+  out.col = vec4<f32>(col, alpha_out);
+  out.core_w = core_w;
   return out;
 }
 
@@ -1918,8 +2041,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
   });
   const stellarHydroUniformBuf = device.createBuffer({
-    size: 32,
+    size: 48,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const protoEmbryoUniformBuf = device.createBuffer({
+    size: 48,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const protoEmbryoSpheresBuf = device.createBuffer({
+    size: 64 * 32, // Up to 64 protostar + planetesimal embryo spheres (2 vec4s each)
+    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
   });
   let cachedStellarHydroBg = null;
   let cachedStellarHydroBuf = null;
@@ -1967,6 +2098,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   const bgFloor = device.createBindGroup({ layout: floorPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgGizmo = device.createBindGroup({ layout: gizmoPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
   const bgReticle = device.createBindGroup({ layout: toolReticlePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: frameUniformBuf } }] });
+  const protoEmbryoBg = device.createBindGroup({
+    layout: stellarHydroPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: frameUniformBuf } },
+      { binding: 1, resource: { buffer: protoEmbryoUniformBuf } },
+      { binding: 2, resource: { buffer: protoEmbryoSpheresBuf } }
+    ]
+  });
 
   // Wings3D Sub-Element & WebXR 3D Overlay Pipelines (Lines + Translucent Faces)
   const overlayMod = device.createShaderModule({ label: 'ulg-ws-overlay-wgsl', code: WORKSHOP_OVERLAY_WGSL });
@@ -2570,7 +2709,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const floorYRender = (0.0 - renderOrigin[1]) * invRenderScale;
     const floorMinorRender = floorMinorSi * invRenderScale;
     const floorMajorRender = floorMajorSi * invRenderScale;
-    const floorExtentRender = isFloatingOrigin ? Math.max(60.0, camDistRender * 90.0) : 240.0;
+    const floorExtentRender = isFloatingOrigin ? Math.max(60.0, camDistRender * 90.0) : 2600.0;
     const modPos = (v, m) => ((v % m) + m) % m;
     const phaseMinX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMinorSi) * invRenderScale) : 0.0;
     const phaseMinZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMinorSi) * invRenderScale) : 0.0;
@@ -2854,19 +2993,48 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       if (hasStellarHydro) {
         const shCfg = shObj.config;
         const shTel = shObj.getTelemetry();
+        const regime = shObj.astroRegime || shCfg.astroRegime || 'stellar-hydro';
+        const astroModeNum = regime === 'protoplanetary-disk' ? 1
+          : (regime === 'galactic-pm' ? 2
+            : (regime === 'cosmology-treepm' ? 3 : 0));
+        const unitScaleM = Number.isFinite(shTel?.hydroScaleM) && shTel.hydroScaleM > 0
+          ? shTel.hydroScaleM
+          : shCfg.hydroScaleM;
+        const hScaleRender = unitScaleM * invRenderScale;
         const teffLog = Math.log10(Math.max(1200, Math.min(40000, shTel?.photosphereTempK || 5778)));
-        const hScaleRender = shCfg.hydroScaleM * invRenderScale;
         const liveR90Sim = Number.isFinite(shTel?.r90Sim) && shTel.r90Sim > 0 ? shTel.r90Sim : 7.5;
         const compactSimScale = Math.max(0.016, Math.min(1.0, liveR90Sim / 4.2));
+        let ptWorld = Math.max(1e-5, hScaleRender * 0.42 * compactSimScale);
+        let alphaGain = 0.28;
+        let extraY = 1.0;
+        let extraZ = 0.0;
+        if (astroModeNum === 1) {
+          ptWorld = Math.max(1e-5, hScaleRender * 0.20);
+          alphaGain = 0.34;
+          extraY = shTel?.snowLineAu || 2.7;
+        } else if (astroModeNum === 2) {
+          ptWorld = Math.max(1e-5, hScaleRender * 0.34);
+          alphaGain = 0.34;
+        } else if (astroModeNum === 3) {
+          const boxMpc = shTel?.boxLengthMpc || shCfg.boxLengthMpc || 200.0;
+          ptWorld = Math.max(1e-5, hScaleRender * (boxMpc / 26.0));
+          alphaGain = 0.42;
+          extraY = shTel?.scaleFactorA || 0.08;
+          extraZ = boxMpc * 0.5;
+        }
         const shUniforms = new Float32Array([
           (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
           (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
           (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
           hScaleRender,
-          Math.max(1e-5, hScaleRender * 0.42 * compactSimScale),
-          0.28,
+          ptWorld,
+          alphaGain,
           teffLog,
-          shObj.count
+          shObj.count,
+          astroModeNum,
+          extraY,
+          extraZ,
+          0.0
         ]);
         device.queue.writeBuffer(stellarHydroUniformBuf, 0, shUniforms);
         if (cachedStellarHydroBuf !== shBuf) {
@@ -2883,6 +3051,45 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setPipeline(stellarHydroPipe);
         pass3.setBindGroup(0, cachedStellarHydroBg);
         pass3.draw(6, shObj.count);
+
+        // Draw young T-Tauri protostar + 18 orbiting rocky/icy planetesimal embryos in protoplanetary disk mode!
+        if (astroModeNum === 1 && typeof shObj.getEmbryoRenderSpheres === 'function') {
+          const spheres = shObj.getEmbryoRenderSpheres(1.0);
+          const nSph = Math.min(64, Array.isArray(spheres) ? spheres.length : 0);
+          if (nSph > 0) {
+            const embData = new Float32Array(nSph * 8);
+            for (let ei = 0; ei < nSph; ei += 1) {
+              const sp = spheres[ei];
+              const o = ei * 8;
+              embData[o + 0] = sp.pos?.[0] || 0;
+              embData[o + 1] = sp.pos?.[1] || 0;
+              embData[o + 2] = sp.pos?.[2] || 0;
+              embData[o + 3] = sp.radius || 0.16;
+              embData[o + 4] = sp.color0?.[0] ?? 1.0;
+              embData[o + 5] = sp.color0?.[1] ?? 0.8;
+              embData[o + 6] = sp.color0?.[2] ?? 0.5;
+              embData[o + 7] = sp.kind ?? 1;
+            }
+            device.queue.writeBuffer(protoEmbryoSpheresBuf, 0, embData);
+            const embUni = new Float32Array([
+              (shCfg.hydroOriginM[0] - renderOrigin[0]) * invRenderScale,
+              (shCfg.hydroOriginM[1] - renderOrigin[1]) * invRenderScale,
+              (shCfg.hydroOriginM[2] - renderOrigin[2]) * invRenderScale,
+              hScaleRender,
+              Math.max(1e-5, hScaleRender * 0.28),
+              0.92,
+              3.76,
+              nSph,
+              4.0,
+              1.0,
+              0.0,
+              0.0
+            ]);
+            device.queue.writeBuffer(protoEmbryoUniformBuf, 0, embUni);
+            pass3.setBindGroup(0, protoEmbryoBg);
+            pass3.draw(6, nSph);
+          }
+        }
       }
       if (hasLiveTracers) {
         if (cachedTracerBuf !== session.tracerBuf) {
@@ -3016,7 +3223,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }

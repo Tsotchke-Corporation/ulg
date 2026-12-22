@@ -105,6 +105,9 @@ import {
   createSelfGravitatingHydroEngine
 } from '../sph/selfGravitatingHydroGpu.js';
 import { buildStellarClosureGpuTable } from '../astrophysics/hydrogenStellarClosure.js';
+import { createProtoplanetaryDiskFormationSessionWebGpu } from '../astrophysics/protoplanetaryDiskFormationGpu.js';
+import { createGalacticParticleMeshEngineWebGpu } from '../astrophysics/galacticParticleMeshGpu.js';
+import { createSupergalacticTreePmSessionWebGpu } from '../astrophysics/supergalacticTreePmGpu.js';
 import { defaultSimulationModuleRegistry } from '../simulationModuleRegistry.js';
 
 export const ULG_WORKSHOP_MULTIPHYSICS_SCHEMA = 'ulg.unified.workshop-multiphysics-gpu.v1';
@@ -182,6 +185,8 @@ struct WorkshopSimUniforms {
   env_vec0: vec4<f32>,     // xyz = gravity vector (m/s^2), w = floor_plane_d (dot(p_floor, floor_n))
   env_vec1: vec4<f32>,     // xyz = unit floor plane normal, w = rho_atm (kg/m^3)
   env_wind: vec4<f32>,     // xyz = ambient 3D CFD wind velocity (m/s), w = aerodynamic drag coeff Cd
+  hydro_star0: vec4<f32>,  // xyz = live central selfGravitatingHydro COM in chart coords, w = hydroMassChart (0 if none)
+  hydro_star1: vec4<f32>,  // x = hydroSofteningChart, y = starLuminosityW, z = chartScaleM, w = timeScaleS
 };
 
 const WS_PI: f32 = 3.14159265359;
@@ -348,7 +353,8 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t_boil = max(t_melt + 100.0, mrow.thermo.y);
   let dh_fus = max(1.0e4, mrow.phase.x);
   let dh_vap = max(2.0e5, mrow.phase.y);
-  let mass_th = max(0.05, b.thermo.z);
+  let is_astro_chart = (u.hydro_star1.z > 10.0) && (u.hydro_star1.y > 1.0e12);
+  let mass_th = select(max(0.05, b.thermo.z), max(1.0e-18, max(b.pos_m.w, b.thermo.z)), is_astro_chart);
 
   // Prompt flash-vaporization causality: when a frame's deposited thermal burst exceeds the body's entire
   // latent heat of vaporization (e.g. microsecond prompt-critical nuclear burst), consume the exact frame
@@ -367,8 +373,25 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   if ((imode == 2u || imode == 3u) && (target_bi == i32(bi) || length(b.pos_m.xyz - u.interact0.xyz) < max(0.25, u.interact1.z))) {
     q_inter = select(-u.interact1.y, u.interact1.y, imode == 2u);
   }
+  // 1st-Law inverse-square Stefan-Boltzmann irradiation from a live self-gravitating central star onto orbiting rigid bodies
+  var q_stellar_rad_chart = 0.0;
+  if (u.hydro_star1.y > 1.0e12 && u.hydro_star1.z > 1.0) {
+    let d_chart = max(max(1.0e-3, u.hydro_star1.x), length(b.pos_m.xyz - u.hydro_star0.xyz));
+    let l0 = u.hydro_star1.z;
+    let t0 = max(1.0, u.hydro_star1.w);
+    let d_si = d_chart * l0;
+    let i_flux = u.hydro_star1.y / max(1.0, 4.0 * WS_PI * d_si * d_si);
+    let r_b_si = max(1.0e-4, b.inertia_r.w) * l0;
+    let a_proj_si = WS_PI * r_b_si * r_b_si * 0.45;
+    let f0_m = (mrow.pbr1.x + mrow.pbr1.y + mrow.pbr1.z) * 0.3333333;
+    let alpha_vis = clamp(1.0 - f0_m, 0.22, 0.94);
+    let q_abs_si_w = alpha_vis * i_flux * a_proj_si;
+    let inv_l0_3 = 1.0 / max(1.0, l0 * l0 * l0);
+    // Exact chart-space thermal wattage matching (q_chart / mass_chart) * dt_chart === (q_si / mass_si) * dt_si!
+    q_stellar_rad_chart = q_abs_si_w * inv_l0_3 * t0;
+  }
   let h_cur = body_state_to_enthalpy(b.thermo.x, b.thermo.w, cp_m, t_melt, t_boil, dh_fus, dh_vap);
-  let h_star = h_cur + ((q_heat_eff_w + q_inter) / mass_th) * dt;
+  let h_star = h_cur + ((q_heat_eff_w + q_inter + q_stellar_rad_chart) / mass_th) * dt;
   let st_star = enthalpy_to_body_state(h_star, cp_m, t_melt, t_boil, dh_fus, dh_vap);
   let t_star = st_star.x;
 
@@ -386,10 +409,14 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Exact analytical Stefan-Boltzmann cooling ODE solution for dT/dt = -alpha * (T^4 - T_amb^4):
   // strictly 1st-Law energy conserving (T_rad >= T_amb), exact at low T, and delivers the true prompt
   // thermal radiation flash at nuclear core temperatures without linearized-tangent under-radiation!
-  let rad_k = select(0.65, 0.95, is_plasma_emit) * WS_SIGMA_SB * area_est * cryoshield;
+  // On astrophysical charts (chartScaleM > 10 m, t0 > 1 s), include exact surface-to-volume Buckingham-Pi
+  // scaling (t0 / L0) so orbiting bodies reach true Stefan-Boltzmann radiative equilibrium T_eq!
+  let sb_scale_fac = select(1.0, max(1.0e-12, u.hydro_star1.w / max(1.0, u.hydro_star1.z)), u.hydro_star1.z > 10.0 && u.hydro_star1.y > 1.0e12);
+  let rad_k = select(0.65, 0.95, is_plasma_emit) * WS_SIGMA_SB * area_est * cryoshield * sb_scale_fac;
   var q_rad_eff = 0.0;
   if (t_star > t_amb) {
-    let alpha_sb = rad_k / max(50.0, mass_th * cp_m);
+    let min_c_th = select(50.0, 1.0e-14, is_astro_chart);
+    let alpha_sb = rad_k / max(min_c_th, mass_th * cp_m);
     let t3_term = 3.0 * alpha_sb * (t_star * t_star * t_star) * dt;
     let t_rad = max(t_amb, t_star * pow(1.0 + t3_term, -0.33333333));
     let q_rad_exact = (mass_th * cp_m * max(0.0, t_star - t_rad)) / dt;
@@ -448,6 +475,15 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
       let inv_d = inverseSqrt(d2);
       f_tot = f_tot + rv * (g_self * m * mj * inv_d * inv_d * inv_d);
     }
+    // Live central selfGravitatingHydro monopole gravity (100% general for ANY star/cloud + orbiting rigid body!)
+    if (u.hydro_star0.w > 0.0) {
+      let rv_h = u.hydro_star0.xyz - b.pos_m.xyz;
+      let r2_h = dot(rv_h, rv_h);
+      let r_soft_h = max(1.0e-3, max(u.hydro_star1.x, b.inertia_r.w));
+      let d2_h = max(r2_h, r_soft_h * r_soft_h);
+      let inv_dh = inverseSqrt(d2_h);
+      f_tot = f_tot + rv_h * (g_self * m * u.hydro_star0.w * inv_dh * inv_dh * inv_dh);
+    }
   }
 
   // First-principles aerodynamic wind drag F = 0.5 * rho_atm * Cd * A * |v_rel| * v_rel (0 when Cd==0 or vacuum)
@@ -480,7 +516,8 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v_spd = length(v);
   if (v_spd > 65.0) { v = v * (65.0 / v_spd); P = v * m; }
 
-  let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5));
+  let min_inv_I = select(1.0e-5, 1.0e-22, u.hydro_star1.z > 10.0);
+  let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(min_inv_I));
   var w = apply_inv_I_world(b.quat, inv_I, L);
   let w_spd = length(w);
   if (w_spd > 80.0) {
@@ -592,7 +629,8 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t_boil = max(t_melt + 100.0, m_i.thermo.y);
     let dh_fus = max(1.0e4, m_i.phase.x);
     let dh_vap = max(2.0e5, m_i.phase.y);
-    let mass_th = max(0.05, b.thermo.z);
+    let is_astro_chart = (u.hydro_star1.z > 10.0) && (u.hydro_star1.y > 1.0e12);
+  let mass_th = select(max(0.05, b.thermo.z), max(1.0e-18, max(b.pos_m.w, b.thermo.z)), is_astro_chart);
     let h_cur = body_state_to_enthalpy(b.thermo.x, b.thermo.w, cp_m, t_melt, t_boil, dh_fus, dh_vap);
     let h_next = h_cur + (q_rad_in / mass_th) * dt;
     let st_next = enthalpy_to_body_state(h_next, cp_m, t_melt, t_boil, dh_fus, dh_vap);
@@ -1275,7 +1313,8 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     sum_pow += b.diag.z;
     if (is_dynamic_body(b)) {
       let v = b.lin_mom_drag.xyz / b.pos_m.w;
-      let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(1.0e-5));
+      let min_inv_I = select(1.0e-5, 1.0e-22, u.hydro_star1.z > 10.0);
+  let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(min_inv_I));
       let w = apply_inv_I_world(b.quat, inv_I, b.ang_mom_drag.xyz);
       ke += 0.5 * b.pos_m.w * dot(v, v) + 0.5 * dot(b.ang_mom_drag.xyz, w);
       max_v = max(max_v, length(v));
@@ -1650,6 +1689,15 @@ function buildInitialFieldArrays(compiled) {
     ];
   };
 
+  // Pre-scan vertical top of cold H2O liquid reservoirs so hydrostatic pressure P(y) = pAmb + rho*g*depth_si
+  // balances gravity identically across both lab vessels and 200 m hydroelectric dams (zero role tags!)
+  const chartScaleM = Number.isFinite(Number(compiled.scaleChart?.chartScaleM)) && Number(compiled.scaleChart.chartScaleM) > 0
+    ? Number(compiled.scaleChart.chartScaleM)
+    : 1.0;
+  const gravAbsSi = Math.abs(Number(compiled.environment?.gravityY) || 0);
+  const cellFillIds = new Uint8Array(cellCount);
+  const cellFillTemps = new Float32Array(cellCount);
+  let coldH2oTopY = -Infinity;
   for (let iz = 0; iz < nz; iz += 1) {
     const z = minZ + (iz + 0.5) * dz;
     for (let iy = 0; iy < ny; iy += 1) {
@@ -1682,6 +1730,24 @@ function buildInitialFieldArrays(compiled) {
             }
           }
         }
+        cellFillIds[idx] = fillId;
+        cellFillTemps[idx] = fillTempK;
+        if (fillId === 1 && fillTempK <= 330.0 && y > coldH2oTopY) {
+          coldH2oTopY = y;
+        }
+      }
+    }
+  }
+
+  for (let iz = 0; iz < nz; iz += 1) {
+    const z = minZ + (iz + 0.5) * dz;
+    for (let iy = 0; iy < ny; iy += 1) {
+      const y = minY + (iy + 0.5) * dy;
+      for (let ix = 0; ix < nx; ix += 1) {
+        const x = minX + (ix + 0.5) * dx;
+        const idx = (iz * ny + iy) * nx + ix;
+        const fillId = cellFillIds[idx];
+        const fillTempK = cellFillTemps[idx];
 
         const fo = idx * 16;
         if (fillId === 1) {
@@ -1700,6 +1766,23 @@ function buildInitialFieldArrays(compiled) {
             fluidInit[fo + 10] = Math.min(0.45, Math.max(0.05, (fillTempK - 373.15) / 220.0));
             fluidInit[fo + 11] = 1.0;
             fluidInit[fo + 12] = rhoW; // Exact seeded H2O cavity fill density for closed-loop condenser return
+          } else if (fillTempK <= 330.0 && gravAbsSi > 0.5 && Number.isFinite(coldH2oTopY)) {
+            // Exact Pascal hydrostatic equilibrium for cold liquid H2O reservoirs under gravity:
+            // P(y) = pAmb + rho_liq * |g_y| * depth_si, inverted cleanly against IAPWS-97 compressed liquid K_eff = 25 MPa!
+            const tr = Math.max(0, Math.min(1, (fillTempK - 273.15) / (647.096 - 273.15)));
+            const rLiq = Math.max(322.0, Math.min(1000.0, 1000.0 * (1.0 - 0.02 * tr - 0.25 * tr * tr - 0.408 * tr * tr * tr * tr)));
+            const pSatCold = 611.657 * Math.exp(17.27 * Math.max(0, fillTempK - 273.15) / Math.max(1, fillTempK - 35.86));
+            const depthSiM = Math.max(0.0, (coldH2oTopY - y + 0.5 * dy) * chartScaleM);
+            const pHydro = Math.min(2.0e7, pAmb + rLiq * gravAbsSi * depthSiM);
+            const rhoW = Math.min(1180.0, rLiq * (1.0 + Math.max(0.0, pHydro - pSatCold) / 2.5e7));
+            const eW = 4186.0 * Math.max(10.0, fillTempK - 273.15);
+            fluidInit[fo + 0] = rhoW;
+            fluidInit[fo + 4] = rhoW * eW;
+            fluidInit[fo + 8] = pHydro;
+            fluidInit[fo + 9] = fillTempK;
+            fluidInit[fo + 10] = 0.0;
+            fluidInit[fo + 11] = 1.0;
+            fluidInit[fo + 12] = rhoW;
           } else {
             const rhoW = 880.0;
             const eW = 4186.0 * Math.max(10, fillTempK - 273.15);
@@ -2017,6 +2100,84 @@ export function buildWorkshopSelfGravitatingHydroBodies(compiled, {
   return bodies;
 }
 
+/**
+ * Seed a translation-invariant 8-float (`32 B`) particle ensemble for ULG's canonical
+ * `createGalacticParticleMeshEngineWebGpu` (`galactic-mhd-evolution@1`: central SMBH +
+ * warm golden bulge + 2-arm logarithmic spiral disk with H-II nebulae + live Jeans DM halo!).
+ */
+function buildWorkshopGalacticBodies(compiled, { particleCount = 4096, seed = 202612 } = {}) {
+  const n = Math.max(512, Math.min(8192, Math.trunc(Number(particleCount) || 4096)));
+  const out = new Float32Array(n * 8);
+  const rand = hydroMulberry32(seed);
+  const gauss = () => {
+    const u1 = Math.max(1e-7, rand());
+    const u2 = rand();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  };
+  // Body 0 = Central Supermassive Black Hole (SMBH)
+  out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 280.0;
+  out[4] = 0; out[5] = 0; out[6] = 0; out[7] = 1.0;
+
+  const rDiskMax = 11.5;
+  const nBulge = Math.floor(n * 0.16);
+  const nDisk = Math.floor(n * 0.69);
+  for (let i = 1; i < n; i += 1) {
+    const o = i * 8;
+    if (i <= nBulge) {
+      // Warm central Hernquist-like spheroidal bulge (popTag in [0.05, 0.24])
+      const u = Math.max(0.01, rand());
+      const r = Math.min(3.4, 1.35 * (Math.sqrt(u) / Math.max(0.18, 1.0 - Math.sqrt(u) * 0.72)));
+      const cosT = 2 * rand() - 1;
+      const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+      const phi = rand() * Math.PI * 2;
+      out[o + 0] = r * sinT * Math.cos(phi);
+      out[o + 1] = r * cosT * 0.72;
+      out[o + 2] = r * sinT * Math.sin(phi);
+      out[o + 3] = 0.24;
+      const vDisp = 4.2 / Math.sqrt(1.0 + r * 0.7);
+      out[o + 4] = -Math.sin(phi) * vDisp * 0.55 + gauss() * vDisp * 0.45;
+      out[o + 5] = gauss() * vDisp * 0.40;
+      out[o + 6] = Math.cos(phi) * vDisp * 0.55 + gauss() * vDisp * 0.45;
+      out[o + 7] = 0.08 + rand() * 0.16;
+    } else if (i <= nBulge + nDisk) {
+      // 2-arm logarithmic spiral disk with star-forming H-II regions (popTag in [0.35, 0.96])
+      const u = rand();
+      const r = 1.15 + Math.pow(u, 0.72) * (rDiskMax - 1.15);
+      const arm = (i & 1) * Math.PI;
+      const logSpiralAngle = arm + 2.65 * Math.log(r / 1.15);
+      const isHii = rand() < 0.26;
+      const jitter = gauss() * (isHii ? 0.22 : 0.48);
+      const th = logSpiralAngle + jitter;
+      const zScale = 0.22 + 0.025 * r;
+      out[o + 0] = Math.cos(th) * r;
+      out[o + 1] = gauss() * zScale;
+      out[o + 2] = Math.sin(th) * r;
+      out[o + 3] = isHii ? 0.16 : 0.14;
+      const vCirc = Math.sqrt((280.0 + 1850.0 * (r / (r + 5.2))) / Math.max(0.6, r));
+      out[o + 4] = -Math.sin(th) * vCirc + gauss() * 0.45;
+      out[o + 5] = gauss() * 0.28;
+      out[o + 6] = Math.cos(th) * vCirc + gauss() * 0.45;
+      out[o + 7] = isHii ? (0.82 + rand() * 0.16) : (0.36 + rand() * 0.40);
+    } else {
+      // Live 3D Jeans virialized dark-matter halo tracers (popTag = -1.0)
+      const r = 2.5 + Math.pow(rand(), 0.58) * 14.0;
+      const cosT = 2 * rand() - 1;
+      const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+      const phi = rand() * Math.PI * 2;
+      out[o + 0] = r * sinT * Math.cos(phi);
+      out[o + 1] = r * cosT;
+      out[o + 2] = r * sinT * Math.sin(phi);
+      out[o + 3] = 0.85;
+      const vJ = 7.5 / Math.sqrt(1.0 + r * 0.18);
+      out[o + 4] = gauss() * vJ;
+      out[o + 5] = gauss() * vJ;
+      out[o + 6] = gauss() * vJ;
+      out[o + 7] = -1.0;
+    }
+  }
+  return out;
+}
+
 export function prewarmWorkshopPpfPipelines(device) {
   if (!device || typeof device.createComputePipeline !== 'function') return null;
   return getOrCreateWorkshopPpfPipelines(device);
@@ -2063,34 +2224,85 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   const mpmPack = buildInitialMpmContinuum(compiled);
   const unifiedMatPacked = packWorkshopMaterialsAsUnifiedMatRows(compiled.materialBank);
 
-  // Canonical ULG Self-Gravitating Compressible Hydro + Quantum Plasma EOS + Gate 1 Nuclear Burn Engine
-  // (`self-gravitating-hydro@1`, dogfooded directly — ZERO role tags, ZERO preset shortcuts!)
+  // Canonical ULG Gate-5 Multi-Scale Astrophysical GPU Engines — routed STRICTLY by physical scale
+  // and material composition (`astroRegime`), ZERO role tags, ZERO preset-ID checks!
+  //   - `stellar-hydro`: `createSelfGravitatingHydroEngine` (`self-gravitating-hydro@1`)
+  //   - `protoplanetary-disk`: `createProtoplanetaryDiskFormationSessionWebGpu` (`protoplanetary-accretion@1`)
+  //   - `galactic-pm`: `createGalacticParticleMeshEngineWebGpu` (`galactic-mhd-evolution@1`, SS multipole + NFW DM)
+  //   - `cosmology-treepm`: `createSupergalacticTreePmSessionWebGpu` (`flrw-treepm-cosmology@1`, 1-submit 3D-FFT TreePM)
   let selfGravHydroEngine = null;
   let selfGravHydroSeed = null;
   let hydroTauAccum = 0;
   let lastHydroTelemetry = null;
+  let protoDiskSession = null;
+  let lastProtoTelemetry = null;
+  let galacticPmEngine = null;
+  let galacticCalibrated = false;
+  let galacticBodiesSeed = null;
+  let cosmoTreePmSession = null;
+  let lastCosmoTelemetry = null;
   const selfGravCfg = compiled.selfGravitatingHydroConfig || null;
+  const astroRegime = selfGravCfg?.astroRegime || 'none';
   if (compiled.activePhysics.selfGravitatingHydro && selfGravCfg) {
-    selfGravHydroSeed = buildWorkshopSelfGravitatingHydroBodies(compiled, { particleCount: 4096, seed: 1939 });
-    if (selfGravHydroSeed) {
-      const baseLogRho = Math.max(-16.8, Math.min(-14.2, selfGravCfg.log10MeanRho + 0.4));
-      // Scale refRhoSim linearly with cloud effective mass so log10(local_rho_sim / refRhoSim)
-      // measures TRUE dimensionless compression ratio (rho / rho_0) for any cloud mass!
-      const effMassSolarRef = Math.max(0.05, Math.min(35.0, selfGravCfg.totalMassSolar || 1.0));
-      const refRhoSim = 0.08 * Math.pow(effMassSolarRef, 0.88);
-      selfGravHydroEngine = createSelfGravitatingHydroEngine({
-        device,
-        initialBodies: selfGravHydroSeed,
-        eosClosureTable: getWorkshopStellarEosTable(),
-        boxHalf: 14.0,
-        rCellFactor: 0.075,
-        softening: 0.25,
-        baseLogRho,
-        refRhoSim,
-        tScaleK: 7.8e5,
-        label: `${label}-self-grav-hydro`
+    if (astroRegime === 'protoplanetary-disk') {
+      const pm = selfGravCfg.protoDiskMeta || {};
+      protoDiskSession = createProtoplanetaryDiskFormationSessionWebGpu(device, {
+        pebbleCount: 3072,
+        embryoCount: 18,
+        starMassSim: 42.0 * Math.max(0.25, Math.min(4.0, pm.starMassSolar || 1.0)),
+        starLuminositySolar: pm.starLuminositySolar || 1.0,
+        snowLineTempK: pm.snowLineTempK || 170.0,
+        rMinAu: pm.rMinAu || 0.65,
+        rMaxAu: pm.rMaxAu || 9.45,
+        enableGasDrag: true,
+        seed: 20261125,
+        label: `${label}-proto-disk`
       });
-      lastHydroTelemetry = selfGravHydroEngine.getTelemetry();
+      lastProtoTelemetry = protoDiskSession.getTelemetry();
+    } else if (astroRegime === 'galactic-pm') {
+      galacticBodiesSeed = buildWorkshopGalacticBodies(compiled, { particleCount: 4096, seed: 202612 });
+      galacticPmEngine = createGalacticParticleMeshEngineWebGpu({
+        device,
+        initialBodies: galacticBodiesSeed,
+        gridN: 32,
+        boxSize: 36.0,
+        dmHaloMass: 2800.0,
+        dmScaleRadius: 6.5,
+        dmConcentration: 9.0,
+        label: `${label}-galactic-pm`
+      });
+    } else if (astroRegime === 'cosmology-treepm') {
+      cosmoTreePmSession = createSupergalacticTreePmSessionWebGpu(device, {
+        gridPerSide: 16,
+        pmGridN: 32,
+        boxLengthMpc: selfGravCfg.boxLengthMpc || 200.0,
+        aInit: 0.08,
+        da: 0.008,
+        omegaM: 0.3089,
+        omegaLambda: 0.6911,
+        enableShortRangeTree: true,
+        seed: 1370
+      });
+    } else {
+      selfGravHydroSeed = buildWorkshopSelfGravitatingHydroBodies(compiled, { particleCount: 4096, seed: 1939 });
+      if (selfGravHydroSeed) {
+        const baseLogRho = Math.max(-16.8, Math.min(-14.2, selfGravCfg.log10MeanRho + 0.4));
+        const effMassSolarRef = Math.max(0.05, Math.min(35.0, selfGravCfg.totalMassSolar || 1.0));
+        const refRhoSim = 0.08 * Math.pow(effMassSolarRef, 0.88);
+        selfGravHydroEngine = createSelfGravitatingHydroEngine({
+          device,
+          initialBodies: selfGravHydroSeed,
+          eosClosureTable: getWorkshopStellarEosTable(),
+          boxHalf: 14.0,
+          rCellFactor: 0.075,
+          softening: 0.25,
+          baseLogRho,
+          refRhoSim,
+          tScaleK: 7.8e5,
+          label: `${label}-self-grav-hydro`
+        });
+        lastHydroTelemetry = selfGravHydroEngine.getTelemetry();
+      }
     }
   }
 
@@ -2163,8 +2375,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   };
   const RW_STORAGE = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC;
 
-  const uniformColor0Buf = allocBuf('uniform-c0', 192, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
-  const uniformColor1Buf = allocBuf('uniform-c1', 192, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
+  const uniformColor0Buf = allocBuf('uniform-c0', 224, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
+  const uniformColor1Buf = allocBuf('uniform-c1', 224, GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST);
   const matBuf = allocBuf('workshop-materials', compiled.materialBank.packed.byteLength, RW_STORAGE);
   const bodiesBuf = allocBuf('bodies', Math.max(1, compiled.bodyCount) * WORKSHOP_BODY_BYTES, RW_STORAGE);
   const subsBuf = allocBuf('subs', Math.max(1, compiled.subCount) * WORKSHOP_SUB_BYTES, RW_STORAGE);
@@ -2262,8 +2474,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     return fluidPingNow === 0 ? bgReduceA : bgReduceB;
   }
 
-  const uAb0 = new ArrayBuffer(192);
-  const uAb1 = new ArrayBuffer(192);
+  const uAb0 = new ArrayBuffer(224);
+  const uAb1 = new ArrayBuffer(224);
   const initFloorEnabled = compiled.environment.floorEnabled !== false;
   const initGravityEnabled = compiled.environment.gravityEnabled !== false;
   const initFloorD = initFloorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e9;
@@ -2282,7 +2494,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   };
   const fillUniformAb = (ab, { dtSub, nSub, simTime, iterFlag, interact }) => {
     const u32 = new Uint32Array(ab, 0, 8);
-    const f32 = new Float32Array(ab, 32, 40);
+    const f32 = new Float32Array(ab, 32, 48);
     u32[0] = compiled.bodyCount >>> 0;
     u32[1] = compiled.subCount >>> 0;
     u32[2] = compiled.materialBank.count >>> 0;
@@ -2331,6 +2543,35 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     f32[37] = dynEnv.windVecMS[1];
     f32[38] = dynEnv.windVecMS[2];
     f32[39] = dynEnv.windDragCoeff;
+    // Live central selfGravitatingHydro monopole gravity + Stefan-Boltzmann stellar luminosity coupling
+    if (selfGravHydroEngine && selfGravCfg) {
+      const shSnap = buildStellarHydroTelemetrySnapshot(lastHydroTelemetry);
+      const starPosSi = shSnap?.liveCorePosSiM || shSnap?.liveComSiM || selfGravCfg.hydroOriginM;
+      const invSc = 1.0 / Math.max(1e-20, chartScaleM);
+      const massChart = selfGravCfg.totalMassKg / Math.max(1e-30, scaleChart.massScaleKg || 1.0);
+      // Physical photospheric Stefan-Boltzmann stellar luminosity (Eddington mass-luminosity relation
+      // L_phot ~ (M/M_sun)^3.5 * L_sun when the star is optically thick at T_eff >= 2500 K, capped by
+      // radiative transport equilibrium rather than transient Kelvin-Helmholtz core fusion spikes!)
+      const mSolClamped = Math.max(0.05, Math.min(50.0, selfGravCfg.totalMassSolar || 1.0));
+      const msLumW = selfGravCfg.meanTempK >= 2500
+        ? (3.828e26 * Math.pow(mSolClamped, 3.5))
+        : 0.0;
+      const coreFussW = Number(shSnap?.fusionPowerW) || 0;
+      const liveLumW = msLumW > 0
+        ? Math.min(msLumW * 1.4, Math.max(msLumW, coreFussW))
+        : Math.min(3.828e26 * Math.pow(mSolClamped, 3.5) * 4.0, coreFussW);
+      f32[40] = (starPosSi[0] - chartOriginM[0]) * invSc;
+      f32[41] = (starPosSi[1] - chartOriginM[1]) * invSc;
+      f32[42] = (starPosSi[2] - chartOriginM[2]) * invSc;
+      f32[43] = Number.isFinite(massChart) ? massChart : 0.0;
+      f32[44] = Math.max(1e-3, (selfGravCfg.boundingRadiusM * invSc) * 0.25);
+      f32[45] = Number.isFinite(liveLumW) ? liveLumW : 0.0;
+      f32[46] = chartScaleM;
+      f32[47] = timeScaleS;
+    } else {
+      f32[40] = 0; f32[41] = 0; f32[42] = 0; f32[43] = 0;
+      f32[44] = 0; f32[45] = 0; f32[46] = chartScaleM; f32[47] = timeScaleS;
+    }
   };
 
   let simTimeS = 0;
@@ -2587,7 +2828,115 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   }));
 
   const buildStellarHydroTelemetrySnapshot = (htIn) => {
-    if (!selfGravHydroEngine || !selfGravCfg) return null;
+    if (!selfGravCfg) return null;
+    if (protoDiskSession) {
+      const pt = lastProtoTelemetry || protoDiskSession.getTelemetry();
+      const AU_M = 1.495978707e11;
+      const hOrigin = selfGravCfg.hydroOriginM;
+      const starPosAu = protoDiskSession.getStarPosition?.() || pt?.starPosAu || [0, 0, 0];
+      const liveStarPosSiM = [
+        hOrigin[0] + (Number(starPosAu[0]) || 0) * AU_M,
+        hOrigin[1] + (Number(starPosAu[1]) || 0) * AU_M,
+        hOrigin[2] + (Number(starPosAu[2]) || 0) * AU_M
+      ];
+      const starDriftAu = Math.hypot(starPosAu[0] || 0, starPosAu[1] || 0, starPosAu[2] || 0);
+      return {
+        astroRegime: 'protoplanetary-disk',
+        stage: { id: 'protoplanetary', label: 'Protoplanetary Disk Accretion' },
+        stageLabel: 'Protoplanetary Disk Accretion',
+        totalMassSolar: selfGravCfg.protoDiskMeta?.starMassSolar || selfGravCfg.totalMassSolar || 1.0,
+        meanRhoKgM3: selfGravCfg.meanRhoKgM3,
+        freeFallTimeS: selfGravCfg.freeFallTimeS,
+        boundingRadiusM: selfGravCfg.boundingRadiusM,
+        hydroOriginM: [...hOrigin],
+        hydroScaleM: AU_M,
+        liveComSiM: [...hOrigin],
+        liveCorePosSiM: liveStarPosSiM,
+        starPosAu: [...starPosAu],
+        starDriftAu,
+        liveRadiusM: Math.max(AU_M, (selfGravCfg.protoDiskMeta?.rMaxAu || 9.0) * AU_M),
+        liveCoreRadiusM: Math.max(0.4 * AU_M, (pt?.snowLineAu || 2.7) * AU_M),
+        particleCount: protoDiskSession.pebbleCount,
+        activePebbles: pt?.activePebbles ?? protoDiskSession.pebbleCount,
+        accretedPebbles: pt?.accretedPebbles ?? 0,
+        rockyPebbles: pt?.rockyPebbles ?? 0,
+        icyPebbles: pt?.icyPebbles ?? 0,
+        embryoCount: pt?.embryoCount ?? protoDiskSession.embryoCount,
+        snowLineAu: pt?.snowLineAu ?? protoDiskSession.snowLineAu,
+        meanRadiusAu: pt?.meanRadiusAu ?? 3.0,
+        coreTempK: pt?.meanTempK ?? 220,
+        fusionPowerW: 3.828e26 * (selfGravCfg.protoDiskMeta?.starLuminositySolar || 1.0)
+      };
+    }
+    if (galacticPmEngine) {
+      const hOrigin = selfGravCfg.hydroOriginM;
+      const galScaleM = selfGravCfg.boundingRadiusM / 12.5;
+      const comSim = galacticPmEngine.getCenterOfMass() || [0, 0, 0];
+      const liveComSiM = [
+        hOrigin[0] + comSim[0] * galScaleM,
+        hOrigin[1] + comSim[1] * galScaleM,
+        hOrigin[2] + comSim[2] * galScaleM
+      ];
+      const dm = galacticPmEngine.darkMatterHalo;
+      return {
+        astroRegime: 'galactic-pm',
+        stage: { id: 'spiral-galaxy', label: 'Spiral Galaxy (SS + NFW DM)' },
+        stageLabel: 'Spiral Galaxy (SS + NFW DM)',
+        totalMassSolar: selfGravCfg.totalMassSolar,
+        meanRhoKgM3: selfGravCfg.meanRhoKgM3,
+        freeFallTimeS: selfGravCfg.freeFallTimeS,
+        boundingRadiusM: selfGravCfg.boundingRadiusM,
+        hydroOriginM: [...hOrigin],
+        hydroScaleM: galScaleM,
+        liveComSiM,
+        liveCorePosSiM: [...liveComSiM],
+        liveRadiusM: selfGravCfg.boundingRadiusM * 0.92,
+        liveCoreRadiusM: selfGravCfg.boundingRadiusM * 0.25,
+        particleCount: galacticPmEngine.count,
+        stepIndex: galacticPmEngine.stepIndex,
+        darkMatterFraction: dm?.darkMatterFraction ?? 0.85,
+        darkMatterHaloMass: dm?.mass ?? 2800,
+        coreTempK: selfGravCfg.meanTempK,
+        fusionPowerW: 0
+      };
+    }
+    if (cosmoTreePmSession) {
+      const ct = lastCosmoTelemetry;
+      const st = cosmoTreePmSession.getState();
+      const hOrigin = selfGravCfg.hydroOriginM;
+      const MPC_M = 3.085677581491367e22;
+      const aNow = ct?.scaleFactorA ?? st.aScale ?? 0.08;
+      const zNow = ct?.redshiftZ ?? st.redshiftZ ?? Math.max(0, 1 / Math.max(1e-4, aNow) - 1);
+      const cmbTempK = 2.7255 * (1.0 + zNow);
+      return {
+        astroRegime: 'cosmology-treepm',
+        stage: { id: 'cosmic-web', label: zNow > 6 ? 'Reionization Filaments' : (zNow > 1 ? 'Cosmic Web Growth' : 'Λ-Dominated Superclusters') },
+        stageLabel: zNow > 6 ? 'Reionization Filaments' : (zNow > 1 ? 'Cosmic Web Growth' : 'Λ-Dominated Superclusters'),
+        totalMassSolar: selfGravCfg.totalMassSolar,
+        meanRhoKgM3: selfGravCfg.meanRhoKgM3,
+        freeFallTimeS: selfGravCfg.freeFallTimeS,
+        boundingRadiusM: selfGravCfg.boundingRadiusM,
+        hydroOriginM: [...hOrigin],
+        hydroScaleM: MPC_M,
+        boxLengthMpc: cosmoTreePmSession.boxLengthMpc,
+        liveComSiM: [...hOrigin],
+        liveCorePosSiM: [...hOrigin],
+        liveRadiusM: selfGravCfg.boundingRadiusM,
+        liveCoreRadiusM: selfGravCfg.boundingRadiusM * 0.45,
+        particleCount: cosmoTreePmSession.particleCount,
+        stepIndex: st.stepIndex,
+        scaleFactorA: aNow,
+        redshiftZ: zNow,
+        hOverH0: ct?.hOverH0 ?? 1.0,
+        sigmaDensity: ct?.sigmaDensity ?? 0,
+        maxOverdensity: ct?.maxOverdensity ?? 1.0,
+        linearGrowthRatio: ct?.powerSpectrumPk?.linearGrowthRatio ?? 1.0,
+        pkModes: ct?.powerSpectrumPk?.totalModes ?? 0,
+        coreTempK: cmbTempK,
+        fusionPowerW: 0
+      };
+    }
+    if (!selfGravHydroEngine) return null;
     const ht = htIn || lastHydroTelemetry || selfGravHydroEngine.getTelemetry();
     const hOrigin = selfGravCfg.hydroOriginM;
     const hScale = selfGravCfg.hydroScaleM;
@@ -2619,6 +2968,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     const estFusionPowerW = (ht?.peakEpsNucWPerKg || 0) * selfGravCfg.totalMassKg * 0.12;
     return {
       ...ht,
+      astroRegime: 'stellar-hydro',
       totalMassSolar: selfGravCfg.totalMassSolar,
       meanRhoKgM3: selfGravCfg.meanRhoKgM3,
       freeFallTimeS: selfGravCfg.freeFallTimeS,
@@ -2758,7 +3108,87 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     const reqDtS = (Number.isFinite(rawDt) && rawDt > 0) ? rawDt : (1 / 60);
     const stepEpoch = resetEpoch;
 
-    // 1. Canonical Self-Gravitating Compressible Hydro + Gate 1 Thermonuclear Burn (`self-gravitating-hydro@1`)
+    // 1A. Canonical Protoplanetary Disk Pebble + Rigid Planetesimal Accretion (`protoplanetary-accretion@1`)
+    if (protoDiskSession && selfGravCfg) {
+      const safeAstroDtS = Math.max(1e-4, Math.min(3.15576e15, reqDtS));
+      const dtSim = Math.max(5e-5, Math.min(0.032, (safeAstroDtS / (86400.0 * 7.0)) * 0.016));
+      lastProtoTelemetry = await protoDiskSession.step({
+        dt: dtSim,
+        substeps: 2,
+        readTelemetry: readTelemetry || stepCount === 0,
+        syncRenderBodies: true
+      });
+      if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
+      if (compiled.bodyCount === 0 && compiled.continuumParts.length === 0) {
+        simTimeS += safeAstroDtS;
+        stepCount += 1;
+        const shSnap = buildStellarHydroTelemetrySnapshot();
+        lastTelemetry = {
+          ...lastTelemetry,
+          simTimeS,
+          chartSimTimeS: simTimeS / Math.max(1e-12, timeScaleS),
+          stepCount,
+          maxSolidTempK: shSnap?.coreTempK || selfGravCfg.meanTempK,
+          fusionPowerW: shSnap?.fusionPowerW || 0,
+          stellarHydro: shSnap
+        };
+        return lastTelemetry;
+      }
+    }
+
+    // 1B. Canonical Galactic Schroeder Multipole + NFW Dark Matter Halo (`galactic-mhd-evolution@1`)
+    if (galacticPmEngine && selfGravCfg) {
+      const safeAstroDtS = Math.max(1e-4, Math.min(3.15576e15, reqDtS));
+      if (!galacticCalibrated) {
+        galacticCalibrated = true;
+        await galacticPmEngine.calibrateEquilibrium({ gravity: 1.0, softening: 0.65, virialScale: 0.94, calMode: 0 });
+        if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
+      }
+      const myrPerStep = safeAstroDtS / 3.15576e13;
+      const dtGal = Math.max(0.001, Math.min(0.012, myrPerStep * 0.006));
+      await galacticPmEngine.step({ dt: dtGal, substeps: 2, gravity: 1.0, softening: 0.65, readback: false });
+      if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
+      if (compiled.bodyCount === 0 && compiled.continuumParts.length === 0) {
+        simTimeS += safeAstroDtS;
+        stepCount += 1;
+        const shSnap = buildStellarHydroTelemetrySnapshot();
+        lastTelemetry = {
+          ...lastTelemetry,
+          simTimeS,
+          chartSimTimeS: simTimeS / Math.max(1e-12, timeScaleS),
+          stepCount,
+          maxSolidTempK: shSnap?.coreTempK || selfGravCfg.meanTempK,
+          stellarHydro: shSnap
+        };
+        return lastTelemetry;
+      }
+    }
+
+    // 1C. Canonical Supergalactic 1-Submit FLRW 3D-FFT TreePM Cosmology (`flrw-treepm-cosmology@1`)
+    if (cosmoTreePmSession && selfGravCfg) {
+      const safeAstroDtS = Math.max(1e-4, Math.min(3.15576e15, reqDtS));
+      const myrPerStep = safeAstroDtS / 3.15576e13;
+      const daOverride = Math.max(0.0005, Math.min(0.025, myrPerStep * 0.008));
+      const cTel = await cosmoTreePmSession.step({ readTelemetry: readTelemetry || stepCount === 0, daOverride });
+      if (cTel) lastCosmoTelemetry = cTel;
+      if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
+      if (compiled.bodyCount === 0 && compiled.continuumParts.length === 0) {
+        simTimeS += safeAstroDtS;
+        stepCount += 1;
+        const shSnap = buildStellarHydroTelemetrySnapshot();
+        lastTelemetry = {
+          ...lastTelemetry,
+          simTimeS,
+          chartSimTimeS: simTimeS / Math.max(1e-12, timeScaleS),
+          stepCount,
+          maxSolidTempK: shSnap?.coreTempK || 2.725,
+          stellarHydro: shSnap
+        };
+        return lastTelemetry;
+      }
+    }
+
+    // 1D. Canonical Self-Gravitating Compressible Hydro + Quantum Plasma EOS + Gate 1 Nuclear Burn (`self-gravitating-hydro@1`)
     if (selfGravHydroEngine && selfGravCfg) {
       const safeAstroDtS = Math.max(1e-4, Math.min(3.15576e15, reqDtS));
       const tFf = Math.max(1.0, selfGravCfg.freeFallTimeS);
@@ -2808,10 +3238,17 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     // 2. Canonical UnifiedLawGraph (bit-exact at L=0 and legacy <=25ms off-lab calls; adaptive multi-chunk for large physical dt!)
     let dagRes = null;
     let safeDtFrame = Math.max(1e-4, Math.min(0.025, reqDtS));
+    const isPureOrbitalNoField = !isIdentityChart
+      && !compiled.activePhysics.fluid
+      && !compiled.activePhysics.em
+      && !compiled.activePhysics.neutronics
+      && compiled.bodyCount > 0;
     if (!isIdentityChart && reqDtS > 0.025) {
-      const dtChartTotal = Math.min(0.40, reqDtS / Math.max(1e-12, timeScaleS));
-      const nChunks = Math.max(1, Math.min(8, Math.ceil(dtChartTotal / 0.025)));
-      const chunkDt = Math.max(1e-4, Math.min(0.025, dtChartTotal / nChunks));
+      const maxDtChart = isPureOrbitalNoField ? 2.5 : 0.40;
+      const maxChunk = isPureOrbitalNoField ? 0.16 : 0.025;
+      const dtChartTotal = Math.min(maxDtChart, reqDtS / Math.max(1e-12, timeScaleS));
+      const nChunks = Math.max(1, Math.min(16, Math.ceil(dtChartTotal / maxChunk)));
+      const chunkDt = Math.max(1e-4, Math.min(maxChunk, dtChartTotal / nChunks));
       for (let ci = 0; ci < nChunks; ci += 1) {
         if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
         dagRes = await lawGraph.executeStep(chunkDt, { readTelemetry: readTelemetry && ci === nChunks - 1 });
@@ -2845,7 +3282,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         const vzChart = mass > 0 ? bArr[o + 10] / mass : 0;
         const qx = bArr[o + 4], qy = bArr[o + 5], qz = bArr[o + 6], qw = bArr[o + 7];
         const Lx = bArr[o + 12], Ly = bArr[o + 13], Lz = bArr[o + 14];
-        const I1 = Math.max(1e-5, bArr[o + 16]), I2 = Math.max(1e-5, bArr[o + 17]), I3 = Math.max(1e-5, bArr[o + 18]);
+        const minIFloor = isIdentityChart ? 1e-5 : 1e-22;
+        const I1 = Math.max(minIFloor, bArr[o + 16]), I2 = Math.max(minIFloor, bArr[o + 17]), I3 = Math.max(minIFloor, bArr[o + 18]);
         const tx = 2 * (-qy * Lz + qz * Ly);
         const ty = 2 * (-qz * Lx + qx * Lz);
         const tz = 2 * (-qx * Ly + qy * Lx);
@@ -2999,6 +3437,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
             const st = bodyStates[bi];
             const bDesc = compiled.bodies[bi];
             if (!bDesc || bDesc.isStatic || bDesc.outsideActiveChart || st.intactFrac < 0.05) continue;
+            // Only actively moving/flying blast debris expands the Schroeder Tree — stationary distant
+            // structures (e.g. buildings/vehicles 100 m..2 km downrange) wait for the real shockwave!
+            const bSpd = Math.hypot(st.vel[0] || 0, st.vel[1] || 0, st.vel[2] || 0);
+            if (bSpd < 1.0) continue;
             const pChk = st.posChart || st.pos;
             const rB = bDesc.boundR || 0.15;
             if (
@@ -3191,6 +3633,52 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     if (selfGravHydroEngine && selfGravHydroSeed) {
       lastHydroTelemetry = selfGravHydroEngine.resetBodies(selfGravHydroSeed);
     }
+    if (protoDiskSession && selfGravCfg) {
+      try { protoDiskSession.dispose(); } catch {}
+      const pm = selfGravCfg.protoDiskMeta || {};
+      protoDiskSession = createProtoplanetaryDiskFormationSessionWebGpu(device, {
+        pebbleCount: 3072,
+        embryoCount: 18,
+        starMassSim: 42.0 * Math.max(0.25, Math.min(4.0, pm.starMassSolar || 1.0)),
+        starLuminositySolar: pm.starLuminositySolar || 1.0,
+        snowLineTempK: pm.snowLineTempK || 170.0,
+        rMinAu: pm.rMinAu || 0.65,
+        rMaxAu: pm.rMaxAu || 9.45,
+        enableGasDrag: true,
+        seed: 20261125,
+        label: `${label}-proto-disk`
+      });
+      lastProtoTelemetry = protoDiskSession.getTelemetry();
+    }
+    if (galacticPmEngine && galacticBodiesSeed) {
+      try { galacticPmEngine.dispose(); } catch {}
+      galacticCalibrated = false;
+      galacticPmEngine = createGalacticParticleMeshEngineWebGpu({
+        device,
+        initialBodies: galacticBodiesSeed,
+        gridN: 32,
+        boxSize: 36.0,
+        dmHaloMass: 2800.0,
+        dmScaleRadius: 6.5,
+        dmConcentration: 9.0,
+        label: `${label}-galactic-pm`
+      });
+    }
+    if (cosmoTreePmSession && selfGravCfg) {
+      try { cosmoTreePmSession.destroy(); } catch {}
+      lastCosmoTelemetry = null;
+      cosmoTreePmSession = createSupergalacticTreePmSessionWebGpu(device, {
+        gridPerSide: 16,
+        pmGridN: 32,
+        boxLengthMpc: selfGravCfg.boxLengthMpc || 200.0,
+        aInit: 0.08,
+        da: 0.008,
+        omegaM: 0.3089,
+        omegaLambda: 0.6911,
+        enableShortRangeTree: true,
+        seed: 1370
+      });
+    }
     gridExpansionCount = 0;
     totalFissionEnergyJ = 0;
     peakFissionPowerSeenW = 0;
@@ -3256,6 +3744,18 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     if (selfGravHydroEngine) {
       try { selfGravHydroEngine.dispose(); } catch {}
       selfGravHydroEngine = null;
+    }
+    if (protoDiskSession) {
+      try { protoDiskSession.dispose(); } catch {}
+      protoDiskSession = null;
+    }
+    if (galacticPmEngine) {
+      try { galacticPmEngine.dispose(); } catch {}
+      galacticPmEngine = null;
+    }
+    if (cosmoTreePmSession) {
+      try { cosmoTreePmSession.destroy(); } catch {}
+      cosmoTreePmSession = null;
     }
     meshSubDirectory.dispose();
     lawGraph.dispose();
@@ -3413,14 +3913,49 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     get tracerBuf() { return world.tracerBuf; },
     get tracerCount() { return world.tracerCount; },
     get selfGravitatingHydro() {
-      if (!selfGravHydroEngine || !selfGravCfg) return null;
-      return {
-        engine: selfGravHydroEngine,
-        config: selfGravCfg,
-        count: selfGravHydroEngine.count,
-        getResidentBuffer: () => selfGravHydroEngine.getResidentBuffer(),
-        getTelemetry: () => lastHydroTelemetry || selfGravHydroEngine.getTelemetry()
-      };
+      if (!selfGravCfg) return null;
+      if (selfGravHydroEngine) {
+        return {
+          astroRegime: 'stellar-hydro',
+          engine: selfGravHydroEngine,
+          config: selfGravCfg,
+          count: selfGravHydroEngine.count,
+          getResidentBuffer: () => selfGravHydroEngine.getResidentBuffer(),
+          getTelemetry: () => lastHydroTelemetry || selfGravHydroEngine.getTelemetry()
+        };
+      }
+      if (protoDiskSession) {
+        return {
+          astroRegime: 'protoplanetary-disk',
+          engine: protoDiskSession,
+          config: selfGravCfg,
+          count: protoDiskSession.pebbleCount,
+          getResidentBuffer: () => protoDiskSession.getResidentPebblesBuffer(),
+          getEmbryoRenderSpheres: (sc = 1.0) => protoDiskSession.getEmbryoRenderSpheres(sc),
+          getTelemetry: () => buildStellarHydroTelemetrySnapshot()
+        };
+      }
+      if (galacticPmEngine) {
+        return {
+          astroRegime: 'galactic-pm',
+          engine: galacticPmEngine,
+          config: selfGravCfg,
+          count: galacticPmEngine.count,
+          getResidentBuffer: () => galacticPmEngine.getResidentBuffer(),
+          getTelemetry: () => buildStellarHydroTelemetrySnapshot()
+        };
+      }
+      if (cosmoTreePmSession) {
+        return {
+          astroRegime: 'cosmology-treepm',
+          engine: cosmoTreePmSession,
+          config: selfGravCfg,
+          count: cosmoTreePmSession.particleCount,
+          getResidentBuffer: () => cosmoTreePmSession.particlesBuffer,
+          getTelemetry: () => buildStellarHydroTelemetrySnapshot()
+        };
+      }
+      return null;
     },
     get simTimeS() { return simTimeS; },
     get stepCount() { return stepCount; },

@@ -796,6 +796,8 @@ struct VoxelFvmParams {
   p2: vec4<f32>,
   // xyz = finer child exclusion maxM (m), w = has_child (1.0 if this coarse level has a finer Schroeder child)
   p3: vec4<f32>,
+  // x = chart_scale_m (SI m per chart unit; exact 1.0 at lab L=0, scales vertical hydrostatic head dP_si/dy_chart = -rho*g*L0!), yzw = reserved
+  p4: vec4<f32>,
 };
 
 const VF_SIGMA_SB: f32 = 5.670374419e-8;
@@ -1243,14 +1245,15 @@ fn step_voxel_fvm_fsi(
         }
       }
 
-      // Exact hydrostatic-perturbation buoyancy (rho_c - rho_amb) * g_y:
+      // Exact hydrostatic-perturbation buoyancy (rho_c - rho_amb) * g_y * chart_scale_m:
       //   - Quiescent uniform-pressure air (rho_c == rho_amb) -> 0.000 N (eliminates t=0 room-air collapse & resting-object wiggle!)
-      //   - Liquid H2O (880 vs 1.2 kg/m^3) -> 99.86% full gravity
+      //   - Liquid H2O (998 vs 1.2 kg/m^3) -> exact Pascal hydrostatic pressure gradient dP_si/dy_chart = -rho * g_si * L0!
       //   - Superheated fireball/smoke (rho_c << rho_amb) -> true physical Archimedes upward lift driving a rising toroidal mushroom cloud!
       //   - Vacuum (p_amb <= 100 Pa) -> rho_amb = 0 (exact free-fall)
       let rho_amb_b = select(0.0, clamp(grid.mode_p.y / (287.0 * max(200.0, grid.mode_p.z)), 0.0, 20.0), grid.mode_p.y > 100.0);
       let drho_buoy = rho_c - rho_amb_b;
-      dc0.z = dc0.z + drho_buoy * grid.spacing_g.w;
+      let g_hydro = grid.spacing_g.w * max(1.0e-6, vf.p4.x);
+      dc0.z = dc0.z + drho_buoy * g_hydro;
 
       // Physical photosphere-limited radiative cooling of superheated open-air fireball (> 1,200 K) +
       // post-shock vaporized-metal/oxide condensation aerosol strictly inside the rising buoyant fireball (P < 3.5 bar)
@@ -1270,7 +1273,7 @@ fn step_voxel_fvm_fsi(
         let q_rad_max = max(0.0, (e_int_r - rho_c * cv_r * 1400.0) * 0.65);
         q_rad_cool = min(q_rad_raw, q_rad_max);
       }
-      dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * grid.spacing_g.w + q_wall_sum - q_rad_cool;
+      dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * g_hydro + q_wall_sum - q_rad_cool;
 
       // Physical scorched-ground stem dust entrainment strictly on the finest core level (vf.p3.w < 0.5) directly
       // underneath the rising hot fireball & its converging ground-level afterwind inflow: ZERO empty-air smoke
@@ -1290,7 +1293,7 @@ fn step_voxel_fvm_fsi(
       var next0 = cin.cons0 + dc0 * dt;
       var next1 = cin.cons1 + dc1 * dt;
       let rho_was_low = next0.x < 0.05;
-      next0.x = clamp(next0.x, 0.05, 1100.0);
+      next0.x = clamp(next0.x, 0.05, 1200.0);
       let v_new = next0.yzw / next0.x;
       let v_mag = length(v_new);
       if (v_mag > v_cap) { next0 = vec4<f32>(next0.x, v_new * (v_cap / v_mag) * next0.x); }
@@ -1333,7 +1336,18 @@ fn step_voxel_fvm_fsi(
           let drho_feed = (rho_target - rho_h2o_now) * clamp(dt * 1.8, 0.0, 0.12);
           let t_feed = max(395.0, min(465.0, t_c));
           let e_feed_spec = 4186.0 * (t_feed - 273.15);
-          next0.x = clamp(next0.x + drho_feed, 0.05, 1100.0);
+          next0.x = clamp(next0.x + drho_feed, 0.05, 1200.0);
+          next1.x = next1.x + drho_feed * e_feed_spec;
+        }
+      } else if (cav_id > 0.5 && cav_id < 1.5 && eos_mode == 0u && cin.aux.x > 950.0 && t_c < 350.0 && grid.spacing_g.w < -0.5) {
+        // Constant-head gravity-fed liquid H2O reservoir inflow (maintains seeded hydrostatic head cin.aux.x under gravity;
+        // strictly dormant at 0g or in heated boilers where cin.aux.x <= 880!)
+        let rho_target = cin.aux.x;
+        let rho_h2o_now = max(0.0, next0.x - next1.z - next1.w);
+        if (rho_h2o_now < rho_target * 0.995) {
+          let drho_feed = (rho_target - rho_h2o_now) * clamp(dt * 14.0, 0.0, 0.35);
+          let e_feed_spec = 4186.0 * max(10.0, t_c - 273.15);
+          next0.x = clamp(next0.x + drho_feed, 0.05, 1200.0);
           next1.x = next1.x + drho_feed * e_feed_spec;
         }
       }
@@ -1427,7 +1441,7 @@ function createSolidVoxelFvmOperator(world, {
         layout: bgl,
         entries: [
           { binding: 0, resource: hdrRes },
-          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 64 } },
+          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 80 } },
           { binding: 2, resource: voxRes },
           { binding: 3, resource: { buffer: dummyBodiesBuf } },
           { binding: 4, resource: fIn },
@@ -1453,7 +1467,7 @@ function createSolidVoxelFvmOperator(world, {
     _syncSlices: 1,
     _levelPlan: []
   };
-  const pArr = new Float32Array(16);
+  const pArr = new Float32Array(20);
   let disposed = false;
 
   return Object.freeze({
@@ -1507,6 +1521,9 @@ function createSolidVoxelFvmOperator(world, {
           const subDt = safeDt / totalSub;
           const hasParent = i + 1 < nLevels ? 1.0 : 0.0;
           const hasChild = i > 0 ? 1.0 : 0.0;
+          const fvmChartScaleM = Number.isFinite(Number(w.chartScaleM)) && Number(w.chartScaleM) > 0
+            ? Number(w.chartScaleM)
+            : 1.0;
           pArr.set([
             subDt,
             1.0 / totalSub,
@@ -1517,7 +1534,8 @@ function createSolidVoxelFvmOperator(world, {
             Math.min(1.0, (subDt * totalSub) / safeDt),
             vCap,
             lv.childMinM[0], lv.childMinM[1], lv.childMinM[2], hasParent,
-            lv.childMaxM[0], lv.childMaxM[1], lv.childMaxM[2], hasChild
+            lv.childMaxM[0], lv.childMaxM[1], lv.childMaxM[2], hasChild,
+            fvmChartScaleM, 0.0, 0.0, 0.0
           ]);
           device.queue.writeBuffer(paramsBuf, lv.slotIdx * PARAM_STRIDE, pArr);
           plan.push({ slotIdx: lv.slotIdx, subPerSlice });
@@ -1540,6 +1558,9 @@ function createSolidVoxelFvmOperator(world, {
       state._resolvedSubsteps = nSub;
       state._syncSlices = 1;
       state._levelPlan = [];
+      const fvmChartScaleM = Number.isFinite(Number(w.chartScaleM)) && Number(w.chartScaleM) > 0
+        ? Number(w.chartScaleM)
+        : 1.0;
       pArr.set([
         subDt,
         1.0 / nSub,
@@ -1550,7 +1571,8 @@ function createSolidVoxelFvmOperator(world, {
         Math.min(1.0, (subDt * nSub) / safeDt),
         vCap,
         1e9, 1e9, 1e9, 0.0,
-        -1e9, -1e9, -1e9, 0.0
+        -1e9, -1e9, -1e9, 0.0,
+        fvmChartScaleM, 0.0, 0.0, 0.0
       ]);
       device.queue.writeBuffer(paramsBuf, 0, pArr);
     },

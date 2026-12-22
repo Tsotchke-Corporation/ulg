@@ -588,7 +588,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
       let w_b = apply_inv_I_world(b.quat, inv_I, b.ang_mom_drag.xyz);
       v_body = v_cm + cross(w_b, p - b.pos_m.xyz);
     }
-    let t_s = clamp(s_best.state.x + (b.thermo.x - s_best.state.y), 1.8, 8000.0);
+    let t_s = clamp(s_best.state.x + (b.thermo.x - s_best.state.y), 1.8, 2.5e5);
     let tc_sc = mrow.em0.w;
     var sig = mrow.em0.x;
     var em_flag = mrow.optics.w;
@@ -623,21 +623,31 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_v.mag_coil = vec4<f32>(mag_sum, max(1.0, mrow.em1.z));
     out_v.coil_sb = vec4<f32>(coil_j_sum, mrow.em0.z);
     out_v.surf_n = vec4<f32>(n_world_best, 1.0);
+    out_v.fus_fuel = mrow.fus;
   } else {
     let fv_part = f32(countOneBits(occ_mask_lo) + countOneBits(occ_mask_hi)) * 0.015625;
+    var sub_fus = vec4<f32>(0.0);
     if (sub_best_body >= 0 && fv_part > 0.005) {
       // Partial sub-voxel solid overlap (< 0.5 so FVM/EM/Chemistry/MPM keep open fluid,
-      // while 2-group neutronics integrates exact sub-voxel fissile/reflector/absorber mass!).
+      // while 2-group neutronics & EM fusion integrate exact sub-voxel fissile/fusion mass!).
       out_v.occ_ids = vec4<f32>(clamp(0.45 * fv_part, 0.005, 0.45), f32(sub_best_body), f32(sub_best_sub), f32(sub_best_mat));
       out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, sub_best_t);
+      let msub = mats[min(ru.counts.z - 1u, sub_best_mat)];
+      if (msub.fus.w > 0.0) {
+        sub_fus = vec4<f32>(msub.fus.xyz, msub.fus.w * fv_part);
+      }
     } else {
       out_v.occ_ids = vec4<f32>(0.0, -1.0, -1.0, 0.0);
       out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, ru.domain_min.w);
+    }
+    if (cav_fill > 2.5 && sub_fus.w <= 0.0) {
+      sub_fus = vec4<f32>(0.5, 0.5, 0.0, 1.2);
     }
     out_v.em_prop = vec4<f32>(0.0, 0.0, 0.0, cav_fill);
     out_v.mag_coil = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     out_v.coil_sb = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     out_v.surf_n = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    out_v.fus_fuel = sub_fus;
   }
   vox[idx] = out_v;
 }

@@ -29,6 +29,7 @@ import {
   UNIFIED_SOLID_ABI_WGSL,
   UNIFIED_SOLID_VOXEL_WGSL,
   UNIFIED_FLUID_ABI_WGSL,
+  UNIFIED_EM_ABI_WGSL,
   UNIFIED_NEUTRON_ABI_WGSL,
   UNIFIED_MPM_ABI_WGSL,
   UNIFIED_MPM_HEADER_WGSL,
@@ -2759,6 +2760,83 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 `;
 
+// ---- Optional Dedicated 4-Storage-Buffer Two-Way EM/MHD -> MLS-MPM Continuum Coupling Pass ----
+// Couples live Lorentz (J x B) pinch acceleration and Spitzer/conductor Ohmic (|J|^2 / sigma) Joule
+// heating directly from `em_cells` into conducting or thermally ionized MPM particles (0 dispatches when EM dormant!).
+const MPM_COUPLE_EM_MHD_WGSL = /* wgsl */ `
+${UNIFIED_MAT_ROW_WGSL}
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_MPM_ABI_WGSL}
+${MPM_PARAMS_WGSL}
+
+@group(0) @binding(0) var<uniform> mp: MpmParams;
+@group(0) @binding(1) var<uniform> fgrid: ActiveGridHeader;
+@group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
+@group(0) @binding(3) var<storage, read_write> particles: array<UnifiedMpmParticle>;
+@group(0) @binding(4) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
+@group(0) @binding(5) var<storage, read> em_cells: array<UnifiedEmCell>;
+
+@compute @workgroup_size(64)
+fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let pi = gid.x;
+  if (pi >= mp.counts.x) { return; }
+  var p = particles[pi];
+  if (p.pos_m.w <= 0.0) { return; }
+  let fx = i32(floor((p.pos_m.x - fgrid.origin_dt.x) / max(1.0e-4, fgrid.spacing_g.x)));
+  let fy = i32(floor((p.pos_m.y - fgrid.origin_dt.y) / max(1.0e-4, fgrid.spacing_g.y)));
+  let fz = i32(floor((p.pos_m.z - fgrid.origin_dt.z) / max(1.0e-4, fgrid.spacing_g.z)));
+  if (fx < 0 || fy < 0 || fz < 0 || fx >= i32(fgrid.dims.x) || fy >= i32(fgrid.dims.y) || fz >= i32(fgrid.dims.z)) {
+    return;
+  }
+  let cidx = (u32(fz) * fgrid.dims.y + u32(fy)) * fgrid.dims.x + u32(fx);
+  let ec = em_cells[cidx];
+  let j_vec = ec.j_eta.xyz;
+  let j_mag = length(j_vec);
+  if (j_mag <= 1.0 && ec.te_ti.z <= 1.0e16) { return; }
+
+  let mt = mpm_meta[pi];
+  let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
+  let mat = materials[mat_id];
+  let rho0 = max(50.0, mat.mech.x);
+  let t_p = max(1.9, p.c2_t.w);
+  var sig_eff = max(0.0, mat.em.x);
+  if (t_p > 3500.0) {
+    let t_ev = max(0.3, t_p / 11604.518);
+    sig_eff = max(sig_eff, clamp(1400.0 * t_ev * sqrt(t_ev), 0.0, 5.0e6));
+  }
+  if (ec.te_ti.z > 1.0e16 && ec.te_ti.x >= 1.0) {
+    sig_eff = max(sig_eff, 1.0 / max(1.0e-10, ec.j_eta.w));
+  }
+  if (sig_eff <= 1.0) { return; }
+
+  let dt = max(1.0e-6, mp.origin_dt.w);
+  let is_pinned = ((mt.flags & 1u) != 0u) && (p.c0_mf.w < 0.55);
+  let b_vec = ec.b_psi.xyz;
+  if (!is_pinned && j_mag > 1.0 && length(b_vec) > 1.0e-5) {
+    let a_l = clamp(cross(j_vec, b_vec) / rho0, vec3<f32>(-5000.0), vec3<f32>(5000.0));
+    p.vel_v0 = vec4<f32>(p.vel_v0.xyz + a_l * dt, p.vel_v0.w);
+  }
+  // Ohmic Joule heating P_ohm = eta * |J|^2 into particle temperature / Stefan enthalpy
+  let eta_p = min(1.0 / sig_eff, max(1.0e-10, ec.j_eta.w));
+  let q_ohm = min(5.0e10, eta_p * dot(j_vec, j_vec));
+  let cp_m = max(120.0, mat.thermo.z);
+  let dt_ohm = clamp((q_ohm / (rho0 * cp_m)) * dt, 0.0, 2.5e4);
+  if (dt_ohm > 0.0) {
+    let t_next = clamp(t_p + dt_ohm, 1.9, 2.0e6);
+    p.c2_t.w = t_next;
+    let t_melt = max(250.0, mat.thermo.x);
+    let t_boil = max(t_melt + 100.0, mat.thermo.y);
+    if (t_next > t_boil && p.c0_mf.w < 1.5) {
+      p.c0_mf.w = clamp(p.c0_mf.w + (dt_ohm * cp_m) / max(2.0e5, mat.phase.y), 0.0, 2.0);
+    } else if (t_next > t_melt && p.c0_mf.w < 1.0) {
+      p.c0_mf.w = clamp(p.c0_mf.w + (dt_ohm * cp_m) / max(2.0e4, mat.phase.x), 0.0, 1.0);
+    }
+  }
+  particles[pi] = p;
+}
+`;
+
 export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   // Opt-in ULG 2.0 Canonical Eshkol MLS-MPM Engine (default OFF — zero behavior change on main)
   if (options?.backend === 'eshkol-v2' && (options?.wgslSource || (options?.emitterMod && options?.eskSource))) {
@@ -2804,7 +2882,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     interactPowerW: 0,
     interactRadiusM: 0.45,
     rigidBodyCount: Math.max(0, Math.trunc(Number(options.rigidBodyCount) || 0)),
-    rigidSubCount: Math.max(0, Math.trunc(Number(options.rigidSubCount) || 0))
+    rigidSubCount: Math.max(0, Math.trunc(Number(options.rigidSubCount) || 0)),
+    emCouplingActive: Boolean(options.emCouplingActive)
   };
 
   const spawnMod = device.createShaderModule({ label: `${world.label}-mpm-spawn`, code: MPM_SPAWN_WGSL });
@@ -2818,6 +2897,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   const coupleRigidMod = hasRigidVoxelCoupling
     ? device.createShaderModule({ label: `${world.label}-mpm-couple-rigid`, code: MPM_COUPLE_RIGID_VOXELS_WGSL })
     : null;
+  const hasEmCoupling = Boolean(world.hasEm && world.emBufA);
   const gridMod = device.createShaderModule({ label: `${world.label}-mpm-grid`, code: MPM_GRID_WGSL });
   const p2gMod = device.createShaderModule({ label: `${world.label}-mpm-p2g`, code: MPM_P2G_WGSL });
   const g2pMod = device.createShaderModule({ label: `${world.label}-mpm-g2p`, code: MPM_G2P_WGSL });
@@ -3064,6 +3144,56 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       compute: { module: coupleRigidMod, entryPoint: 'mpm_couple_rigid_voxels' }
     });
     getCoupleRigidBg();
+  }
+  const coupleEmPipeCache = (globalThis.__ulgMpmEmCouplePipeCache ||= new WeakMap());
+  let coupleEmBgl = null;
+  let coupleEmPipe = null;
+  let coupleEmBg = null;
+  let coupleEmBgEpoch = -1;
+  const getCoupleEmBg = () => {
+    if (!coupleEmBgl) return null;
+    const ep = world.treeEpoch || 0;
+    if (coupleEmBg && coupleEmBgEpoch === ep) return coupleEmBg;
+    const tree = world.schroederFieldTree;
+    coupleEmBg = device.createBindGroup({
+      layout: coupleEmBgl,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 2, resource: { buffer: world.materialBuf } },
+        { binding: 3, resource: { buffer: world.mpmParticlesBuf } },
+        { binding: 4, resource: { buffer: world.mpmMetaBuf } },
+        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } }
+      ]
+    });
+    coupleEmBgEpoch = ep;
+    return coupleEmBg;
+  };
+  if (hasEmCoupling) {
+    let cachedMpmEm = coupleEmPipeCache.get(device);
+    if (!cachedMpmEm) {
+      const emMod = device.createShaderModule({ label: 'ulg-mpm-couple-em-wgsl', code: MPM_COUPLE_EM_MHD_WGSL });
+      const bgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+        ]
+      });
+      const pipe = device.createComputePipeline({
+        label: 'ulg-mpm-couple-em-pipe',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+        compute: { module: emMod, entryPoint: 'mpm_couple_em_mhd' }
+      });
+      cachedMpmEm = { coupleEmBgl: bgl, coupleEmPipe: pipe };
+      coupleEmPipeCache.set(device, cachedMpmEm);
+    }
+    coupleEmBgl = cachedMpmEm.coupleEmBgl;
+    coupleEmPipe = cachedMpmEm.coupleEmPipe;
+    getCoupleEmBg();
   }
   const gridBg = device.createBindGroup({
     layout: gridBgl,
@@ -3370,6 +3500,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       const p2gBg = getP2gBg();
       const g2pBg = getG2pBg();
       const activeCoupleRigidBg = coupleRigidPipe ? getCoupleRigidBg() : null;
+      const activeCoupleEmBg = (coupleEmPipe && state.emCouplingActive) ? getCoupleEmBg() : null;
 
       // Fuse ALL shell-spawn + rigid-melt-spawn + MPM/XPBD substeps + molten isosurface splat + telemetry reduction into ONE ComputePassEncoder!
       const pass = encoder.beginComputePass({ label: `${w.label}-mpm-step` });
@@ -3389,6 +3520,12 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         pass.dispatchWorkgroups(Math.max(1, Math.ceil(state.rigidSubCount / 64)));
       }
       for (let s = 0; s < state.substeps; s += 1) {
+        if (coupleEmPipe && activeCoupleEmBg) {
+          pass.setPipeline(coupleEmPipe);
+          pass.setBindGroup(0, activeCoupleEmBg);
+          pass.dispatchWorkgroups(wgParticles);
+        }
+
         pass.setPipeline(clearGridPipe);
         pass.setBindGroup(0, gridBg);
         pass.dispatchWorkgroups(wgGrid);

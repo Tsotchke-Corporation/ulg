@@ -676,18 +676,31 @@ export function computePartIcfTargetPhysics(part, mat, allParts = [], env = null
   const isCapsuleScale = rEffM >= 1e-6 && rEffM <= 0.05;
   const isFreeSphere = Boolean(part && part.shape === 'Sphere' && !part.isStatic && !part.weldGroupId && !gasPhys.isSelfGravitatingGasCloud);
   const hasHotXrayRadiator = Array.isArray(allParts) && allParts.some((other) => other && other !== part && (Number(other.tempK) || 0) >= 2.0e5);
+  const hasStrongEmDriver = Array.isArray(allParts) && allParts.some((other) => {
+    if (!other || other === part) return false;
+    const iCoil = Math.abs(Number(other.coilCurrentA) || 0);
+    const mag = Array.isArray(other.magnetizationT)
+      ? Math.hypot(Number(other.magnetizationT[0]) || 0, Number(other.magnetizationT[1]) || 0, Number(other.magnetizationT[2]) || 0)
+      : 0;
+    return iCoil >= 1.0e4 || mag >= 0.5;
+  });
   const isIcfTarget = Boolean(
-    isFreeSphere && isCapsuleScale && (Boolean(part.continuum) || (fuel.isFusionFuel && hasHotXrayRadiator))
+    isFreeSphere && isCapsuleScale && (Boolean(part.continuum) || (fuel.isFusionFuel && (hasHotXrayRadiator || hasStrongEmDriver)))
   );
 
-  // Cryogenic condensed-phase density for hydrogen/helium isotopes when no explicit override is set
+  // Cryogenic condensed-phase density for cold hydrogen/helium isotopes (<= 35 K) vs
+  // real pressurized gas-puff density (~2 kg/m^3, Sandia MagLIF/Z-pinch fill regime) when warm (> 50 K)!
   let rho0KgM3 = Number.isFinite(Number(part?.densityKgM3)) && Number(part.densityKgM3) > 0
     ? Number(part.densityKgM3)
     : Number(mat?.rhoSolid) || 170.0;
-  if (!(Number(part?.densityKgM3) > 0) && mat?.species?.length === 1 && mat.species[0].Z === 1 && tempK <= 35.0) {
-    rho0KgM3 = 85.0 * (fuel.meanIonMassAmu / 1.007825);
+  if (!(Number(part?.densityKgM3) > 0) && mat?.species?.length === 1 && mat.species[0].Z <= 2) {
+    if (tempK <= 35.0 && mat.species[0].Z === 1) {
+      rho0KgM3 = 85.0 * (fuel.meanIonMassAmu / 1.007825);
+    } else if (tempK > 50.0) {
+      rho0KgM3 = clamp(1.0 * fuel.meanIonMassAmu, 1.0, 6.0);
+    }
   }
-  rho0KgM3 = clamp(rho0KgM3, 1.0, 2.5e4);
+  rho0KgM3 = clamp(rho0KgM3, 0.5, 2.5e4);
   const massKg = rho0KgM3 * volM3;
   // Soft X-ray Kramers bound-free + free-free photo-absorption opacity (m^2/kg) in the outer ablation skin
   // (~240 m^2/kg for keV/soft X-rays in cryogenic D2 -> center optical depth ~49 across R0 = 1.2 mm so
@@ -2097,11 +2110,106 @@ export function compileWorkshopAssembly(assemblyIn, {
     for (let ei = 0; ei < emittersSi.length; ei += 1) {
       if (emittersSi[ei].tempK > maxEmitterTempK) maxEmitterTempK = emittersSi[ei].tempK;
     }
+    // Extract exact external magnetic field B_ext (Biot-Savart coil loops + permanent magnet dipoles)
+    // and inductive pinch current drive I_pinch from ALL surrounding solid primitives (ZERO role tags!)
+    const MU0_ICF = 4.0 * Math.PI * 1e-7;
+    let bxExt = 0; let byExt = 0; let bzExt = 0;
+    let pinchCurrentA = 0;
+    let axSumX = 0; let axSumY = 0; let axSumZ = 0;
+    for (let ri = 0; ri < rigidParts.length; ri += 1) {
+      const rm = rigidMeta[ri];
+      const origPart = rm ? assembly.parts[rm.origPartIndex] : null;
+      if (!origPart || rm?.outsideActiveChart) continue;
+      const mKey = formatWorkshopMaterialKey(origPart.material, origPart.isotope, origPart.polytopeId || null);
+      const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
+      const q = eulerDegToQuat(origPart.rotDeg || [0, 0, 0]);
+      const sc = origPart.scale;
+      const sx = Math.abs(sc[0] || 0);
+      const sy = Math.abs(sc[1] || 0);
+      const sz = Math.abs(sc[2] || 0);
+      const drx = comSiM[0] - (Number(origPart.pos?.[0]) || 0);
+      const dry = comSiM[1] - (Number(origPart.pos?.[1]) || 0);
+      const drz = comSiM[2] - (Number(origPart.pos?.[2]) || 0);
+      const dist = Math.hypot(drx, dry, drz);
+
+      // 1. Coil current Biot-Savart loop field & inductive pinch drive (respects SC Tc quench!)
+      const iRaw = Number(origPart.coilCurrentA) || 0;
+      if (Math.abs(iRaw) > 1.0 && (mat?.sigmaSPerM || 0) > 1.0) {
+        const tcSc = Number(mat?.tcScK) || 0;
+        const tPart = Math.max(1.8, Number(origPart.tempK) || 300.0);
+        const coilAlive = tcSc > 1.0 ? (tPart < tcSc ? 1.0 : 0.02) : 1.0;
+        const iEff = iRaw * coilAlive;
+        const axis = quatRotateVec(q, [0, 1, 0]);
+        const rOut = Math.max(1e-6, 0.5 * (sx + sz));
+        const rIn = origPart.shape === 'Torus'
+          ? rOut * 0.44
+          : (origPart.shape === 'Tube' ? rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92) : 0.0);
+        const rLoop = Math.max(1e-6, (origPart.shape === 'Tube' || origPart.shape === 'Torus') ? 0.5 * (rOut + rIn) : rOut);
+        const zAx = drx * axis[0] + dry * axis[1] + drz * axis[2];
+        const rPerp2 = Math.max(0.0, dist * dist - zAx * zAx);
+        const denom = Math.pow(rLoop * rLoop + zAx * zAx + 0.5 * rPerp2, 1.5);
+        const bLoop = (MU0_ICF * iEff * rLoop * rLoop) / Math.max(1e-24, 2.0 * denom);
+        bxExt += axis[0] * bLoop;
+        byExt += axis[1] * bLoop;
+        bzExt += axis[2] * bLoop;
+        const geomCoupling = rLoop / Math.max(rLoop, Math.hypot(rLoop, dist));
+        const iCoupled = Math.abs(iEff) * geomCoupling;
+        pinchCurrentA += iCoupled;
+        axSumX += axis[0] * iCoupled;
+        axSumY += axis[1] * iCoupled;
+        axSumZ += axis[2] * iCoupled;
+      }
+
+      // 2. Permanent magnet Curie-gated 3D dipole field
+      const magLocal = Array.isArray(origPart.magnetizationT) ? origPart.magnetizationT : [0, 0, 0];
+      const magLen = Math.hypot(magLocal[0] || 0, magLocal[1] || 0, magLocal[2] || 0);
+      if (magLen > 1e-4 && (mat?.mSatT || 0) > 0.05) {
+        const tPart = Math.max(1.8, Number(origPart.tempK) || 300.0);
+        const tcMag = Number(mat?.curieTK) || 0;
+        if (tcMag > 1.0 && tPart < tcMag) {
+          const curieFac = Math.sqrt(Math.max(0.0, 1.0 - (tPart / tcMag) * (tPart / tcMag)));
+          const scaleM = Math.min(1.0, (mat.mSatT || 1.0) / magLen) * curieFac;
+          const mWorld = quatRotateVec(q, [magLocal[0] * scaleM, magLocal[1] * scaleM, magLocal[2] * scaleM]);
+          const rMag = Math.max(1e-6, Math.hypot(sx, sy, sz));
+          if (dist <= rMag * 1.15) {
+            bxExt += 0.667 * mWorld[0];
+            byExt += 0.667 * mWorld[1];
+            bzExt += 0.667 * mWorld[2];
+          } else {
+            const volM = Math.max(1e-18, 8.0 * sx * sy * sz);
+            const rEff = Math.max(rMag, dist);
+            const rxH = drx / rEff; const ryH = dry / rEff; const rzH = drz / rEff;
+            const mDotR = mWorld[0] * rxH + mWorld[1] * ryH + mWorld[2] * rzH;
+            const fac = volM / (4.0 * Math.PI * rEff * rEff * rEff);
+            bxExt += fac * (3.0 * mDotR * rxH - mWorld[0]);
+            byExt += fac * (3.0 * mDotR * ryH - mWorld[1]);
+            bzExt += fac * (3.0 * mDotR * rzH - mWorld[2]);
+          }
+        }
+      }
+    }
+    const bExtMag = Math.hypot(bxExt, byExt, bzExt);
+    const axLen = Math.hypot(axSumX, axSumY, axSumZ);
+    const pinchAxis = axLen > 1e-6
+      ? [axSumX / axLen, axSumY / axLen, axSumZ / axLen]
+      : (bExtMag > 1e-6 ? [bxExt / bExtMag, byExt / bExtMag, bzExt / bExtMag] : [0, 1, 0]);
+    const hasExternalEm = bExtMag >= 0.05 || pinchCurrentA >= 1.0e4;
+    const externalEm = Object.freeze({
+      bExtT: Object.freeze([
+        clamp(bxExt, -2000.0, 2000.0),
+        clamp(byExt, -2000.0, 2000.0),
+        clamp(bzExt, -2000.0, 2000.0)
+      ]),
+      bExtMagT: clamp(bExtMag, 0.0, 2000.0),
+      pinchCurrentA: clamp(pinchCurrentA, 0.0, 5.0e7),
+      pinchAxis: Object.freeze(pinchAxis),
+      hasExternalEm
+    });
+
     const tempInitMeanK = sumT * invM;
-    // Physical ionization onset (>= 8,000 K): a hot ionizing plasma hohlraum or pre-ionized ICF target
-    // drives real plasma MHD (Biermann battery dB/dt = (kB/e)*(grad Te x grad ln ne) + Spitzer conduction + JxB),
-    // whereas a cold 300 K hohlraum + 20 K cryogenic sphere stays strictly non-ionized (em = false)!
-    const hasIonizingDrive = maxEmitterTempK >= 8000.0 || tempInitMeanK >= 8000.0;
+    // Physical ionization onset (>= 8,000 K thermal drive OR external coil/magnet MagLIF/pinch drive):
+    // a cold 300 K hohlraum with 0 A coils & 0 T magnets + 20 K cryogenic sphere stays strictly non-ionized (em = false)!
+    const hasIonizingDrive = maxEmitterTempK >= 8000.0 || tempInitMeanK >= 8000.0 || hasExternalEm;
     if (hasIonizingDrive) {
       hasEmActive = true;
     }
@@ -2118,6 +2226,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       tempInitK: tempInitMeanK,
       maxEmitterTempK,
       hasIonizingDrive,
+      externalEm,
       meanIonMassAmu: sumAmu * invM,
       avgZ: sumZ * invM,
       fD: sumFD * invM,
@@ -2129,10 +2238,14 @@ export function compileWorkshopAssembly(assemblyIn, {
     });
   }
 
-  // Dynamic EM/MHD wake capability: fissile assemblies (prompt-gamma Compton EMP + ionized fireball MHD +
-  // emergent conductor Seebeck gradients) and ICF plasma assemblies can dynamically wake EM/MHD strictly from
-  // live GPU physical state (0 GPU passes while cold/subcritical!).
-  const emDynamicCapable = Boolean(hasEmActive || hasFissile || icfHydroParts.length > 0);
+  // Dynamic EM/MHD wake capability: fissile assemblies, Gate-1 fusion fuels, and ICF plasma assemblies
+  // can dynamically wake EM/MHD strictly from live GPU physical state (0 GPU passes while cold/subcritical!).
+  const hasAnyFusionFuelPart = assembly.parts.some((p) => {
+    const mKey = formatWorkshopMaterialKey(p.material, p.isotope, p.polytopeId || null);
+    const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
+    return Boolean(deriveMaterialFusionFuelFractions(mat).isFusionFuel);
+  });
+  const emDynamicCapable = Boolean(hasEmActive || hasFissile || hasAnyFusionFuelPart || icfHydroParts.length > 0);
 
   return {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
@@ -3940,13 +4053,21 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
       )
     )
     : Boolean(ap.fluid);
+  const partIsGate1FusionFuel = hasPart && Boolean(deriveMaterialFusionFuelFractions(mat).isFusionFuel);
+  const liveFusionBurning = (telemetry?.fusionPowerW || 0) > 1.0;
   const partFusionActive = hasPart
     ? Boolean(
       part.cavityFill === 'dt_plasma'
       || (icfPart && icfPart.isFusionFuel)
+      || (partIsGate1FusionFuel && liveFusionBurning)
       || (Boolean(hydroPart) && ((liveHydro?.coreTempK || 0) > 1e6 || (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6 || (gasPhys?.massSolar || 0) >= 0.08))
     )
-    : Boolean(ap.plasma || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6));
+    : Boolean(
+      ap.plasma
+      || liveFusionBurning
+      || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel)
+      || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)
+    );
   const isChemReactiveMat = Boolean(
     mat && (
       part?.cavityFill === 'fuel_air'
@@ -4199,8 +4320,8 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     ),
     makeNode(
       'bosch-hale', 'Thermonuclear Fusion', 'Fusion', 2, 234, 150,
-      partFusionActive, Boolean(ap.plasma || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
-      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : 'D–T Eshkol')) : 'Dormant',
+      partFusionActive, Boolean(ap.plasma || liveFusionBurning || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
+      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : (partIsGate1FusionFuel ? 'EM Pinch Eshkol' : 'D–T Eshkol'))) : 'Dormant',
       partFusionActive
         ? (partIcfActive
           ? `Certified Eshkol Chebyshev Bosch–Hale Table IV D(d,n)³He + D(d,p)T + secondary bred D–T & D–³He burn (f_D=${((compiled.icfHydroConfig?.fD || 0) * 100).toFixed(0)}%, yield=${fmtLawSi(liveIcf?.totalFusionEnergyJ || 0, 'J')}).`
@@ -4392,6 +4513,7 @@ export function inspectWorkshopFullLawGraph(
 
   const plasmaMhdScene = Boolean(
     ap.plasma
+    || (telemetry?.fusionPowerW || 0) > 1.0
     || (ap.icfRadiationHydro && (compiled?.icfHydroConfig?.hasIonizingDrive || liveIcf?.mhdActive))
     || (emLiveScene && (
       emWakeReason === 'compton-emp-plasma-mhd'
@@ -4399,6 +4521,7 @@ export function inspectWorkshopFullLawGraph(
       || emWakeReason === 'compton-emp-fireball'
       || emWakeReason === 'ionized-plasma-mhd'
       || emWakeReason === 'prompt-gamma-compton-emp'
+      || emWakeReason === 'icf-maglif-pinch-mhd'
       || (telemetry?.fvmPeakTempK || 0) > 4000
     ))
   );
@@ -4406,7 +4529,7 @@ export function inspectWorkshopFullLawGraph(
     ? Boolean(
       part?.cavityFill === 'dt_plasma'
       || (icfPart && plasmaMhdScene)
-      || (plasmaMhdScene && ((part?.tempK || 0) >= 8000 || (baseById.get('em-mhd')?.activeForEntity && emWake)))
+      || (plasmaMhdScene && ((part?.tempK || 0) >= 8000 || (baseById.get('em-mhd')?.activeForEntity && emWake) || baseById.get('bosch-hale')?.activeForEntity))
     )
     : plasmaMhdScene;
 

@@ -570,6 +570,13 @@ export async function mountUlgWorkshopDemo() {
     })
     : createDefaultEmSensorState();
   let emSensorWidget = null;
+  const rawEmLinesParam = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location?.search || '').get('emlines')
+    : null;
+  let emFieldLinesState = {
+    enabled: Boolean(rawEmLinesParam && rawEmLinesParam !== '0' && rawEmLinesParam !== 'false'),
+    mode: (rawEmLinesParam === 'b' || rawEmLinesParam === 'j' || rawEmLinesParam === 'both') ? rawEmLinesParam : 'both'
+  };
   let assemblyEpoch = 1;
   let partSeq = 1;
   let inspectorDirty = false;
@@ -1385,12 +1392,31 @@ export async function mountUlgWorkshopDemo() {
 
   function syncEmSensorBadges() {
     const shortLbl = formatEmSensorShortBadge(emSensorState);
-    if (tabEmBadge) tabEmBadge.textContent = shortLbl;
-    if (emCardBadge) emCardBadge.textContent = shortLbl;
+    const flBadge = emFieldLinesState.enabled
+      ? (emFieldLinesState.mode === 'b' ? '·B' : (emFieldLinesState.mode === 'j' ? '·J' : '·B+J'))
+      : '';
+    if (tabEmBadge) tabEmBadge.textContent = `${shortLbl}${flBadge}`;
+    if (emCardBadge) emCardBadge.textContent = `${shortLbl}${flBadge}`;
     if (hudEm) {
-      hudEm.textContent = `🌈 EM: ${shortLbl}`;
-      hudEm.classList.toggle('active', Boolean(emSensorState.active));
+      hudEm.textContent = emFieldLinesState.enabled
+        ? `🌈 EM: ${shortLbl} · 🧲 ${emFieldLinesState.mode.toUpperCase()}`
+        : `🌈 EM: ${shortLbl}`;
+      hudEm.classList.toggle('active', Boolean(emSensorState.active || emFieldLinesState.enabled));
     }
+  }
+
+  function applyEmFieldLinesState(nextFl, { syncWidget = true } = {}) {
+    if (!nextFl) return { ...emFieldLinesState };
+    emFieldLinesState = {
+      enabled: nextFl.enabled !== undefined ? Boolean(nextFl.enabled) : emFieldLinesState.enabled,
+      mode: (nextFl.mode === 'b' || nextFl.mode === 'j' || nextFl.mode === 'both') ? nextFl.mode : emFieldLinesState.mode
+    };
+    if (syncWidget && emSensorWidget && typeof emSensorWidget.setFieldLinesState === 'function') {
+      emSensorWidget.setFieldLinesState(emFieldLinesState, { silent: true });
+    }
+    syncEmSensorBadges();
+    renderCurrentFrame();
+    return { ...emFieldLinesState };
   }
 
   function applyEmSensorState(nextState, { syncUrl = true, syncWidget = true } = {}) {
@@ -1424,6 +1450,14 @@ export async function mountUlgWorkshopDemo() {
       initialState: emSensorState,
       showGain: true,
       idPrefix: 'ws-em',
+      fieldLines: {
+        enabled: emFieldLinesState.enabled,
+        mode: emFieldLinesState.mode,
+        hint: 'Live 3D GPU streamlines (Simulate): B (cyan→gold) · J (magenta→amber) with polarity arrows',
+        onChange: (nextFl) => {
+          applyEmFieldLinesState(nextFl, { syncWidget: false });
+        }
+      },
       tipText: 'Observatory Tip: Switch to 🔥 Thermal IR to see warm solids, friction & plumes; 🔭 JWST IR to pierce smoke & dust clouds; ☢️ X-Ray / γ to radiograph live fission & fusion cores through steel vessels; 📡 21cm Radio for live |J|/|B| coils & neutral H I; 🌌 CMB μW for cosmological T_CMB(z).',
       onChange: (next) => {
         applyEmSensorState(next, { syncUrl: true, syncWidget: false });
@@ -4182,6 +4216,7 @@ export async function mountUlgWorkshopDemo() {
         toolIndicator: xrSimToolIndicator,
         overlayMode,
         emSensor: emSensorState,
+        emFieldLines: emFieldLinesState,
         lightTheme: isLightThemeNow(),
         wingsOverlay: wingsOv,
         xrOverlay: xrActiveOverlay,
@@ -6209,6 +6244,7 @@ export async function mountUlgWorkshopDemo() {
           toolIndicator,
           overlayMode,
           emSensor: emSensorState,
+          emFieldLines: emFieldLinesState,
           lightTheme: isLightThemeNow(),
           wingsOverlay: wingsOv,
           xrEyeView: {
@@ -6240,6 +6276,7 @@ export async function mountUlgWorkshopDemo() {
       trackedOverlay,
       overlayMode,
       emSensor: emSensorState,
+      emFieldLines: emFieldLinesState,
       lightTheme: isLightThemeNow(),
       wingsOverlay: wingsOv
     });
@@ -6478,6 +6515,8 @@ export async function mountUlgWorkshopDemo() {
     getEmSensorState: () => ({ ...emSensorState }),
     setEmSensorWindow,
     setEmSensorPreset,
+    getEmFieldLinesState: () => ({ ...emFieldLinesState }),
+    setEmFieldLinesState: (nextFl) => applyEmFieldLinesState(nextFl, { syncWidget: true }),
     getEnvironmentFlags: () => {
       const r = resolveWorkshopEnvironmentSettings(assembly);
       const live = (mode === 'simulate' && session && typeof session.getEnvironment === 'function') ? session.getEnvironment() : null;

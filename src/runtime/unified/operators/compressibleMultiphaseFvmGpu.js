@@ -14,6 +14,7 @@
 
 import {
   UNIFIED_FLUID_ABI_WGSL,
+  UNIFIED_EM_ABI_WGSL,
   UNIFIED_SOLID_VOXEL_WGSL,
   GPU_BUFFER_USAGE
 } from '../unifiedAbi.js';
@@ -927,7 +928,7 @@ fn step_voxel_fvm_fsi(
       // dry ambient air has rho_h2o === 0 < 1e-3).
       let cell_is_wet_h2o = cell_is_h2o && (rho_h2o_c > 0.01);
       let c_s_raw = select(
-        sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 50000.0)),
+        sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 2.0e6)),
         eval_h2o_dalton_sound_speed_fast(rho_h2o_c, cin.cons1.z, cin.cons1.w, t_c, z_c),
         cell_is_h2o
       );
@@ -1063,8 +1064,10 @@ fn step_voxel_fvm_fsi(
           // couples hot plasma radiation into immersed targets without quenching the expanding blast core!
           let eps_plasma_to_wall = select(0.0, clamp((t_c - 1800.0) / 10000.0, 0.0, 0.38) * clamp(rho_c * 0.55, 0.15, 1.0), !cell_is_wet_h2o && t_c > max(t_w, 1800.0));
           let eps_rad_f = max(eps_wall_to_gas, eps_plasma_to_wall);
-          let t_w4 = t_w * t_w * t_w * t_w;
-          let t_c4 = t_c * t_c * t_c * t_c;
+          let t_w_r = min(t_w, 50000.0);
+          let t_c_r = min(t_c, 50000.0);
+          let t_w4 = t_w_r * t_w_r * t_w_r * t_w_r;
+          let t_c4 = t_c_r * t_c_r * t_c_r * t_c_r;
           let q_rad_w = select(0.0, eps_rad_f * VF_SIGMA_SB * (t_w4 - t_c4) * area_eff, eps_rad_f > 0.0);
           let q_face_w_raw = h_conv * (t_w - t_c) * area_eff + q_rad_w;
           let e_ke_c = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
@@ -1145,7 +1148,7 @@ fn step_voxel_fvm_fsi(
           let un_r = dot(u_n, n_out);
           let nb_is_h2o = (eos_mode == 0u && cnb.cons1.y < 1.0e-4);
           let c_sn = min(c_cap, select(
-            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 50000.0)),
+            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 2.0e6)),
             eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
             nb_is_h2o
           ));
@@ -1432,6 +1435,148 @@ fn step_voxel_fvm_fsi(
 }
 `;
 
+// Dedicated 3-storage-buffer two-way EM/MHD -> Compressible FVM coupling pass (Apple Metal <= 7 safe!):
+// Injects live Lorentz (J x B) body force momentum + Spitzer Ohmic (eta |J|^2) heating & ionized plasma
+// thermal equilibration directly from `em_cells` into open FVM fluid/plasma cells (0 dispatches when EM dormant!).
+const VOXEL_FVM_EM_MHD_COUPLE_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
+${UNIFIED_EOS_AND_CLOSURES_WGSL}
+
+struct VoxelFvmEmParams {
+  p0: vec4<f32>,
+  p1: vec4<f32>,
+  p2: vec4<f32>,
+  p3: vec4<f32>,
+  p4: vec4<f32>,
+  rad0: vec4<f32>,
+  rad1: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<uniform> vf: VoxelFvmEmParams;
+@group(0) @binding(2) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(3) var<storage, read> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(4) var<storage, read_write> fluid_cells: array<UnifiedFluidCell>;
+
+@compute @workgroup_size(4, 4, 4)
+fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = (gid.z * ny + gid.y) * nx + gid.x;
+  let vc = vox[idx];
+  if (vc.occ_ids.x > 0.5) { return; }
+  var fc = fluid_cells[idx];
+  if (fc.prim.w < 0.5) { return; }
+
+  let ec = em_cells[idx];
+  let b_vec = ec.b_psi.xyz;
+  let j_vec = ec.j_eta.xyz;
+  let j_mag = length(j_vec);
+  let has_plasma = ec.te_ti.z > 1.0e16;
+  let t_c = fc.prim.y;
+  if (!has_plasma && (t_c < 3500.0 || j_mag <= 1.0)) { return; }
+
+  let dt = max(1.0e-5, vf.p1.y);
+  let v_cap = max(180.0, vf.p1.w);
+  let rho = max(0.05, fc.cons0.x);
+  let u_old = fc.cons0.yzw / rho;
+  let ke_old = 0.5 * rho * dot(u_old, u_old);
+
+  // 1. Exact Lorentz J x B MHD momentum impulse & kinetic work
+  var u_new = u_old;
+  if (j_mag > 1.0 && length(b_vec) > 1.0e-5) {
+    let f_lorentz = cross(j_vec, b_vec);
+    let dv = clamp((f_lorentz / rho) * dt, vec3<f32>(-0.35 * v_cap), vec3<f32>(0.35 * v_cap));
+    u_new = u_old + dv;
+    let u_len = length(u_new);
+    if (u_len > v_cap) {
+      u_new = u_new * (v_cap / u_len);
+    }
+  }
+  let ke_new = 0.5 * rho * dot(u_new, u_new);
+  fc.cons0 = vec4<f32>(rho, u_new * rho);
+
+  // 2. Exact Spitzer Ohmic Joule heating + ionized plasma thermal equilibration
+  let eta_eff = clamp(ec.j_eta.w, 1.0e-10, 1.0);
+  var dq_vol = select(0.0, min(5.0e10, eta_eff * dot(j_vec, j_vec)) * dt, j_mag > 1.0);
+  let eos_mode = u32(round(grid.mode_p.x));
+  let rho_h2o = max(0.0, rho - fc.cons1.z - fc.cons1.w);
+  let cv_loc = select(287.0 / 0.34, 717.5, eos_mode == 0u);
+  if (has_plasma && ec.te_ti.y > 1.0 && eos_mode == 0u && rho_h2o <= 1.0e-4) {
+    let t_plasma_k = clamp(ec.te_ti.y * 11604.518, 300.0, 2.0e7);
+    if (t_plasma_k > t_c) {
+      let e_int_cur = max(0.0, fc.cons1.x - ke_old);
+      let e_int_target = rho * cv_loc * t_plasma_k;
+      dq_vol = dq_vol + max(0.0, e_int_target - e_int_cur) * clamp(dt * 12.0, 0.0, 0.35);
+    }
+  }
+  fc.cons1.x = max(ke_new + rho * 2.0e4, fc.cons1.x + (ke_new - ke_old) + dq_vol);
+
+  if (eos_mode == 0u && fc.cons1.y < 1.0e-4) {
+    let e_int_new = max(500.0, fc.cons1.x - ke_new);
+    let prim_em = eval_unified_h2o_dalton_eos(rho_h2o, max(0.0, fc.cons1.z), max(0.0, fc.cons1.w), 0.0, e_int_new);
+    fc.prim = vec4<f32>(prim_em.x, prim_em.y, prim_em.z, 1.0);
+    fc.aux.z = max(fc.aux.z, prim_em.x);
+  } else {
+    let e_int_spec = max(2.0e4, (fc.cons1.x - ke_new) / rho);
+    let t_new = clamp(e_int_spec / cv_loc, 220.0, 4000.0);
+    let p_new = clamp(rho * 287.0 * t_new, 1.0e4, 3.5e7);
+    fc.prim = vec4<f32>(p_new, t_new, fc.prim.z, 1.0);
+    fc.aux.z = max(fc.aux.z, p_new);
+  }
+  fluid_cells[idx] = fc;
+}
+`;
+
+const VOXEL_FVM_PIPELINE_CACHE = new WeakMap();
+
+function getCachedVoxelFvmPipelines(device, needEmCouple) {
+  let c = VOXEL_FVM_PIPELINE_CACHE.get(device);
+  if (!c) {
+    const mod = device.createShaderModule({ label: 'ulg-vox-fvm-wgsl', code: VOXEL_FVM_FSI_WGSL });
+    const bgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const stepPipe = device.createComputePipeline({
+      label: 'ulg-vox-fvm-step',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: mod, entryPoint: 'step_voxel_fvm_fsi' }
+    });
+    c = { bgl, stepPipe, emCoupleBgl: null, emCouplePipe: null };
+    VOXEL_FVM_PIPELINE_CACHE.set(device, c);
+  }
+  if (needEmCouple && !c.emCouplePipe) {
+    const emMod = device.createShaderModule({ label: 'ulg-vox-fvm-em-wgsl', code: VOXEL_FVM_EM_MHD_COUPLE_WGSL });
+    c.emCoupleBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    c.emCouplePipe = device.createComputePipeline({
+      label: 'ulg-vox-fvm-em-couple',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [c.emCoupleBgl] }),
+      compute: { module: emMod, entryPoint: 'couple_voxel_fvm_em_mhd' }
+    });
+  }
+  return c;
+}
+
 function createSolidVoxelFvmOperator(world, {
   id = ULG_COMPRESSIBLE_FVM_OPERATOR_ID,
   after = [],
@@ -1439,6 +1584,7 @@ function createSolidVoxelFvmOperator(world, {
   eshkolReceiptBuf = null,
   cflAcousticCap = 450.0,
   enableEshkolClosures = true,
+  emCouplingActive = false,
   active = true
 } = {}) {
   const { device, grid } = world;
@@ -1451,25 +1597,8 @@ function createSolidVoxelFvmOperator(world, {
   const zeroReceipt = new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS);
   if (ownsReceipt) device.queue.writeBuffer(receiptBuf, 0, zeroReceipt);
 
-  const mod = device.createShaderModule({ label: `${world.label}-vox-fvm-wgsl`, code: VOXEL_FVM_FSI_WGSL });
-  const bgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const stepPipe = device.createComputePipeline({
-    label: `${world.label}-vox-fvm-step`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-    compute: { module: mod, entryPoint: 'step_voxel_fvm_fsi' }
-  });
+  const cachedFvmPipes = getCachedVoxelFvmPipelines(device, Boolean(world.hasEm));
+  const { bgl, stepPipe, emCoupleBgl, emCouplePipe } = cachedFvmPipes;
   const MAX_LEVEL_SLOTS = 16;
   const PARAM_STRIDE = 256;
   const paramsBuf = device.createBuffer({
@@ -1480,11 +1609,13 @@ function createSolidVoxelFvmOperator(world, {
   const dummyBodiesBuf = bodiesBuf || world.solidNodesBuf;
   let cachedTreeEpoch = -1;
   const bgCache = new Map();
+  let emCoupleBgs = null;
   function getSlotBgs(slotIdx) {
     const tree = world.schroederFieldTree;
     const ep = tree ? tree.epoch : 0;
     if (cachedTreeEpoch !== ep) {
       bgCache.clear();
+      emCoupleBgs = null;
       cachedTreeEpoch = ep;
     }
     let pair = bgCache.get(slotIdx);
@@ -1512,6 +1643,36 @@ function createSolidVoxelFvmOperator(world, {
     }
     return pair;
   }
+  function getEmCoupleBg(fluidPingNow) {
+    if (!emCoupleBgl) return null;
+    const tree = world.schroederFieldTree;
+    const ep = tree ? tree.epoch : 0;
+    if (cachedTreeEpoch !== ep) {
+      bgCache.clear();
+      emCoupleBgs = null;
+      cachedTreeEpoch = ep;
+    }
+    if (!emCoupleBgs) {
+      const slotIdx = tree ? (tree.levels[0]?.slotIdx ?? 0) : 0;
+      const hdrRes = tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf };
+      const voxRes = tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf };
+      const emRes = tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA };
+      const fARes = tree ? tree.getLevelFluidBinding(0, 0) : { buffer: world.fluidBufA };
+      const fBRes = tree ? tree.getLevelFluidBinding(0, 1) : { buffer: world.fluidBufB };
+      const mkEm = (fRes) => device.createBindGroup({
+        layout: emCoupleBgl,
+        entries: [
+          { binding: 0, resource: hdrRes },
+          { binding: 1, resource: { buffer: paramsBuf, offset: slotIdx * PARAM_STRIDE, size: 112 } },
+          { binding: 2, resource: voxRes },
+          { binding: 3, resource: emRes },
+          { binding: 4, resource: fRes }
+        ]
+      });
+      emCoupleBgs = [mkEm(fARes), mkEm(fBRes)];
+    }
+    return emCoupleBgs[fluidPingNow === 0 ? 0 : 1];
+  }
 
   const state = {
     cflAcousticCap: Math.max(120.0, Number(cflAcousticCap) || 450.0),
@@ -1519,6 +1680,7 @@ function createSolidVoxelFvmOperator(world, {
     liveMaxWindSpeedMs: 0.0,
     radFireball: null,
     enableEshkolClosures: Boolean(enableEshkolClosures),
+    emCouplingActive: Boolean(emCouplingActive),
     active: Boolean(active),
     _resolvedSubsteps: 16,
     _syncSlices: 1,
@@ -1649,6 +1811,14 @@ function createSolidVoxelFvmOperator(world, {
       const wgZ = Math.ceil(grid.nz / 4);
       const tree = w.schroederFieldTree;
       const pass = encoder.beginComputePass({ label: `${w.label}-vox-fvm` });
+      if (w.hasEm && state.emCouplingActive && emCouplePipe) {
+        const emBg = getEmCoupleBg(tree ? 0 : w.fluidPing);
+        if (emBg) {
+          pass.setPipeline(emCouplePipe);
+          pass.setBindGroup(0, emBg);
+          pass.dispatchWorkgroups(wgX, wgY, wgZ);
+        }
+      }
 
       if (tree && state._levelPlan.length > 0) {
         const slices = state._syncSlices || 1;
@@ -1807,11 +1977,12 @@ export function createCompressibleMultiphaseFvmOperator(world, {
   substeps = 4,
   outletPressurePa = 101325.0,
   outletOpenFrac = 1.0,
-  enableEshkolClosures = true
+  enableEshkolClosures = true,
+  emCouplingActive = false
 } = {}) {
   if (useSolidVoxels && world?.hasSolidVoxels) {
     return createSolidVoxelFvmOperator(world, {
-      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, cflAcousticCap, enableEshkolClosures, active
+      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, cflAcousticCap, enableEshkolClosures, emCouplingActive, active
     });
   }
   const { device } = world;

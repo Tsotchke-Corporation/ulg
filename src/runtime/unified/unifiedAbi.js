@@ -53,8 +53,8 @@ export const UNIFIED_MPM_MELT_VOXEL_BYTES = 16; // 4 x atomic<u32> (phi, phi*T, 
 export const UNIFIED_MPM_GRID_NODE_WORDS = 8;
 export const UNIFIED_MPM_GRID_NODE_BYTES = 32; // 8 x atomic<u32> (IEEE-754 f32 CAS words + u32 flags)
 
-export const UNIFIED_SOLID_VOXEL_FLOATS = 24;
-export const UNIFIED_SOLID_VOXEL_BYTES = 96; // 6 x vec4<f32> (occ_ids, vel_t, em_prop, mag_coil, coil_sb, surf_n)
+export const UNIFIED_SOLID_VOXEL_FLOATS = 28;
+export const UNIFIED_SOLID_VOXEL_BYTES = 112; // 7 x vec4<f32> (occ_ids, vel_t, em_prop, mag_coil, coil_sb, surf_n, fus_fuel)
 
 export const UNIFIED_WRENCH_WORDS = 8;
 export const UNIFIED_WRENCH_BYTES = 32; // 8 x atomic<u32> IEEE-754 f32 CAS (fx,fy,fz, tx,ty,tz, field_heat_w, contact_heat_w)
@@ -191,6 +191,7 @@ struct UnifiedSolidVoxel {
   mag_coil: vec4<f32>, // xyz = world remanent M (T), w = relative permeability mu_r
   coil_sb: vec4<f32>,  // xyz = world coil loop current density J_coil (A/m^2), w = seebeck_v_k (V/K)
   surf_n: vec4<f32>,   // xyz = world outward solid surface normal, w = valid (1/0)
+  fus_fuel: vec4<f32>, // x = n_D/n_e, y = n_T/n_e, z = n_He3/n_e, w = condensed_ne_e20 (10^20 m^-3; 0 if non-fusing)
 };
 `;
 

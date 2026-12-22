@@ -62,7 +62,8 @@ export function mountEmSpectrumSensorWidget(container, {
   showGain = true,
   tipText = '',
   idPrefix = 'ulg-em',
-  onChange = null
+  onChange = null,
+  fieldLines = null
 } = {}) {
   if (!container) {
     throw new Error('mountEmSpectrumSensorWidget requires a valid DOM container');
@@ -191,6 +192,66 @@ export function mountEmSpectrumSensorWidget(container, {
     root.appendChild(gainRow);
   }
 
+  let flState = fieldLines
+    ? {
+      enabled: Boolean(fieldLines.enabled),
+      mode: fieldLines.mode === 'b' || fieldLines.mode === 'j' ? fieldLines.mode : 'both'
+    }
+    : null;
+  let flToggleInput = null;
+  let flModeButtons = null;
+  let flLegendEl = null;
+
+  if (flState) {
+    const flBox = mk('div', { class: 'ulg-em-fieldlines', id: `${idPrefix}-field-lines-box` });
+    const flRow = mk('div', { class: 'ulg-em-fl-row' });
+    const flLabel = mk('label', { class: 'ulg-em-fl-toggle', for: `${idPrefix}-field-lines-toggle` });
+    flToggleInput = mk('input', {
+      id: `${idPrefix}-field-lines-toggle`,
+      type: 'checkbox',
+      'aria-label': 'Show 3D EM Field Lines'
+    });
+    flToggleInput.checked = flState.enabled;
+    const flTitle = mk('span', null, '3D EM Field Lines');
+    flLabel.append(flToggleInput, flTitle);
+
+    const flModes = mk('div', {
+      class: 'ulg-em-fl-modes',
+      role: 'group',
+      'aria-label': 'EM Field Line Vector Selection'
+    });
+    flModeButtons = new Map();
+    for (const [mKey, mLabel, mTitle] of [
+      ['b', 'B', 'Magnetic flux density B streamlines (Tesla)'],
+      ['j', 'J', 'Electric current density J streamlines (A/m²)'],
+      ['both', 'B+J', 'Both magnetic B and current J streamlines']
+    ]) {
+      const mBtn = mk('button', {
+        type: 'button',
+        'data-em-fl-mode': mKey,
+        title: mTitle,
+        'aria-pressed': flState.mode === mKey ? 'true' : 'false'
+      }, mLabel);
+      mBtn.addEventListener('click', () => {
+        setFieldLinesState({ enabled: true, mode: mKey }, { silent: false });
+      }, { signal: sig });
+      flModes.appendChild(mBtn);
+      flModeButtons.set(mKey, mBtn);
+    }
+    flToggleInput.addEventListener('change', () => {
+      setFieldLinesState({ enabled: Boolean(flToggleInput.checked), mode: flState.mode }, { silent: false });
+    }, { signal: sig });
+
+    flLegendEl = mk(
+      'div',
+      { class: 'ulg-em-fl-legend', id: `${idPrefix}-field-lines-legend` },
+      fieldLines.hint || 'Live GPU streamlines: B (cyan→gold) · J (magenta→amber)'
+    );
+    flRow.append(flLabel, flModes);
+    flBox.append(flRow, flLegendEl);
+    root.appendChild(flBox);
+  }
+
   if (tipText) {
     const tipEl = mk('div', { class: 'ulg-em-tip' }, tipText);
     root.appendChild(tipEl);
@@ -220,6 +281,33 @@ export function mountEmSpectrumSensorWidget(container, {
     if (gainReadout) {
       gainReadout.textContent = `${state.gain.toFixed(2)}×`;
     }
+    if (flState && flToggleInput) {
+      flToggleInput.checked = Boolean(flState.enabled);
+      if (flModeButtons) {
+        for (const [mKey, mBtn] of flModeButtons.entries()) {
+          const isCur = flState.enabled && flState.mode === mKey;
+          mBtn.classList.toggle('active', isCur);
+          mBtn.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+        }
+      }
+      if (flLegendEl) {
+        flLegendEl.classList.toggle('active', Boolean(flState.enabled));
+      }
+    }
+  }
+
+  function setFieldLinesState(nextFl, { silent = true } = {}) {
+    if (!flState || !nextFl) return flState ? { ...flState } : null;
+    const nextEnabled = nextFl.enabled !== undefined ? Boolean(nextFl.enabled) : flState.enabled;
+    const nextMode = nextFl.mode === 'b' || nextFl.mode === 'j' || nextFl.mode === 'both'
+      ? nextFl.mode
+      : flState.mode;
+    flState = { enabled: nextEnabled, mode: nextMode };
+    syncUi();
+    if (!silent && typeof fieldLines?.onChange === 'function') {
+      fieldLines.onChange({ ...flState });
+    }
+    return { ...flState };
   }
 
   function emit() {
@@ -343,6 +431,8 @@ export function mountEmSpectrumSensorWidget(container, {
     setState,
     setWindow,
     setPreset,
+    getFieldLinesState: () => (flState ? { ...flState } : null),
+    setFieldLinesState,
     syncUi,
     dispose() {
       abortCtrl.abort();

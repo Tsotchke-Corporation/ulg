@@ -173,11 +173,186 @@
       }
       .sidebar { border-right: 1px solid var(--border); }
       .right-dock { border-left: 1px solid var(--border); }
-      .right-dock[data-mode="simulate"] .drawer-hdr { order: -3; }
+      .right-dock[data-mode="simulate"] .drawer-hdr { order: -5; }
+      .right-dock[data-mode="simulate"] #right-dock-tabs { order: -4; }
+      .right-dock[data-mode="simulate"] #card-law-graph,
+      .right-dock[data-mode="simulate"] #card-em-sensor { order: -3; }
       .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
       .right-dock[data-mode="simulate"] #card-tools { order: -1; }
       .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
       .right-dock[data-mode="simulate"] #card-eshkol-live-law { order: 1; }
+      .dock-tabs {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex-shrink: 0;
+      }
+      .dock-tabs .btn { font-size: 10px; padding: 4px 5px; min-height: 26px; }
+      .ulg-em-widget { display: flex; flex-direction: column; gap: 6px; }
+      .ulg-em-head {
+        display: flex; justify-content: space-between; align-items: center; gap: 6px;
+        font-family: ui-monospace, monospace; font-size: 10px;
+      }
+      .ulg-em-readout { color: var(--cyan); font-weight: 700; line-height: 1.3; }
+      .ulg-em-track {
+        position: relative; height: 28px; border-radius: 7px;
+        background: linear-gradient(90deg,
+          #3b0764 0%, #6d28d9 16%, #2563eb 34%,
+          #06b6d4 46%, #22c55e 48.5%, #eab308 50%, #ef4444 51.5%,
+          #991b1b 64%, #78350f 78%, #1e293b 100%);
+        border: 1px solid var(--border); user-select: none; touch-action: none; cursor: pointer;
+      }
+      .ulg-em-window {
+        position: absolute; top: 2px; bottom: 2px; border-radius: 4px;
+        background: linear-gradient(90deg, rgba(139,92,246,0.78), rgba(56,189,248,0.78), rgba(34,197,94,0.78), rgba(250,204,21,0.78), rgba(239,68,68,0.82));
+        border: 1.5px solid #ffffff; box-shadow: 0 0 10px rgba(56, 189, 248, 0.5); cursor: grab;
+      }
+      .ulg-em-caret {
+        position: absolute; top: -4px; bottom: -4px; width: 14px; margin-left: -7px;
+        border-radius: 5px; background: #f8fafc; border: 2px solid #0284c7;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); cursor: ew-resize;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 9px; color: #0f172a; font-weight: 900;
+      }
+      .ulg-em-ticks {
+        display: flex; justify-content: space-between;
+        font-family: ui-monospace, monospace; font-size: 8.5px; color: var(--muted);
+      }
+      .ulg-em-tick-vis { color: var(--accent); font-weight: 700; }
+      .ulg-em-section-label {
+        font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+      }
+      .ulg-em-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+      .ulg-em-presets button {
+        appearance: none; border: 1px solid var(--border); background: rgba(12, 22, 36, 0.85);
+        color: var(--text); font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 700;
+        padding: 4px 7px; border-radius: 5px; cursor: pointer;
+      }
+      .ulg-em-presets button:hover, .ulg-em-presets button.active {
+        border-color: var(--cyan); background: rgba(56, 189, 248, 0.24); color: #ffffff;
+      }
+      .ulg-em-gain-row { display: flex; flex-direction: column; gap: 3px; }
+      .ulg-em-gain-head {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
+      }
+      .ulg-em-gain-val { color: var(--text); font-weight: 700; }
+      .ulg-em-tip {
+        font-size: 9.5px; line-height: 1.4; color: var(--muted);
+        background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border); border-radius: 6px; padding: 6px 7px;
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-presets button,
+      html[data-ulg-theme="paper"] .ulg-em-presets button,
+      html[data-ulg-theme-mode="light"] .ulg-em-presets button {
+        background: rgba(255, 254, 250, 0.94); color: var(--text);
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-presets button.active,
+      html[data-ulg-theme="paper"] .ulg-em-presets button.active,
+      html[data-ulg-theme-mode="light"] .ulg-em-presets button.active {
+        background: rgba(14, 111, 140, 0.16); border-color: #0e6f8c; color: #0f172a;
+      }
+      html[data-ulg-theme="paper-light"] .ulg-em-tip,
+      html[data-ulg-theme="paper"] .ulg-em-tip,
+      html[data-ulg-theme-mode="light"] .ulg-em-tip {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .hud-chip.hud-em {
+        pointer-events: auto; cursor: pointer;
+      }
+      .hud-chip.hud-em.active {
+        border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+      }
+      .law-graph-legend {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
+      }
+      .lg-dot {
+        display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; vertical-align: middle;
+      }
+      .lg-dot.active { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+      .lg-dot.scene { background: var(--amber); }
+      .lg-dot.dormant { background: rgba(143, 178, 170, 0.35); border: 1px solid var(--muted); }
+      .law-graph-svg {
+        width: 100%; height: auto; display: block;
+        background: rgba(5, 10, 16, 0.72); border: 1px solid var(--border);
+        border-radius: 6px; user-select: none;
+      }
+      html[data-ulg-theme="paper-light"] .law-graph-svg,
+      html[data-ulg-theme="paper"] .law-graph-svg,
+      html[data-ulg-theme-mode="light"] .law-graph-svg {
+        background: rgba(240, 238, 232, 0.92);
+      }
+      .lg-edge { fill: none; stroke: rgba(143, 178, 170, 0.16); stroke-width: 1.1; }
+      .lg-edge.scene { stroke: rgba(245, 158, 11, 0.35); stroke-dasharray: 3 2; }
+      .lg-edge.active { stroke: var(--accent); stroke-width: 1.75; opacity: 0.85; }
+      .lg-node { cursor: pointer; }
+      .lg-node rect {
+        rx: 6; ry: 6; fill: rgba(14, 24, 38, 0.94);
+        stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.1;
+      }
+      .lg-node.scene rect {
+        fill: rgba(42, 32, 16, 0.85); stroke: var(--amber); stroke-dasharray: 3 2;
+      }
+      .lg-node.active rect {
+        fill: rgba(12, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.6;
+      }
+      .lg-node.selected rect {
+        stroke: var(--cyan); stroke-width: 2.2;
+      }
+      .lg-node text.lg-title {
+        font-family: Inter, system-ui, sans-serif; font-size: 9px; font-weight: 800;
+        fill: var(--muted); text-anchor: middle; pointer-events: none;
+      }
+      .lg-node.active text.lg-title { fill: var(--text); }
+      .lg-node.scene text.lg-title { fill: var(--amber); }
+      .lg-node text.lg-sub {
+        font-family: ui-monospace, monospace; font-size: 7.4px;
+        fill: var(--muted); text-anchor: middle; pointer-events: none;
+      }
+      .lg-node.active text.lg-sub { fill: var(--accent); }
+      html[data-ulg-theme="paper-light"] .lg-node rect,
+      html[data-ulg-theme="paper"] .lg-node rect,
+      html[data-ulg-theme-mode="light"] .lg-node rect {
+        fill: rgba(255, 254, 250, 0.96); stroke: rgba(26, 56, 48, 0.28);
+      }
+      html[data-ulg-theme="paper-light"] .lg-node.active rect,
+      html[data-ulg-theme="paper"] .lg-node.active rect,
+      html[data-ulg-theme-mode="light"] .lg-node.active rect {
+        fill: rgba(12, 122, 87, 0.14); stroke: var(--accent);
+      }
+      html[data-ulg-theme="paper-light"] .lg-node.scene rect,
+      html[data-ulg-theme="paper"] .lg-node.scene rect,
+      html[data-ulg-theme-mode="light"] .lg-node.scene rect {
+        fill: rgba(180, 83, 9, 0.10); stroke: var(--amber);
+      }
+      .law-graph-detail {
+        background: rgba(0, 0, 0, 0.20); border: 1px solid var(--border);
+        border-radius: 6px; padding: 6px 7px; display: flex; flex-direction: column; gap: 4px;
+      }
+      html[data-ulg-theme="paper-light"] .law-graph-detail,
+      html[data-ulg-theme="paper"] .law-graph-detail,
+      html[data-ulg-theme-mode="light"] .law-graph-detail {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .law-graph-detail-hdr {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 10.5px; font-weight: 800; color: var(--text);
+      }
+      .law-status-pill {
+        font-family: ui-monospace, monospace; font-size: 8.5px; font-weight: 800;
+        padding: 1px 5px; border-radius: 4px; text-transform: uppercase;
+      }
+      .law-status-pill.active { background: rgba(86, 240, 184, 0.20); color: var(--accent); border: 1px solid var(--accent); }
+      .law-status-pill.scene { background: rgba(245, 158, 11, 0.18); color: var(--amber); border: 1px solid var(--amber); }
+      .law-status-pill.dormant { background: rgba(143, 178, 170, 0.12); color: var(--muted); border: 1px solid var(--border); }
+      .law-metrics-grid {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 3px; font-family: ui-monospace, monospace; font-size: 9.5px;
+      }
+      .law-metric-cell {
+        padding: 3px 5px; border-radius: 4px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.14);
+      }
+      html[data-ulg-theme="paper-light"] .law-metric-cell,
+      html[data-ulg-theme="paper"] .law-metric-cell,
+      html[data-ulg-theme-mode="light"] .law-metric-cell {
+        background: rgba(255, 255, 255, 0.72);
+      }
 
       .viewport {
         position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
@@ -194,6 +369,14 @@
         background: rgba(7, 13, 20, 0.78); border: 1px solid var(--border);
         border-radius: 6px; padding: 3px 8px; font-size: 10.5px;
         font-family: ui-monospace, monospace; color: var(--text);
+      }
+      .hud-chip.hud-track {
+        pointer-events: auto; cursor: pointer;
+        border-color: var(--cyan); color: var(--cyan);
+        font-weight: 700;
+      }
+      .hud-chip.hud-track:hover {
+        background: rgba(12, 34, 54, 0.92);
       }
       .cam-zoom-pad {
         position: absolute; right: 10px; bottom: 62px;
@@ -222,6 +405,12 @@
         background: rgba(255, 254, 250, 0.90);
         color: var(--text);
       }
+      html[data-ulg-theme="paper-light"] .hud-chip.hud-track,
+      html[data-ulg-theme="paper"] .hud-chip.hud-track,
+      html[data-ulg-theme-mode="light"] .hud-chip.hud-track {
+        border-color: #0e6f8c;
+        color: #0e6f8c;
+      }
       .toast-msg {
         position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
         background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent);
@@ -242,12 +431,52 @@
       .card h3 {
         margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
         text-transform: uppercase; letter-spacing: 0.06em;
-        display: flex; align-items: center; justify-content: space-between;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
       }
+      .card h3 .badge { text-transform: none; white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em; }
       .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
       .grid-2.single-col { grid-template-columns: 1fr; }
       .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
       .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+      .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+      .scale-regime-btn { padding: 3px 2px !important; font-size: 9.5px !important; min-height: 22px !important; }
+      .ws-marquee-box {
+        position: absolute;
+        pointer-events: none;
+        z-index: 26;
+        border: 1.5px dashed var(--cyan);
+        background: rgba(86, 194, 255, 0.16);
+        box-shadow: inset 0 0 0 1px rgba(86, 240, 184, 0.30);
+        border-radius: 3px;
+      }
+      .ws-marquee-box[data-mode="add"] {
+        border-color: var(--accent);
+        background: rgba(86, 240, 184, 0.16);
+      }
+      .ws-marquee-box[data-mode="toggle"] {
+        border-color: var(--amber);
+        background: rgba(245, 158, 11, 0.15);
+      }
+      .ws-marquee-badge {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: ui-monospace, monospace;
+        font-size: 9.5px;
+        font-weight: 700;
+        background: rgba(7, 13, 20, 0.88);
+        color: var(--accent);
+        border: 1px solid var(--border);
+        white-space: nowrap;
+      }
+      html[data-ulg-theme="paper-light"] .ws-marquee-badge,
+      html[data-ulg-theme="paper"] .ws-marquee-badge,
+      html[data-ulg-theme-mode="light"] .ws-marquee-badge {
+        background: rgba(255, 254, 250, 0.94);
+        color: #0b4f3a;
+      }
       .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .field-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
       .field-row label { font-size: 9.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
@@ -504,7 +733,7 @@
         .cam-zoom-pad { bottom: 134px; z-index: 24; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-DRRQXYKa.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-B6OXflGf.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -558,8 +787,32 @@
             <div id="preset-desc" class="note-muted"></div>
           </section>
 
+          <section class="card" id="card-scale-atlas">
+            <h3><span>Schroeder Scale (40 OOM)</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></h3>
+            <input id="rng-working-scale" type="range" min="-15" max="25" step="0.1" value="0" aria-label="Schroeder Working Scale (10^-15 m to 10^+25 m)" />
+            <div class="grid-6" id="scale-regime-bar" role="group" aria-label="Schroeder 40-OOM Scale Regimes">
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-15" title="Nuclear scale (1 fm = 10^-15 m)">1 fm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-10" title="Atomic scale (1 Å = 10^-10 m)">1 Å</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-9" title="Nanoscale (1 nm = 10^-9 m)">1 nm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-6" title="Microscale (1 µm = 10^-6 m)">1 µm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-3" title="Millimeter scale (1 mm = 10^-3 m)">1 mm</button>
+              <button class="btn scale-regime-btn active" type="button" data-scale-m="1" title="Lab Bench scale (1 m)">1 m</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e3" title="Kilometer scale (1 km = 10^3 m)">1 km</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e7" title="Planetary scale (10 Mm = 10^7 m)">10 Mm</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1.495978707e11" title="Solar System scale (1 AU ≈ 1.5×10^11 m)">1 AU</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="9.4607304725808e15" title="Interstellar scale (1 ly ≈ 9.46×10^15 m)">1 ly</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="3.08567758149e20" title="Galactic scale (10 kpc ≈ 3.09×10^20 m)">10 kpc</button>
+              <button class="btn scale-regime-btn" type="button" data-scale-m="1e25" title="Supergalactic Cosmic Web (10^25 m)">10²⁵m</button>
+            </div>
+            <div class="row" style="justify-content:space-between;">
+              <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
+              <button id="btn-scale-focus" class="btn" type="button" style="padding:2px 7px;min-height:22px;font-size:10px;" title="Focus camera onto current Schroeder scale">Focus Scale</button>
+            </div>
+          </section>
+
           <section class="card">
             <h3><span>Add Pure Material Primitive</span></h3>
+            <button id="btn-open-add-mat-selector" class="btn cyan" type="button" title="Open reusable ULG Periodic Table, Compounds &amp; Material Polytope selector (define custom compounds, pick isotope &amp; crystal habit)">⚛ Periodic Table / Compounds / Polytope…</button>
             <div class="grid-2">
               <div class="field-row">
                 <label for="sel-add-mat">Material</label>
@@ -569,6 +822,10 @@
                 <label for="sel-add-isotope">Isotope (Z, A)</label>
                 <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
               </div>
+            </div>
+            <div class="field-row">
+              <label for="sel-add-polytope">Material Polytope (Ice9 Crystal)</label>
+              <select id="sel-add-polytope" aria-label="New Primitive Material Polytope"></select>
             </div>
             <div class="grid-4" id="shape-palette">
               <button class="btn" type="button" data-add-shape="Box">Box</button>
@@ -580,9 +837,10 @@
               <button class="btn" type="button" data-add-shape="Gear">Gear</button>
               <button class="btn" type="button" data-add-shape="Blade">Blade</button>
             </div>
+            <button id="btn-add-polytope-mesh" class="btn primary" type="button" title="Spawn exact watertight 3D Ice9 Wulff/Hopper crystal polytope mesh for the chosen material at the active Schroeder scale (ideal for nanoscale / atomic / crystal construction)">◇ Spawn Crystal Polytope Mesh</button>
             <div class="row">
               <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                <input id="chk-grid-snap" type="checkbox" checked /> Gizmo Snap 0.05 m
+                <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
               </label>
             </div>
             <div class="grid-2">
@@ -600,7 +858,7 @@
               <button id="btn-dup-part" class="btn" type="button">Duplicate</button>
               <button id="btn-del-part" class="btn danger" type="button">Delete</button>
             </div>
-            <div class="note-muted">Shift-click parts in list to multi-select for Welding into one rigid piece. Relative motion emerges from Tube/Cylinder/Gear contact.</div>
+            <div class="note-muted">Box drag / Shift+Click or Shift+Drag adds · Ctrl+Click or Ctrl+Drag toggles · Ctrl+A selects all.</div>
           </section>
 
           <section class="card">
@@ -630,11 +888,18 @@
 
         <main class="viewport">
           <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
+          <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
+            <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
+          </div>
           <div class="hud-bar">
             <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
+            <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
             <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
+            <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
             <div id="hud-fps" class="hud-chip">READY</div>
+            <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
+            <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
           </div>
           <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
             <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
@@ -650,6 +915,7 @@
             <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
             <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
             <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
+            <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box Marquee Multi-Select (Q) — or Shift/Ctrl+Drag anytime">Box Sel</button>
             <span class="wings-sep"></span>
             <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
             <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
@@ -672,8 +938,27 @@
             <span>Inspector &amp; Telemetry</span>
             <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
           </div>
+          <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Inspector View">
+            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Inspector</button>
+            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Law Graph</span><span id="tab-law-count" class="badge">0/12</span></button>
+            <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
+          </div>
+          <section id="card-em-sensor" class="card hidden" role="tabpanel" aria-label="Full-Spectrum EM Sensor Stack">
+            <h3><span>🌈 Full-Spectrum EM Sensor</span><span id="em-card-badge" class="badge">VIS</span></h3>
+            <div id="workshop-em-sensor-mount"></div>
+          </section>
+          <section id="card-law-graph" class="card hidden" role="tabpanel" aria-label="Entity Law Graph">
+            <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
+            <div class="law-graph-legend">
+              <span><i class="lg-dot active"></i>Active</span>
+              <span><i class="lg-dot scene"></i>Scene</span>
+              <span><i class="lg-dot dormant"></i>Dormant</span>
+            </div>
+            <svg id="law-graph-svg" class="law-graph-svg" viewBox="0 0 284 244" role="img" aria-label="Entity Physical Law DAG"></svg>
+            <div id="law-graph-detail" class="law-graph-detail"></div>
+          </section>
           <section id="card-inspector" class="card">
-            <h3><span>Physical Primitive Inspector</span></h3>
+            <h3><span>Physical Primitive Inspector</span><span id="inspector-sel-badge" class="badge hidden">1 sel</span></h3>
             <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its material, geometry, and physical initial conditions.</div>
             <div id="part-form" class="part-form hidden">
               <div class="field-row">
@@ -690,9 +975,19 @@
                   <select id="sel-part-mat"></select>
                 </div>
               </div>
-              <div class="field-row">
-                <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
-                <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+              <div class="grid-2">
+                <div class="field-row">
+                  <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
+                  <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+                </div>
+                <div class="field-row">
+                  <label for="sel-part-polytope">Polytope (Ice9)</label>
+                  <select id="sel-part-polytope" aria-label="Selected Part Material Polytope"></select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <button id="btn-open-part-mat-selector" class="btn cyan" type="button" title="Pick Element, Isotope, Compound/Molecule, or Material Polytope via shared selector">⚛ Pick Material…</button>
+                <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part's shape with its exact watertight Ice9 Wulff crystal polytope mesh">◇ Crystal Habit</button>
               </div>
               <div id="mat-physics-readout" class="mat-readout"></div>
               <div class="grid-2">
@@ -705,14 +1000,14 @@
                 </div>
               </div>
               <div class="grid-3">
-                <div class="field-row"><label for="inp-px">Pos X (m)</label><input id="inp-px" type="number" step="0.02" /></div>
-                <div class="field-row"><label for="inp-py">Pos Y (m)</label><input id="inp-py" type="number" step="0.02" /></div>
-                <div class="field-row"><label for="inp-pz">Pos Z (m)</label><input id="inp-pz" type="number" step="0.02" /></div>
+                <div class="field-row"><label for="inp-px">Pos X (SI)</label><input id="inp-px" type="text" inputmode="decimal" placeholder="0 m" /></div>
+                <div class="field-row"><label for="inp-py">Pos Y (SI)</label><input id="inp-py" type="text" inputmode="decimal" placeholder="0.3 m" /></div>
+                <div class="field-row"><label for="inp-pz">Pos Z (SI)</label><input id="inp-pz" type="text" inputmode="decimal" placeholder="0 m" /></div>
               </div>
               <div class="grid-3">
-                <div class="field-row"><label for="inp-sx">Half X (m)</label><input id="inp-sx" type="number" step="0.01" min="0.015" /></div>
-                <div class="field-row"><label for="inp-sy">Half Y (m)</label><input id="inp-sy" type="number" step="0.01" min="0.015" /></div>
-                <div class="field-row"><label for="inp-sz">Half Z (m)</label><input id="inp-sz" type="number" step="0.01" min="0.015" /></div>
+                <div class="field-row"><label for="inp-sx">Half X (SI)</label><input id="inp-sx" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                <div class="field-row"><label for="inp-sy">Half Y (SI)</label><input id="inp-sy" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                <div class="field-row"><label for="inp-sz">Half Z (SI)</label><input id="inp-sz" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
               </div>
               <div class="grid-3">
                 <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>
@@ -723,9 +1018,10 @@
                 <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
                 <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
               </div>
-              <div class="grid-2">
+              <div class="grid-3">
                 <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
-                <div class="field-row"><label for="inp-wz">Init Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
+                <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" inputmode="decimal" placeholder="Auto" /></div>
+                <div class="field-row"><label for="inp-wz">Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
               </div>
               <div id="row-em-mag" class="grid-3">
                 <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
@@ -753,6 +1049,14 @@
               <label for="sel-env">Drop Arena Environment</label>
               <select id="sel-env"></select>
             </div>
+            <div class="grid-2" id="row-env-toggles">
+              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable the y = 0 physical &amp; visual floor plane">
+                <input id="chk-env-floor" type="checkbox" checked /> Floor Plane (y=0)
+              </label>
+              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable uniform downward global gravity (independent of Newtonian self-gravity)">
+                <input id="chk-env-gravity" type="checkbox" checked /> Global Gravity
+              </label>
+            </div>
             <div class="field-row">
               <label for="sel-overlay">3D Volumetric Field Overlay</label>
               <select id="sel-overlay">
@@ -770,11 +1074,12 @@
               </div>
               <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
               <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
-                <button class="btn" type="button" data-dt-ms="0.2" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
-                <button class="btn" type="button" data-dt-ms="1" title="1.0 ms slow-motion (0.06×)">1ms</button>
-                <button class="btn" type="button" data-dt-ms="5" title="5.0 ms slow-motion (0.30×)">5ms</button>
-                <button class="btn active" type="button" data-dt-ms="16.6667" title="16.7 ms real-time (1.00×)">1×</button>
+                <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
+                <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
+                <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
+                <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
               </div>
+              <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="Custom dt: e.g. 1ms, 1d, 10yr, 5kyr, 1Myr" />
             </div>
             <div class="grid-4" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
               <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>

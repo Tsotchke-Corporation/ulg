@@ -259,6 +259,222 @@
       .hud-chip.hud-em.active {
         border-color: var(--cyan); color: var(--cyan); font-weight: 700;
       }
+      .hud-chip.hud-laws {
+        pointer-events: auto; cursor: pointer;
+      }
+      .hud-chip.hud-laws:hover {
+        border-color: var(--accent); color: var(--accent);
+      }
+      .lg-dot.wake { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+      .lg-dot.armed { background: transparent; border: 1.5px dashed var(--cyan); }
+      .law-status-pill.wake { background: rgba(56, 189, 248, 0.22); color: #38bdf8; border: 1px solid #38bdf8; }
+      .law-status-pill.armed { background: rgba(86, 194, 255, 0.14); color: var(--cyan); border: 1px dashed var(--cyan); }
+
+      /* Dedicated Full 19-Family Universal Law Graph Window & PeerCompute Multiplayer Modal */
+      .ws-law-modal-backdrop, .ws-mp-modal-backdrop {
+        position: fixed; inset: 0; background: rgba(3, 8, 14, 0.72);
+        backdrop-filter: blur(5px); z-index: 90;
+      }
+      .ws-law-modal, .ws-mp-modal {
+        position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+        width: min(96vw, 1380px); height: min(92dvh, 840px); max-width: 100vw;
+        background: var(--panel); border: 1px solid var(--accent); border-radius: 12px;
+        box-shadow: 0 22px 64px rgba(0, 0, 0, 0.65); z-index: 95;
+        display: flex; flex-direction: column; overflow: hidden;
+      }
+      .ws-mp-modal {
+        width: min(94vw, 980px); height: min(88dvh, 760px); border-color: var(--cyan);
+      }
+      .ws-law-modal-head, .ws-mp-modal-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--card);
+      }
+      .ws-law-modal-title, .ws-mp-modal-title {
+        margin: 0; font-size: 13px; font-weight: 800; letter-spacing: 0.05em; color: var(--accent);
+      }
+      .ws-mp-modal-title { color: var(--cyan); }
+      .ws-law-modal-sub, .ws-mp-status-sub {
+        font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--muted); margin-top: 2px;
+      }
+      .ws-law-modal-controls {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      }
+      .ws-law-scope-wrap {
+        display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted);
+      }
+      .ws-law-scope-wrap select { width: auto; max-width: 220px; }
+      .ws-law-filter-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+      .ws-law-modal-legend {
+        display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+        padding: 6px 14px; border-bottom: 1px solid var(--border);
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
+        background: rgba(0, 0, 0, 0.16);
+      }
+      .ws-law-scale-note { margin-left: auto; color: var(--cyan); font-weight: 700; }
+      .ws-law-modal-body {
+        flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 320px; overflow: hidden;
+      }
+      .ws-law-canvas-pane {
+        padding: 10px; overflow: auto; display: flex; align-items: flex-start; justify-content: center;
+        background: rgba(4, 9, 15, 0.72);
+      }
+      .ws-full-law-graph-svg {
+        width: 100%; min-width: 760px; max-width: 1160px; height: auto; display: block;
+      }
+      .ws-lg-tier-band { fill: rgba(16, 28, 44, 0.42); stroke: rgba(86, 240, 184, 0.14); stroke-width: 1; }
+      .ws-lg-tier-lbl {
+        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800;
+        fill: var(--muted); letter-spacing: 0.05em; text-transform: uppercase;
+      }
+      .ws-lg-edge { fill: none; stroke: rgba(143, 178, 170, 0.18); stroke-width: 1.2; }
+      .ws-lg-edge.scene { stroke: rgba(245, 158, 11, 0.42); stroke-dasharray: 4 3; }
+      .ws-lg-edge.active { stroke: var(--accent); stroke-width: 1.85; opacity: 0.88; }
+      .ws-lg-edge.focused { stroke: var(--cyan); stroke-width: 2.3; opacity: 1; }
+      .ws-lg-arr.dormant { fill: rgba(143, 178, 170, 0.30); }
+      .ws-lg-arr.scene { fill: var(--amber); }
+      .ws-lg-arr.active { fill: var(--accent); }
+      .ws-lg-node { cursor: pointer; transition: opacity 0.15s ease; }
+      .ws-lg-node.dimmed { opacity: 0.24; }
+      .ws-lg-node-box {
+        fill: rgba(13, 22, 36, 0.96); stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.25;
+      }
+      .ws-lg-node.armed .ws-lg-node-box {
+        fill: rgba(14, 30, 44, 0.94); stroke: var(--cyan); stroke-dasharray: 4 3;
+      }
+      .ws-lg-node.scene .ws-lg-node-box {
+        fill: rgba(42, 31, 14, 0.90); stroke: var(--amber); stroke-dasharray: 4 2;
+      }
+      .ws-lg-node.active .ws-lg-node-box {
+        fill: rgba(11, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.8;
+      }
+      .ws-lg-node.wake .ws-lg-node-box {
+        fill: rgba(10, 44, 62, 0.98); stroke: #38bdf8; stroke-width: 2.2;
+      }
+      .ws-lg-node.selected .ws-lg-node-box {
+        stroke: #ffffff; stroke-width: 2.5;
+      }
+      .ws-lg-node-dot.dormant { fill: rgba(143, 178, 170, 0.35); }
+      .ws-lg-node-dot.armed { fill: none; stroke: var(--cyan); stroke-width: 1.5; }
+      .ws-lg-node-dot.scene { fill: var(--amber); }
+      .ws-lg-node-dot.active { fill: var(--accent); }
+      .ws-lg-node-dot.wake { fill: #38bdf8; }
+      .ws-lg-wake-pill { fill: rgba(56, 189, 248, 0.24); stroke: #38bdf8; stroke-width: 1; }
+      .ws-lg-wake-txt { font-family: ui-monospace, monospace; font-size: 8.5px; font-weight: 800; fill: #7dd3fc; text-anchor: middle; }
+      .ws-lg-armed-txt { font-family: ui-monospace, monospace; font-size: 8.5px; font-weight: 800; fill: var(--cyan); text-anchor: end; }
+      .ws-lg-node-title { font-family: Inter, system-ui, sans-serif; font-size: 11px; font-weight: 800; fill: var(--text); pointer-events: none; }
+      .ws-lg-node.dormant .ws-lg-node-title { fill: var(--muted); }
+      .ws-lg-node-sub { font-family: ui-monospace, monospace; font-size: 9.2px; fill: var(--accent); pointer-events: none; }
+      .ws-lg-node.dormant .ws-lg-node-sub { fill: var(--muted); }
+      .ws-lg-node.scene .ws-lg-node-sub { fill: var(--amber); }
+      .ws-lg-node.wake .ws-lg-node-sub { fill: #7dd3fc; }
+      .ws-lg-node-op { font-family: ui-monospace, monospace; font-size: 8.3px; fill: rgba(143, 178, 170, 0.72); pointer-events: none; }
+      .ws-law-detail-pane {
+        border-left: 1px solid var(--border); padding: 12px; overflow-y: auto;
+        display: flex; flex-direction: column; gap: 9px; background: var(--panel);
+      }
+      .ws-law-detail-hdr { display: flex; flex-direction: column; gap: 5px; }
+      .ws-law-detail-title { font-size: 13px; font-weight: 800; color: var(--text); }
+      .ws-law-detail-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+      .ws-law-detail-tier { font-family: ui-monospace, monospace; font-size: 10px; color: var(--cyan); }
+      .ws-law-op-row, .ws-law-eq-box {
+        background: rgba(0, 0, 0, 0.18); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+        display: flex; flex-direction: column; gap: 3px;
+      }
+      .ws-law-code, .ws-law-eq { font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--text); overflow-wrap: anywhere; }
+      .ws-law-detail-reason { font-size: 11px; line-height: 1.45; color: var(--text); }
+      .ws-law-links-sec { display: flex; flex-direction: column; gap: 5px; }
+      .ws-law-links-wrap { display: flex; flex-wrap: wrap; gap: 5px; }
+      .ws-law-link-chip { font-size: 10px !important; padding: 3px 7px !important; min-height: 24px !important; }
+      .ws-law-link-chip.active { border-color: var(--accent); color: var(--accent); }
+      .ws-law-link-chip.scene { border-color: var(--amber); color: var(--amber); }
+
+      /* PeerCompute Multiplayer Modal */
+      .ws-mp-modal-body {
+        flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px;
+        display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 10px;
+      }
+      .ws-mp-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+      .ws-mp-card {
+        background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+        padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+      }
+      .ws-mp-card-grow { flex: 1 1 auto; min-height: 160px; }
+      .ws-mp-card h3 {
+        margin: 0; font-size: 10.5px; font-weight: 800; color: var(--cyan);
+        text-transform: uppercase; letter-spacing: 0.05em;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .ws-mp-swatches { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .ws-mp-swatch {
+        width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0;
+      }
+      .ws-mp-swatch.active { border-color: #ffffff; box-shadow: 0 0 8px rgba(255, 255, 255, 0.7); }
+      .ws-mp-toggle-row {
+        display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; color: var(--text); cursor: pointer; line-height: 1.35;
+      }
+      .ws-mp-mono-note {
+        font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted);
+        background: rgba(0, 0, 0, 0.18); border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px;
+        overflow-wrap: anywhere;
+      }
+      .ws-mp-stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+      .ws-mp-roster-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 240px; }
+      .ws-mp-roster-item {
+        background: rgba(0, 0, 0, 0.16); border: 1px solid var(--border); border-radius: 6px;
+        padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+      }
+      .ws-mp-roster-item.active-bench { border-color: var(--accent); background: rgba(86, 240, 184, 0.10); }
+      .ws-mp-roster-item.self { border-color: var(--cyan); }
+      .ws-mp-roster-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+      .ws-mp-roster-name { display: flex; align-items: center; gap: 6px; }
+      .ws-mp-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+      .ws-mp-roster-sub { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted); }
+      .ws-mp-roster-acts { display: flex; gap: 5px; flex-wrap: wrap; }
+      .ws-mp-roster-acts .btn { padding: 2px 7px; font-size: 10px; min-height: 23px; }
+
+      /* Paper Light overrides for Full Law Graph & Multiplayer Modals */
+      html[data-ulg-theme="paper-light"] .ws-law-canvas-pane,
+      html[data-ulg-theme="paper"] .ws-law-canvas-pane,
+      html[data-ulg-theme-mode="light"] .ws-law-canvas-pane { background: #e8e5dc; }
+      html[data-ulg-theme="paper-light"] .ws-law-modal-legend,
+      html[data-ulg-theme="paper"] .ws-law-modal-legend,
+      html[data-ulg-theme-mode="light"] .ws-law-modal-legend { background: rgba(0, 0, 0, 0.04); }
+      html[data-ulg-theme="paper-light"] .ws-lg-tier-band,
+      html[data-ulg-theme="paper"] .ws-lg-tier-band,
+      html[data-ulg-theme-mode="light"] .ws-lg-tier-band { fill: rgba(255, 254, 250, 0.65); stroke: rgba(26, 56, 48, 0.16); }
+      html[data-ulg-theme="paper-light"] .ws-lg-node-box,
+      html[data-ulg-theme="paper"] .ws-lg-node-box,
+      html[data-ulg-theme-mode="light"] .ws-lg-node-box { fill: #fffefa; stroke: rgba(26, 56, 48, 0.30); }
+      html[data-ulg-theme="paper-light"] .ws-lg-node.active .ws-lg-node-box,
+      html[data-ulg-theme="paper"] .ws-lg-node.active .ws-lg-node-box,
+      html[data-ulg-theme-mode="light"] .ws-lg-node.active .ws-lg-node-box { fill: rgba(12, 122, 87, 0.12); stroke: var(--accent); }
+      html[data-ulg-theme="paper-light"] .ws-lg-node.wake .ws-lg-node-box,
+      html[data-ulg-theme="paper"] .ws-lg-node.wake .ws-lg-node-box,
+      html[data-ulg-theme-mode="light"] .ws-lg-node.wake .ws-lg-node-box { fill: rgba(3, 105, 161, 0.14); stroke: #0369a1; }
+      html[data-ulg-theme="paper-light"] .ws-lg-node.scene .ws-lg-node-box,
+      html[data-ulg-theme="paper"] .ws-lg-node.scene .ws-lg-node-box,
+      html[data-ulg-theme-mode="light"] .ws-lg-node.scene .ws-lg-node-box { fill: rgba(180, 83, 9, 0.10); stroke: var(--amber); }
+      html[data-ulg-theme="paper-light"] .ws-lg-node.selected .ws-lg-node-box,
+      html[data-ulg-theme="paper"] .ws-lg-node.selected .ws-lg-node-box,
+      html[data-ulg-theme-mode="light"] .ws-lg-node.selected .ws-lg-node-box { stroke: #15221e; }
+      html[data-ulg-theme="paper-light"] .ws-lg-wake-txt,
+      html[data-ulg-theme="paper"] .ws-lg-wake-txt,
+      html[data-ulg-theme-mode="light"] .ws-lg-wake-txt { fill: #0369a1; }
+      html[data-ulg-theme="paper-light"] .ws-lg-node.wake .ws-lg-node-sub,
+      html[data-ulg-theme="paper"] .ws-lg-node.wake .ws-lg-node-sub,
+      html[data-ulg-theme-mode="light"] .ws-lg-node.wake .ws-lg-node-sub { fill: #0369a1; }
+      html[data-ulg-theme="paper-light"] .ws-law-op-row,
+      html[data-ulg-theme="paper-light"] .ws-law-eq-box,
+      html[data-ulg-theme="paper-light"] .ws-mp-mono-note,
+      html[data-ulg-theme="paper-light"] .ws-mp-roster-item,
+      html[data-ulg-theme="paper"] .ws-law-op-row,
+      html[data-ulg-theme="paper"] .ws-law-eq-box,
+      html[data-ulg-theme="paper"] .ws-mp-mono-note,
+      html[data-ulg-theme="paper"] .ws-mp-roster-item,
+      html[data-ulg-theme-mode="light"] .ws-law-op-row,
+      html[data-ulg-theme-mode="light"] .ws-law-eq-box,
+      html[data-ulg-theme-mode="light"] .ws-mp-mono-note,
+      html[data-ulg-theme-mode="light"] .ws-mp-roster-item { background: rgba(0, 0, 0, 0.03); }
       .law-graph-legend {
         display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
         font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
@@ -731,9 +947,14 @@
         .right-dock { right: 0; }
         .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
         .cam-zoom-pad { bottom: 134px; z-index: 24; }
+        .ws-law-modal, .ws-mp-modal { width: 98vw; height: 94dvh; border-radius: 8px; }
+        .ws-law-modal-body { grid-template-columns: 1fr; grid-template-rows: 1fr 220px; }
+        .ws-law-detail-pane { border-left: none; border-top: 1px solid var(--border); }
+        .ws-mp-modal-body { grid-template-columns: 1fr; }
+        .ws-mp-stats-grid { grid-template-columns: repeat(2, 1fr); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-B6OXflGf.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-BeniQlHp.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -756,6 +977,8 @@
             <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
             <button id="btn-deploy-to-world" class="btn primary" type="button">🚀 Deploy to World</button>
           </div>
+          <button id="btn-open-law-graph" class="btn" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws</button>
+          <button id="btn-workshop-mp" class="btn cyan" type="button" aria-pressed="false" title="PeerCompute Multiplayer Workbench &amp; GPU Compute Pool">🌐 Multi</button>
           <button id="btn-workshop-xr" class="btn cyan" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
           <button id="btn-theme-toggle" class="btn" type="button" aria-pressed="false">Theme</button>
           <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
@@ -895,7 +1118,7 @@
             <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
             <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
             <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
-            <div id="hud-physics" class="hud-chip">LAWS: PPF</div>
+            <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
             <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
             <div id="hud-fps" class="hud-chip">READY</div>
             <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
@@ -949,6 +1172,7 @@
           </section>
           <section id="card-law-graph" class="card hidden" role="tabpanel" aria-label="Entity Law Graph">
             <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
+            <button id="btn-expand-law-graph" class="btn cyan" type="button" title="Expand dedicated full-screen Universal Law Graph showing all 19 ULG law families at once">⤢ All 19 Law Families Window</button>
             <div class="law-graph-legend">
               <span><i class="lg-dot active"></i>Active</span>
               <span><i class="lg-dot scene"></i>Scene</span>

@@ -414,6 +414,11 @@ export function parseWorkshopSimDtParam(raw) {
 
 export function formatWorkshopSimDtQueryParam(dtSec) {
   const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe < WORKSHOP_SIM_DT_MIN_S - 1e-9) {
+    if (safe < 1e-9) return `${Number((safe * 1e12).toFixed(2))}ps`;
+    if (safe < 1e-6) return `${Number((safe * 1e9).toFixed(2))}ns`;
+    return `${Number((safe * 1e6).toFixed(2))}us`;
+  }
   if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
     const ms = safe * 1e3;
     return `${ms < 1 ? ms.toFixed(2) : ms.toFixed(1)}ms`;
@@ -429,6 +434,9 @@ export function formatWorkshopSimDtQueryParam(dtSec) {
 
 export function formatWorkshopSimDtLabel(dtSec) {
   const safe = clampWorkshopSimDtS(dtSec, { allowExtended: true });
+  if (safe < WORKSHOP_SIM_DT_MIN_S - 1e-9) {
+    return `${formatSiTimeS(safe)} / step`;
+  }
   if (safe <= WORKSHOP_SIM_DT_MAX_S + 1e-9) {
     const clampedLab = clampWorkshopSimDtS(safe);
     const ms = clampedLab * 1e3;
@@ -509,7 +517,15 @@ export const WORKSHOP_PRESET_ALIASES = Object.freeze({
   'big-bang': 'big-bang-cosmic-web',
   bigbang: 'big-bang-cosmic-web',
   'cosmic-web': 'big-bang-cosmic-web',
-  cosmology: 'big-bang-cosmic-web'
+  cosmology: 'big-bang-cosmic-web',
+  '18': 'deuterium-xray-fusion',
+  icf: 'deuterium-xray-fusion',
+  deuterium: 'deuterium-xray-fusion',
+  'deuterium-sphere': 'deuterium-xray-fusion',
+  'deuterium-fusion': 'deuterium-xray-fusion',
+  'xray-fusion': 'deuterium-xray-fusion',
+  'x-ray-fusion': 'deuterium-xray-fusion',
+  hohlraum: 'deuterium-xray-fusion'
 });
 
 export function parseWorkshopBooleanParam(raw) {

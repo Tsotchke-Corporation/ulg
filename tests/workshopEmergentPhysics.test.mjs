@@ -179,9 +179,9 @@ test('Gate 1-2 Workshop material bank derives Mulliken E°, electrolytes, ferrom
   assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C6H6') - lhvMethane) < 1e3, 'Aromatic C6H6 must not enter saturated alkane homologous series');
 });
 
-test('Workshop compiler: all 17 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
+test('Workshop compiler: all 18 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 17);
+  assert.equal(presets.length, 18);
 
   for (let pi = 0; pi < presets.length; pi += 1) {
     const preset = presets[pi];
@@ -935,9 +935,9 @@ test('Workshop Gate 1 isotope selector: first-principles mass/density, fission v
   assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(roundTrip.materialBank.packed), 'JSON round-trip must preserve isotope GPU material bank');
 });
 
-test('Workshop direct preset URL linking across all 17 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
+test('Workshop direct preset URL linking across all 18 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 17);
+  assert.equal(presets.length, 18);
 
   // 1. Every single Workshop preset resolves via exact ID, uppercase ID, 1-based number, and hash
   for (let i = 0; i < presets.length; i += 1) {

@@ -10,6 +10,26 @@ preserving.
 
 ## 2026-12-22
 
+- Added Workshop Preset 18 **Deuterium Sphere X-Ray Fusion (ICF)**
+  (`src/runtime/unified/operators/radiationHydroFusionGpu.js`,
+  `workshopMaterialPhysics.js`, `workshopAssemblyCompiler.js`,
+  `workshopMultiphysicsGpu.js`, `workshopUrlState.js`,
+  `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`,
+  `tests/workshopDeuteriumXrayFusion.{test,native.test}.mjs` — local feature
+  branch commit only): pure first-principles 4,096-particle 3D X-ray
+  radiation-hydrodynamics (`radiation-hydro-icf@1`, `32^3` COM-centered CIC
+  hydro, 8-tap Beer–Lambert optical-depth raymarching from surrounding solids
+  with 4-quadrant annular ring quadrature for `|P2| < 0.15` spherical drive,
+  overflow-safe `10^25`-scaled Kramers Bremsstrahlung and certified GPU Eshkol
+  Chebyshev Bosch–Hale D–D + secondary bred D–T/D–³He burn writing live
+  `eshkolReceiptBuf` receipts) with zero role tags or preset-ID branches.
+  Verified `79.92x` compression, `6.31 Gbar`, `133.24 MK`, `96.23 GW`,
+  `132.51 J`, `1.13e14` neutrons, `3.02M` Eshkol hits (`0` NaNs), bit-exact
+  Strip-All-Labels & 3D translation invariance, cold-hohlraum / protium `H@H-1`
+  / asymmetric-recoil causality A/B controls, and physically calibrated Cook–
+  Torrance metallic `Au`/`W` high-`T` grazing-rim PBR, translucent cryogenic
+  dielectric glazing, and smooth volumetric plasma + X-Ray EM Sensor rendering.
+
 - Fixed Workshop saved templates disappearing after page reload
   (`src/runtime/unified/workshopAssemblyCompiler.js`,
   `src/runtime/material/materialCatalogStore.js`,

@@ -1683,3 +1683,74 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths under shared material catalog and reusable polytope selector modules"
         action: replace_stubbed_paths_with_real_implementations
+
+  # =========================================================================
+  # Workshop Deuterium Sphere X-Ray Inertial Confinement Fusion (ICF) Oracle
+  # =========================================================================
+  - name: ulg-workshop-deuterium-xray-fusion
+    target: workshop-deuterium-xray-fusion
+    aliases: [workshop-icf, deuterium-xray-fusion, workshop-deuterium-fusion]
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "First-principles X-ray-driven inertial confinement fusion of a cryogenic Gate 1 Deuterium (H@H-2) sphere inside a high-Z Gold (Au) hohlraum in ULG Workshop, strictly driven by live 3D Stefan-Boltzmann X-ray radiation transport, Beer-Lambert ablative rocket implosion, compressible shock convergence, certified GPU Eshkol Chebyshev Bosch-Hale D-D and secondary D-T/D-3He fusion closures with GPU receipts, and zero-copy WebGPU rendering with Full-Spectrum EM Sensor support"
+    assumes: >
+      Zero role tags, zero preset-ID branches, zero lumped JS physics sidecars, and zero scripted
+      animations; deleting all cosmetic labels produces bit-identical GPU buffers; off-origin 3D
+      translation preserves implosion, peak pressure, core temperature, and fusion yield; cooling or
+      removing the X-ray emitters suppresses ablation, implosion, and fusion strictly to zero;
+      swapping H@H-2 to non-fusing H@H-1 or Fe suppresses Bosch-Hale fusion strictly to zero while
+      preserving radiation-hydrodynamics; asymmetric X-ray drive produces net rocket recoil; all
+      existing 17 Workshop presets and regression suites remain green.
+    authored: "2026-12-22"
+    review_by: "2027-03-22"
+    criteria:
+      - id: workshop-icf-architecture-model-holds
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "All ULG architecture invariants (incl. workshop-icf-radiation-hydro-eshkol-dd-fusion, workshop-icf-label-free-physical-activation, and workshop-icf-zero-copy-gpu-renderer) hold with zero blocking FAILs"
+        action: fix_workshop_icf_architecture_invariants
+
+      - id: workshop-icf-unit-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-deuterium-xray-fusion-unit]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD unit receipt proves Gate 1 H@H-2 vs H@H-1/Fe fuel derivation, label-free ICF activation, Strip-All-Labels bit-exactness, nanosecond SI dt formatting, preset 18 schema/aliases, and zero-shortcut audit"
+        action: run_test_execution_oracle_workshop_icf_unit
+
+      - id: workshop-icf-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-deuterium-xray-fusion-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves X-ray ablation, spherical implosion, Gbar pressure, keV core heating, Eshkol Bosch-Hale D-D ignition with GPU receipts, Strip-All-Labels, off-origin translation invariance, cold-emitter/H-1/asymmetric causality A/B controls, and sequential visual + X-ray sensor screenshots"
+        action: run_test_execution_oracle_workshop_icf_vulkan
+
+      - id: workshop-icf-regression-vulkan-proven
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-deuterium-xray-fusion-regression-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Clean current-HEAD Vulkan receipt proves zero regression across workshopScaleLadderPresets and workshopEmergentPhysics"
+        action: run_test_execution_oracle_workshop_icf_regression_vulkan
+
+      - id: workshop-icf-no-stubbed-paths
+        kind: no_stubbed_paths
+        path_prefixes:
+          - src/runtime/unified/operators/radiationHydroFusionGpu.js
+          - src/runtime/unified/workshopMaterialPhysics.js
+          - src/runtime/unified/workshopAssemblyCompiler.js
+          - src/runtime/unified/workshopMultiphysicsGpu.js
+          - src/runtime/unified/workshopUrlState.js
+          - src/demos/ulgWorkshopRenderer.js
+          - src/demos/ulgWorkshopDemo.js
+        severity: high
+        label: "No unmarked stubbed or synthetic production paths under Workshop ICF radiation-hydrodynamics and fusion modules"
+        action: replace_stubbed_paths_with_real_gpu_operators

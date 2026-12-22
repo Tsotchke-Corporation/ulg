@@ -409,7 +409,7 @@ export async function mountUlgWorkshopDemo() {
   // Clear and populate static selects cleanly via DOM API (idempotent on remount!)
   selPreset.replaceChildren();
   const labGroup = el('optgroup', { label: 'Lab-Scale Emergent Machines (1–9 · 1 m)' });
-  const ladderGroup = el('optgroup', { label: '40-OOM Scale-Ladder Defaults (10–17 · 6 nm → 200 Mpc)' });
+  const ladderGroup = el('optgroup', { label: '40-OOM Scale-Ladder & ICF Defaults (10–18 · 6 nm → 200 Mpc)' });
   presets.forEach((p, idx) => {
     const opt = el('option', { value: p.id }, p.name);
     if (idx < 9) labGroup.appendChild(opt);
@@ -1238,7 +1238,25 @@ export async function mountUlgWorkshopDemo() {
     }
   }
   function syncSimDtScaleProfile({ autoAdoptDefault = false, forceReset = false } = {}) {
-    const nextBounds = getWorkshopSimDtBoundsForScale(getEffectiveDtScaleM());
+    const isIcfActive = Boolean(
+      (session?.icfHydro || compiledPreview?.activePhysics?.icfRadiationHydro)
+      && !compiledPreview?.activePhysics?.selfGravitatingHydro
+    );
+    const nextBounds = isIcfActive
+      ? Object.freeze({
+        regimeId: 'icf-ns',
+        isLab: false,
+        minS: 1e-11,
+        maxS: 5e-9,
+        defaultS: 1.0e-10,
+        presets: Object.freeze([
+          Object.freeze({ label: '50ps', dtS: 5e-11, dtMs: null, title: '50 ps ultra slow-motion (ablation front)' }),
+          Object.freeze({ label: '100ps', dtS: 1.0e-10, dtMs: null, title: '100 ps per step (ICF implosion & bang time)' }),
+          Object.freeze({ label: '0.5ns', dtS: 5e-10, dtMs: null, title: '0.5 ns per step' }),
+          Object.freeze({ label: '1ns', dtS: 1e-9, dtMs: null, title: '1.0 ns per step (fast post-ignition blast)' })
+        ])
+      })
+      : getWorkshopSimDtBoundsForScale(getEffectiveDtScaleM());
     const changedRegime = nextBounds.regimeId !== activeDtBounds.regimeId;
     activeDtBounds = nextBounds;
     if (changedRegime || forceReset) {
@@ -1272,11 +1290,17 @@ export async function mountUlgWorkshopDemo() {
     compiledPreview = compileWorkshopAssembly(assembly);
     const splitCnt = compiledPreview.disconnectedWeldSplits?.length || 0;
     const cloudCnt = compiledPreview.selfGravitatingHydroParts?.length || 0;
-    const cloudTag = cloudCnt > 0 ? ` · CLOUDS: ${cloudCnt}` : '';
+    const icfCnt = compiledPreview.icfHydroParts?.length || 0;
+    const cloudTag = cloudCnt > 0
+      ? ` · CLOUDS: ${cloudCnt}`
+      : (icfCnt > 0 ? ` · ICF: ${icfCnt}` : '');
     hudBodies.textContent = splitCnt > 0
       ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag} · ${splitCnt} UNTOUCHED SPLIT`
       : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag}`;
     const laws = [];
+    if (compiledPreview.activePhysics.icfRadiationHydro) {
+      laws.push('X-RAY RAD', 'ICF-HYDRO', 'BOSCH-HALE D-D');
+    }
     if (compiledPreview.activePhysics.selfGravitatingHydro) {
       const reg = compiledPreview.activePhysics.astroRegime;
       if (reg === 'protoplanetary-disk') laws.push('PROTO-DISK', 'SNOW-LINE', 'ACCRETION');
@@ -1684,6 +1708,22 @@ export async function mountUlgWorkshopDemo() {
     const comp = session.compiled || compiledPreview;
     const tel = session.getTelemetry?.();
     if (!comp || !tel) return null;
+    if (track.kind === 'icf') {
+      const icfParts = Array.isArray(comp.icfHydroParts) ? comp.icfHydroParts : [];
+      const ii = Number.isInteger(track.icfIdx) && track.icfIdx >= 0 && track.icfIdx < icfParts.length
+        ? track.icfIdx
+        : icfParts.findIndex((ip) => ip.origPartIndex === track.partIdx);
+      const ip = ii >= 0 ? icfParts[ii] : null;
+      if (!ip) return null;
+      const icfTel = tel.icfHydro || null;
+      const pos = icfParts.length === 1 && Array.isArray(icfTel?.liveComSiM) ? [...icfTel.liveComSiM] : [...ip.pos];
+      const boundRSi = Math.max(1e-6, icfParts.length === 1 && Number.isFinite(icfTel?.liveRadiusM) ? icfTel.liveRadiusM : ip.boundRSi);
+      return {
+        pos,
+        boundRSi,
+        label: ip.name || 'ICF Target'
+      };
+    }
     if (track.kind === 'hydro') {
       const hydroParts = Array.isArray(comp.selfGravitatingHydroParts) ? comp.selfGravitatingHydroParts : [];
       const hi = Number.isInteger(track.hydroIdx) && track.hydroIdx >= 0 && track.hydroIdx < hydroParts.length
@@ -2367,6 +2407,27 @@ export async function mountUlgWorkshopDemo() {
 
   function updateTelemetryDom(tel) {
     if (!tel) return;
+    const icf = tel.icfHydro;
+    if (icf) {
+      const compX = Number(icf.compressionRatio) || 1.0;
+      const peakX = Number(icf.peakCompressionRatio) || compX;
+      const pGbar = (Number(icf.peakPressurePa) || 0) * 1e-14;
+      const coreK = Number(icf.coreTempK) || 20;
+      const coreKeV = coreK / 1.1604518e7;
+      const tStr = coreKeV >= 0.5
+        ? `${coreKeV.toFixed(1)} keV (${(coreK / 1e6).toFixed(1)} MK)`
+        : (coreK >= 1e6 ? `${(coreK / 1e6).toFixed(2)} MK` : `${Math.round(coreK)} K`);
+      telKe.textContent = `${fmtNum(compX, 1)}× ρ (pk ${fmtNum(peakX, 1)}×) · r₅₀ ${formatSiLengthM(icf.r50M || icf.initialRadiusM, 2)}`;
+      telVel.textContent = `X-Ray ${(icf.xrayDriveFluxWM2 || 0).toExponential(1)} W/m²`;
+      telTemp.textContent = `${tStr} · ${icf.stageLabel || 'ICF Capsule'}`;
+      telContacts.textContent = String(icf.emitterCount || 0);
+      telEm.textContent = `D ${(100 * (icf.meanFD ?? 0)).toFixed(1)}% · T ${(100 * (icf.meanFT ?? 0)).toFixed(2)}% · ³He ${(100 * (icf.meanFHe3 ?? 0)).toFixed(2)}%`;
+      telTau.textContent = `Eshkol hits ${Number(icf.eshkolReceipt?.hits || 0).toLocaleString()}`;
+      telFvm.textContent = `${pGbar >= 0.01 ? `${fmtNum(pGbar, pGbar >= 10 ? 1 : 2)} Gbar` : `${fmtNum((icf.peakPressurePa || 0) * 1e-11, 2)} Mbar`} · ρ ${Math.round(icf.peakDensityKgM3 || 170).toLocaleString()} kg/m³`;
+      telNuc.textContent = `${fmtSi(icf.fusionPowerW || 0, 'W')} · ${fmtSi(icf.totalFusionEnergyJ || 0, 'J')} · ${(icf.totalNeutronYield || 0).toExponential(1)} n`;
+      renderEntityLawGraph(tel);
+      return;
+    }
     const sh = tel.stellarHydro;
     if (sh && !(tel.bodyCount > 0)) {
       if (sh.astroRegime === 'protoplanetary-disk') {
@@ -5820,6 +5881,7 @@ export async function mountUlgWorkshopDemo() {
         simTrackTarget
         || session.compiled?.activePhysics?.neutronics
         || session.compiled?.activePhysics?.selfGravitatingHydro
+        || session.compiled?.activePhysics?.icfRadiationHydro
         || (prevTel && (
           prevTel.fvmPeakPressurePa > 1.5e5
           || prevTel.fvmMaxWaveSpeedMS > 750
@@ -5850,7 +5912,9 @@ export async function mountUlgWorkshopDemo() {
     const useSiClock = Boolean(
       (session?.scaleChart && !session.scaleChart.isIdentityChart)
       || session?.selfGravitatingHydro
+      || session?.icfHydro
       || simDtSec > WORKSHOP_SIM_DT_MAX_S
+      || simDtSec < WORKSHOP_SIM_DT_MIN_S
     );
     const simTimeLabel = useSiClock
       ? formatSiTimeS(session?.simTimeS || 0)

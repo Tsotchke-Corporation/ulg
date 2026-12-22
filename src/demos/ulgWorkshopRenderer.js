@@ -864,12 +864,43 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
     albedo_m = albedo_m * mix(1.0, 0.44, in.damage);
     rough_m = clamp(rough_m + in.damage * 0.42, 0.08, 0.96);
   }
-  let direct1 = ulg_pbr_direct(n, v, l1, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(2.85, 2.75, 2.55));
-  let direct2 = ulg_pbr_direct(n, v, l2, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, vec3<f32>(0.95, 1.05, 1.25));
-  let env = ulg_pbr_env_hemi(n, v, albedo_m, m.pbr1.xyz, m.pbr0.w, rough_m, sky_zen, sky_hor, ground);
-  let thermal_em = ulg_thermal_emission_lin(in.temp_k, m.optics.y);
+  let trans_m = clamp(m.optics.y, 0.0, 0.96);
+  let is_trans_diel = (trans_m > 0.15) && (m.pbr0.w < 0.25);
+  // Energy-conserving dielectric transmission: transparent ice/cryo/glass transmits light rather than
+  // scattering opaque matte diffuse, with crisp Fresnel grazing specular highlights!
+  let albedo_eff = select(albedo_m, albedo_m * (1.0 - trans_m * 0.78), is_trans_diel);
+  let rough_eff = select(rough_m, min(rough_m, 0.14), is_trans_diel);
+  let f0_eff = select(m.pbr1.xyz, max(m.pbr1.xyz, vec3<f32>(0.045)), is_trans_diel);
+
+  let direct1 = ulg_pbr_direct(n, v, l1, albedo_eff, f0_eff, m.pbr0.w, rough_eff, vec3<f32>(2.85, 2.75, 2.55));
+  let direct2 = ulg_pbr_direct(n, v, l2, albedo_eff, f0_eff, m.pbr0.w, rough_eff, vec3<f32>(0.95, 1.05, 1.25));
+  let env = ulg_pbr_env_hemi(n, v, albedo_eff, f0_eff, m.pbr0.w, rough_eff, sky_zen, sky_hor, ground);
+  var thermal_em = ulg_thermal_emission_lin(in.temp_k, m.optics.y);
+  let ndv_surf = clamp(max(0.0, dot(n, v)), 0.0, 1.0);
+  if (in.temp_k > 7500.0) {
+    // Above 7,500 K Wien's peak shifts into UV/soft-X-rays: preserve full dark-shadowed Cook-Torrance
+    // metallic PBR contrast on faces (zero flat diffuse wash!) and concentrate visible Rayleigh-Jeans
+    // ionizing plasma-sheath glow strictly into a tight grazing Fresnel silhouette rim + subtle F0 warm glint.
+    let hi_blend = smoothstep(7500.0, 4.0e4, in.temp_k);
+    let rim_sheath = pow(max(0.0, 1.0 - ndv_surf), 4.8);
+    let log_exc = clamp(log(in.temp_k / 7500.0) / 8.0, 0.0, 1.0);
+    let k_em = ulg_kirchhoff_emissivity(m.optics.y);
+    let metal_f0 = mix(albedo_m, m.pbr1.xyz, clamp(m.pbr0.w, 0.0, 1.0));
+    let ndl_spec = pow(max(0.0, dot(n, l1)), 2.5);
+    let rj_sheath = (
+      metal_f0 * (0.02 + 0.10 * ndl_spec) * (0.50 + 0.50 * log_exc)
+      + vec3<f32>(0.24, 0.56, 1.35) * rim_sheath * (0.28 + 0.42 * log_exc)
+    ) * k_em;
+    thermal_em = mix(thermal_em, rj_sheath, hi_blend);
+  }
 
   var col = direct1 + direct2 + env + thermal_em;
+  if (is_trans_diel && fr.em_sensor.z < 0.5) {
+    // Physical Fresnel glazing + subtle internal scatter glow on translucent cryogenic/glass solids
+    let fres_d = pow(max(0.0, 1.0 - ndv_surf), 2.8);
+    let core_tint = albedo_m * vec3<f32>(0.38, 0.72, 1.12);
+    col = col + core_tint * (0.08 + 0.58 * fres_d);
+  }
   if (fr.em_sensor.z > 0.5) {
     let t_solid = max(2.7, in.temp_k);
     let ndv_em = clamp(max(0.0, dot(n, v)), 0.0, 1.0);
@@ -881,7 +912,7 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
     let is_ir_band = l_mid_em > -6.0 && l_mid_em < -3.6;
     // Physical UV/X-ray thermal tails + Gate 1-2 electromagnetic/magnetic/superconducting Radio + nuclear Gamma
     let uv_s = smoothstep(2400.0, 8500.0, t_solid) * 1.15;
-    let xr_s = smoothstep(8000.0, 24000.0, t_solid) * 1.35;
+    let xr_s = smoothstep(8000.0, 24000.0, t_solid) * 0.92 + smoothstep(1.0e5, 2.0e7, t_solid) * 0.58;
     let mag_sig = clamp(in.em_mag_curr.x * 0.65 + m.em1.x * 0.22, 0.0, 1.15);
     let coil_sig = clamp(log(1.0 + in.em_mag_curr.y * 0.005) * 0.35, 0.0, 1.35);
     let sc_sig = select(0.0, 0.45, m.em0.w > 0.5);
@@ -919,7 +950,9 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
   let mapped = ulg_linear_to_srgb(ulg_aces_filmic(col));
-  let alpha = select(1.0, clamp(1.0 - m.optics.y * 0.48, 0.45, 0.96), m.optics.y > 0.05);
+  let fres_a = pow(max(0.0, 1.0 - ndv_surf), 2.2);
+  let diel_alpha = clamp((1.0 - trans_m * 0.72) + fres_a * 0.58, 0.24, 0.92);
+  let alpha = select(1.0, select(clamp(1.0 - m.optics.y * 0.48, 0.45, 0.96), diel_alpha, is_trans_diel), m.optics.y > 0.05);
   return vec4<f32>(mapped, alpha);
 }
 `;
@@ -1665,6 +1698,24 @@ fn stellar_blackbody_rgb(log10_t: f32) -> vec3<f32> {
   return mix(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.44, 0.80, 1.0), f);
 }
 
+// Physically grounded ICF Deuterium plasma & X-ray ablation corona spectral mapper:
+//   - Cryogenic D2 (< 3,000 K): deep translucent sapphire-ice solid/liquid sphere
+//   - X-ray irradiated ablation corona (1e4..4e6 K): luminous UV-violet / indigo blowoff plumes
+//   - Converging keV stagnation shell (4e6..2e7 K): vivid electric cyan-aqua compressed core
+//   - Bosch-Hale D-D thermonuclear ignition (> 2e7 K, eps_fus > 0): blinding incandescent star core
+fn icf_plasma_rgb(log10_t: f32, x_rad: f32, fus_glow: f32) -> vec3<f32> {
+  let c_cryo = vec3<f32>(0.08, 0.48, 0.98);
+  let c_warm = vec3<f32>(0.24, 0.42, 1.00);
+  let c_ablate = vec3<f32>(0.68, 0.22, 1.00);
+  let c_shock = vec3<f32>(0.18, 0.86, 1.00);
+  let c_ignite = vec3<f32>(1.00, 0.95, 0.84);
+  var c = mix(c_cryo, c_warm, smoothstep(2.4, 4.4, log10_t));
+  c = mix(c, c_ablate, clamp(x_rad * 0.78 + smoothstep(4.2, 6.0, log10_t) * 0.42, 0.0, 1.0));
+  c = mix(c, c_shock, smoothstep(5.9, 7.1, log10_t));
+  c = mix(c, c_ignite, clamp(smoothstep(7.2, 8.1, log10_t) * 0.65 + fus_glow * 0.85, 0.0, 1.0));
+  return c;
+}
+
 @vertex
 fn vs_stellar_hydro(
   @builtin(vertex_index) vid: u32,
@@ -1860,6 +1911,42 @@ fn vs_stellar_hydro(
     em_rad = 0.25 + log_d * 0.95;
     em_uv = smoothstep(0.65, 0.98, log_d) * 0.75;
     em_gam = smoothstep(0.82, 0.99, log_d) * 1.10;
+  } else if (astro_mode == 5u) {
+    // Mode 5: Zero-Copy GPU 3D X-Ray Radiation-Hydrodynamics & Bosch-Hale ICF Plasma (64 B = 4 vec4s)
+    //   p0 = pos_mass (R0 units), p2 = [log10(T_K), log10(rho_SI), log10(P_Pa), log10(eps_fus)],
+    //   p3 = [f_D, f_T, f_He3, x_rad_corona]
+    //   Overlapping smooth Gaussian volumetric splats (h ~ 2.0 * d_sep, low alpha) reconstruct a
+    //   continuous 3D translucent cryogenic sphere -> silky UV-cyan ablation halo -> blinding fusion core!
+    let th = hydro_raw[base + 2u];
+    let cp = hydro_raw[base + 3u];
+    let log_t = th.x;
+    let log_rho = th.y;
+    let log_eps = th.w;
+    let x_rad = clamp(cp.w, 0.0, 1.0);
+    let fus_glow = smoothstep(12.2, 19.8, log_eps);
+    let dens_w = clamp((log_rho - 0.5) / 3.8, 0.04, 1.0);
+    let hot_core = smoothstep(6.8, 8.0, log_t);
+    let em_atten = select(1.0, 0.48, fr.em_sensor.z > 0.5);
+    col = icf_plasma_rgb(log_t, x_rad, fus_glow) * (0.28 + 0.28 * x_rad + 0.78 * hot_core + 2.65 * fus_glow);
+    // Wide overlapping Gaussian kernels (~1.8-2.4x inter-particle spacing) eliminate dotty confetti!
+    let compact_fac = mix(1.30, 0.70, smoothstep(0.28, 0.90, dens_w));
+    world_r = sh.params.x * compact_fac * (0.95 + 0.28 * x_rad + 0.42 * fus_glow);
+    min_ndc = select(0.010, 0.015, hot_core > 0.35 || fus_glow > 0.20);
+    max_ndc = select(0.060, 0.095, fus_glow > 0.25);
+    let crowd_atten = mix(0.50, 0.14, smoothstep(0.28, 0.90, dens_w));
+    let sparse_fade = smoothstep(0.04, 0.34, dens_w);
+    alpha_out = clamp(
+      sh.params.y * crowd_atten * em_atten * (0.18 + 0.34 * sparse_fade + 0.24 * x_rad + 0.95 * fus_glow),
+      0.004,
+      0.068
+    );
+    // Keep outer cold/corona kernels super-soft (low core_w -> zero pinprick dots!); brighten core ONLY on ignition!
+    core_w = clamp(0.04 + 0.08 * dens_w + 0.24 * hot_core + 0.72 * fus_glow, 0.03, 0.96);
+    em_temp_k = pow(10.0, clamp(log_t, 1.0, 9.0));
+    em_uv = x_rad * 1.15 + smoothstep(4.2, 6.0, log_t) * 0.95;
+    em_xr = x_rad * 0.85 + smoothstep(6.0, 7.8, log_t) * 1.55 + fus_glow * 1.85;
+    em_rad = smoothstep(4.2, 6.4, log_t) * 0.38;
+    em_gam = fus_glow * 2.55;
   } else {
     // Mode 4: Protoplanetary Protostar & Orbiting Rigid Planetesimal Embryo Spheres (32 B = 2 vec4s: [x,y,z,r], [r,g,b,kind])
     let cinfo = hydro_raw[base + 1u];
@@ -2316,6 +2403,12 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     size: 48,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
   });
+  const icfHydroUniformBuf = device.createBuffer({
+    size: 48,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  let cachedIcfHydroBuf = null;
+  let cachedIcfHydroBg = null;
   const protoEmbryoUniformBuf = device.createBuffer({
     size: 48,
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
@@ -2678,8 +2771,11 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
     // Determine whether Build mode should pack parts directly into floating-origin render-chart space
     // (required for 40-OOM assemblies, multi-scale scenes spanning > 12 dyadic levels, and gas-cloud previews!)
-    const buildHydroParts = (!session && Array.isArray(compiled?.selfGravitatingHydroParts))
-      ? compiled.selfGravitatingHydroParts
+    const buildHydroParts = !session
+      ? [
+        ...(Array.isArray(compiled?.selfGravitatingHydroParts) ? compiled.selfGravitatingHydroParts : []),
+        ...(Array.isArray(compiled?.icfHydroParts) ? compiled.icfHydroParts : [])
+      ]
       : [];
     const useDirectRenderChartBuild = Boolean(
       !session && compiled && (!activeScaleChart.isIdentityChart || isFloatingOrigin || buildHydroParts.length > 0)
@@ -3252,11 +3348,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const shObj = session?.selfGravitatingHydro || null;
     const shBuf = shObj ? shObj.getResidentBuffer() : null;
     const hasStellarHydro = Boolean(shObj && shBuf && shObj.count > 0);
+    const icfObj = session?.icfHydro || null;
+    const icfBuf = icfObj ? icfObj.getResidentBuffer() : null;
+    const hasIcfHydro = Boolean(icfObj && icfBuf && icfObj.count > 0);
     const hasLiveTracers = Boolean(session && session.tracerCount > 0 && session.tracerBuf && overlayMode < 4);
     const hasWingsOverlays = ovLineVertCount > 0 || ovFaceVertCount > 0;
     const hasXrOverlays = xrOvLineVertCount > 0 || xrOvFaceVertCount > 0;
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
-    if (transDraws.length > 0 || hasStellarHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
+    if (transDraws.length > 0 || hasStellarHydro || hasIcfHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -3366,6 +3465,44 @@ export function createWorkshopRendererWebGpu(device, canvas) {
             pass3.draw(6, nSph);
           }
         }
+      }
+      if (hasIcfHydro) {
+        const icfCfg = icfObj.config;
+        const icfTel = icfObj.getTelemetry();
+        const unitScaleM = Math.max(1e-9, icfCfg.radiusM || 1.2e-3);
+        const hScaleRender = unitScaleM * invRenderScale;
+        const liveR90Sim = Number.isFinite(icfTel?.r90Sim) && icfTel.r90Sim > 0 ? icfTel.r90Sim : 0.97;
+        // Overlapping smooth Gaussian radius (~1.9x inter-particle spacing) for cohesive 3D volumetric plasma
+        const ptWorld = Math.max(1e-5, hScaleRender * 0.19 * Math.max(0.38, Math.min(1.55, liveR90Sim)));
+        const icfUniforms = new Float32Array([
+          (icfCfg.originM[0] - renderOrigin[0]) * invRenderScale,
+          (icfCfg.originM[1] - renderOrigin[1]) * invRenderScale,
+          (icfCfg.originM[2] - renderOrigin[2]) * invRenderScale,
+          hScaleRender,
+          ptWorld,
+          0.032,
+          Math.log10(Math.max(20, icfTel?.coreTempK || 20)),
+          icfObj.count,
+          5.0,
+          1.0,
+          0.0,
+          0.0
+        ]);
+        device.queue.writeBuffer(icfHydroUniformBuf, 0, icfUniforms);
+        if (cachedIcfHydroBuf !== icfBuf) {
+          cachedIcfHydroBuf = icfBuf;
+          cachedIcfHydroBg = device.createBindGroup({
+            layout: stellarHydroPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: frameUniformBuf } },
+              { binding: 1, resource: { buffer: icfHydroUniformBuf } },
+              { binding: 2, resource: { buffer: icfBuf } }
+            ]
+          });
+        }
+        pass3.setPipeline(stellarHydroPipe);
+        pass3.setBindGroup(0, cachedIcfHydroBg);
+        pass3.draw(6, icfObj.count);
       }
       if (hasLiveTracers) {
         if (cachedTracerBuf !== session.tracerBuf) {
@@ -3499,7 +3636,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, icfHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf]) {
       try { b.destroy(); } catch {}
     }
   }
@@ -3899,7 +4036,7 @@ export function pickSimulatedObjectAtRay(ray, {
     }
   }
 
-  // 2. Live self-gravitating astrophysical clouds / collapsed stars (live GPU COM + collapsed radius!)
+  // 2. Live self-gravitating astrophysical clouds & ICF radiation-hydro targets (live GPU COM + radius!)
   const hydroParts = Array.isArray(compiled.selfGravitatingHydroParts) ? compiled.selfGravitatingHydroParts : [];
   const shTel = telemetry?.stellarHydro || null;
   const simTimeS = Number.isFinite(telemetry?.simTimeS) ? telemetry.simTimeS : 0;
@@ -3924,6 +4061,47 @@ export function pickSimulatedObjectAtRay(ray, {
     const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - cloud.boundRSi * cloud.boundRSi;
     const disc = bDot * bDot - cDot;
     const epsT = Math.max(1e-18, cloud.boundRSi * 1e-4);
+    const tFront = disc >= 0 ? (-bDot - Math.sqrt(disc)) : Infinity;
+    if (tFront > epsT && tFront < bestT) {
+      bestT = tFront;
+      best = {
+        ...candBase,
+        dist: tFront,
+        point: [
+          ray.origin[0] + ray.dir[0] * tFront,
+          ray.origin[1] + ray.dir[1] * tFront,
+          ray.origin[2] + ray.dir[2] * tFront
+        ]
+      };
+    } else {
+      considerCone(candBase);
+    }
+  }
+
+  const icfParts = Array.isArray(compiled.icfHydroParts) ? compiled.icfHydroParts : [];
+  const icfTel = telemetry?.icfHydro || null;
+  for (let ii = 0; ii < icfParts.length; ii += 1) {
+    const ip = icfParts[ii];
+    const partIdx = Number.isInteger(ip.origPartIndex) ? ip.origPartIndex : -1;
+    const pos = icfParts.length === 1 && Array.isArray(icfTel?.liveComSiM) ? [...icfTel.liveComSiM] : [...ip.pos];
+    const boundRSi = Math.max(1e-6, icfParts.length === 1 && Number.isFinite(icfTel?.liveRadiusM) ? icfTel.liveRadiusM : ip.boundRSi);
+    const origPart = partIdx >= 0 ? parts[partIdx] : null;
+    const candBase = {
+      kind: 'icf',
+      partIdx,
+      bodyIdx: -1,
+      subIdx: subs.length + hydroParts.length + ii,
+      icfIdx: ii,
+      pos,
+      bodyPos: [...pos],
+      boundRSi,
+      name: origPart?.name || ip.name || 'ICF Target'
+    };
+    const ro = [ray.origin[0] - pos[0], ray.origin[1] - pos[1], ray.origin[2] - pos[2]];
+    const bDot = ro[0] * ray.dir[0] + ro[1] * ray.dir[1] + ro[2] * ray.dir[2];
+    const cDot = ro[0] * ro[0] + ro[1] * ro[1] + ro[2] * ro[2] - boundRSi * boundRSi;
+    const disc = bDot * bDot - cDot;
+    const epsT = Math.max(1e-18, boundRSi * 1e-4);
     const tFront = disc >= 0 ? (-bDot - Math.sqrt(disc)) : Infinity;
     if (tFront > epsT && tFront < bestT) {
       bestT = tFront;

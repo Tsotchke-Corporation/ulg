@@ -28,9 +28,9 @@ const EXPECTED_SCALE_LADDER_IDS = [
 
 test('Scale-ladder Workshop presets (10..17): span 6 nm -> 200 Mpc (>33 OOM) with zero role tags, zero weld splits, and bit-exact Strip-All-Labels invariance', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 17, 'Workshop must ship 9 lab presets + 8 scale-ladder presets');
+  assert.equal(presets.length, 18, 'Workshop must ship 9 lab presets + 8 scale-ladder presets + 1 ICF deuterium X-ray fusion preset');
 
-  // Preserve original 9 lab presets at exact indices 0..8
+  // Preserve original 9 lab presets at exact indices 0..8 and 8 scale-ladder presets at 9..16
   const legacyIds = [
     'gear-bearing-bench',
     'electric-motor-cart',
@@ -43,7 +43,8 @@ test('Scale-ladder Workshop presets (10..17): span 6 nm -> 200 Mpc (>33 OOM) wit
     'u235-critical-drop'
   ];
   assert.deepEqual(presets.slice(0, 9).map((p) => p.id), legacyIds);
-  assert.deepEqual(presets.slice(9).map((p) => p.id), EXPECTED_SCALE_LADDER_IDS);
+  assert.deepEqual(presets.slice(9, 17).map((p) => p.id), EXPECTED_SCALE_LADDER_IDS);
+  assert.equal(presets[17].id, 'deuterium-xray-fusion');
 
   let minScale = Infinity;
   let maxScale = 0;

@@ -1542,3 +1542,34 @@ invariants:
       name: "saveTemplateDurableWithStatus"
     decision:
       path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-icf-radiation-hydro-eshkol-dd-fusion
+    kind: authority
+    severity: critical
+    incident: "X-ray-driven inertial confinement fusion of a deuterium sphere in Workshop must never fake implosion, ablation, or thermonuclear yield via scripted animations, role tags, preset-name checks, or hardcoded D-D lookup tables. Must execute a general GPU radiation-hydrodynamics operator (createRadiationHydroFusionOperatorWebGpu in src/runtime/unified/operators/radiationHydroFusionGpu.js) driven strictly by live 3D emitter Stefan-Boltzmann X-ray flux, Beer-Lambert optical-depth ablation, compressible -grad(P)/rho implosion, and ULG's certified Eshkol Chebyshev Bosch-Hale Table IV closures (eshkol_bosch_hale_dd_m3s + secondary D-T/D-3He) with live GPU receipts."
+    config:
+      name: "eshkol_bosch_hale_dd_m3s"
+    decision:
+      path: "src/runtime/unified/operators/radiationHydroFusionGpu.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](fusion-core|icf-capsule|xray-emitter|hohlraum)|preset\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-icf-label-free-physical-activation
+    kind: authority
+    severity: critical
+    incident: "Workshop ICF target detection and nuclear fuel composition must remain 100% invariant to part names, IDs, labels, and preset IDs (Strip-All-Labels Litmus Test). Must derive fusion fuel fractions (fD, fT, fHe3) strictly from Gate 1 (Z, A) isotopes via deriveMaterialFusionFuelFractions and activate radiation-hydrodynamics strictly from physical geometry, scale, continuum/fuel state via computePartIcfTargetPhysics with zero role tags or preset branches."
+    config:
+      name: "computePartIcfTargetPhysics"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+    forbidden_override:
+      pattern: "role:\\s*['\"](fusion-core|icf-capsule|hohlraum)|presetId\\s*===\\s*['\"]deuterium-xray-fusion"
+
+  - id: workshop-icf-zero-copy-gpu-renderer
+    kind: authority
+    severity: high
+    incident: "Workshop X-ray ICF deuterium plasma implosion, ablation corona, and thermonuclear ignition flash must render zero-copy from live GPU IcfParticle buffers through WORKSHOP_STELLAR_HYDRO_WGSL (icf_plasma_rgb) with full shared EM Sensor (Visible / X-Ray / Gamma) support rather than scripted meshes or host-side sphere scaling."
+    config:
+      name: "icf_plasma_rgb"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"

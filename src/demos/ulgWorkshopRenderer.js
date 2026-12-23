@@ -44,6 +44,7 @@ import {
   raycastWingsMeshLocal
 } from '../runtime/unified/workshopWingsMeshEngine.js';
 import { createWebGpuSpatialUiPanelRenderer } from '../runtime/shared/webxrSpatialUiPanel.js';
+import { createWorkshopInVolumeRenderer } from './workshopInVolumeRenderer.js';
 import {
   MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
@@ -1570,9 +1571,16 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
       let w_fine = smoothstep(0.0, 2.0, d_edge);
       smp.emit = mix(parent_smp.emit, smp.emit, w_fine);
       smp.sigma_t = mix(parent_smp.sigma_t, smp.sigma_t, w_fine);
-    } else if (lv + 1u == active_levels && d_edge < 1.5) {
-      // Gentle outer-shell fade so even residual tails never clip into a sharp box wall
-      let w_out = smoothstep(0.0, 1.5, d_edge);
+    } else if (lv + 1u == active_levels) {
+      // Gentle ellipsoidal + edge outer-shell fade so late-time multi-km clouds never clip into a sharp rectangular box!
+      let c_out = 0.5 * (ld.domain_min.xyz + ld.domain_max.xyz);
+      let h_out = max(vec3<f32>(1.0e-4), 0.5 * (ld.domain_max.xyz - ld.domain_min.xyz));
+      let rel_xz = vec2<f32>((p.x - c_out.x) / h_out.x, (p.z - c_out.z) / h_out.z);
+      let rel_y = max(0.0, (p.y - ld.domain_min.y) / max(1.0e-4, ld.domain_max.y - ld.domain_min.y));
+      let r_ellip = length(vec3<f32>(rel_xz.x, max(0.0, rel_y - 0.15) * 1.15, rel_xz.y));
+      let w_radial = select(1.0, 1.0 - smoothstep(0.68, 0.99, r_ellip), active_levels >= 2u);
+      let w_edge = select(1.0, smoothstep(0.0, 1.8, d_edge), d_edge < 1.8);
+      let w_out = w_radial * w_edge;
       smp.emit = smp.emit * w_out;
       smp.sigma_t = smp.sigma_t * w_out;
     }
@@ -2130,11 +2138,13 @@ const EM_FL_VERTS_PER_STREAM = EM_FL_SEGS_PER_STREAM * 2; // 60 vertices (28 B e
 const EM_FL_FLOATS_PER_VERT = 7;
 
 const WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL = /* wgsl */ `
+${SCHROEDER_TREE_META_WGSL}
+
 struct EmFieldLineParams {
   dims: vec4<u32>,         // x=nx, y=ny, z=nz, w=stride_vec4 (3=UnifiedEmCell, 4=IcfHydroGrid)
-  seeds: vec4<u32>,        // x=sx, y=sy, z=sz, w=flags (bit0=B, bit1=J, bits2..3=b_off, bits4..5=j_off)
-  dom_min: vec4<f32>,      // xyz=domain_min_local, w=step_len_local
-  dom_span: vec4<f32>,     // xyz=domain_span_local, w=time_s
+  seeds: vec4<u32>,        // x=sx, y=sy, z=sz, w=flags (bit0=B, bit1=J, bits2..3=b_off, bits4..5=j_off, bit6=use_ss_tree)
+  dom_min: vec4<f32>,      // xyz=seed_min_local, w=min_step_len_local
+  dom_span: vec4<f32>,     // xyz=seed_span_local, w=time_s
   render_xform: vec4<f32>, // xyz=(simOrigin - renderOrigin)*invRenderScale, w=simScale*invRenderScale
   style: vec4<f32>,        // x=b_min_thresh, y=j_min_thresh, z=light_theme(0/1), w=arrow_len_local
 };
@@ -2142,13 +2152,11 @@ struct EmFieldLineParams {
 @group(0) @binding(0) var<uniform> fp: EmFieldLineParams;
 @group(0) @binding(1) var<storage, read> em_field_src: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> out_verts: array<f32>;
+@group(0) @binding(3) var<uniform> ss_tree: SchroederTreeMeta;
 
-fn em_fl_sample(p_loc: vec3<f32>, vec_off: u32) -> vec3<f32> {
-  let nx = fp.dims.x;
-  let ny = fp.dims.y;
-  let nz = fp.dims.z;
+fn em_fl_sample_slot(p_loc: vec3<f32>, vec_off: u32, bmin: vec3<f32>, bspan: vec3<f32>, nx: u32, ny: u32, nz: u32, slot_cell_off: u32) -> vec3<f32> {
   let stride = fp.dims.w;
-  let u = ((p_loc - fp.dom_min.xyz) / max(fp.dom_span.xyz, vec3<f32>(1.0e-9)))
+  let u = ((p_loc - bmin) / max(bspan, vec3<f32>(1.0e-9)))
     * vec3<f32>(f32(nx), f32(ny), f32(nz)) - vec3<f32>(0.5);
   let ix0 = u32(clamp(floor(u.x), 0.0, f32(nx - 1u)));
   let iy0 = u32(clamp(floor(u.y), 0.0, f32(ny - 1u)));
@@ -2160,20 +2168,66 @@ fn em_fl_sample(p_loc: vec3<f32>, vec_off: u32) -> vec3<f32> {
   let fy = clamp(u.y - f32(iy0), 0.0, 1.0);
   let fz = clamp(u.z - f32(iz0), 0.0, 1.0);
 
-  let c000 = em_field_src[((iz0 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
-  let c100 = em_field_src[((iz0 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
-  let c010 = em_field_src[((iz0 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
-  let c110 = em_field_src[((iz0 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
-  let c001 = em_field_src[((iz1 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
-  let c101 = em_field_src[((iz1 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
-  let c011 = em_field_src[((iz1 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
-  let c111 = em_field_src[((iz1 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
+  let c000 = em_field_src[(slot_cell_off + (iz0 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
+  let c100 = em_field_src[(slot_cell_off + (iz0 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
+  let c010 = em_field_src[(slot_cell_off + (iz0 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
+  let c110 = em_field_src[(slot_cell_off + (iz0 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
+  let c001 = em_field_src[(slot_cell_off + (iz1 * ny + iy0) * nx + ix0) * stride + vec_off].xyz;
+  let c101 = em_field_src[(slot_cell_off + (iz1 * ny + iy0) * nx + ix1) * stride + vec_off].xyz;
+  let c011 = em_field_src[(slot_cell_off + (iz1 * ny + iy1) * nx + ix0) * stride + vec_off].xyz;
+  let c111 = em_field_src[(slot_cell_off + (iz1 * ny + iy1) * nx + ix1) * stride + vec_off].xyz;
 
   let c00 = mix(c000, c100, fx);
   let c10 = mix(c010, c110, fx);
   let c01 = mix(c001, c101, fx);
   let c11 = mix(c011, c111, fx);
   return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+}
+
+// Returns vec4(Fx, Fy, Fz, local_dx) sampling seamlessly across ALL active Schroeder Field Tree levels (L0..L_k)
+fn em_fl_sample(p_loc: vec3<f32>, vec_off: u32) -> vec4<f32> {
+  let use_ss = (fp.seeds.w & 64u) != 0u;
+  if (!use_ss) {
+    let v = em_fl_sample_slot(p_loc, vec_off, fp.dom_min.xyz, fp.dom_span.xyz, fp.dims.x, fp.dims.y, fp.dims.z, 0u);
+    return vec4<f32>(v, max(1.0e-7, fp.dom_min.w));
+  }
+  let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
+  let nx = ss_tree.dims.x;
+  let ny = ss_tree.dims.y;
+  let nz = ss_tree.dims.z;
+  let cell_stride = ss_tree.dims.w;
+
+  var lv = active_levels - 1u;
+  for (var i = 0u; i < active_levels; i = i + 1u) {
+    let ld_chk = ss_tree.levels[i];
+    if (all(p_loc >= ld_chk.domain_min.xyz) && all(p_loc <= ld_chk.domain_max.xyz)) {
+      lv = i;
+      break;
+    }
+  }
+  let ld = ss_tree.levels[lv];
+  let slot = u32(max(0.0, round(ld.inv_span.w)));
+  let span = max(vec3<f32>(1.0e-5), ld.domain_max.xyz - ld.domain_min.xyz);
+  var v = em_fl_sample_slot(p_loc, vec_off, ld.domain_min.xyz, span, nx, ny, nz, slot * cell_stride);
+  var local_dx = max(1.0e-5, ld.domain_max.w);
+
+  // Smooth cross-level feathering near fine-level boundary so field lines arch across SS levels without kinks!
+  if (lv + 1u < active_levels) {
+    let d_x = min(p_loc.x - ld.domain_min.x, ld.domain_max.x - p_loc.x) / max(1.0e-4, ld.spacing.x);
+    let d_z = min(p_loc.z - ld.domain_min.z, ld.domain_max.z - p_loc.z) / max(1.0e-4, ld.spacing.z);
+    let d_y = (ld.domain_max.y - p_loc.y) / max(1.0e-4, ld.spacing.y);
+    let d_edge = min(min(d_x, d_z), d_y);
+    if (d_edge < 2.0) {
+      let ld_p = ss_tree.levels[lv + 1u];
+      let slot_p = u32(max(0.0, round(ld_p.inv_span.w)));
+      let span_p = max(vec3<f32>(1.0e-5), ld_p.domain_max.xyz - ld_p.domain_min.xyz);
+      let v_p = em_fl_sample_slot(p_loc, vec_off, ld_p.domain_min.xyz, span_p, nx, ny, nz, slot_p * cell_stride);
+      let w_fine = smoothstep(0.0, 2.0, d_edge);
+      v = mix(v_p, v, w_fine);
+      local_dx = mix(max(1.0e-5, ld_p.domain_max.w), local_dx, w_fine);
+    }
+  }
+  return vec4<f32>(v, local_dx);
 }
 
 fn em_fl_write_seg(base_v: u32, p0_loc: vec3<f32>, p1_loc: vec3<f32>, c0: vec4<f32>, c1: vec4<f32>) {
@@ -2237,10 +2291,14 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
     / vec3<f32>(f32(sx), f32(sy), f32(sz));
   let u_clamped = clamp(vec3<f32>(0.07) + u_seed * 0.86, vec3<f32>(0.05), vec3<f32>(0.95));
   let p0 = fp.dom_min.xyz + u_clamped * fp.dom_span.xyz;
-  let dom_max = fp.dom_min.xyz + fp.dom_span.xyz;
+  let use_ss = (fp.seeds.w & 64u) != 0u;
+  let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
+  let outer_min = select(fp.dom_min.xyz, ss_tree.levels[active_levels - 1u].domain_min.xyz, use_ss);
+  let outer_max = select(fp.dom_min.xyz + fp.dom_span.xyz, ss_tree.levels[active_levels - 1u].domain_max.xyz, use_ss);
   let base_stream_v = sid * 60u;
 
-  let f_seed = em_fl_sample(p0, vec_off);
+  let s_seed = em_fl_sample(p0, vec_off);
+  let f_seed = s_seed.xyz;
   let m_seed = length(f_seed);
   if (!(m_seed >= thresh)) {
     let zc = vec4<f32>(0.0);
@@ -2250,10 +2308,10 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let step_len = max(1.0e-7, fp.dom_min.w);
+  let base_step_len = max(1.0e-7, fp.dom_min.w);
   let zero_c = vec4<f32>(0.0);
 
-  // Trace 14 RK2 midpoint segments forward (+F) and 14 backward (-F)
+  // Trace 14 adaptive multi-scale RK2 midpoint segments forward (+F) and 14 backward (-F)
   for (var dir_i = 0u; dir_i < 2u; dir_i = dir_i + 1u) {
     let dir_sign = select(1.0, -1.0, dir_i == 1u);
     var p = p0;
@@ -2264,20 +2322,23 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
         continue;
       }
-      let f0 = em_fl_sample(p, vec_off);
+      let smp0 = em_fl_sample(p, vec_off);
+      let f0 = smp0.xyz;
       let m0 = length(f0);
       if (!(m0 >= thresh * 0.35)) {
         alive = false;
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
         continue;
       }
+      let step_len = select(base_step_len, max(base_step_len, smp0.w * 0.72), use_ss);
       let d0 = (f0 / m0) * dir_sign;
       let p_mid = p + d0 * (0.5 * step_len);
-      let f1 = em_fl_sample(p_mid, vec_off);
+      let smp1 = em_fl_sample(p_mid, vec_off);
+      let f1 = smp1.xyz;
       let m1 = length(f1);
       let d1 = select(d0, (f1 / max(1.0e-20, m1)) * dir_sign, m1 >= thresh * 0.25);
       let p_next = p + d1 * step_len;
-      let in_box = all(p_next >= fp.dom_min.xyz) && all(p_next <= dom_max);
+      let in_box = all(p_next >= outer_min) && all(p_next <= outer_max);
       if (!in_box) {
         alive = false;
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
@@ -2298,7 +2359,7 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t_hat = f_seed / m_seed;
   let ref_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(t_hat.y) > 0.85);
   let perp = normalize(cross(t_hat, ref_up));
-  let alen = max(1.0e-7, fp.style.w);
+  let alen = select(max(1.0e-7, fp.style.w), max(fp.style.w, s_seed.w * 0.55), use_ss);
   let tip = p0 + t_hat * (0.45 * alen);
   let wing_a = tip - t_hat * alen + perp * (0.46 * alen);
   let wing_b = tip - t_hat * alen - perp * (0.46 * alen);
@@ -2747,6 +2808,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.VERTEX
   });
   let cachedEmFlSrcBuf = null;
+  let cachedEmFlTreeBuf = null;
   let cachedEmFlBg = null;
 
   function uploadOverlayBuf(slot, data) {
@@ -2899,6 +2961,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedMpmSolidBg = null;
   let cachedMpmDropBg = null;
   let cachedMeltIsoBg = null;
+  let inVolumeRenderer = null;
 
   function ensureDepth(w, h) {
     if (depthTex && depthW === w && depthH === h) return depthTex;
@@ -2928,6 +2991,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     overlayMode = 0,
     emSensor = null,
     emFieldLines = null,
+    inVolumeScene = null,
     lightTheme = false,
     wingsOverlay = null,
     xrOverlay = null,
@@ -3569,6 +3633,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     const drawSpatialPanel = Boolean(xrPanel && spatialPanelRenderer.prepareDraw(xrPanel, vp, { reversedLogDepth: false, opacity: 0.96 }));
 
     // Zero-Copy GPU 3D EM Field Lines Compute Pass (when toggled ON in the EM component!)
+    // Dynamically scales across ALL active Schroeder Field Tree (SS) levels (L0..L_k) & camera zoom!
     let emFieldLineVertCount = 0;
     if (Boolean(emFieldLines?.enabled) && session) {
       const flMode = emFieldLines.mode === 'b' || emFieldLines.mode === 'j' ? emFieldLines.mode : 'both';
@@ -3576,6 +3641,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const doJ = flMode === 'j' || flMode === 'both';
       const useIcfMhd = Boolean(hasIcfHydro && typeof icfObj.getHydroGridBuffer === 'function' && icfObj.getHydroGridBuffer());
       const flSrcBuf = useIcfMhd ? icfObj.getHydroGridBuffer() : (session.emBuf || null);
+      const flTreeBuf = (!useIcfMhd && session.schroederTreeMetaBuf) ? session.schroederTreeMetaBuf : fallbackTreeMetaBuf;
+      const useSsTree = Boolean(!useIcfMhd && session.schroederTreeMetaBuf);
       if (flSrcBuf && (doB || doJ)) {
         let nxFl = 1; let nyFl = 1; let nzFl = 1; let strideVec4 = 3;
         let bOff = 0; let jOff = 1;
@@ -3599,10 +3666,38 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           nyFl = Math.max(1, g.ny || 18);
           nzFl = Math.max(1, g.nz || 24);
           strideVec4 = 3; bOff = 0; jOff = 1;
-          domMinX = g.domainMinM[0]; domMinY = g.domainMinM[1]; domMinZ = g.domainMinM[2];
-          spanX = Math.max(1e-5, g.domainMaxM[0] - g.domainMinM[0]);
-          spanY = Math.max(1e-5, g.domainMaxM[1] - g.domainMinM[1]);
-          spanZ = Math.max(1e-5, g.domainMaxM[2] - g.domainMinM[2]);
+          // Scale seed volume dynamically across the full expanded Schroeder Field Tree (L0..L_k)
+          // while tracking camera zoom so close-up views stay crisp AND zoomed-out multi-km views
+          // trace field lines seamlessly across the entire expanding EMP/blast dome!
+          const ssSum = session.schroederFieldTree?.getSummary?.() || null;
+          const outerMin = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMinM) ? ssSum.outerDomainMinM : g.domainMinM;
+          const outerMax = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMaxM) ? ssSum.outerDomainMaxM : g.domainMaxM;
+          if (ssSum && ssSum.activeLevelCount >= 2) {
+            const camDistSim = Math.max(1.5, (Number(camera?.dist) || 4.0) / Math.max(1e-9, simScale));
+            const camTgt = Array.isArray(camera?.target) ? camera.target : [0, 0.5, 0];
+            const tgtSimX = (camTgt[0] - simOrigin[0]) / Math.max(1e-9, simScale);
+            const tgtSimY = (camTgt[1] - simOrigin[1]) / Math.max(1e-9, simScale);
+            const tgtSimZ = (camTgt[2] - simOrigin[2]) / Math.max(1e-9, simScale);
+            const baseSpan = Math.max(g.domainMaxM[0] - g.domainMinM[0], g.domainMaxM[2] - g.domainMinM[2]);
+            const outerSpan = Math.max(outerMax[0] - outerMin[0], outerMax[2] - outerMin[2]);
+            // Cover both the visible camera envelope and at least 75% of the active expanded tree when zoomed out
+            const halfFocus = Math.min(0.5 * outerSpan, Math.max(0.5 * baseSpan, camDistSim * 0.95));
+            const minX = Math.max(outerMin[0], Math.min(g.domainMinM[0], tgtSimX - halfFocus));
+            const maxX = Math.min(outerMax[0], Math.max(g.domainMaxM[0], tgtSimX + halfFocus));
+            const minY = Math.max(outerMin[1], Math.min(g.domainMinM[1], tgtSimY - halfFocus * 0.65));
+            const maxY = Math.min(outerMax[1], Math.max(g.domainMaxM[1], tgtSimY + halfFocus * 1.15));
+            const minZ = Math.max(outerMin[2], Math.min(g.domainMinM[2], tgtSimZ - halfFocus));
+            const maxZ = Math.min(outerMax[2], Math.max(g.domainMaxM[2], tgtSimZ + halfFocus));
+            domMinX = minX; domMinY = minY; domMinZ = minZ;
+            spanX = Math.max(1e-4, maxX - minX);
+            spanY = Math.max(1e-4, maxY - minY);
+            spanZ = Math.max(1e-4, maxZ - minZ);
+          } else {
+            domMinX = g.domainMinM[0]; domMinY = g.domainMinM[1]; domMinZ = g.domainMinM[2];
+            spanX = Math.max(1e-5, g.domainMaxM[0] - g.domainMinM[0]);
+            spanY = Math.max(1e-5, g.domainMaxM[1] - g.domainMinM[1]);
+            spanZ = Math.max(1e-5, g.domainMaxM[2] - g.domainMinM[2]);
+          }
           xfOx = (simOrigin[0] - renderOrigin[0]) * invRenderScale;
           xfOy = (simOrigin[1] - renderOrigin[1]) * invRenderScale;
           xfOz = (simOrigin[2] - renderOrigin[2]) * invRenderScale;
@@ -3611,7 +3706,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         const minSpan = Math.min(spanX, spanY, spanZ);
         const stepLen = minSpan * 0.032;
         const arrowLen = minSpan * 0.030;
-        const flFlags = (doB ? 1 : 0) | (doJ ? 2 : 0) | ((bOff & 3) << 2) | ((jOff & 3) << 4);
+        const flFlags = (doB ? 1 : 0) | (doJ ? 2 : 0) | ((bOff & 3) << 2) | ((jOff & 3) << 4) | (useSsTree ? 64 : 0);
         const flAb = new ArrayBuffer(96);
         const flU = new Uint32Array(flAb);
         const flF = new Float32Array(flAb);
@@ -3621,20 +3716,22 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         flF[8] = domMinX; flF[9] = domMinY; flF[10] = domMinZ; flF[11] = stepLen;
         flF[12] = spanX; flF[13] = spanY; flF[14] = spanZ; flF[15] = flTimeS;
         flF[16] = xfOx; flF[17] = xfOy; flF[18] = xfOz; flF[19] = xfScale;
-        flF[20] = useIcfMhd ? 1.0e-3 : 1.0e-5; // B threshold (T)
-        flF[21] = useIcfMhd ? 1.0e4 : 5.0;     // J threshold (A/m^2)
+        flF[20] = useIcfMhd ? 1.0e-3 : 1.0e-6; // B threshold (T): captures outer-SS multi-km EMP fields too!
+        flF[21] = useIcfMhd ? 1.0e4 : 2.0;     // J threshold (A/m^2)
         flF[22] = lightTheme ? 1.0 : 0.0;
         flF[23] = arrowLen;
         device.queue.writeBuffer(emFieldLineUniformBuf, 0, flAb);
 
-        if (cachedEmFlSrcBuf !== flSrcBuf) {
+        if (cachedEmFlSrcBuf !== flSrcBuf || cachedEmFlTreeBuf !== flTreeBuf) {
           cachedEmFlSrcBuf = flSrcBuf;
+          cachedEmFlTreeBuf = flTreeBuf;
           cachedEmFlBg = device.createBindGroup({
             layout: emFieldLinesPipe.getBindGroupLayout(0),
             entries: [
               { binding: 0, resource: { buffer: emFieldLineUniformBuf } },
               { binding: 1, resource: { buffer: flSrcBuf } },
-              { binding: 2, resource: { buffer: emFieldLineVertsBuf } }
+              { binding: 2, resource: { buffer: emFieldLineVertsBuf } },
+              { binding: 3, resource: { buffer: flTreeBuf } }
             ]
           });
         }
@@ -3648,7 +3745,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       }
     }
 
-    if (transDraws.length > 0 || hasStellarHydro || hasIcfHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays || emFieldLineVertCount > 0) {
+    const hasInVolumeScene = Boolean(inVolumeScene);
+    if (transDraws.length > 0 || hasStellarHydro || hasIcfHydro || hasLiveTracers || (!session && gizmoPos) || showTool || hasWingsOverlays || emFieldLineVertCount > 0 || hasInVolumeScene) {
       const pass3 = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
@@ -3853,6 +3951,21 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.setVertexBuffer(0, emFieldLineVertsBuf);
         pass3.draw(emFieldLineVertCount);
       }
+      if (hasInVolumeScene) {
+        if (!inVolumeRenderer) {
+          inVolumeRenderer = createWorkshopInVolumeRenderer(device, format);
+        }
+        inVolumeRenderer.drawInPass(pass3, inVolumeScene, {
+          vp,
+          eye,
+          right,
+          up,
+          renderOrigin,
+          renderScale,
+          timeSec: (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001,
+          lightTheme
+        });
+      }
       pass3.end();
     }
 
@@ -3921,6 +4034,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { xrEyeColorTex?.destroy(); } catch {}
     try { xrBlitUniformBuf?.destroy(); } catch {}
     try { spatialPanelRenderer.dispose(); } catch {}
+    try { inVolumeRenderer?.dispose(); } catch {}
+    inVolumeRenderer = null;
     depthTex = null;
     const destroyed = new Set();
     for (const m of [...baseMeshes, ...gearMeshCache.values(), ...customMeshGpuMap.values(), gizmoMesh, reticleMesh]) {

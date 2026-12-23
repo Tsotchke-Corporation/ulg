@@ -1,0 +1,31 @@
+# Detailed development log: `feat/workshop-ss-em-lines-and-embedded-labs`
+
+- **Branch:** `feat/workshop-ss-em-lines-and-embedded-labs`
+- **Started:** 2026-12-22
+
+## 2026-12-22 — Multi-Level Schroeder (`SS`) EM Field-Line Scaling & Same-Viewport-Volume Multiscale Labs Inside ULG Workshop
+
+### Prompt
+
+1. *"looks like the magnetic field lines dont scale up and out in situations like the critical mass drop demo. it stays confined to a single SS node it looks like. I'd also like you to integrate the material physics visualizations, simulations, controls etc directly into the workshop when viewing the appropriate scale. same goes for the org chemistry lab and bio lab. we should be able to have access to the full suite of ULG simulation tooling from inside the workshop"*
+2. Clarification: *"instead of 'switching' to a different suite, everything should be done inside the same viewport volume of the workshop"*
+
+### Response and strategy
+
+- **Part 1 — Multi-Level Schroeder (`SS`) EM/MHD Propagation & Adaptive Multi-Scale 3D Field Lines (`unifiedMhdPlasmaEmGpu.js`, `workshopMultiphysicsGpu.js`, `ulgWorkshopRenderer.js`):**
+  - Added `VOXEL_EM_OUTER_SS_WGSL` (`em_outer_clear_a`, `em_outer_a_rb`, `em_outer_eval_b`) with a per-`GPUDevice` pipeline cache and reusable `aOuterBuf` so Compton + MHD current sources propagate across all active Schroeder Field Tree levels (`L0..L_k`, `3.5 m → 98 km`), solving vector potential `A` via red-black SOR and computing `B = curl(A)` directly inside `tree.emAtlasA` in the same compute pass.
+  - Updated `workshopMultiphysicsGpu.js` (`emOp.setEmpState(...)`) to pass live rising fireball origin/radius across outer Schroeder levels and exposed `get schroederFieldTree()`.
+  - Upgraded `WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL` (`em_trace_field_lines`) to bind `SchroederTreeMeta` (`ss_tree.counts.x`), sample seamlessly across active Schroeder levels with boundary feathering, and seed streamlines adaptively across the active outer Schroeder/camera volume (strictly `<= 2` storage buffers, `@workgroup_size(64)`).
+  - Upgraded `WORKSHOP_VOLUMETRIC_WGSL` with a Metal-safe ellipsoidal outer-shell fade (`1.0 - smoothstep(0.68, 0.99, r_ellip)`) so multi-km clouds never clip against a rectangular outer box.
+- **Part 2 — Pivot from Iframe Overlay → True Same-Viewport-Volume Multiscale Labs (`workshopInVolumeRenderer.js`, `workshopScaleLabController.js`, `ulgWorkshopRenderer.js`, `ulgWorkshopDemo.js`, `workshop.html`):**
+  - Initial prototype used an iframe overlay (`workshopEmbeddedLabs.js`). Per user clarification (*"instead of 'switching' to a different suite, everything should be done inside the same viewport volume of the workshop"*), retired `workshopEmbeddedLabs.js` and `#ws-embedded-lab-host` completely (zero iframes, zero suite switching).
+  - Built `src/demos/workshopInVolumeRenderer.js` (`createWorkshopInVolumeRenderer`) rendering 7 canonical ULG WebGPU buffer families directly inside Workshop's single `#ws-canvas` render pass (`pass3`), sharing Workshop's exact `GPUDevice`, 40-OOM floating-origin `camera` / `vp` matrix, `depth24plus` depth buffer, `ULG_MATERIAL_PBR_WGSL`, and `buildElementPbrLutFloats` (with dual dark-additive / light-premultiplied orbital point-cloud pipelines for crisp Dark and Paper Light rendering).
+  - Built `src/demos/workshopScaleLabController.js` (`createWorkshopScaleLabController`, `resolveWorkshopScaleLabRecommendation`, `extractPartElementContext`) running ULG's real canonical GPU engines directly on Workshop's shared `device`:
+    - **Materials:** Bohr–Wheeler Nuclear Fission 3D volume, Nuclear Alpha TDSE, Dirac–KS Atomic Orbitals (`48,000` GPU points sampling ULG's solved radial eigenstates `u_{nl}(r)`), WebGPU Crystal MD, and 3D Stochastic LLG Spin Lattice.
+    - **Organic Chemistry:** All 19 modes (Sulflower Bearing `C₁₆S₈@Calix[11]`, Benzene `6π`, `SN2` Walden, Diels–Alder, Chirality `R↔S`, QEq ESP, `π-MO` clouds, and 128² Frank Chiral / BZ Spirals / Prebiotic RAF 3D height-displaced RD fields).
+    - **Bio Lab:** All 14 modes across all 7 layers (3D SDF-baked Living Organism Vivarium with glass chamber and biomechanical skinning, Membrane Biomolecules, Protein Folding, 3D Protocell Lipid Vesicles with `clipZ` cutaway, XNA Quasispecies, Hodgkin–Huxley Spike Spirals, and Turing Morphogenesis + 2K chemotactic cells).
+  - Wired into `workshop.html` and `src/demos/ulgWorkshopDemo.js` via a 4th right-dock tab (`Labs` / `#card-scale-lab`) with full interactive controls, live telemetry cards, and real-time 2D Canvas scientific plots, plus scale-matched chips in `#ws-scale-lab-strip` and `.hud-stack` `#ws-viewport-lab-strip`, physical scale anchoring so mousewheel zoom magnifies/shrinks active in-volume objects naturally, tightened `focusCameraOnWorkingScale` (`<= 1.25` OOM) so `1 mm` Bio Vivarium frames cleanly instead of snapping to `1 m` parts, and automatic deactivation back to the 3D Workshop bench at `1 m+`.
+- **Verification & Governance:**
+  - Verified visually on live headless Vulkan via direct rAF `canvas.toDataURL()` renders across all 8 views (multi-level SS EM field lines, `1 fm` U-235 Fission, `1 Å` U `6f` Dirac–KS Orbital, `1 nm` Sulflower Bearing & Uranium Crystal MD, `1 µm` BZ Spirals & cutaway Protocell Vesicle, `1 mm` 3D SDF Vivarium organism) — fixing `deriveElementBundleWebGpu` arg order, `timeSec`, `initializing` race, mid-switch cancellation, Bohr–Wheeler `deltaEMeV`/`bindingPerNucleonMeV`/`totalEnergyHa`/world preset `label` bindings, orbital opacity, floor-plane elevation, and `focusCameraOnWorkingScale` framing.
+  - Verified **5/5** live headless Vulkan Workshop suites (`workshopSsEmLinesAndEmbeddedLabs`, `workshopEmergentEmMhdFusion`, `workshopCriticalMassExcursion`, `workshopDeuteriumXrayFusion`, `workshopEmergentPhysics`; `XID_OOM=0`, `REAL_HEADLESS_CHROME=0`), full host `npm test` (`6,366 pass` + `19/19` standalone `sphAerosolOuterPublication` = `0` failures), `npm run build` (`4.76 s`), and updated `.icc/architecture-model.yaml` with `workshop-ss-multilevel-em-propagation-and-fieldlines` and `workshop-in-volume-scale-labs`.
+  - Strict publication hold respected (local feature branch only; no push, merge, or `build:pages`/`docs/` edits).

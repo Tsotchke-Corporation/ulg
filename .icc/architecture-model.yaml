@@ -1661,3 +1661,25 @@ invariants:
       path: "src/demos/ulgWorkshopRenderer.js"
     forbidden_override:
       pattern: "innerHTML\\s*="
+
+  - id: workshop-ss-multilevel-em-propagation-and-fieldlines
+    kind: authority
+    severity: critical
+    incident: "EM/MHD fields and 3D EM field lines previously stayed confined to the single L0 Schroeder node (3.5 m) during multi-level critical-mass expansions because unifiedMhdPlasmaEmGpu only solved on L0 and em_trace_field_lines only sampled L0. Must propagate Compton + MHD currents and solve vector potential A (em_outer_a_rb) + B = curl(A) across ALL active Schroeder Field Tree levels (L0..L_k) and sample multi-level SchroederTreeMeta in em_trace_field_lines with camera/tree-adaptive seeding while keeping U-238/cold controls strictly 0 T and zero preset-ID hacks."
+    config:
+      name: "em_outer_a_rb"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
+    forbidden_override:
+      pattern: "preset\\s*===\\s*['\"]u235-critical-drop"
+
+  - id: workshop-in-volume-scale-labs
+    kind: authority
+    severity: high
+    incident: "Strict ULG Dogfooding & Same-Viewport-Volume Mandate (Rule 6): Accessing Material Physics, Organic Chemistry, and Bio Lab simulations, visualizations, and controls inside Workshop must run ULG's real canonical WebGPU engines directly inside Workshop's single #ws-canvas 3D viewport volume via createWorkshopScaleLabController + createWorkshopInVolumeRenderer (shared GPUDevice, 40-OOM floating-origin camera/vp, shared depth24plus, live dock controls/telemetry/plots) with deterministic scale activation (resolveWorkshopScaleLabRecommendation), ZERO iframes, ZERO suite switching, and strict zero-innerHTML DOM construction."
+    config:
+      name: "createWorkshopScaleLabController"
+    decision:
+      path: "src/demos/workshopScaleLabController.js"
+    forbidden_override:
+      pattern: "innerHTML\\s*=|createElement\\(['\"]iframe"

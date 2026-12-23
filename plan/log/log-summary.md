@@ -10,6 +10,43 @@ preserving.
 
 ## 2026-12-22
 
+- Propagated **EM/MHD currents and magnetic field lines across all active
+  Schroeder (`SS`) Field Tree levels (`L0..L_k`)** and integrated **Material
+  Physics, Organic Chemistry, and Bio Lab simulations, visualizations, and
+  controls natively inside Workshop's single `#ws-canvas` 3D viewport volume**
+  (`unifiedMhdPlasmaEmGpu.js`, `workshopMultiphysicsGpu.js`,
+  `ulgWorkshopRenderer.js`, `workshopInVolumeRenderer.js`,
+  `workshopScaleLabController.js`, `ulgWorkshopDemo.js`, `workshop.html`,
+  `tests/workshopSsEmLinesAndEmbeddedLabs.{test,native.test}.mjs`,
+  `.icc/architecture-model.yaml` — local feature branch
+  `feat/workshop-ss-em-lines-and-embedded-labs`, strict publication hold active):
+  - Added `VOXEL_EM_OUTER_SS_WGSL` (`em_outer_clear_a`, `em_outer_a_rb`,
+    `em_outer_eval_b`) to solve vector potential `A` and `B = curl(A)` across
+    outer Schroeder levels `L1..L_k`, upgraded `em_trace_field_lines` to bind
+    `SchroederTreeMeta` with multi-level sampling and camera/tree-adaptive
+    seeding (`<= 2` storage buffers, `@workgroup_size(64)`), and added
+    Metal-safe ellipsoidal outer-shell volumetric fade (`1.0 - smoothstep(0.68,
+    0.99, r_ellip)`). Proved on live headless Vulkan that `u235-critical-drop`
+    carries real non-zero `|B| > 1e-4 T` and `|J|` across `>= 2` outer levels
+    (`>= 14 m` span) while `U-238` control stays strictly `0 T / 0 A/m²`.
+  - Retired the initial iframe approach per user direction and built
+    `workshopInVolumeRenderer.js` + `workshopScaleLabController.js` (strict
+    zero-iframe, zero-`innerHTML`) to run ULG's real canonical Material Physics
+    (Nuclear Fission, Alpha TDSE, Dirac–KS Orbitals, Crystal MD, 3D LLG Spin),
+    Organic Chemistry (19 modes incl. Sulflower Bearing, `π-MO`, QEq ESP, 128²
+    BZ/Frank/RAF RD fields), and Bio Lab (14 modes incl. 3D SDF Vivarium,
+    cutaway Protocell Vesicle, Protein Folding, XNA, HH, Turing + 2K cells)
+    directly inside Workshop's shared `#ws-canvas` render pass and 40-OOM
+    floating-origin coordinate volume with live right-dock controls, telemetry,
+    and 2D scientific plots (`Labs` dock tab) across Dark and Paper Light themes.
+  - Verified **5/5** live headless Vulkan Workshop suites (`XID_OOM=0`,
+    `REAL_HEADLESS_CHROME=0`), direct rAF `canvas.toDataURL()` visual renders
+    across all 8 views, full host `npm test` (`0` failures), `npm run build`,
+    and `.icc/architecture-model.yaml` invariants
+    `workshop-ss-multilevel-em-propagation-and-fieldlines` &
+    `workshop-in-volume-scale-labs`. See
+    [`plan/log/detail/feat--workshop-ss-em-lines-and-embedded-labs.md`](detail/feat--workshop-ss-em-lines-and-embedded-labs.md).
+
 - Fixed **all 8 EM/MHD blockers preventing emergent first-principles fusion
   ignition** in ULG Workshop and added a **3D GPU EM Field Lines toggle** (`B` /
   `J` / `B+J` RK2 streamlines + polarity chevrons) inside the shared EM

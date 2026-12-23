@@ -176,15 +176,16 @@
       .right-dock[data-mode="simulate"] .drawer-hdr { order: -5; }
       .right-dock[data-mode="simulate"] #right-dock-tabs { order: -4; }
       .right-dock[data-mode="simulate"] #card-law-graph,
-      .right-dock[data-mode="simulate"] #card-em-sensor { order: -3; }
+      .right-dock[data-mode="simulate"] #card-em-sensor,
+      .right-dock[data-mode="simulate"] #card-scale-lab { order: -3; }
       .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
       .right-dock[data-mode="simulate"] #card-tools { order: -1; }
       .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
       .right-dock[data-mode="simulate"] #card-eshkol-live-law { order: 1; }
       .dock-tabs {
-        display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex-shrink: 0;
+        display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; flex-shrink: 0;
       }
-      .dock-tabs .btn { font-size: 10px; padding: 4px 5px; min-height: 26px; }
+      .dock-tabs .btn { font-size: 9.5px; padding: 4px 3px; min-height: 26px; gap: 3px; }
       .ulg-em-widget { display: flex; flex-direction: column; gap: 6px; }
       .ulg-em-head {
         display: flex; justify-content: space-between; align-items: center; gap: 6px;
@@ -617,9 +618,13 @@
         display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
       }
       #ws-canvas:active { cursor: grabbing; }
-      .hud-bar {
+      .hud-stack {
         position: absolute; left: 10px; top: 10px; right: 10px;
-        display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; z-index: 10;
+        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+        pointer-events: none; z-index: 23;
+      }
+      .hud-bar {
+        display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; width: 100%;
       }
       .hud-chip {
         background: rgba(7, 13, 20, 0.78); border: 1px solid var(--border);
@@ -696,6 +701,42 @@
       .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
       .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
       .scale-regime-btn { padding: 3px 2px !important; font-size: 9.5px !important; min-height: 22px !important; }
+      .ws-scale-lab-strip {
+        display: flex; flex-direction: column; gap: 4px;
+        padding-top: 4px; border-top: 1px dashed var(--border);
+      }
+      .ws-scale-lab-hdr {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 9.5px; font-weight: 800; color: var(--cyan); letter-spacing: 0.03em;
+      }
+      .ws-scale-lab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ws-scale-lab-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+      .ws-scale-lab-chip {
+        padding: 3px 6px !important; font-size: 9.5px !important; min-height: 23px !important;
+      }
+      .ws-viewport-lab-strip {
+        pointer-events: auto; max-width: 100%;
+        display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.92); border: 1px solid var(--cyan);
+        border-radius: 8px; padding: 4px 8px; backdrop-filter: blur(6px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      }
+      .ws-vlab-label {
+        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800; color: var(--cyan);
+        white-space: nowrap;
+      }
+      .ws-vlab-btn { padding: 3px 7px !important; font-size: 10px !important; min-height: 24px !important; }
+      .ws-slab-dom-row .btn { padding: 4px 3px !important; font-size: 9.5px !important; min-height: 26px !important; }
+      .ws-scale-lab-plot {
+        width: 100%; height: 112px; display: block;
+        border-radius: 6px; border: 1px solid var(--border);
+        background: #050b14;
+      }
+      html[data-ulg-theme="paper-light"] .ws-viewport-lab-strip,
+      html[data-ulg-theme="paper"] .ws-viewport-lab-strip,
+      html[data-ulg-theme-mode="light"] .ws-viewport-lab-strip {
+        background: rgba(255, 254, 250, 0.94);
+      }
       .ws-marquee-box {
         position: absolute;
         pointer-events: none;
@@ -987,6 +1028,9 @@
         .right-dock { right: 0; }
         .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
         .cam-zoom-pad { bottom: 134px; z-index: 24; }
+        .ws-viewport-lab-strip { padding: 4px 6px; gap: 4px; }
+        .ws-lab-topbar { padding: 4px 6px; gap: 4px; }
+        .ws-lab-ctx-pill { display: none; }
         .ws-law-modal, .ws-mp-modal { width: 98vw; height: 94dvh; border-radius: 8px; }
         .ws-law-modal-body { grid-template-columns: 1fr; grid-template-rows: 1fr 220px; }
         .ws-law-detail-pane { border-left: none; border-top: 1px solid var(--border); }
@@ -994,7 +1038,7 @@
         .ws-mp-stats-grid { grid-template-columns: repeat(2, 1fr); }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-DDUXCpCh.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-DLdGPNcn.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
   </head>
   <body>
@@ -1017,6 +1061,7 @@
             <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
             <button id="btn-deploy-to-world" class="btn primary" type="button">🚀 Deploy to World</button>
           </div>
+          <button id="btn-workshop-labs" class="btn cyan" type="button" aria-pressed="false" title="Toggle In-Volume ULG Scale Labs (Material Physics, Organic Chemistry, Bio Lab) rendered directly inside Workshop's 3D viewport volume">🧪 Labs</button>
           <button id="btn-open-law-graph" class="btn" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws</button>
           <button id="btn-workshop-mp" class="btn cyan" type="button" aria-pressed="false" title="PeerCompute Multiplayer Workbench &amp; GPU Compute Pool">🌐 Multi</button>
           <button id="btn-workshop-xr" class="btn cyan" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
@@ -1071,6 +1116,10 @@
               <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
               <button id="btn-scale-focus" class="btn" type="button" style="padding:2px 7px;min-height:22px;font-size:10px;" title="Focus camera onto current Schroeder scale">Focus Scale</button>
             </div>
+            <div id="ws-scale-lab-strip" class="ws-scale-lab-strip" aria-label="In-Volume Scale-Matched ULG Simulation Labs"></div>
+            <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Automatically render Material Physics, Organic Chemistry, or Bio Lab directly inside Workshop's 3D viewport volume when zooming to matching scales">
+              <input id="chk-scale-auto-lab" type="checkbox" checked /> Auto-activate in-volume lab by scale
+            </label>
           </section>
 
           <section class="card">
@@ -1154,15 +1203,18 @@
           <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
             <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
           </div>
-          <div class="hud-bar">
-            <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
-            <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
-            <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
-            <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
-            <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
-            <div id="hud-fps" class="hud-chip">READY</div>
-            <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
-            <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
+          <div class="hud-stack">
+            <div class="hud-bar">
+              <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
+              <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
+              <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
+              <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
+              <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
+              <div id="hud-fps" class="hud-chip">READY</div>
+              <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
+              <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
+            </div>
+            <div id="ws-viewport-lab-strip" class="ws-viewport-lab-strip hidden" role="toolbar" aria-label="Scale-Matched ULG Simulation Suite"></div>
           </div>
           <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
             <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
@@ -1202,10 +1254,15 @@
             <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
           </div>
           <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Inspector View">
-            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Inspector</button>
-            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Law Graph</span><span id="tab-law-count" class="badge">0/12</span></button>
+            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Inspect</button>
+            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
             <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
+            <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
           </div>
+          <section id="card-scale-lab" class="card hidden" role="tabpanel" aria-label="In-Volume Scale Lab Controls and Telemetry">
+            <h3><span>🧪 In-Volume Scale Lab</span><span id="scale-lab-card-badge" class="badge">OFF</span></h3>
+            <div id="workshop-scale-lab-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </section>
           <section id="card-em-sensor" class="card hidden" role="tabpanel" aria-label="Full-Spectrum EM Sensor Stack">
             <h3><span>🌈 Full-Spectrum EM Sensor</span><span id="em-card-badge" class="badge">VIS</span></h3>
             <div id="workshop-em-sensor-mount"></div>

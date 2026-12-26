@@ -8,6 +8,13 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-26
+
+- Fixed **1 km `u235-critical-drop` Schroeder level flicker, opaque cyan/dark-teal EM dome, and multi-km shockwave whiteout** (`workshopMultiphysicsGpu.js`, `unifiedMhdPlasmaEmGpu.js`, `ulgWorkshopRenderer.js`, `tests/workshopCriticalMassExcursion.native.test.mjs`, `.icc/architecture-model.yaml` — local feature branch `fix/workshop-critical-drop-1km-flicker`, strict publication hold active):
+  - Fixed inverted Schroeder level retirement hysteresis in `reduce_workshop_metrics` (now inspecting `L_{max-1}`'s 2-cell boundary shell) and `retireCoarsestLevel()` (proper deadband below spawn thresholds, `radStillNeedsOuter`, `idleEpochs >= 32`), decoupled Compton `empRadiusM` from `outerSpanEmp`, and fixed numeric `nPing` -> `'A'`/`'B'` binding in `mkComptonBg`.
+  - Eliminated opaque dark-teal EM absorption mud in Human Visible `Auto` mode via coarse-level `em_vol_scale`, constant-hue luminous EM scattering, lab-scale scoping of non-thermal `j_mag` glow (`dx <= 0.55 m` in Visible Auto while keeping `EM` overlay, `21 cm Radio`, and 3D EM Field Lines live across all levels), and multi-km fluid/shockwave optical normalization (`dx > 1.0 m`, bit-identical `1.0` at lab scales) with tightened `0.55 * dx` raymarching.
+  - Verified on real 200-step `capturePng()` WebGPU videos at `8.5 km` and `2.6 km` (`maxDiffRgb` `61.65 -> 0.1997`, `nLvDrops = []`, `retireCount = 0`), **5/5** sequential headless Vulkan Workshop suites (`XID_OOM=0`, incl. new Section `7a` multi-km regression check), full host `npm test` (`6,367 pass / 0 fail`), `npm run build` (`54M dist/`, `0` AI/WASM bloat), and 2 new `.icc/architecture-model.yaml` incident invariants. See [`plan/log/detail/fix--workshop-critical-drop-1km-flicker.md`](detail/fix--workshop-critical-drop-1km-flicker.md).
+
 ## 2026-12-22
 
 - Propagated **EM/MHD currents and magnetic field lines across all active

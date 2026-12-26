@@ -485,6 +485,64 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       }
       const finalTel = window.__ulgWorkshop.getTelemetry();
       const totalFissionEnergyJ = Number(finalTel?.totalFissionEnergyJ) || 0;
+      // 7a. Multi-km zoomed-out visual continuity & Schroeder hysteresis stability check across steps 111..145:
+      //     Guarantees zero L11<->L12 retirement/respawn ping-pong flicker AND zero opaque cyan/dark-teal
+      //     EM box entombing the 1 km blast viewport in Human Visible Auto mode!
+      const savedCamBeforeKm = window.__ulgWorkshop.getCamera();
+      window.__ulgWorkshop.setCamera({ target: [0, 200, 0], distance: 8500, yaw: 0.08, pitch: 0.45 });
+      const kmCvs = document.createElement('canvas');
+      kmCvs.width = 160;
+      kmCvs.height = 100;
+      const kmCtx = kmCvs.getContext('2d');
+      let prevKmPixels = null;
+      let prevKmLevels = Number(finalTel?.schroederTree?.activeLevelCount) || 1;
+      let kmLevelDrops = 0;
+      let kmMaxFrameDiffRgb = 0;
+      let kmMaxCyanMeanG = 0;
+      let kmMaxCyanMeanB = 0;
+      let kmRetireCount = 0;
+      for (let kf = 0; kf < 35; kf += 1) {
+        const kTel = await window.__ulgWorkshop.stepOnce(1);
+        const curLv = Number(kTel?.schroederTree?.activeLevelCount) || 1;
+        kmRetireCount = Math.max(kmRetireCount, Number(kTel?.schroederTree?.retirementCount) || 0);
+        if (curLv < prevKmLevels) kmLevelDrops += 1;
+        prevKmLevels = curLv;
+        const pngUrl = window.__ulgWorkshop.capturePng();
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = pngUrl;
+        });
+        kmCtx.drawImage(img, 0, 0, 160, 100);
+        const px = kmCtx.getImageData(0, 0, 160, 100).data;
+        let sumG = 0;
+        let sumB = 0;
+        let diffSum = 0;
+        const nPx = 160 * 100;
+        for (let p = 0; p < px.length; p += 4) {
+          sumG += px[p + 1];
+          sumB += px[p + 2];
+          if (prevKmPixels) {
+            diffSum += Math.abs(px[p] - prevKmPixels[p])
+              + Math.abs(px[p + 1] - prevKmPixels[p + 1])
+              + Math.abs(px[p + 2] - prevKmPixels[p + 2]);
+          }
+        }
+        kmMaxCyanMeanG = Math.max(kmMaxCyanMeanG, sumG / nPx);
+        kmMaxCyanMeanB = Math.max(kmMaxCyanMeanB, sumB / nPx);
+        if (prevKmPixels) {
+          kmMaxFrameDiffRgb = Math.max(kmMaxFrameDiffRgb, diffSum / (nPx * 3));
+        }
+        prevKmPixels = new Uint8ClampedArray(px);
+      }
+      // Restore exact pre-check camera framing before wheel zoom-out check
+      window.__ulgWorkshop.setCamera({
+        target: savedCamBeforeKm.target,
+        distance: savedCamBeforeKm.distance,
+        yaw: savedCamBeforeKm.yaw,
+        pitch: savedCamBeforeKm.pitch
+      });
       // Verify extended wheel zoom-out past old 12 m limit!
       const canvas = document.getElementById('ws-canvas');
       const camBefore = window.__ulgWorkshop.getCamera();
@@ -542,10 +600,24 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         minFinestDxM,
         maxCoarsestDxM,
         endFinestDxM,
-        endCoarsestDxM
+        endCoarsestDxM,
+        kmLevelDrops,
+        kmRetireCount,
+        kmMaxFrameDiffRgb: +kmMaxFrameDiffRgb.toFixed(3),
+        kmMaxCyanMeanG: +kmMaxCyanMeanG.toFixed(1),
+        kmMaxCyanMeanB: +kmMaxCyanMeanB.toFixed(1)
       };
     });
     console.log('WORKSHOP_CRITICAL_MASS_LIVE_UI=' + JSON.stringify(liveUiRun));
+    assert.equal(liveUiRun.kmLevelDrops, 0, `Multi-km Schroeder levels must never retire/respawn ping-pong during active blast (drops=${liveUiRun.kmLevelDrops}, retires=${liveUiRun.kmRetireCount})`);
+    assert.ok(
+      liveUiRun.kmMaxFrameDiffRgb < 3.5,
+      `Multi-km zoomed-out render must remain temporally smooth with zero dome/box flicker (maxFrameDiffRgb=${liveUiRun.kmMaxFrameDiffRgb})`
+    );
+    assert.ok(
+      liveUiRun.kmMaxCyanMeanG < 110.0 && liveUiRun.kmMaxCyanMeanB < 120.0,
+      `Human Visible Auto mode must not entomb the 1 km viewport in an opaque cyan EM dome (meanG=${liveUiRun.kmMaxCyanMeanG}, meanB=${liveUiRun.kmMaxCyanMeanB})`
+    );
     assert.equal(liveUiRun.id, 'u235-critical-drop');
     assert.equal(liveUiRun.startMode, 'build');
     assert.ok(liveUiRun.partCount >= 100, `u235-critical-drop must include core props plus 100m..2km test-range buildings & cars (got ${liveUiRun.partCount})`);

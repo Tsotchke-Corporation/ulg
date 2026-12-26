@@ -1239,18 +1239,19 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
     var sigma_v = 0.0;
 
     if (!behind_wall) {
-      // 1. Live 3D EM |J|, |B| -> Radio / Synchrotron + Plasma UV/X-Ray/Gamma
+      // 1. Live 3D EM |J|, |B| -> Radio / Synchrotron + Plasma UV/X-Ray/Gamma (column-depth scaled across SS levels)
       if (mode == 0u || mode == 1u) {
+        let em_vol_scale_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 0.5) * 1.6);
         if (j_mag > 10.0) {
           let jf_v = clamp(log(1.0 + j_mag * 0.004) * 0.58, 0.0, 1.5);
           rad_v += jf_v;
           vis_v += vec3<f32>(0.06, 0.72, 1.35) * jf_v * 0.5;
-          sigma_v += jf_v * 0.42;
+          sigma_v += jf_v * 0.42 * em_vol_scale_v;
         }
         if (b_mag > 0.015) {
           let bf_v = clamp(b_mag * 0.82, 0.0, 1.35);
           rad_v += bf_v;
-          sigma_v += bf_v * 0.28;
+          sigma_v += bf_v * 0.28 * em_vol_scale_v;
         }
       }
       // 2. Live 3D Fluid Temperature (even invisible warm air/steam plumes > T_amb + 14 K glow in Thermal/JWST IR!)
@@ -1282,10 +1283,11 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
         }
         // Compressible blast shockwave front compression heating & synchrotron ionization
         if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
-          let p_ov_v = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.6);
+          let vol_scale_sh_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 1.80);
+          let p_ov_v = clamp(log(p_fl / p_amb) * 0.45, 0.0, 1.5);
           t_emit_v = max(t_emit_v, max(t_fl, 420.0));
           rad_v += p_ov_v * 0.35;
-          sigma_v += p_ov_v * 0.24 * w_fl * vol_scale_v;
+          sigma_v += p_ov_v * 0.16 * w_fl * vol_scale_sh_v;
         }
       }
     }
@@ -1345,33 +1347,44 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
   }
 
   // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance, m^-1 Beer-Lambert extinction)
+  //    Scale optical depth across coarse Schroeder levels (1.0 at lab conductor scale dx <= 0.5 m) and keep
+  //    luminous emission hue constant as |J| weakens (prevents opaque dark-teal absorption mud at multi-km scale!).
+  //    In Human Visible Auto mode (mode == 0u), ambient-air EMP drift currents on coarse outer Schroeder levels
+  //    (dx > 0.55 m) are optically invisible to the eye (visible light comes from incandescent fireball plasma,
+  //    fusion Bremsstrahlung, water Cherenkov, and N2+ fluorescence); explicit EM Fields overlay (mode == 1u),
+  //    21 cm Radio EM Sensor, or 3D EM Field Lines visualize |J| & |B| cleanly across all Schroeder levels!
+  let em_vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 0.5) * 1.6);
   if (mode == 0u || mode == 1u) {
-    if (j_mag > 15.0) {
+    let show_j_vis = (mode == 1u) || (ld.domain_max.w <= 0.55);
+    if (show_j_vis && j_mag > 15.0) {
       let jf = clamp(log(1.0 + j_mag * 0.002) * 0.35, 0.0, 1.0);
-      let s_j = jf * 0.34;
-      emit += vec3<f32>(0.06, 0.72, 1.35) * jf * s_j;
+      let s_j = jf * jf * 0.34 * em_vol_scale;
+      emit += vec3<f32>(0.08, 0.78, 1.48) * s_j;
       sigma_t += s_j;
     }
     if (mode == 1u && b_mag > 0.04) {
       let bf = clamp(b_mag * 0.45, 0.0, 1.0);
-      let s_b = bf * 0.22;
-      emit += vec3<f32>(0.42, 0.14, 1.15) * bf * s_b;
+      let s_b = bf * bf * 0.22 * em_vol_scale;
+      emit += vec3<f32>(0.46, 0.18, 1.22) * s_b;
       sigma_t += s_b;
     }
     if (p_ne > 1.0e18 && p_ti > 500.0) {
       let pf = clamp(p_ti / 12000.0, 0.05, 1.5);
-      let s_p = pf * 0.85;
+      let s_p = pf * 0.85 * em_vol_scale;
       emit += vec3<f32>(1.65, 0.24, 1.15) * pf * s_p;
       sigma_t += s_p;
     }
   }
 
   // 2. Fluid Fireball Plasma, Billowing Smoke/Aerosol Mushroom Plume, Shockwave Front, Combustion & Steam
-  //    Preserve rich, opaque, 3D-sculpted column optical depth across coarse multi-km Schroeder levels
-  //    (strictly 1.0 for all L0..L3 lab levels dx <= 1.0 m; gentle 0.12 column attenuation at multi-km scales
-  //    so giant cumulus mushroom clouds stay crisp, luminous, and self-shadowed with zero floor-grid bleed!)
+  //    Preserve bit-exact 1.0 optical depth on all lab levels (dx <= 1.0 m) while normalizing coarse multi-km
+  //    Schroeder raymarch steps (ds = 0.75 * dx up to 224 m) so translucent shockwaves stay crystal-clear
+  //    and giant rising mushroom clouds remain richly sculpted, luminous, and self-shadowed instead of flat fog!
   let t_amb = max(200.0, ss_tree.ambient.y);
-  let vol_scale = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
+  let dx_excess = max(0.0, ld.domain_max.w - 1.0);
+  let vol_scale = 1.0 / (1.0 + dx_excess * 0.42);
+  let vol_scale_sm = 1.0 / (1.0 + dx_excess * 0.55);
+  let vol_scale_sh = 1.0 / (1.0 + dx_excess * 1.80);
   if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
     if (t_fl > 680.0) {
       // Incandescent blackbody fireball / hot rising plasma torus
@@ -1392,7 +1405,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
     // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
     if (rho_aer > 0.0006) {
       let aer_n = smoothstep(0.0006, 0.006, rho_aer);
-      let s_sm = clamp(aer_n * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale;
+      let s_sm = clamp(aer_n * sqrt(aer_n) * 0.36 + rho_aer * 14.0, 0.0, 2.6) * w_fl * vol_scale_sm;
       let is_light_bg = fr.light_dir.w > 0.5;
       let sun_dir = normalize(fr.light_dir.xyz);
       let step_b = max(0.22, ld.domain_max.w);
@@ -1414,19 +1427,20 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
           let sfc = fluid_cells[sidx];
           if (sfc.prim.w > 0.5) {
             let ra_s = max(0.0, sfc.aux.y);
-            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.12);
-            tau_sun += (smoothstep(0.0006, 0.006, ra_s) * 0.65 + ra_s * 22.0) * s_vol * tap_ds[st];
+            let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.18);
+            let ra_n = smoothstep(0.0006, 0.006, ra_s);
+            tau_sun += (ra_n * sqrt(ra_n) * 0.62 + ra_s * 22.0) * s_vol * tap_ds[st];
           }
         }
       }
       let sun_trans = exp(-tau_sun);
-      let stem_col = select(vec3<f32>(0.07, 0.07, 0.08), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
-      let cap_col = select(vec3<f32>(0.95, 0.90, 0.83), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
-      let lit_smoke = mix(stem_col, cap_col, clamp(0.06 + 0.94 * sun_trans, 0.0, 1.0));
-      // Warm incandescent orange-gold inner glow when heated by the core fireball (600-6000 K) without bleaching to chalk!
-      let ember_f = smoothstep(520.0, 2600.0, t_fl);
-      let bb_ember = blackbody_plasma_lin(clamp(t_fl, 950.0, 4600.0)) * (1.10 + 0.85 * ember_f);
-      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.88);
+      let stem_col = select(vec3<f32>(0.05, 0.05, 0.06), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
+      let cap_col = select(vec3<f32>(0.96, 0.90, 0.82), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
+      let lit_smoke = mix(stem_col, cap_col, clamp(0.05 + 0.95 * sun_trans, 0.0, 1.0));
+      // Warm incandescent orange-gold inner glow when heated by the core fireball (440-4600 K) without bleaching to chalk!
+      let ember_f = smoothstep(440.0, 2200.0, t_fl);
+      let bb_ember = blackbody_plasma_lin(clamp(t_fl, 950.0, 4600.0)) * (1.15 + 0.90 * ember_f);
+      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92);
       emit += smoke_rad * s_sm;
       sigma_t += s_sm;
     }
@@ -1440,7 +1454,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
       sigma_t += s_s;
     } else if (is_wilson) {
       let wf = clamp((p_amb * 0.82 - p_fl) / (0.28 * p_amb), 0.0, 1.0);
-      let s_w = wf * 0.42 * w_fl * vol_scale;
+      let s_w = wf * 0.42 * w_fl * vol_scale_sh;
       emit += vec3<f32>(0.90, 0.95, 1.00) * s_w;
       sigma_t += s_w;
     } else if (eos_mode == 0u && rho_h2o > 25.0 && z_fl <= 0.25 && t_fl <= 370.0) {
@@ -1455,10 +1469,10 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
 
     // Translucent compressible blast shockwave shell (P > 1.25 * P_amb in open air!)
     if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
-      let p_over = clamp(log(p_fl / p_amb) * 0.58, 0.0, 1.8);
+      let p_over = clamp(log(p_fl / p_amb) * 0.45, 0.0, 1.5);
       let warm = clamp((t_fl - 360.0) / 720.0, 0.0, 1.0);
       let sh_col = mix(vec3<f32>(0.78, 0.92, 1.22), vec3<f32>(2.40, 1.28, 0.42), warm);
-      let s_sh = p_over * 0.24 * w_fl * vol_scale;
+      let s_sh = p_over * 0.16 * w_fl * vol_scale_sh;
       emit += sh_col * (0.85 + 0.85 * p_over) * s_sh;
       sigma_t += s_sh;
     }
@@ -1539,14 +1553,14 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
   // Jiménez (2014) per-pixel interleaved gradient noise start jitter eliminates coarse-voxel raymarch slicing bands!
   let ign = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
   let lv_init = schroeder_find_finest_level(ro + rd * tmin, active_levels);
-  let ds_init = min(max(0.05, ss_tree.levels[lv_init].domain_max.w * 0.75), ray_len);
-  var t = min(tmax, tmin + ds_init * ign * 0.85);
+  let ds_init = min(max(0.05, ss_tree.levels[lv_init].domain_max.w * 0.55), ray_len);
+  var t = min(tmax, tmin + ds_init * ign * 0.95);
   var accum = vec3<f32>(0.0);
   var trans = 1.0;
 
-  // Exact O(log R) Schroeder Tree hierarchical raymarch: each nested dyadic level steps at 0.75 * dx_level
-  // (0.11 m crisp steps inside the core stem & fireball, scaling smoothly 2x per outer level across 512+ m
-  // WITHOUT inflating step size inside the core when outer levels expand to hundreds of meters!)
+  // Exact O(log R) Schroeder Tree hierarchical raymarch: each nested dyadic level steps at 0.55 * dx_level
+  // (0.08 m crisp steps inside the core stem & fireball, scaling smoothly 2x per outer level across 512+ m
+  // WITHOUT inflating step size inside the core or introducing coarse slicing ribs!)
   for (var s = 0u; s < 128u; s = s + 1u) {
     if (t >= tmax || trans < 0.03) { break; }
     let p_cur = ro + rd * t;
@@ -1554,7 +1568,7 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
     let ld = ss_tree.levels[lv];
     let rem_steps = f32(128u - s);
     let ds_cover = (tmax - t) / rem_steps;
-    let ds_level = max(0.05, ld.domain_max.w * 0.75);
+    let ds_level = max(0.05, ld.domain_max.w * 0.55);
     let ds = min(select(ds_level, max(ds_level, ds_cover), lv >= 3u), tmax - t);
     let p = ro + rd * (t + 0.5 * ds);
     let behind_wall = is_xray_pen && ((t + 0.5 * ds) > t_scene_hit);

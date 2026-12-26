@@ -1340,6 +1340,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
     let dvol = ld.spacing.x * ld.spacing.y * ld.spacing.z;
     let has_child = ld.child_min.w > 0.5;
     let is_outer = (lv + 1u == active_levels);
+    let is_prev_outer = (active_levels >= 2u) && (lv + 2u == active_levels);
     let is_finest = (lv == 0u);
 
     for (var ci = tid; ci < ccnt; ci = ci + 64u) {
@@ -1421,6 +1422,13 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
             ann_max_aer = max(ann_max_aer, aer_c);
           }
         }
+        // Protect parent retirement hysteresis: any wave still lighting up L_{max-1}'s 2-cell boundary
+        // shell MUST keep ann_max_* active so L_max never retires and immediately respawns next step!
+        if (is_prev_outer && in_outer_shell) {
+          ann_max_p = max(ann_max_p, fc.prim.x);
+          ann_max_t = max(ann_max_t, fc.prim.y);
+          ann_max_aer = max(ann_max_aer, max(0.0, fc.aux.y));
+        }
         if (is_finest) {
           let p_rat = max(0.0, fc.prim.x / p_amb - 1.0);
           let t_exc = max(0.0, fc.prim.y - t_amb) * 0.0025;
@@ -1449,6 +1457,9 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
         if (!in_child) {
           ann_max_phi = max(ann_max_phi, phi_tot);
         }
+      }
+      if (is_prev_outer && in_outer_shell) {
+        ann_max_phi = max(ann_max_phi, nc.phi_p.x + nc.phi_p.y);
       }
     }
   }
@@ -4123,14 +4134,23 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           schroederFieldTree.spawnCoarserLevel({ pAmbPa: ambP, tAmbK: dynEnv.ambientTempK });
           gridExpansionCount = schroederFieldTree.expansionCount;
         } else if (schroederFieldTree.activeLevelCount > 1 && coarsest.globalLevel > scaleChart.globalBaseLevel) {
-          const outerQuiet = annMaxP < Math.max(ambP * 1.06, ambP + 4.0e3)
-            && annMaxPhi < 1.0e14
-            && annMaxT < dynEnv.ambientTempK + 80.0
-            && annMaxAer < 0.005
+          // Strict 2.5x+ hysteresis deadband + prevOuter fireball & boundary guard: mathematically prevents
+          // L_k from retiring while L_{k-1} would immediately re-trigger spawnCoarserLevel() on the next step!
+          const prevOuterSpanX = prevOuter ? (prevOuter.domainMaxM[0] - prevOuter.domainMinM[0]) : 0;
+          const radStillNeedsOuter = Boolean(
+            liveRadFireballParams
+            && prevOuterSpanX > 0
+            && (liveRadFireballParams.rRadM * 3.6 > prevOuterSpanX * 0.48)
+          );
+          const outerQuiet = !radStillNeedsOuter
+            && annMaxP < Math.max(ambP * 1.018, ambP + 1.8e3)
+            && annMaxPhi < 5.0e13
+            && annMaxT < dynEnv.ambientTempK + 30.0
+            && annMaxAer < 0.0005
             && !bodiesOutsidePrevOuter;
           if (outerQuiet) {
             coarsest.idleEpochs += 1;
-            if (coarsest.idleEpochs >= 16) {
+            if (coarsest.idleEpochs >= 32) {
               schroederFieldTree.retireCoarsestLevel();
             }
           } else {
@@ -4240,7 +4260,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       const livePromptPowerW = Math.max(stepFissW, radFireballState.active ? (radFireballState.lastStepPowerW || 0) : 0);
       const liveIonizedPlasma = mArr[9] > 4500.0 && dynEnv.ambientPressurePa > 100.0;
       const empTriggeredNow = Boolean(livePromptPowerW > 1.0e5 || radFireballState.active || liveIonizedPlasma);
-      if (emOp && (compiled.activePhysics.em || empTriggeredNow)) {
+      if (emOp && (compiled.activePhysics.em || empTriggeredNow || emDynamicActive)) {
         if (!emDynamicActive && empTriggeredNow) {
           emDynamicActive = true;
         }
@@ -4249,19 +4269,26 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         } else if (liveIonizedPlasma) {
           emWakeReason = 'spitzer-plasma-mhd';
         }
-        if (typeof emOp.setActive === 'function') emOp.setActive(true);
-        if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: true });
-        if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: true });
+        if (compiled.activePhysics.em || empTriggeredNow) {
+          if (typeof emOp.setActive === 'function') emOp.setActive(true);
+          if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: true });
+          if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: true });
+        }
         if (typeof emOp.setEmpState === 'function') {
           const empOrigin = liveRadFireballParams
             ? [liveRadFireballParams.cx, liveRadFireballParams.cy, liveRadFireballParams.cz]
             : (radFireballState.triggered ? radFireballState.origin : hotPos);
-          const outerSpanEmp = treeSummary ? Math.max(0, treeSummary.outerSpanM || 0) : 0;
-          const empRadiusM = Math.max(
-            0.55,
-            radFireballState.active ? radFireballState.rRadM : 1.25,
-            (radFireballState.triggered || liveIonizedPlasma) && outerSpanEmp > 4.0 ? Math.min(outerSpanEmp * 0.42, 4000.0) : 0
-          );
+          // Physical prompt-gamma Compton deposition scale (sea-level air mean free path ~260 m scaled by
+          // 1/rho_atm + live Taylor-Sedov ionized fireball radius) — strictly independent of Schroeder level
+          // count so spawning/retiring L_k NEVER artificially inflates or flickers physical EM fields!
+          const rhoAtmRatio = Math.max(0.05, dynEnv.rhoAtmKgM3 / 1.177);
+          const gammaMfpM = Math.min(1200.0, 260.0 / rhoAtmRatio);
+          const physEmpRadiusM = radFireballState.active
+            ? Math.max(1.25, radFireballState.rRadM * 1.6)
+            : (radFireballState.triggered && liveIonizedPlasma
+              ? Math.min(gammaMfpM, Math.max(1.25, radFireballState.rRadM * 1.25))
+              : 1.25);
+          const empRadiusM = Math.max(0.55, physEmpRadiusM);
           const bEarthT = Math.max(
             0,
             Number(compiled.environment?.geomagneticFieldT) || (dynEnv.ambientPressurePa > 1000.0 ? 5.0e-5 : 0.0)
@@ -4270,7 +4297,7 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
             active: empTriggeredNow,
             origin: empOrigin,
             radiusM: empRadiusM,
-            powerW: Math.max(livePromptPowerW, radFireballState.triggered && liveIonizedPlasma ? 1.0e9 : 0),
+            powerW: empTriggeredNow ? Math.max(livePromptPowerW, radFireballState.triggered && liveIonizedPlasma ? 1.0e9 : 0) : 0,
             bEarthT,
             floorY: dynEnv.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6
           });

@@ -1683,3 +1683,25 @@ invariants:
       path: "src/demos/workshopScaleLabController.js"
     forbidden_override:
       pattern: "innerHTML\\s*=|createElement\\(['\"]iframe"
+
+  - id: workshop-ss-level-hysteresis-and-physical-emp-scale
+    kind: authority
+    severity: critical
+    incident: "Schroeder Field Tree retirement previously oscillated between L11 (3584 m) and L12 (7168 m) on multi-km supercritical excursions because outerQuiet had inverted hysteresis thresholds (P < 1.06 vs spawn > 1.045, aer < 0.005 vs spawn > 0.0015), ignored active radiative fireball & L_{max-1} boundary shell activity in reduce_workshop_metrics, and inflated empRadiusM to outerSpanEmp * 0.42 whenever a coarser level spawned. Must guard outerQuiet with L_{max-1} boundary reduction, strict >=2.5x hysteresis deadbands, and fireball span keep-alive, and derive empRadiusM purely from physical prompt-gamma attenuation and live fireball radius independent of Schroeder level count."
+    config:
+      name: "reduce_workshop_metrics"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "outerSpanEmp\\s*\\*\\s*0\\.42|annMaxAer\\s*<\\s*0\\.005"
+
+  - id: workshop-volumetric-visible-em-column-scaling
+    kind: authority
+    severity: critical
+    incident: "Multi-km Workshop volumetric rendering previously entombed the 1 km blast viewport in an opaque cyan/dark-teal dome because schroeder_sample_level rendered ambient-air j_mag > 15 A/m^2 in Human Visible Auto mode with unscaled extinction (s_j = jf * 0.34, giving tau > 3..76 across 224 m coarse steps and darkening to opaque mud-teal at weak currents). Must normalize EM volumetric extinction by coarse cell size (em_vol_scale), keep luminous hue constant without dark absorption mud, and restrict non-thermal j_mag visualization in Human Visible Auto mode to lab conductor scale while preserving explicit EM overlay, 21 cm Radio EM Sensor, and 3D EM Field Lines across all Schroeder levels."
+    config:
+      name: "schroeder_sample_level"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+    forbidden_override:
+      pattern: "let\\s+s_j\\s*=\\s*jf\\s*\\*\\s*0\\.34;"

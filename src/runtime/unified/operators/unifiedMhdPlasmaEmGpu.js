@@ -3178,7 +3178,7 @@ function createSolidVoxelEmOperator(world, {
   const mkComptonBg = (fPing, nPing, slotIdx = 0) => {
     const tree = world.schroederFieldTree;
     const fBuf = tree ? tree.getLevelFluidBinding(slotIdx, fPing) : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
-    const nBuf = tree ? tree.getLevelNeutronBinding(slotIdx, nPing) : { buffer: nPing === 0 ? world.neutronBufA : world.neutronBufB };
+    const nBuf = tree ? tree.getLevelNeutronBinding(slotIdx, nPing === 0 ? 'A' : 'B') : { buffer: nPing === 0 ? world.neutronBufA : world.neutronBufB };
     return device.createBindGroup({
       layout: comptonBgl,
       entries: [

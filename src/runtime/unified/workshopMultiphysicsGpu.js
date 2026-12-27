@@ -83,6 +83,7 @@ import {
   WORKSHOP_SUB_FLOATS,
   compileWorkshopAssembly,
   eulerDegToQuat,
+  extractIcfEmittersAndEmFromParts,
   quatRotateVec
 } from './workshopAssemblyCompiler.js';
 import {
@@ -290,7 +291,7 @@ fn enthalpy_to_body_state(h_in: f32, cp_m: f32, t_melt: f32, t_boil: f32, dh_fus
   let h_liq0 = h_sol + dh_fus;
   let h_liq1 = cp_m * t_boil + dh_fus;
   let h_vap0 = h_liq1 + dh_vap;
-  let h_max = h_vap0 + cp_m * max(1000.0, 250000.0 - t_boil);
+  let h_max = h_vap0 + cp_m * max(1000.0, 3.0e9 - t_boil);
   let h = clamp(h_in, cp_m * 1.8, h_max);
   if (h <= h_sol) {
     return vec2<f32>(max(1.8, h / cp_m), 0.0);
@@ -304,7 +305,7 @@ fn enthalpy_to_body_state(h_in: f32, cp_m: f32, t_melt: f32, t_boil: f32, dh_fus
   if (h < h_vap0) {
     return vec2<f32>(t_boil, 1.0 + clamp((h - h_liq1) / dh_vap, 0.0, 1.0));
   }
-  return vec2<f32>(min(250000.0, t_boil + (h - h_vap0) / cp_m), 2.0);
+  return vec2<f32>(min(3.0e9, t_boil + (h - h_vap0) / cp_m), 2.0);
 }
 
 @compute @workgroup_size(64)
@@ -416,12 +417,13 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rad_k = select(0.65, 0.95, is_plasma_emit) * WS_SIGMA_SB * area_est * cryoshield * sb_scale_fac;
   var q_rad_eff = 0.0;
   if (t_star > t_amb) {
+    let t_sb = min(t_star, 5.0e5);
     let min_c_th = select(50.0, 1.0e-14, is_astro_chart);
     let alpha_sb = rad_k / max(min_c_th, mass_th * cp_m);
-    let t3_term = 3.0 * alpha_sb * (t_star * t_star * t_star) * dt;
-    let t_rad = max(t_amb, t_star * pow(1.0 + t3_term, -0.33333333));
-    let q_rad_exact = (mass_th * cp_m * max(0.0, t_star - t_rad)) / dt;
-    let q_rad_lin = rad_k * (t_star * t_star * t_star * t_star - t_amb * t_amb * t_amb * t_amb);
+    let t3_term = 3.0 * alpha_sb * (t_sb * t_sb * t_sb) * dt;
+    let t_rad = max(t_amb, t_sb * pow(1.0 + t3_term, -0.33333333));
+    let q_rad_exact = (mass_th * cp_m * max(0.0, t_sb - t_rad)) / dt;
+    let q_rad_lin = rad_k * (t_sb * t_sb * t_sb * t_sb - t_amb * t_amb * t_amb * t_amb);
     q_rad_eff = min(q_rad_exact, q_rad_lin);
   }
 
@@ -513,9 +515,11 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   var P = (b.lin_mom_drag.xyz + f_tot * dt) * lin_damp;
   var L = (b.ang_mom_drag.xyz + tau_tot * dt) * ang_damp;
 
+  let v_prev = length(b.lin_mom_drag.xyz / m);
+  let v_lim = clamp(max(65.0, v_prev * 1.02), 65.0, 5.0e6);
   var v = P / m;
   let v_spd = length(v);
-  if (v_spd > 65.0) { v = v * (65.0 / v_spd); P = v * m; }
+  if (v_spd > v_lim) { v = v * (v_lim / v_spd); P = v * m; }
 
   let min_inv_I = select(1.0e-5, 1.0e-22, u.hydro_star1.z > 10.0);
   let inv_I = vec3<f32>(1.0) / max(b.inertia_r.xyz, vec3<f32>(min_inv_I));
@@ -539,6 +543,90 @@ fn predict_bodies_se3(@builtin(global_invocation_id) gid: vec3<u32>) {
   prev_bodies[bi * 4u + 2u] = vec4<f32>(v, q_rad_emit);
   prev_bodies[bi * 4u + 3u] = vec4<f32>(w, st_next.x);
   bodies[bi] = b;
+}
+
+// Race-free swept continuous hypervelocity kinetic impact shock (>= 2000 m/s):
+// zero effect on normal lab/reactor/criticality contacts (< 2000 m/s); conserves
+// linear momentum & converts 0.5 * m_eff * v_close^2 directly into Stefan enthalpy!
+@compute @workgroup_size(64)
+fn ppf_hypervelocity_impact_shock(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let bi = gid.x;
+  let bcnt = u.counts.x;
+  if (bi >= bcnt) { return; }
+  var ba = bodies[bi];
+  if (!is_dynamic_body(ba)) { return; }
+  let ma = ba.pos_m.w;
+  let va = prev_bodies[bi * 4u + 2u].xyz;
+  let pos0_a = prev_bodies[bi * 4u + 0u].xyz;
+  let ra = max(0.005, abs(prev_bodies[bi * 4u + 0u].w));
+  let dt = max(1.0e-5, u.domain_min.w);
+
+  let va_spd = length(va);
+  var hit_any = false;
+  var best_t = 2.0;
+  var v_cm_hit = va;
+  var e_shock_a = 0.0;
+  for (var bj = 0u; bj < bcnt; bj = bj + 1u) {
+    if (bj == bi) { continue; }
+    let bb_m = bodies[bj].pos_m.w;
+    let vb = prev_bodies[bj * 4u + 2u].xyz;
+    let vb_spd = length(vb);
+    if (va_spd < 2000.0 && vb_spd < 2000.0) { continue; }
+    let pos0_b = prev_bodies[bj * 4u + 0u].xyz;
+    let rb_signed = prev_bodies[bj * 4u + 0u].w;
+    if (rb_signed == 0.0) { continue; }
+    let rb = max(0.005, abs(rb_signed));
+    let dp0 = pos0_a - pos0_b;
+    let dv = va - vb;
+    if (dot(dp0, dv) >= 0.0) { continue; }
+    let dv_dt = dv * dt;
+    let denom = dot(dv_dt, dv_dt);
+    let t_hit = select(0.0, clamp(-dot(dp0, dv_dt) / denom, 0.0, 1.0), denom > 1.0e-12);
+    let d_min = length(dp0 + dv_dt * t_hit);
+    let r_hit = (ra + rb) * 1.05;
+    let dt_half = select(0.0, sqrt(max(0.0, r_hit * r_hit - d_min * d_min) / denom), denom > 1.0e-12);
+    let t_contact = max(0.0, t_hit - dt_half);
+    if (d_min <= r_hit && t_contact < best_t) {
+      let dp0_len = length(dp0);
+      let n_ax = select(dv / max(1.0e-6, length(dv)), dp0 / dp0_len, dp0_len > 1.0e-6);
+      let v_close = max(0.0, -dot(dv, n_ax));
+      if (v_close >= 2000.0) {
+        best_t = t_contact;
+        hit_any = true;
+        if (bb_m > 0.0) {
+          let m_tot = ma + bb_m;
+          v_cm_hit = (ma * va + bb_m * vb) / m_tot;
+          let m_eff = (ma * bb_m) / m_tot;
+          e_shock_a = 0.5 * m_eff * v_close * v_close * (bb_m / m_tot);
+        } else {
+          v_cm_hit = vec3<f32>(0.0);
+          e_shock_a = 0.5 * ma * v_close * v_close;
+        }
+      }
+    }
+  }
+  if (!hit_any) { return; }
+
+  let mid = min(u.counts.z - 1u, u32(round(ba.info.z)));
+  let mrow = mats[mid];
+  let cp_m = max(120.0, mrow.thermo.z);
+  let t_melt = max(250.0, mrow.thermo.x);
+  let t_boil = max(t_melt + 100.0, mrow.thermo.y);
+  let dh_fus = max(1.0e4, mrow.phase.x);
+  let dh_vap = max(2.0e5, mrow.phase.y);
+  let mass_th = max(0.01, ba.thermo.z);
+  let h_cur = body_state_to_enthalpy(ba.thermo.x, ba.thermo.w, cp_m, t_melt, t_boil, dh_fus, dh_vap);
+  let st_hit = enthalpy_to_body_state(h_cur + e_shock_a / mass_th, cp_m, t_melt, t_boil, dh_fus, dh_vap);
+  let p_hit = pos0_a + va * (dt * best_t);
+  ba.pos_m = vec4<f32>(p_hit + v_cm_hit * (dt * (1.0 - best_t)), ma);
+  ba.lin_mom_drag = vec4<f32>(v_cm_hit * ma, ba.lin_mom_drag.w);
+  ba.thermo.x = max(ba.thermo.x, st_hit.x);
+  ba.thermo.w = max(ba.thermo.w, st_hit.y);
+  prev_bodies[bi * 4u + 0u] = vec4<f32>(p_hit, prev_bodies[bi * 4u + 0u].w);
+  prev_bodies[bi * 4u + 2u].x = v_cm_hit.x;
+  prev_bodies[bi * 4u + 2u].y = v_cm_hit.y;
+  prev_bodies[bi * 4u + 2u].z = v_cm_hit.z;
+  bodies[bi] = ba;
 }
 
 // Race-free 1st-Law Stefan-Boltzmann View-Factor Radiative Exchange between bodies!
@@ -1357,17 +1445,18 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
       let b_m = length(ec.b_psi.xyz);
       max_j = max(max_j, j_m);
       max_b = max(max_b, b_m);
-      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.z < 1.0e24 && ec.te_ti.y > 100.0 && ec.te_ti.y < 2.0e5 && ec.te_ti.w > 0.5) {
-        let fcode = u32(round(clamp(ec.te_ti.w, 0.0, 2000000.0)));
+      var p_fus_cell = 0.0;
+      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.z < 1.0e25 && ec.te_ti.y > 100.0 && ec.te_ti.y < 4.0e5 && ec.te_ti.w > 0.5) {
+        let fcode = u32(round(clamp(ec.te_ti.w, 0.0, 16777215.0)));
         let xd = f32(fcode & 127u) * 0.01;
         let xt = f32((fcode >> 7u) & 127u) * 0.01;
         let xh3 = f32((fcode >> 14u) & 127u) * 0.01;
+        let x_pb_r = f32((fcode >> 21u) & 7u) / 140.0;
         let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.001, 1.0e3);
         let nd20 = ne20 * xd;
         let nt20 = ne20 * xt;
         let nh320 = ne20 * xh3;
         let ti_kev_r = ec.te_ti.y * 1.0e-3;
-        var p_fus_cell = 0.0;
         if (nd20 > 1.0e-5 && nt20 > 1.0e-5) {
           let sv22_dt = clamp(bosch_hale_dt_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
           p_fus_cell += (nd20 * nt20) * sv22_dt * 2.81983e6;
@@ -1382,8 +1471,32 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
           let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
           p_fus_cell += (nd20 * nh320) * sv22_h3 * 2.93999e6;
         }
-        sum_fus += p_fus_cell * dvol;
+        if (nt20 > 1.0e-5) {
+          let sv22_tt = clamp(bosch_hale_tt_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += 0.5 * (nt20 * nt20) * sv22_tt * 1.81046e6;
+        }
+        if (nh320 > 1.0e-5) {
+          let sv22_h3h3 = clamp(bosch_hale_he3he3_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += 0.5 * (nh320 * nh320) * sv22_h3h3 * 2.06040e6;
+        }
+        if (x_pb_r > 1.0e-5 && ti_kev_r >= 2.0) {
+          let sv22_pb = clamp(nevins_swain_pb11_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
+          p_fus_cell += (ne20 * ne20 * x_pb_r) * sv22_pb * 1.39069e6;
+        }
       }
+      var p_fus_substep = 0.0;
+      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.w > 0.5 && ec.b_psi.w > 0.0 && ec.b_psi.w < 1.0e29) {
+        let fcode_s = u32(round(clamp(ec.te_ti.w, 0.0, 16777215.0)));
+        let xd_s = f32(fcode_s & 127u) * 0.01;
+        let xt_s = f32((fcode_s >> 7u) & 127u) * 0.01;
+        let j_per_n = select(
+          select(1.170e-12, 0.908e-12, xd_s < 1.0e-4 && xt_s > 1.0e-4),
+          2.818e-12,
+          xd_s > 1.0e-4 && xt_s > 1.0e-4
+        );
+        p_fus_substep = ec.b_psi.w * j_per_n;
+      }
+      sum_fus += max(p_fus_cell, p_fus_substep) * dvol;
       if (is_outer && in_outer_shell) {
         bnd_max_em = max(bnd_max_em, b_m);
       }
@@ -1940,6 +2053,7 @@ function getOrCreateWorkshopPpfPipelines(device) {
       bglPpfSolve, bglReduce, bglBlastFsi
     },
     predictSe3: mkPipe(mPpfPred, 'predict_bodies_se3', bglPpfPred),
+    hypervelocityShock: mkPipe(mPpfPred, 'ppf_hypervelocity_impact_shock', bglPpfPred),
     exchangeRadHeat: mkPipe(mPpfPred, 'exchange_radiative_heat', bglPpfPred),
     meshFloor: mkPipe(mMeshFloor, 'mesh_ppf_floor_verts', bglMeshFloor),
     meshVertMesh: mkPipe(mMeshVert, 'mesh_ppf_vertex_mesh', bglMeshVert),
@@ -2798,7 +2912,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
   // Canonical GPU 3D Radiation-Hydrodynamics & Inertial Confinement Fusion operator
   // (`radiation-hydro-icf@1`), strictly sharing `world.eshkolTableBuf` & `eshkolReceiptBuf`!
-  const icfCfg = compiled.activePhysics.icfRadiationHydro ? compiled.icfHydroConfig : null;
+  let icfCfg = compiled.activePhysics.icfRadiationHydro ? compiled.icfHydroConfig : null;
+  let icfDynamicWake = false;
+  let icfWasDynamic = false;
   let icfHydroEngine = icfCfg
     ? createRadiationHydroFusionOperatorWebGpu(device, {
       particleCount: 4096,
@@ -3016,11 +3132,16 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
   let resetEpoch = 0;
   let gridExpansionCount = 0;
   let totalFissionEnergyJ = 0;
+  let totalFusionEnergyJ = 0;
   let peakFissionPowerSeenW = 0;
+  let peakFusionPowerSeenW = 0;
   let peakKeffSeen = 0;
   let emDynamicActive = Boolean(compiled.activePhysics.em);
+  let nucDynamicActive = Boolean(compiled.activePhysics.neutronics);
+  let fvmDynamicActive = Boolean(compiled.activePhysics.fluid);
+  let plasmaDynamicActive = Boolean(compiled.activePhysics.plasma);
   let emWakeReason = compiled.activePhysics.em
-    ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : 'static-sources')
+    ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : (compiled.activePhysics.hasThermalPlasmaInit ? 'thermal-plasma-ionization' : 'static-sources'))
     : '';
   const radFireballState = {
     active: false,
@@ -3073,57 +3194,43 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     matCount: compiled.materialBank.count
   }));
 
-  // Star Spec Dormant-Law Zero-Overhead: never compile unused EM/Neutronics/FVM pipelines when a law group
-  // is physically dormant (zero fissile/fertile species, zero EM/Seebeck/coil sources, zero fluid cavities).
-  // For nuclear / high-energy assemblies (`emDynamicCapable`), arm `emOp` with `active: false` (`0` GPU passes
-  // while cold/subcritical) so prompt-gamma Compton EMP + Spitzer air plasma MHD can wake dynamically on GPU!
-  const emCapable = Boolean(
-    compiled.activePhysics.em
-    || compiled.activePhysics.emDynamicCapable
-    || compiled.activePhysics.neutronics
-  );
-  const emOp = emCapable
-    ? lawGraph.registerOperator(createUnifiedMhdPlasmaEmOperator(world, {
-      useSolidVoxels: true,
-      bodiesBuf,
-      eshkolReceiptBuf,
-      pcgIters: 80,
-      vecPotSweeps: 20,
-      enableEshkolClosures: eshkolClosuresEnabled,
-      active: Boolean(compiled.activePhysics.em),
-      after: [rasterOp.id]
-    }))
-    : null;
+  // Zero compile-time lock-outs: arm ALL canonical UnifiedLawGraph operators unconditionally.
+  // Dormant operators execute 0 GPU compute passes while `active === false` and wake strictly
+  // from live GPU physical state!
+  const emOp = lawGraph.registerOperator(createUnifiedMhdPlasmaEmOperator(world, {
+    useSolidVoxels: true,
+    bodiesBuf,
+    eshkolReceiptBuf,
+    pcgIters: 80,
+    vecPotSweeps: 20,
+    enableEshkolClosures: eshkolClosuresEnabled,
+    active: Boolean(compiled.activePhysics.em),
+    after: [rasterOp.id]
+  }));
 
-  const nucOp = compiled.activePhysics.neutronics
-    ? lawGraph.registerOperator(createMultigroupNeutronicsOperator(world, {
-      useSolidVoxels: true,
-      // Liquid-moderated domains have ~1.4:1 solid/water diffusivity contrast (10 RB-SOR sweeps converges cleanly);
-      // dry-air/vacuum fast-spectrum metallic assemblies have ~36:1 diffusivity jump across metal-air boundaries (12 sweeps).
-      sorSweeps: compiled.activePhysics.h2o ? 10 : 12,
-      sorOmega: 1.35,
-      chartScaleM,
-      timeScaleS,
-      active: true,
-      after: [rasterOp.id]
-    }))
-    : null;
+  const nucOp = lawGraph.registerOperator(createMultigroupNeutronicsOperator(world, {
+    useSolidVoxels: true,
+    sorSweeps: compiled.activePhysics.h2o ? 10 : 12,
+    sorOmega: 1.35,
+    chartScaleM,
+    timeScaleS,
+    active: Boolean(compiled.activePhysics.neutronics),
+    after: [rasterOp.id]
+  }));
 
-  const fvmAfter = [rasterOp.id, ...(emOp ? [emOp.id] : []), ...(nucOp ? [nucOp.id] : [])];
-  const fvmOp = compiled.activePhysics.fluid
-    ? lawGraph.registerOperator(createCompressibleMultiphaseFvmOperator(world, {
-      useSolidVoxels: true,
-      bodiesBuf,
-      eshkolReceiptBuf,
-      cflAcousticCap: compiled.eosMode === 0 ? 480.0 : 450.0,
-      enableEshkolClosures: eshkolClosuresEnabled,
-      emCouplingActive: Boolean(compiled.activePhysics.em),
-      active: true,
-      after: fvmAfter
-    }))
-    : null;
+  const fvmAfter = [rasterOp.id, emOp.id, nucOp.id];
+  const fvmOp = lawGraph.registerOperator(createCompressibleMultiphaseFvmOperator(world, {
+    useSolidVoxels: true,
+    bodiesBuf,
+    eshkolReceiptBuf,
+    cflAcousticCap: compiled.eosMode === 0 ? 480.0 : 450.0,
+    enableEshkolClosures: eshkolClosuresEnabled,
+    emCouplingActive: Boolean(compiled.activePhysics.em),
+    active: Boolean(compiled.activePhysics.fluid),
+    after: fvmAfter
+  }));
 
-  const chemAfter = [rasterOp.id, ...(emOp ? [emOp.id] : []), ...(fvmOp ? [fvmOp.id] : [])];
+  const chemAfter = [rasterOp.id, emOp.id, fvmOp.id];
   const chemOp = lawGraph.registerOperator(createGate2ChemistryOperator(world, {
     materialKeys: compiled.materialBank.keys,
     includeFuelCombustion: compiled.activePhysics.fuelAir,
@@ -3223,6 +3330,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       const pass = encoder.beginComputePass({ label: `${label}-mesh-ppf` });
       for (let s = 0; s < activeSubsteps; s += 1) {
         pass.setPipeline(pipelines.predictSe3);
+        pass.setBindGroup(0, bgPpfPred);
+        pass.dispatchWorkgroups(wgBodies);
+        pass.setPipeline(pipelines.hypervelocityShock);
         pass.setBindGroup(0, bgPpfPred);
         pass.dispatchWorkgroups(wgBodies);
         pass.setPipeline(pipelines.exchangeRadHeat);
@@ -3532,6 +3642,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       nucFissionPowerW: 0,
       nucPeakKInf: 0,
       totalFissionEnergyJ: 0,
+      totalFusionEnergyJ: 0,
+      peakFusionPowerSeenW: 0,
       gridDomainMinM: toSiPos(rawGridMin),
       gridDomainMaxM: toSiPos(rawGridMax),
       gridExpansionCount: 0,
@@ -3541,7 +3653,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       contactCount: 0,
       totalHeatPowerW: 0,
       activePhysics: compiled.activePhysics,
-      activePhysicsLive: Object.freeze({ ...compiled.activePhysics, em: Boolean(compiled.activePhysics.em) }),
+      activePhysicsLive: Object.freeze({
+        ...compiled.activePhysics,
+        em: Boolean(compiled.activePhysics.em),
+        neutronics: Boolean(compiled.activePhysics.neutronics),
+        fluid: Boolean(compiled.activePhysics.fluid),
+        plasma: Boolean(compiled.activePhysics.plasma),
+        icfRadiationHydro: Boolean(compiled.activePhysics.icfRadiationHydro)
+      }),
       eshkolReceipt: null,
       mpm: mpmOp.getTelemetry(),
       chemistry: chemOp.getTelemetry(),
@@ -3752,16 +3871,40 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
 
     // 1E. Canonical 3D X-Ray Radiation-Hydrodynamics & Eshkol Bosch-Hale ICF (`radiation-hydro-icf@1`)
     if (icfHydroEngine && icfCfg) {
+      if (compiled.bodyCount > 0 && lastTelemetry?.bodies) {
+        const liveByOrig = new Map();
+        const origByBody = new Map();
+        for (let si = 0; si < compiled.subPrims.length; si += 1) {
+          const sp = compiled.subPrims[si];
+          if (sp && Number.isInteger(sp.origPartIndex)) origByBody.set(sp.origPartIndex, sp.bodyIdx);
+        }
+        for (let i = 0; i < compiled.assembly.parts.length; i += 1) {
+          const bIdx = origByBody.get(i);
+          if (Number.isInteger(bIdx) && lastTelemetry.bodies[bIdx]) {
+            liveByOrig.set(i, lastTelemetry.bodies[bIdx]);
+          }
+        }
+        const excludeSet = new Set();
+        if (Number.isInteger(icfCfg.targetOrigPartIndex)) excludeSet.add(icfCfg.targetOrigPartIndex);
+        const liveCom = lastIcfTelemetry?.liveComSiM || icfCfg.originM;
+        const liveE = extractIcfEmittersAndEmFromParts(compiled.assembly.parts, compiled.materialBank, liveCom, {
+          excludeOrigIndices: excludeSet,
+          liveBodiesByOrigIdx: liveByOrig
+        });
+        icfHydroEngine.updateEmitters(liveE.emittersSi, liveCom);
+        icfHydroEngine.updateExternalEm(liveE.externalEm);
+      }
       const safeIcfDtS = Math.max(1e-12, Math.min(1e-4, reqDtS));
       lastIcfTelemetry = await icfHydroEngine.step({
         dt: safeIcfDtS,
         readTelemetry: readTelemetry || stepCount === 0
       });
       if (disposed || stepEpoch !== resetEpoch) return lastTelemetry;
-      // On nanosecond/sub-10µs ICF timescales with static laser-heated hohlraum boundary emitters
-      // (or bare capsule), advance the true nanosecond physical clock directly without running
-      // mismatched 100 µs lab-scale rigid radiative cooling or MPM solid-melt sweeps!
-      if (compiled.bodyCount === 0 || (safeIcfDtS < 1e-5 && !hasDynamicRigidBody && compiled.continuumParts.length === 0)) {
+      // Only take the fast sub-10us ICF-only path when user Torch/interact isn't actively heating emitters
+      if (
+        interaction.mode === 0
+        && (compiled.bodyCount === 0 || (safeIcfDtS < 1e-5 && !hasDynamicRigidBody && compiled.continuumParts.length === 0))
+      ) {
         simTimeS += safeIcfDtS;
         stepCount += 1;
         const icfT = lastIcfTelemetry;
@@ -3773,6 +3916,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           emDynamicActive = true;
           emWakeReason = icfWakeTag;
         }
+        const liveFusIcf = icfT?.fusionPowerW || 0;
+        if (liveFusIcf > peakFusionPowerSeenW) peakFusionPowerSeenW = liveFusIcf;
+        totalFusionEnergyJ = Math.max(totalFusionEnergyJ, icfT?.totalFusionEnergyJ || 0);
+        if (liveFusIcf > 1.0) plasmaDynamicActive = true;
         lastTelemetry = {
           ...lastTelemetry,
           simTimeS,
@@ -3783,13 +3930,19 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           emPeakJ: icfT?.emPeakJ || 0,
           emPeakBT: icfT?.emPeakBT || 0,
           emMagEnergyJ: icfT?.magEnergyJ || 0,
-          emActiveLive: Boolean(compiled.activePhysics.em || icfMhdOn),
+          emActiveLive: Boolean(compiled.activePhysics.em || icfMhdOn || emDynamicActive),
           emWakeReason: icfMhdOn ? icfWakeTag : emWakeReason,
           activePhysicsLive: Object.freeze({
             ...compiled.activePhysics,
-            em: Boolean(compiled.activePhysics.em || icfMhdOn)
+            em: Boolean(compiled.activePhysics.em || icfMhdOn || emDynamicActive),
+            neutronics: Boolean(compiled.activePhysics.neutronics || nucDynamicActive),
+            fluid: Boolean(compiled.activePhysics.fluid || fvmDynamicActive),
+            plasma: Boolean(compiled.activePhysics.plasma || plasmaDynamicActive),
+            icfRadiationHydro: Boolean(compiled.activePhysics.icfRadiationHydro || icfDynamicWake)
           }),
-          fusionPowerW: icfT?.fusionPowerW || 0,
+          fusionPowerW: liveFusIcf,
+          totalFusionEnergyJ,
+          peakFusionPowerSeenW,
           fvmPeakPressurePa: Math.max(dynEnv.ambientPressurePa, icfT?.peakPressurePa || 0),
           fvmPeakTempK: Math.max(dynEnv.ambientTempK, icfT?.coreTempK || 0),
           eshkolReceipt: icfT?.eshkolReceipt || lastTelemetry.eshkolReceipt,
@@ -3928,21 +4081,22 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       const annMaxT = Number.isFinite(mArr[39]) ? mArr[39] : dynEnv.ambientTempK;
       const rawFissW = Number.isFinite(mArr[13]) ? Math.max(0, mArr[13]) : 0;
       const stepFissW = rawFissW * (isIdentityChart ? 1.0 : (scaleChart.massScaleKg || 1.0));
+      const rawFusW = Number.isFinite(mArr[7]) ? Math.max(0, mArr[7]) : 0;
+      const stepFusW = Math.max(rawFusW, lastIcfTelemetry?.fusionPowerW || 0);
       totalFissionEnergyJ += stepFissW * (safeDtFrame * timeScaleS);
+      totalFusionEnergyJ += rawFusW * (safeDtFrame * timeScaleS);
       if (stepFissW > peakFissionPowerSeenW) peakFissionPowerSeenW = stepFissW;
+      if (stepFusW > peakFusionPowerSeenW) peakFusionPowerSeenW = stepFusW;
       if (Number.isFinite(mArr[14]) && mArr[14] > peakKeffSeen) peakKeffSeen = mArr[14];
 
-      // Conserved Bethe-Tait Radiative Plasma Fireball Reservoir for prompt-supercritical open-air metallic excursions:
-      // strictly triggered ONLY from live GPU physical state (k_eff > 1.0065, open dry air > 1 kPa, > 1 GW prompt
-      // excursion flash-vaporizing fissile mass > 1 kg — strictly 0 on subcritical assemblies, U-238, water-moderated
-      // reactors, and all non-nuclear machines; 100% dt-consistent, translation-invariant, and label-free!).
+      // Conserved Bethe-Tait Radiative Plasma Fireball Reservoir for prompt-supercritical open-air
+      // fission OR multi-GW thermonuclear fusion excursions (strictly 0 on subcritical/U-238/cold/contained!)
       const hasContainedMachinePre = Boolean(
         compiled.activePhysics.h2o || compiled.activePhysics.fuelAir || compiled.activePhysics.plasma
       );
       const canAccumFissileCore = !hasContainedMachinePre
         && dynEnv.ambientPressurePa > 1000.0
-        && peakFissionPowerSeenW > 1.0e9
-        && peakKeffSeen > 1.0065
+        && ((peakFissionPowerSeenW > 1.0e9 && peakKeffSeen > 1.0065) || peakFusionPowerSeenW > 1.0e9)
         && (!radFireballState.triggered || (simTimeS - radFireballState.detTimeS) <= 0.12);
       if (canAccumFissileCore) {
         const matList = compiled.materialBank?.materials || [];
@@ -3973,8 +4127,6 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           }
         }
         if (addMass > 1.0) {
-          // Physical fast-spectrum prompt-supercritical disassembly burnup (~1-3% of participating supercritical
-          // fissile mass -> ~100-350 TJ derived strictly from Gate 1 eFissJ & molarMassKgMol + live 3D k_eff!)
           const rhoP = Math.max(0.12, ((peakKeffSeen - 1.0) / Math.max(1.0, peakKeffSeen)) - 0.0065);
           const etaBt = Math.min(0.08, 0.72 * rhoP * rhoP);
           const addYieldJ = addEFissSpec * etaBt;
@@ -3990,6 +4142,18 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           radFireballState.remainingJ += addYieldJ;
           totalFissionEnergyJ += addYieldJ;
           if (!radFireballState.triggered) {
+            radFireballState.triggered = true;
+            radFireballState.active = true;
+            radFireballState.detTimeS = simTimeS;
+            radFireballState.rRadM = 16.0;
+          }
+        }
+        if (rawFusW > 1.0e9) {
+          const addFusJ = rawFusW * Math.max(1e-4, safeDtFrame * timeScaleS);
+          radFireballState.totalYieldJ += addFusJ;
+          radFireballState.remainingJ += addFusJ;
+          if (!radFireballState.triggered) {
+            radFireballState.origin = [...hotPos];
             radFireballState.triggered = true;
             radFireballState.active = true;
             radFireballState.detTimeS = simTimeS;
@@ -4252,35 +4416,35 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
           chartOriginM[1] + rawDomMax[1] * chartScaleM,
           chartOriginM[2] + rawDomMax[2] * chartScaleM
         ];
-      // Dynamic first-principles EM/MHD wake controller (zero preset/material-name checks):
-      // wakes `emOp` strictly when live GPU physical state exhibits a prompt nuclear excursion
-      // (Karzas-Latter prompt-gamma Compton electron recoil EMP) or thermally ionized air plasma
-      // (T > 4,500 K Spitzer conductivity in atmosphere). Remains strictly dormant (0 GPU passes,
-      // 0 T, 0 A/m^2) on cold, subcritical, or non-fissile controls!
+      // Dynamic first-principles runtime law wake controller (zero compile-time lock-outs):
+      // wakes EM/MHD, 2-group neutronics, compressible FVM, and ICF rad-hydro strictly from live GPU physical state!
+      const liveMaxSolidT = Math.max(mArr[3], mpmTel?.maxTempK || 0);
+      const liveMaxSpeed = mArr[1] * (isIdentityChart ? 1.0 : (scaleChart.velocityScaleMS || 1.0));
       const livePromptPowerW = Math.max(stepFissW, radFireballState.active ? (radFireballState.lastStepPowerW || 0) : 0);
       const liveIonizedPlasma = mArr[9] > 4500.0 && dynEnv.ambientPressurePa > 100.0;
-      const empTriggeredNow = Boolean(livePromptPowerW > 1.0e5 || radFireballState.active || liveIonizedPlasma);
-      if (emOp && (compiled.activePhysics.em || empTriggeredNow || emDynamicActive)) {
-        if (!emDynamicActive && empTriggeredNow) {
+      const liveSolidIonized = liveMaxSolidT > 3500.0 && (compiled.activePhysics.hasAnyFusionFuelPart || compiled.activePhysics.hasAnyBreederPart || dynEnv.ambientPressurePa > 100.0);
+      const empFieldActive = Boolean(livePromptPowerW > 1.0e5 || radFireballState.active || liveIonizedPlasma);
+      const emTriggeredNow = Boolean(empFieldActive || liveSolidIonized || liveMaxSpeed > 2000.0 || stepFusW > 1.0);
+      if (emOp && (compiled.activePhysics.em || emTriggeredNow || emDynamicActive)) {
+        if (!emDynamicActive && emTriggeredNow) {
           emDynamicActive = true;
         }
         if (radFireballState.active || livePromptPowerW > 1.0e5) {
           emWakeReason = 'compton-emp-plasma-mhd';
+        } else if (liveMaxSpeed > 2000.0) {
+          emWakeReason = 'hypervelocity-impact-plasma';
+        } else if (liveSolidIonized) {
+          emWakeReason = 'thermal-plasma-ionization';
         } else if (liveIonizedPlasma) {
           emWakeReason = 'spitzer-plasma-mhd';
         }
-        if (compiled.activePhysics.em || empTriggeredNow) {
+        if (compiled.activePhysics.em || emTriggeredNow) {
           if (typeof emOp.setActive === 'function') emOp.setActive(true);
           if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: true });
           if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: true });
         }
         if (typeof emOp.setEmpState === 'function') {
-          const empOrigin = liveRadFireballParams
-            ? [liveRadFireballParams.cx, liveRadFireballParams.cy, liveRadFireballParams.cz]
-            : (radFireballState.triggered ? radFireballState.origin : hotPos);
-          // Physical prompt-gamma Compton deposition scale (sea-level air mean free path ~260 m scaled by
-          // 1/rho_atm + live Taylor-Sedov ionized fireball radius) — strictly independent of Schroeder level
-          // count so spawning/retiring L_k NEVER artificially inflates or flickers physical EM fields!
+          const empOrigin = radFireballState.triggered ? radFireballState.origin : hotPos;
           const rhoAtmRatio = Math.max(0.05, dynEnv.rhoAtmKgM3 / 1.177);
           const gammaMfpM = Math.min(1200.0, 260.0 / rhoAtmRatio);
           const physEmpRadiusM = radFireballState.active
@@ -4294,13 +4458,103 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
             Number(compiled.environment?.geomagneticFieldT) || (dynEnv.ambientPressurePa > 1000.0 ? 5.0e-5 : 0.0)
           );
           emOp.setEmpState({
-            active: empTriggeredNow,
+            active: empFieldActive,
             origin: empOrigin,
             radiusM: empRadiusM,
-            powerW: empTriggeredNow ? Math.max(livePromptPowerW, radFireballState.triggered && liveIonizedPlasma ? 1.0e9 : 0) : 0,
+            powerW: empFieldActive ? Math.max(livePromptPowerW, radFireballState.triggered && liveIonizedPlasma ? 1.0e9 : 0) : 0,
             bEarthT,
             floorY: dynEnv.floorEnabled ? (scaleChart.floorYChart || 0.0) : -1.0e6
           });
+        }
+      }
+      // Wake 2-group neutronics dynamically on live fusion neutrons (drives 6Li breeding & U-238 fast fission!)
+      if (!nucDynamicActive && stepFusW > 1.0e3) {
+        nucDynamicActive = true;
+        if (nucOp && typeof nucOp.setActive === 'function') nucOp.setActive(true);
+      }
+      // Wake compressible FVM dynamically on intense fusion/fission/thermal ablation in atmosphere
+      if (!fvmDynamicActive && dynEnv.ambientPressurePa > 100.0 && (stepFusW > 1.0e6 || stepFissW > 1.0e6 || liveMaxSolidT > 2000.0)) {
+        fvmDynamicActive = true;
+        if (fvmOp && typeof fvmOp.setActive === 'function') fvmOp.setActive(true);
+      }
+      if (!plasmaDynamicActive && stepFusW > 1.0) {
+        plasmaDynamicActive = true;
+      }
+
+      // Lazy dynamic ICF wake for cold capsule-scale targets when surrounding emitters/coils become ionizing
+      if (!icfHydroEngine && compiled.icfCandidateParts?.length > 0) {
+        const liveByOrig = new Map();
+        const origByBody = new Map();
+        for (let si = 0; si < compiled.subPrims.length; si += 1) {
+          const sp = compiled.subPrims[si];
+          if (sp && Number.isInteger(sp.origPartIndex)) origByBody.set(sp.origPartIndex, sp.bodyIdx);
+        }
+        for (let i = 0; i < compiled.assembly.parts.length; i += 1) {
+          const bIdx = origByBody.get(i);
+          if (Number.isInteger(bIdx) && bodyStates[bIdx]) liveByOrig.set(i, bodyStates[bIdx]);
+        }
+        for (const cand of compiled.icfCandidateParts) {
+          const cBodyIdx = origByBody.get(cand.origPartIndex);
+          const cLive = Number.isInteger(cBodyIdx) ? bodyStates[cBodyIdx] : null;
+          const cPos = cLive?.pos || cand.pos;
+          const cTempK = cLive?.tempK ?? cand.tempK;
+          const excl = new Set([cand.origPartIndex]);
+          const liveDrive = extractIcfEmittersAndEmFromParts(compiled.assembly.parts, compiled.materialBank, cPos, {
+            excludeOrigIndices: excl,
+            liveBodiesByOrigIdx: liveByOrig
+          });
+          if (liveDrive.maxEmitterTempK >= 2.0e5 || cTempK >= 8000.0 || liveDrive.externalEm.hasExternalEm) {
+            icfCfg = {
+              targetOrigPartIndex: cand.origPartIndex,
+              partCount: 1,
+              totalMassKg: cand.massKg,
+              comSiM: [...cPos],
+              originM: [...cPos],
+              hydroOriginM: [...cPos],
+              hydroScaleM: cand.rEffM,
+              radiusM: cand.rEffM,
+              boundingRadiusM: cand.rEffM,
+              rho0KgM3: cand.rho0KgM3,
+              tempInitK: cTempK,
+              maxEmitterTempK: liveDrive.maxEmitterTempK,
+              hasIonizingDrive: true,
+              externalEm: liveDrive.externalEm,
+              meanIonMassAmu: cand.meanIonMassAmu,
+              avgZ: cand.avgZ,
+              fD: cand.fD,
+              fT: cand.fT,
+              fHe3: cand.fHe3,
+              isFusionFuel: cand.isFusionFuel,
+              kappaXrayM2Kg: cand.kappaXrayM2Kg,
+              emittersSi: liveDrive.emittersSi
+            };
+            icfHydroEngine = createRadiationHydroFusionOperatorWebGpu(device, {
+              particleCount: 4096,
+              radiusM: icfCfg.radiusM,
+              rho0KgM3: icfCfg.rho0KgM3,
+              tempInitK: icfCfg.tempInitK,
+              meanIonMassAmu: icfCfg.meanIonMassAmu,
+              avgZ: icfCfg.avgZ,
+              fD: icfCfg.fD,
+              fT: icfCfg.fT,
+              fHe3: icfCfg.fHe3,
+              kappaXrayM2Kg: icfCfg.kappaXrayM2Kg,
+              originM: icfCfg.originM,
+              emittersSi: icfCfg.emittersSi,
+              externalEm: icfCfg.externalEm,
+              eshkolTableBuf: world.eshkolTableBuf,
+              eshkolReceiptBuf,
+              enableEshkolClosures: eshkolClosuresEnabled,
+              label: `${label}-icf-rad-hydro-dyn`
+            });
+            lastIcfTelemetry = icfHydroEngine.getTelemetry();
+            icfDynamicWake = true;
+            icfWasDynamic = true;
+            if (Number.isInteger(cBodyIdx) && cBodyIdx >= 0 && cBodyIdx < compiled.bodyCount) {
+              device.queue.writeBuffer(bodiesBuf, (cBodyIdx * WORKSHOP_BODY_FLOATS + 25) * 4, new Float32Array([0.0]));
+            }
+            break;
+          }
         }
       }
 
@@ -4308,6 +4562,10 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       const liveEmPeakJ = Math.max(mArr[4], lastIcfTelemetry?.emPeakJ || 0);
       const liveEmPeakBT = Math.max(mArr[5], lastIcfTelemetry?.emPeakBT || 0);
       const liveEmOn = Boolean(compiled.activePhysics.em || emDynamicActive || lastIcfTelemetry?.mhdActive);
+      const liveNucOn = Boolean(compiled.activePhysics.neutronics || nucDynamicActive);
+      const liveFvmOn = Boolean(compiled.activePhysics.fluid || fvmDynamicActive);
+      const livePlasmaOn = Boolean(compiled.activePhysics.plasma || plasmaDynamicActive || stepFusW > 1.0);
+      const liveIcfOn = Boolean(compiled.activePhysics.icfRadiationHydro || icfDynamicWake);
       lastTelemetry = {
         schema: ULG_WORKSHOP_MULTIPHYSICS_SCHEMA,
         simTimeS,
@@ -4316,9 +4574,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         bodyCount: compiled.bodyCount,
         subCount: compiled.subCount,
         totalKeJ: (mArr[0] + (mpmTel?.kineticEnergyJ || 0)) * keScale,
-        maxSpeedMS: mArr[1] * (isIdentityChart ? 1.0 : (scaleChart.velocityScaleMS || 1.0)),
+        maxSpeedMS: liveMaxSpeed,
         maxOmegaRadS: mArr[2] / timeScaleS,
-        maxSolidTempK: Math.max(mArr[3], mpmTel?.maxTempK || 0),
+        maxSolidTempK: liveMaxSolidT,
         emPeakJ: liveEmPeakJ,
         emPeakBT: liveEmPeakBT,
         emMagEnergyJ: lastIcfTelemetry?.magEnergyJ || 0,
@@ -4327,7 +4585,9 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         emWakeReason: lastIcfTelemetry?.mhdActive
           ? (icfCfg?.externalEm?.hasExternalEm ? 'icf-maglif-pinch-mhd' : 'icf-biermann-mhd')
           : emWakeReason,
-        fusionPowerW: Math.max(mArr[7], lastIcfTelemetry?.fusionPowerW || 0),
+        fusionPowerW: stepFusW,
+        totalFusionEnergyJ,
+        peakFusionPowerSeenW,
         fvmPeakPressurePa: Math.max(mArr[8], lastIcfTelemetry?.peakPressurePa || 0),
         fvmPeakTempK: Math.max(mArr[9], lastIcfTelemetry?.coreTempK || 0),
         fvmCombustionPowerW: Math.max(mArr[10], chemTel?.combustionPowerW || 0),
@@ -4350,7 +4610,14 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         contactCount: Math.round(mArr[15]),
         totalHeatPowerW: mArr[16],
         activePhysics: compiled.activePhysics,
-        activePhysicsLive: Object.freeze({ ...compiled.activePhysics, em: liveEmOn }),
+        activePhysicsLive: Object.freeze({
+          ...compiled.activePhysics,
+          em: liveEmOn,
+          neutronics: liveNucOn,
+          fluid: liveFvmOn,
+          plasma: livePlasmaOn,
+          icfRadiationHydro: liveIcfOn
+        }),
         eshkolReceipt: decodeEshkolReceiptWords(rArr, { enabled: eshkolClosuresEnabled }),
         mpm: mpmTel,
         chemistry: chemTel,
@@ -4376,8 +4643,17 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       lastHydroTelemetry = selfGravHydroEngine.resetBodies(selfGravHydroSeed);
     }
     if (icfHydroEngine) {
-      lastIcfTelemetry = icfHydroEngine.reset();
+      if (icfWasDynamic) {
+        try { icfHydroEngine.dispose(); } catch {}
+        icfHydroEngine = null;
+        icfCfg = null;
+        lastIcfTelemetry = null;
+        icfWasDynamic = false;
+      } else {
+        lastIcfTelemetry = icfHydroEngine.reset();
+      }
     }
+    icfDynamicWake = false;
     if (protoDiskSession && selfGravCfg) {
       try { protoDiskSession.dispose(); } catch {}
       const pm = selfGravCfg.protoDiskMeta || {};
@@ -4426,16 +4702,25 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     }
     gridExpansionCount = 0;
     totalFissionEnergyJ = 0;
+    totalFusionEnergyJ = 0;
     peakFissionPowerSeenW = 0;
+    peakFusionPowerSeenW = 0;
     peakKeffSeen = 0;
     emDynamicActive = Boolean(compiled.activePhysics.em);
+    nucDynamicActive = Boolean(compiled.activePhysics.neutronics);
+    fvmDynamicActive = Boolean(compiled.activePhysics.fluid);
+    plasmaDynamicActive = Boolean(compiled.activePhysics.plasma);
     emWakeReason = compiled.activePhysics.em
-      ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : 'static-sources')
+      ? (compiled.activePhysics.icfRadiationHydro ? 'icf-biermann-mhd' : (compiled.activePhysics.hasThermalPlasmaInit ? 'thermal-plasma-ionization' : 'static-sources'))
       : '';
     if (emOp) {
       if (typeof emOp.setActive === 'function') emOp.setActive(Boolean(compiled.activePhysics.em));
       if (typeof emOp.setEmpState === 'function') emOp.setEmpState({ active: false, powerW: 0 });
     }
+    if (nucOp && typeof nucOp.setActive === 'function') nucOp.setActive(Boolean(compiled.activePhysics.neutronics));
+    if (fvmOp && typeof fvmOp.setActive === 'function') fvmOp.setActive(Boolean(compiled.activePhysics.fluid));
+    if (fvmOp && typeof fvmOp.setParams === 'function') fvmOp.setParams({ emCouplingActive: Boolean(compiled.activePhysics.em) });
+    if (mpmOp && typeof mpmOp.setParams === 'function') mpmOp.setParams({ emCouplingActive: Boolean(compiled.activePhysics.em) });
     radFireballState.active = false;
     radFireballState.triggered = false;
     radFireballState.detTimeS = 0;

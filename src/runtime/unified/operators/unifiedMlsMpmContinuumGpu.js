@@ -581,6 +581,9 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat = materials[mat_id];
   let t_melt = max(250.0, mat.thermo.x);
   let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
+  let b_spd_init = select(0.0, length(b.lin_mom_drag.xyz) / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
+  // Hypervelocity impact timescale (us) << thermal melt-flow timescale: let rigid swept shock collide first!
+  if (b_spd_init >= 2000.0 && b.thermo.x < 1.0e5) { return; }
   // Trigger mass-conserving rigid -> MPM transition on EITHER:
   //   (1) full Gate 1-2 thermal melting/vaporization (ready_melt), OR
   //   (2) mechanical structural collapse under supercritical blast/stress (ready_fracture: b.thermo.y <= 0.15)!
@@ -2070,8 +2073,8 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Exact reversible 3-phase Stefan enthalpy inversion (supports solid <-> liquid <-> vaporization!)
-  h_cur = clamp(h_cur + dh_total, cp_mat * 1.9, h_vap_hi + cp_mat * 12000.0);
+  // Exact reversible 3-phase Stefan enthalpy inversion (supports solid <-> liquid <-> vaporization -> plasma!)
+  h_cur = clamp(h_cur + dh_total, cp_mat * 1.9, h_vap_hi + cp_mat * 3.0e9);
   if (h_cur <= h_sol) {
     t_p = max(1.9, h_cur / cp_mat);
     phase_f = 0.0;
@@ -2085,7 +2088,7 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     t_p = t_boil;
     phase_f = 1.0 + clamp((h_cur - h_boil_lo) / dh_vap, 0.0, 1.0);
   } else {
-    t_p = min(20000.0, t_boil + (h_cur - h_vap_hi) / cp_mat);
+    t_p = min(3.0e9, t_boil + (h_cur - h_vap_hi) / cp_mat);
     phase_f = 2.0;
   }
   if (phase_f >= 0.95) {
@@ -2766,6 +2769,7 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 const MPM_COUPLE_EM_MHD_WGSL = /* wgsl */ `
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_SOLID_VOXEL_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_MPM_ABI_WGSL}
 ${MPM_PARAMS_WGSL}
@@ -2775,7 +2779,8 @@ ${MPM_PARAMS_WGSL}
 @group(0) @binding(2) var<storage, read> materials: array<UnifiedMatRow>;
 @group(0) @binding(3) var<storage, read_write> particles: array<UnifiedMpmParticle>;
 @group(0) @binding(4) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
-@group(0) @binding(5) var<storage, read> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(5) var<storage, read_write> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(6) var<storage, read> vox: array<UnifiedSolidVoxel>;
 
 @compute @workgroup_size(64)
 fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -2791,6 +2796,38 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let cidx = (u32(fz) * fgrid.dims.y + u32(fy)) * fgrid.dims.x + u32(fx);
   let ec = em_cells[cidx];
+  let t_p = max(1.9, p.c2_t.w);
+  if (t_p > 3500.0) {
+    let vc = vox[cidx];
+    let pb_p = vc.fus_ext.y * vc.fus_ext.z;
+    let has_fuel_v = (vc.fus_fuel.w > 0.0 && (vc.fus_fuel.x + vc.fus_fuel.y + vc.fus_fuel.z) > 1.0e-4) || (pb_p > 1.0e-4);
+    if (has_fuel_v) {
+      let ti_ev_p = clamp(t_p / 11604.518, 5.0, 3.0e5);
+      let ne_ref_p = select(1.0e8, vc.fus_fuel.w, vc.fus_fuel.w > 0.0);
+      let hot_b_p = smoothstep(5.0e4, 2.0e6, t_p);
+      let ne_p = mix(
+        clamp(ne_ref_p * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20),
+        clamp(ne_ref_p * 1.0e20 * 1.0e-5, 1.0e20, 5.0e22),
+        hot_b_p
+      );
+      if (ti_ev_p > ec.te_ti.y || ne_p > ec.te_ti.z) {
+        var fcode_m = ec.te_ti.w;
+        if (fcode_m < 0.5) {
+          let qd_m = u32(round(clamp(vc.fus_fuel.x, 0.0, 1.0) * 100.0));
+          let qt_m = u32(round(clamp(vc.fus_fuel.y, 0.0, 1.0) * 100.0));
+          let qh_m = u32(round(clamp(vc.fus_fuel.z, 0.0, 1.0) * 100.0));
+          let qpb_m = min(7u, u32(round(clamp(pb_p * 140.0, 0.0, 7.0))));
+          fcode_m = f32(qd_m + qt_m * 128u + qh_m * 16384u + qpb_m * 2097152u);
+        }
+        em_cells[cidx].te_ti = vec4<f32>(
+          max(ec.te_ti.x, ti_ev_p),
+          max(ec.te_ti.y, ti_ev_p),
+          max(ec.te_ti.z, ne_p),
+          fcode_m
+        );
+      }
+    }
+  }
   let j_vec = ec.j_eta.xyz;
   let j_mag = length(j_vec);
   if (j_mag <= 1.0 && ec.te_ti.z <= 1.0e16) { return; }
@@ -2799,7 +2836,6 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
   let mat = materials[mat_id];
   let rho0 = max(50.0, mat.mech.x);
-  let t_p = max(1.9, p.c2_t.w);
   var sig_eff = max(0.0, mat.em.x);
   if (t_p > 3500.0) {
     let t_ev = max(0.3, t_p / 11604.518);
@@ -2823,7 +2859,7 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cp_m = max(120.0, mat.thermo.z);
   let dt_ohm = clamp((q_ohm / (rho0 * cp_m)) * dt, 0.0, 2.5e4);
   if (dt_ohm > 0.0) {
-    let t_next = clamp(t_p + dt_ohm, 1.9, 2.0e6);
+    let t_next = clamp(t_p + dt_ohm, 1.9, 3.0e9);
     p.c2_t.w = t_next;
     let t_melt = max(250.0, mat.thermo.x);
     let t_boil = max(t_melt + 100.0, mat.thermo.y);
@@ -2897,7 +2933,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   const coupleRigidMod = hasRigidVoxelCoupling
     ? device.createShaderModule({ label: `${world.label}-mpm-couple-rigid`, code: MPM_COUPLE_RIGID_VOXELS_WGSL })
     : null;
-  const hasEmCoupling = Boolean(world.hasEm && world.emBufA);
+  const hasEmCoupling = Boolean(world.hasEm && world.emBufA && world.hasSolidVoxels && world.solidVoxelBuf);
   const gridMod = device.createShaderModule({ label: `${world.label}-mpm-grid`, code: MPM_GRID_WGSL });
   const p2gMod = device.createShaderModule({ label: `${world.label}-mpm-p2g`, code: MPM_P2G_WGSL });
   const g2pMod = device.createShaderModule({ label: `${world.label}-mpm-g2p`, code: MPM_G2P_WGSL });
@@ -3163,7 +3199,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         { binding: 2, resource: { buffer: world.materialBuf } },
         { binding: 3, resource: { buffer: world.mpmParticlesBuf } },
         { binding: 4, resource: { buffer: world.mpmMetaBuf } },
-        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } }
+        { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
+        { binding: 6, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } }
       ]
     });
     coupleEmBgEpoch = ep;
@@ -3180,7 +3217,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
           { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
           { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
         ]
       });
       const pipe = device.createComputePipeline({

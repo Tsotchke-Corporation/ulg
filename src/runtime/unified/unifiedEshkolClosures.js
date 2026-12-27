@@ -52,7 +52,7 @@ export const ULG_UNIFIED_ESHKOL_CLOSURES_SCHEMA = 'ulg.unified.eshkol-chebyshev-
 export const UNIFIED_ESHKOL_CLOSURE_GENERATION = 1;
 export const UNIFIED_ESHKOL_RECEIPT_WORDS = LAW_ENVELOPE_RECEIPT_WORDS;
 export const UNIFIED_ESHKOL_RECEIPT_BYTES = UNIFIED_ESHKOL_RECEIPT_WORDS * Uint32Array.BYTES_PER_ELEMENT;
-export const UNIFIED_ESHKOL_SRAM_CAP = 320;
+export const UNIFIED_ESHKOL_SRAM_CAP = 512;
 
 export const UNIFIED_ESHKOL_SLOTS = Object.freeze({
   IAPWS_T_DEW: 0,
@@ -62,7 +62,10 @@ export const UNIFIED_ESHKOL_SLOTS = Object.freeze({
   BOSCH_HALE_DT: 4,
   BOSCH_HALE_DDN: 5,
   BOSCH_HALE_DDP: 6,
-  BOSCH_HALE_DHE3: 7
+  BOSCH_HALE_DHE3: 7,
+  BOSCH_HALE_TT: 8,
+  BOSCH_HALE_HE3HE3: 9,
+  NEVINS_SWAIN_PB11: 10
 });
 
 const RHO_VAP_TRIPLE_H2O = 0.0048517;
@@ -85,10 +88,22 @@ const BH_DT_T_LO = 0.2;
 const BH_DT_T_HI = 100.0;
 const BH_DHE3_T_LO = 0.5;
 const BH_DHE3_T_HI = 190.0;
+const BH_TT_T_LO = 0.5;
+const BH_TT_T_HI = 250.0;
+const BH_HE3HE3_T_LO = 5.0;
+const BH_HE3HE3_T_HI = 400.0;
+const NS_PB11_T_LO = 5.0;
+const NS_PB11_T_HI = 400.0;
 const LN_BH_DT_LO = Math.log(BH_DT_T_LO) - FIT_PAD;
 const LN_BH_DT_HI = Math.log(BH_DT_T_HI) + FIT_PAD;
 const LN_BH_DHE3_LO = Math.log(BH_DHE3_T_LO) - FIT_PAD;
 const LN_BH_DHE3_HI = Math.log(BH_DHE3_T_HI) + FIT_PAD;
+const LN_BH_TT_LO = Math.log(BH_TT_T_LO) - FIT_PAD;
+const LN_BH_TT_HI = Math.log(BH_TT_T_HI) + FIT_PAD;
+const LN_BH_HE3HE3_LO = Math.log(BH_HE3HE3_T_LO) - FIT_PAD;
+const LN_BH_HE3HE3_HI = Math.log(BH_HE3HE3_T_HI) + FIT_PAD;
+const LN_NS_PB11_LO = Math.log(NS_PB11_T_LO) - FIT_PAD;
+const LN_NS_PB11_HI = Math.log(NS_PB11_T_HI) + FIT_PAD;
 
 function exactIapwsPsatAndDpDt(tK) {
   const T = Math.max(260.0, Math.min(T_CRIT_H2O_K, Number(tK)));
@@ -167,11 +182,40 @@ export function exactBoschHaleDhe3M3S(tKev) {
   return Math.max(1e-45, 5.51036e-10 * theta * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi) * 1.0e-6);
 }
 
+export function exactBoschHaleTtM3S(tKev) {
+  const T = Math.max(0.1, Number(tKev));
+  const BG = 38.45;
+  const mrc2 = 1404590.0;
+  const theta = T / Math.max(1.0e-4, 1.0 - (T * 2.2e-3) / (1.0 + T * 1.4e-2));
+  const xi = Math.cbrt((BG * BG) / (4.0 * theta));
+  return Math.max(1e-45, 5.2e-11 * theta * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi) * 1.0e-6);
+}
+
+export function exactBoschHaleHe3He3M3S(tKev) {
+  const T = Math.max(1.0, Number(tKev));
+  const BG = 153.8;
+  const mrc2 = 1404590.0;
+  const xi = Math.cbrt((BG * BG) / (4.0 * T));
+  return Math.max(1e-45, 2.8e-9 * T * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi) * 1.0e-6);
+}
+
+export function exactNevinsSwainPB11M3S(tKev) {
+  const T = Math.max(1.0, Number(tKev));
+  const BG = 150.3;
+  const mrc2 = 859526.0;
+  const xi = Math.cbrt((BG * BG) / (4.0 * T));
+  const baseCm3 = 1.6e-8 * T * Math.sqrt(xi / (mrc2 * T * T * T)) * Math.exp(-3.0 * xi);
+  const tM15 = Math.pow(T, -1.5);
+  const res1 = 5.41e-15 * tM15 * Math.exp(-148.0 / T);
+  const res2 = 1.0e-13 * tM15 * Math.exp(-620.0 / T);
+  return Math.max(1e-45, (baseCm3 + res1 + res2) * 1.0e-6);
+}
+
 let cachedBank = null;
 
 /**
- * Compile (once per JS realm) and cache all 8 certified Eshkol Chebyshev laws for
- * ULG's Unified GPU FVM (IAPWS-97) and MHD Fusion (Bosch-Hale Table IV) operators.
+ * Compile (once per JS realm) and cache all 11 certified Eshkol Chebyshev laws for
+ * ULG's Unified GPU FVM (IAPWS-97) and MHD Fusion (Bosch-Hale / Nevins-Swain) operators.
  */
 export function buildUnifiedEshkolClosureBank() {
   if (cachedBank) return cachedBank;
@@ -311,6 +355,24 @@ export function buildUnifiedEshkolClosureBank() {
     exactBoschHaleDhe3M3S,
     '(define (bosch-hale-ln-sv-dhe3 ln-t) (log (bosch-hale-dhe3 (exp ln-t))))'
   );
+  const bhTtLaw = makeBoschHaleLaw(
+    'ulg.unified.bosch-hale-ln-sv-tt',
+    BH_TT_T_LO, BH_TT_T_HI, LN_BH_TT_LO, LN_BH_TT_HI,
+    exactBoschHaleTtM3S,
+    '(define (bosch-hale-ln-sv-tt ln-t) (log (bosch-hale-tt (exp ln-t))))'
+  );
+  const bhHe3He3Law = makeBoschHaleLaw(
+    'ulg.unified.bosch-hale-ln-sv-he3he3',
+    BH_HE3HE3_T_LO, BH_HE3HE3_T_HI, LN_BH_HE3HE3_LO, LN_BH_HE3HE3_HI,
+    exactBoschHaleHe3He3M3S,
+    '(define (bosch-hale-ln-sv-he3he3 ln-t) (log (bosch-hale-he3he3 (exp ln-t))))'
+  );
+  const nsPB11Law = makeBoschHaleLaw(
+    'ulg.unified.nevins-swain-ln-sv-pb11',
+    NS_PB11_T_LO, NS_PB11_T_HI, LN_NS_PB11_LO, LN_NS_PB11_HI,
+    exactNevinsSwainPB11M3S,
+    '(define (nevins-swain-ln-sv-pb11 ln-t) (log (nevins-swain-pb11 (exp ln-t))))'
+  );
 
   const approxList = [
     approximateLaw(tDewLaw, { degrees: [14], relativeTolerance: 1e-4, composition: { H2O: 1 } }),
@@ -320,7 +382,10 @@ export function buildUnifiedEshkolClosureBank() {
     approximateLaw(bhDtLaw, { degrees: [14], relativeTolerance: 1e-4, composition: { D: 0.5, T: 0.5 } }),
     approximateLaw(bhDdnLaw, { degrees: [12], relativeTolerance: 1e-4, composition: { D: 1 } }),
     approximateLaw(bhDdpLaw, { degrees: [12], relativeTolerance: 1e-4, composition: { D: 1 } }),
-    approximateLaw(bhDhe3Law, { degrees: [14], relativeTolerance: 1e-4, composition: { D: 0.5, He3: 0.5 } })
+    approximateLaw(bhDhe3Law, { degrees: [14], relativeTolerance: 1e-4, composition: { D: 0.5, He3: 0.5 } }),
+    approximateLaw(bhTtLaw, { degrees: [16], relativeTolerance: 1e-4, composition: { T: 1 } }),
+    approximateLaw(bhHe3He3Law, { degrees: [16], relativeTolerance: 1e-4, composition: { He3: 1 } }),
+    approximateLaw(nsPB11Law, { degrees: [16], relativeTolerance: 1e-4, composition: { H: 0.5, B11: 0.5 } })
   ];
 
   const packed = packResponseFunctionsForGpu(approxList.map((a) => a.responseFunction));
@@ -342,7 +407,10 @@ export function buildUnifiedEshkolClosureBank() {
       iapwsTempK: Object.freeze([T_TRIPLE_H2O, T_CRIT_H2O_K]),
       iapwsPressurePa: Object.freeze([P_TRIPLE_H2O, P_CRIT_H2O_PA]),
       boschHaleDtKeV: Object.freeze([BH_DT_T_LO, BH_DT_T_HI]),
-      boschHaleDhe3KeV: Object.freeze([BH_DHE3_T_LO, BH_DHE3_T_HI])
+      boschHaleDhe3KeV: Object.freeze([BH_DHE3_T_LO, BH_DHE3_T_HI]),
+      boschHaleTtKeV: Object.freeze([BH_TT_T_LO, BH_TT_T_HI]),
+      boschHaleHe3He3KeV: Object.freeze([BH_HE3HE3_T_LO, BH_HE3HE3_T_HI]),
+      nevinsSwainPB11KeV: Object.freeze([NS_PB11_T_LO, NS_PB11_T_HI])
     }),
     errorBudgets: Object.freeze(approxList.map((a) => Object.freeze({
       lawId: a.lawId,
@@ -406,6 +474,9 @@ const ESHKOL_SLOT_BOSCH_DT: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DT}u;
 const ESHKOL_SLOT_BOSCH_DDN: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DDN}u;
 const ESHKOL_SLOT_BOSCH_DDP: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DDP}u;
 const ESHKOL_SLOT_BOSCH_DHE3: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DHE3}u;
+const ESHKOL_SLOT_BOSCH_TT: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_TT}u;
+const ESHKOL_SLOT_BOSCH_HE3HE3: u32 = ${UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_HE3HE3}u;
+const ESHKOL_SLOT_NEVINS_PB11: u32 = ${UNIFIED_ESHKOL_SLOTS.NEVINS_SWAIN_PB11}u;
 const ESHKOL_SRAM_CAP: u32 = ${UNIFIED_ESHKOL_SRAM_CAP}u;
 const ESHKOL_FLAT_TRIPLE_PA: f32 = ${fLatTriplePa.toFixed(4)};
 
@@ -420,15 +491,15 @@ struct EshkolLocalReceipt {
 };
 
 var<workgroup> sh_eshkol_rec: array<atomic<u32>, 7>;
-// On-chip 1.25 KB workgroup SRAM cache holding the entire 8-law Eshkol Chebyshev table
-// (loaded cooperatively by all 64 threads in 4-5 parallel reads before the single barrier!).
+// On-chip 2 KB workgroup SRAM cache holding all 11 Eshkol Chebyshev laws
+// (loaded cooperatively by all 64 threads before the single barrier!).
 var<workgroup> sh_eshkol_tbl: array<f32, ${UNIFIED_ESHKOL_SRAM_CAP}>;
-// Pre-validated per-slot descriptors computed ONCE per workgroup by threads 0..7:
+// Pre-validated per-slot descriptors computed ONCE per workgroup by threads 0..11:
 //   sh_eshkol_slot_u[s] = vec4<u32>(valid_axes, base, n0, n1)  (0u => fail-closed!)
 //   sh_eshkol_slot_f[s * 2u + 0u] = vec4<f32>(lo0, hi0, two_inv_w0, 0.0)
 //   sh_eshkol_slot_f[s * 2u + 1u] = vec4<f32>(lo1, hi1, two_inv_w1, 0.0)
-var<workgroup> sh_eshkol_slot_u: array<vec4<u32>, 8>;
-var<workgroup> sh_eshkol_slot_f: array<vec4<f32>, 16>;
+var<workgroup> sh_eshkol_slot_u: array<vec4<u32>, 12>;
+var<workgroup> sh_eshkol_slot_f: array<vec4<f32>, 24>;
 
 fn eshkol_wg_receipt_init(lidx: u32) {
   if (lidx < 7u) {
@@ -439,7 +510,7 @@ fn eshkol_wg_receipt_init(lidx: u32) {
   for (var k = lidx; k < copy_n; k = k + 64u) {
     sh_eshkol_tbl[k] = ${tableName}[k];
   }
-  if (lidx < 8u) {
+  if (lidx < 12u) {
     var su = vec4<u32>(0u);
     var sf0 = vec4<f32>(0.0);
     var sf1 = vec4<f32>(0.0);
@@ -511,7 +582,7 @@ fn eshkol_sram_clenshaw_1d(base: u32, n: u32, t: f32) -> f32 {
 
 // 1-cycle SRAM zero-stack 1-D Clenshaw evaluator (strictly fail-closed via pre-validated slot cache).
 fn eshkol_sram_eval_1d(slot: u32, x: f32) -> vec2<f32> {
-  if (slot >= 8u || !rf_finite(x)) { return vec2<f32>(0.0); }
+  if (slot >= 12u || !rf_finite(x)) { return vec2<f32>(0.0); }
   let su = sh_eshkol_slot_u[slot];
   if (su.x != 1u) { return vec2<f32>(0.0); }
   let sf = sh_eshkol_slot_f[slot * 2u];
@@ -524,7 +595,7 @@ fn eshkol_sram_eval_1d(slot: u32, x: f32) -> vec2<f32> {
 
 // 1-cycle SRAM dual Clenshaw evaluator returning vec3(value, df_dx, ok).
 fn eshkol_sram_eval_1d_diff(slot: u32, x: f32) -> vec3<f32> {
-  if (slot >= 8u || !rf_finite(x)) { return vec3<f32>(0.0); }
+  if (slot >= 12u || !rf_finite(x)) { return vec3<f32>(0.0); }
   let su = sh_eshkol_slot_u[slot];
   if (su.x != 1u) { return vec3<f32>(0.0); }
   let sf = sh_eshkol_slot_f[slot * 2u];
@@ -554,7 +625,7 @@ fn eshkol_sram_eval_1d_diff(slot: u32, x: f32) -> vec3<f32> {
 
 // 1-cycle SRAM zero-stack 2-D nested Clenshaw evaluator returning vec2(value, ok).
 fn eshkol_sram_eval_2d(slot: u32, x0: f32, x1: f32) -> vec2<f32> {
-  if (slot >= 8u || !rf_finite(x0) || !rf_finite(x1)) { return vec2<f32>(0.0); }
+  if (slot >= 12u || !rf_finite(x0) || !rf_finite(x1)) { return vec2<f32>(0.0); }
   let su = sh_eshkol_slot_u[slot];
   if (su.x != 2u) { return vec2<f32>(0.0); }
   let sf0 = sh_eshkol_slot_f[slot * 2u];
@@ -986,6 +1057,81 @@ fn eshkol_bosch_hale_dhe3_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, E
   }
   eshkol_record_exit(rec, t_kev_in, ${BH_DHE3_T_LO}, ${BH_DHE3_T_HI});
   return bosch_hale_dhe3_m3s(t_kev_in);
+}
+
+fn eshkol_bosch_hale_tt_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, EshkolLocalReceipt>) -> f32 {
+  if (!enabled) {
+    (*rec).bypass += 1u;
+    return bosch_hale_tt_m3s(t_kev_in);
+  }
+  if (!rf_finite(t_kev_in)) {
+    eshkol_record_exit(rec, t_kev_in, ${BH_TT_T_LO}, ${BH_TT_T_HI});
+    return 0.0;
+  }
+  if (t_kev_in < ${BH_TT_T_LO} || t_kev_in > ${BH_TT_T_HI}) {
+    eshkol_record_exit(rec, t_kev_in, ${BH_TT_T_LO}, ${BH_TT_T_HI});
+    return bosch_hale_tt_m3s(t_kev_in);
+  }
+  let r = eshkol_sram_eval_1d(ESHKOL_SLOT_BOSCH_TT, log(t_kev_in));
+  if (r.y == 1.0 && r.x <= 0.0) {
+    let sv = exp(r.x);
+    if (rf_finite(sv) && sv >= 0.0) {
+      (*rec).hits += 1u;
+      return sv;
+    }
+  }
+  eshkol_record_exit(rec, t_kev_in, ${BH_TT_T_LO}, ${BH_TT_T_HI});
+  return bosch_hale_tt_m3s(t_kev_in);
+}
+
+fn eshkol_bosch_hale_he3he3_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, EshkolLocalReceipt>) -> f32 {
+  if (!enabled) {
+    (*rec).bypass += 1u;
+    return bosch_hale_he3he3_m3s(t_kev_in);
+  }
+  if (!rf_finite(t_kev_in)) {
+    eshkol_record_exit(rec, t_kev_in, ${BH_HE3HE3_T_LO}, ${BH_HE3HE3_T_HI});
+    return 0.0;
+  }
+  if (t_kev_in < ${BH_HE3HE3_T_LO} || t_kev_in > ${BH_HE3HE3_T_HI}) {
+    eshkol_record_exit(rec, t_kev_in, ${BH_HE3HE3_T_LO}, ${BH_HE3HE3_T_HI});
+    return bosch_hale_he3he3_m3s(t_kev_in);
+  }
+  let r = eshkol_sram_eval_1d(ESHKOL_SLOT_BOSCH_HE3HE3, log(t_kev_in));
+  if (r.y == 1.0 && r.x <= 0.0) {
+    let sv = exp(r.x);
+    if (rf_finite(sv) && sv >= 0.0) {
+      (*rec).hits += 1u;
+      return sv;
+    }
+  }
+  eshkol_record_exit(rec, t_kev_in, ${BH_HE3HE3_T_LO}, ${BH_HE3HE3_T_HI});
+  return bosch_hale_he3he3_m3s(t_kev_in);
+}
+
+fn eshkol_nevins_swain_pb11_m3s(t_kev_in: f32, enabled: bool, rec: ptr<function, EshkolLocalReceipt>) -> f32 {
+  if (!enabled) {
+    (*rec).bypass += 1u;
+    return nevins_swain_pb11_m3s(t_kev_in);
+  }
+  if (!rf_finite(t_kev_in)) {
+    eshkol_record_exit(rec, t_kev_in, ${NS_PB11_T_LO}, ${NS_PB11_T_HI});
+    return 0.0;
+  }
+  if (t_kev_in < ${NS_PB11_T_LO} || t_kev_in > ${NS_PB11_T_HI}) {
+    eshkol_record_exit(rec, t_kev_in, ${NS_PB11_T_LO}, ${NS_PB11_T_HI});
+    return nevins_swain_pb11_m3s(t_kev_in);
+  }
+  let r = eshkol_sram_eval_1d(ESHKOL_SLOT_NEVINS_PB11, log(t_kev_in));
+  if (r.y == 1.0 && r.x <= 0.0) {
+    let sv = exp(r.x);
+    if (rf_finite(sv) && sv >= 0.0) {
+      (*rec).hits += 1u;
+      return sv;
+    }
+  }
+  eshkol_record_exit(rec, t_kev_in, ${NS_PB11_T_LO}, ${NS_PB11_T_HI});
+  return nevins_swain_pb11_m3s(t_kev_in);
 }
 `;
 }

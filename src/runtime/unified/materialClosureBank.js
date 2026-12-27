@@ -493,6 +493,40 @@ fn bosch_hale_dhe3_m3s(t_kev_in: f32) -> f32 {
   let sv_cm3 = 5.51036e-10 * theta * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
   return max(0.0, sv_cm3 * 1.0e-6);
 }
+
+// T(t,2n)4He reactivity <sigma*v>(T_keV) in m^3/s (Q = 11.33 MeV: ~1.2 MeV charged, ~10.1 MeV 2n)!
+fn bosch_hale_tt_m3s(t_kev_in: f32) -> f32 {
+  let T = clamp(t_kev_in, 0.5, 250.0);
+  let BG = 38.45;
+  let mrc2 = 1404590.0;
+  let theta = T / max(1.0e-4, 1.0 - (T * 2.2e-3) / (1.0 + T * 1.4e-2));
+  let xi = pow((BG * BG) / (4.0 * theta), 0.33333333);
+  let sv_cm3 = 5.2e-11 * theta * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
+  return max(0.0, sv_cm3 * 1.0e-6);
+}
+
+// 3He(3He,2p)4He aneutronic reactivity <sigma*v>(T_keV) in m^3/s (Q = 12.86 MeV charged)!
+fn bosch_hale_he3he3_m3s(t_kev_in: f32) -> f32 {
+  let T = clamp(t_kev_in, 5.0, 400.0);
+  let BG = 153.8;
+  let mrc2 = 1404590.0;
+  let xi = pow((BG * BG) / (4.0 * T), 0.33333333);
+  let sv_cm3 = 2.8e-9 * T * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
+  return max(0.0, sv_cm3 * 1.0e-6);
+}
+
+// Nevins-Swain (2000, Nucl. Fusion 40, 865) p + 11B -> 3 alpha aneutronic reactivity <sigma*v>(T_keV) in m^3/s (Q = 8.68 MeV)!
+fn nevins_swain_pb11_m3s(t_kev_in: f32) -> f32 {
+  let T = clamp(t_kev_in, 5.0, 400.0);
+  let BG = 150.3;
+  let mrc2 = 859526.0;
+  let xi = pow((BG * BG) / (4.0 * T), 0.33333333);
+  let base_cm3 = 1.6e-8 * T * sqrt(xi / (mrc2 * T * T * T)) * exp(-3.0 * xi);
+  let t_m15 = pow(T, -1.5);
+  let res1 = 5.41e-15 * t_m15 * exp(-148.0 / T);
+  let res2 = 1.0e-13 * t_m15 * exp(-620.0 / T);
+  return max(0.0, (base_cm3 + res1 + res2) * 1.0e-6);
+}
 `;
 
 // Canonical Unified Material Registry:

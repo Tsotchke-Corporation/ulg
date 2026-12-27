@@ -1515,7 +1515,30 @@ fn ppf_contact_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (u32(ba_i) >= u.counts.x || u32(bb_i) >= u.counts.x) { return; }
   let ba = bodies[u32(ba_i)];
   let bb = bodies[u32(bb_i)];
-  let q_c = clamp(k_cond * 0.004 * (bb.thermo.x - ba.thermo.x), -2.0e4, 2.0e4);
+  var q_c = clamp(k_cond * 0.004 * (bb.thermo.x - ba.thermo.x), -2.0e4, 2.0e4);
+  // Energy-conserving inelastic impact shock heating strictly for hypervelocity contacts (> 500 m/s)
+  let ma = ba.pos_m.w;
+  let mb = bb.pos_m.w;
+  let va = select(vec3<f32>(0.0), ba.lin_mom_drag.xyz / ma, ma > 0.0);
+  let vb = select(vec3<f32>(0.0), bb.lin_mom_drag.xyz / mb, mb > 0.0);
+  let n_ab = row.n_ref.xyz;
+  let v_close = max(0.0, dot(vb - va, n_ab));
+  if (v_close > 500.0) {
+    let inv_ma = select(0.0, 1.0 / ma, ma > 0.0);
+    let inv_mb = select(0.0, 1.0 / mb, mb > 0.0);
+    let inv_sum = inv_ma + inv_mb;
+    if (inv_sum > 1.0e-12) {
+      let m_eff = 1.0 / inv_sum;
+      let dv_s = v_close - 500.0;
+      let dt_s = max(1.0e-5, u.domain_min.w);
+      let q_shock = (0.5 * m_eff * dv_s * dv_s) / dt_s;
+      let qa = q_shock * (inv_ma / inv_sum);
+      let qb = q_shock * (inv_mb / inv_sum);
+      atomic_add_f32(&wrenches[u32(ba_i) * 8u + 7u], q_c + qa);
+      atomic_add_f32(&wrenches[u32(bb_i) * 8u + 7u], -q_c + qb);
+      return;
+    }
+  }
   atomic_add_f32(&wrenches[u32(ba_i) * 8u + 7u], q_c);
   atomic_add_f32(&wrenches[u32(bb_i) * 8u + 7u], -q_c);
 }

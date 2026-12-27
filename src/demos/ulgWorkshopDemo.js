@@ -1337,9 +1337,10 @@ export async function mountUlgWorkshopDemo() {
   function updateHudPhysicsText(comp, tel = null) {
     if (!comp || !hudPhysics) return;
     const ap = tel?.activePhysicsLive || comp.activePhysics || {};
+    const cp = comp.activePhysics || {};
     const laws = [];
     if (ap.icfRadiationHydro) {
-      laws.push('X-RAY RAD', 'ICF-HYDRO', 'BOSCH-HALE D-D');
+      laws.push('X-RAY RAD', ap.icfRadiationHydro && !cp.icfRadiationHydro ? 'ICF-HYDRO⚡' : 'ICF-HYDRO', 'BOSCH-HALE D-D');
     }
     if (ap.selfGravitatingHydro) {
       const reg = ap.astroRegime;
@@ -1353,12 +1354,17 @@ export async function mountUlgWorkshopDemo() {
     }
     if (comp.bodyCount > 0 && comp.scaleChart && comp.scaleChart.selfGravityGChart > 0) laws.push('GRAV');
     if (ap.em) {
-      const dynWake = Boolean(tel?.emActiveLive && !comp.activePhysics?.em);
-      laws.push(dynWake ? 'EM/MHD⚡' : 'EM/MHD');
+      laws.push(!cp.em ? 'EM/MHD⚡' : 'EM/MHD');
     }
-    if (ap.neutronics) laws.push('NUC-2G');
-    if (ap.fluid) laws.push('FVM-FSI');
-    if (ap.plasma) laws.push('BOSCH-HALE');
+    if (ap.neutronics) {
+      laws.push(!cp.neutronics ? 'NUC-2G⚡' : 'NUC-2G');
+    }
+    if (ap.fluid) {
+      laws.push(!cp.fluid ? 'FVM-FSI⚡' : 'FVM-FSI');
+    }
+    if (ap.plasma) {
+      laws.push(!cp.plasma ? 'BOSCH-HALE⚡' : 'BOSCH-HALE');
+    }
     hudPhysics.textContent = `LAWS: ${laws.join(' + ')}`;
   }
 

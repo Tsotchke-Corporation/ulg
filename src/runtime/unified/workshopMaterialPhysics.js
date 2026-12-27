@@ -61,9 +61,9 @@ import {
 
 export const ULG_WORKSHOP_MATERIAL_PHYSICS_SCHEMA = 'ulg.workshop.material-physics-bank.v1';
 
-// 11 x vec4<f32> = 44 floats = 176 bytes per material row (16-byte aligned for WebGPU)
-export const WORKSHOP_MAT_ROW_FLOATS = 44;
-export const WORKSHOP_MAT_ROW_BYTES = 176;
+// 12 x vec4<f32> = 48 floats = 192 bytes per material row (16-byte aligned for WebGPU)
+export const WORKSHOP_MAT_ROW_FLOATS = 48;
+export const WORKSHOP_MAT_ROW_BYTES = 192;
 export const MAX_WORKSHOP_MATERIALS = 64;
 
 const N_AVOGADRO = 6.02214076e23;
@@ -123,7 +123,7 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'SiC', label: 'Silicon Carbide (SiC)', category: 'insulator' })
 ]);
 
-// Shared WGSL struct matching `WORKSHOP_MAT_ROW_FLOATS = 44` (11 x vec4<f32> = 176 B)
+// Shared WGSL struct matching `WORKSHOP_MAT_ROW_FLOATS = 48` (12 x vec4<f32> = 192 B)
 export const WORKSHOP_MAT_ROW_WGSL = /* wgsl */ `
 struct WorkshopMatRow {
   mech: vec4<f32>,    // x = rho_solid (kg/m^3), y = youngs_eff_norm, z = pugh_ratio, w = yield_stress_norm
@@ -136,7 +136,8 @@ struct WorkshopMatRow {
   em1: vec4<f32>,     // x = m_sat_t (remanent B_r max in T), y = curie_t_k, z = rel_mu, w = chi_mag
   nuc0: vec4<f32>,    // x = macro_sig_f1 (1/m), y = macro_sig_f2 (1/m), z = macro_sig_a1 (1/m), w = macro_sig_a2 (1/m)
   nuc1: vec4<f32>,    // x = macro_sig_s12 (1/m), y = nu_fiss, z = e_fiss_j, w = inv_3d_transport (1/m)
-  fus: vec4<f32>,     // x = n_D/n_e, y = n_T/n_e, z = n_He3/n_e, w = condensed_ne_e20 (10^20 m^-3; 0 if non-fusing)
+  fus: vec4<f32>,     // x = n_D/n_e, y = n_T/n_e, z = n_He3/n_e, w = condensed_ne_e20 (10^20 m^-3; 0 if non-fusing/non-breeder)
+  fus2: vec4<f32>,    // x = n_Li6/n_e, y = n_B11/n_e, z = n_H1/n_e, w = macro_sig_Li6_th_m1 (1/m)
 };
 `;
 
@@ -161,7 +162,18 @@ const ALIAS_FORMULA_MAP = Object.freeze(Object.assign(Object.create(null), {
   LiPF6: 'LiPF6',
   Li6D: 'LiH',
   '6LiD': 'LiH',
-  LiD: 'LiH'
+  LiD: 'LiH',
+  LiT: 'LiH',
+  Li6T: 'LiH',
+  '6LiT': 'LiH',
+  CD2: 'CH2',
+  C2D4: 'C2H4',
+  D2O: 'H2O',
+  T2O: 'H2O',
+  HDO: 'H2O',
+  DT: 'H2',
+  HD: 'H2',
+  HT: 'H2'
 }));
 
 const ALIAS_UNIFIED_KEY_MAP = Object.freeze(Object.assign(Object.create(null), {
@@ -798,11 +810,27 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
 
   const isLi6D = baseKey === 'Li6D' || baseKey === '6LiD';
   const isLiD = isLi6D || baseKey === 'LiD';
+  const isLi6T = baseKey === 'Li6T' || baseKey === '6LiT';
+  const isLiT = isLi6T || baseKey === 'LiT';
+  const isAnyLiH = isLiD || isLiT;
+  const isCD2 = baseKey === 'CD2';
+  const isC2D4 = baseKey === 'C2D4';
+  const isD2O = baseKey === 'D2O';
+  const isT2O = baseKey === 'T2O';
+  const isHDO = baseKey === 'HDO';
+  const isDT = baseKey === 'DT';
+  const isHD = baseKey === 'HD';
+  const isHT = baseKey === 'HT';
+  const isAnyH2O = isD2O || isT2O || isHDO;
+  const isAnyH2 = isDT || isHD || isHT;
+  const hasIntrinsicLi6 = isLi6D || isLi6T;
+  const hasIntrinsicPureD = isLiD || isCD2 || isC2D4 || isD2O;
+  const hasIntrinsicPureT = isLiT || isT2O;
 
   const ice9Root = getSharedIce9RootNode();
   const ice9Struct = polytopeId ? ice9Root.getStructure(polytopeId) : null;
-  const ice9Info = ice9Root.listPolymorphsForMaterial(isLiD ? 'LiH' : baseKey);
-  const defaultPolytopeId = ice9Info?.defaultStructureId || (isLiD ? 'rocksalt-B1' : null);
+  const ice9Info = ice9Root.listPolymorphsForMaterial(isAnyLiH ? 'LiH' : (isAnyH2O ? 'H2O' : (isAnyH2 ? 'H2' : baseKey)));
+  const defaultPolytopeId = ice9Info?.defaultStructureId || (isAnyLiH ? 'rocksalt-B1' : null);
   const defaultIce9Struct = defaultPolytopeId ? ice9Root.getStructure(defaultPolytopeId) : null;
 
   const unifiedBank = buildUnifiedMaterialClosureBank();
@@ -814,15 +842,23 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
 
   const dynLookupKey = baseKey === 'FLiBe'
     ? 'LiF'
-    : (isLiD
+    : (isAnyLiH
       ? 'LiH'
-      : (baseKey === '316LN' || baseKey === 'Steel' || baseKey === 'Nd2Fe14B'
-        ? 'Fe'
-        : (baseKey === 'Brass' ? 'Cu' : (baseKey === 'Graphite' ? 'C' : baseKey))));
+      : (isAnyH2O
+        ? 'H2O'
+        : (isAnyH2
+          ? 'H2'
+          : (isCD2
+            ? 'CH2'
+            : (isC2D4
+              ? 'C2H4'
+              : (baseKey === '316LN' || baseKey === 'Steel' || baseKey === 'Nd2Fe14B'
+                ? 'Fe'
+                : (baseKey === 'Brass' ? 'Cu' : (baseKey === 'Graphite' ? 'C' : baseKey))))))));
   const dyn = resolveDynamicsMaterial(dynLookupKey);
   const emLookupKey = species.length === 1
     ? species[0].Z
-    : (isLiD ? 'LiH' : (baseKey === 'Brass' ? 29 : (baseKey === 'Steel' || baseKey === '316LN' || baseKey === 'Nd2Fe14B' ? 26 : baseKey)));
+    : (isAnyLiH ? 'LiH' : (isAnyH2O ? 'H2O' : (isAnyH2 ? 'H2' : (isCD2 ? 'CH2' : (isC2D4 ? 'C2H4' : (baseKey === 'Brass' ? 29 : (baseKey === 'Steel' || baseKey === '316LN' || baseKey === 'Nd2Fe14B' ? 26 : baseKey)))))));
   const em = resolveCanonicalMaterialElectromagnetics(emLookupKey, { freqHz: 60, temperatureK: 298.15 });
 
   const isIntermetallic = baseKey === 'Nd2Fe14B' || baseKey === 'Brass' || baseKey === 'Steel';
@@ -860,21 +896,30 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
           : (isMetal ? Math.max(1e4, dyn.electricalConductivitySPerM || em.electricalConductivitySPerM) : Math.min(1e-2, em.electricalConductivitySPerM)))));
 
   // Exact Gate 1 isotope mass & crystal-lattice-conserving density / Dulong-Petit Cp scaling
-  // Supports compound-intrinsic isotopes (e.g. 6LiD = Li-6 + H-2, LiD = natural Li + H-2) overridable by explicit isoSpec!
-  const effectiveIsoSpec = isoSpec || (isLi6D ? parseWorkshopIsotope('Li-6') : (isLiD ? parseWorkshopIsotope('H-2') : null));
+  // Supports compound-intrinsic isotopes (6LiD, LiD, 6LiT, LiT, D2O, T2O, HDO, CD2, C2D4, DT, HD, HT) overridable by explicit isoSpec!
+  const effectiveIsoSpec = isoSpec || (hasIntrinsicLi6 ? parseWorkshopIsotope('Li-6') : (hasIntrinsicPureD ? parseWorkshopIsotope('H-2') : (hasIntrinsicPureT ? parseWorkshopIsotope('H-3') : null)));
   const isoNuclearClosure = effectiveIsoSpec ? deriveNuclearClosure(effectiveIsoSpec.Z, effectiveIsoSpec.A) : null;
-  const h2Closure = isLiD ? deriveNuclearClosure(1, 2) : null;
-  const li6Closure = isLi6D ? deriveNuclearClosure(3, 6) : null;
+  const h2Closure = (hasIntrinsicPureD || isHDO || isDT || isHD) ? deriveNuclearClosure(1, 2) : null;
+  const h3Closure = (hasIntrinsicPureT || isDT || isHT) ? deriveNuclearClosure(1, 3) : null;
+  const li6Closure = hasIntrinsicLi6 ? deriveNuclearClosure(3, 6) : null;
+  const hasMixedH = isHDO || isDT || isHD || isHT;
   const molarMassNaturalKgMol = Math.max(
     1e-3,
     species.reduce((acc, s) => acc + (Number(s.count) || 1) * (ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1) * 1e-3, 0)
   );
-  const molarMassKgMol = (effectiveIsoSpec && isoNuclearClosure) || isLiD
+  const molarMassKgMol = (effectiveIsoSpec && isoNuclearClosure) || hasIntrinsicPureD || hasIntrinsicPureT || hasMixedH
     ? Math.max(
         1e-3,
         species.reduce((acc, s) => {
           let massU = ATOMIC_MASS_U[s.Z - 1] || s.Z * 2.1;
-          if (s.Z === 1 && h2Closure) massU = h2Closure.atomicMassU;
+          if (s.Z === 1) {
+            if (isDT && h2Closure && h3Closure) massU = 0.5 * (h2Closure.atomicMassU + h3Closure.atomicMassU);
+            else if (isHDO && h2Closure) massU = 0.5 * (1.007825 + h2Closure.atomicMassU);
+            else if (isHD && h2Closure) massU = 0.5 * (1.007825 + h2Closure.atomicMassU);
+            else if (isHT && h3Closure) massU = 0.5 * (1.007825 + h3Closure.atomicMassU);
+            else if (hasIntrinsicPureD && h2Closure) massU = h2Closure.atomicMassU;
+            else if (hasIntrinsicPureT && h3Closure) massU = h3Closure.atomicMassU;
+          }
           if (s.Z === 3 && li6Closure) massU = li6Closure.atomicMassU;
           if (isoSpec && isoNuclearClosure && s.Z === isoSpec.Z) massU = isoNuclearClosure.atomicMassU;
           return acc + (Number(s.count) || 1) * massU * 1e-3;
@@ -1012,11 +1057,16 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
   const tcScK = uniRow?.TcSc > 0 ? uniRow.TcSc : (em.superconductingTcK || 0);
   const rhoSolid = baseRhoSolid * isoMassRatio;
   const { mSatT, curieTK } = deriveRemanentMagnetizationT(species, isMetal, em, baseRhoSolid);
-  const intrinsicIsoByZ = isLiD ? new Map() : null;
+  const intrinsicIsoByZ = (hasIntrinsicPureD || hasIntrinsicPureT || hasIntrinsicLi6) ? new Map() : null;
   if (intrinsicIsoByZ) {
-    const h2Spec = parseWorkshopIsotope('H-2');
-    if (h2Spec) intrinsicIsoByZ.set(1, h2Spec);
-    if (isLi6D) {
+    if (hasIntrinsicPureD) {
+      const h2Spec = parseWorkshopIsotope('H-2');
+      if (h2Spec) intrinsicIsoByZ.set(1, h2Spec);
+    } else if (hasIntrinsicPureT) {
+      const h3Spec = parseWorkshopIsotope('H-3');
+      if (h3Spec) intrinsicIsoByZ.set(1, h3Spec);
+    }
+    if (hasIntrinsicLi6) {
       const li6Spec = parseWorkshopIsotope('Li-6');
       if (li6Spec) intrinsicIsoByZ.set(3, li6Spec);
     }
@@ -1040,9 +1090,19 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
           : (baseKey === 'FLiBe' ? 'FLiBe Molten Salt (Li₂BeF₄)'
             : (isLi6D ? 'Lithium-6 Deuteride (⁶LiD)'
               : (isLiD ? 'Lithium Deuteride (LiD)'
-                : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))))));
+                : (isLi6T ? 'Lithium-6 Tritide (⁶LiT)'
+                  : (isLiT ? 'Lithium Tritide (LiT)'
+                    : (isD2O ? 'Heavy Water (D₂O)'
+                      : (isT2O ? 'Tritiated Water (T₂O)'
+                        : (isHDO ? 'Semi-Heavy Water (HDO)'
+                          : (isCD2 ? 'Deuterated Polyethylene (CD₂)'
+                            : (isC2D4 ? 'Deuterated Ethylene (C₂D₄)'
+                              : (isDT ? 'Deuterium-Tritium (D-T)'
+                                : (isHD ? 'Hydrogen Deuteride (HD)'
+                                  : (isHT ? 'Hydrogen Tritide (HT)'
+                                    : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))))))))))))))));
   const polyTag = ice9Struct ? ` · ${ice9Struct.name.split('(')[0].trim()}` : '';
-  const showIsoBadge = Boolean(isoSpec && !(isLi6D && isoSpec.isotope === 'Li-6'));
+  const showIsoBadge = Boolean(isoSpec && !((isLi6D || isLi6T) && isoSpec.isotope === 'Li-6'));
   const displayName = `${baseDisplayName}${showIsoBadge ? ` [${isoSpec.isotope}]` : ''}${polyTag}`;
 
   const nAtomM3 = (Math.max(10, rhoSolid) / molarMassKgMol) * N_AVOGADRO;
@@ -1299,18 +1359,28 @@ export function buildWorkshopMaterialGpuBank(materialKeys = []) {
     packed[o + 38] = m.nuclear.eFissJ;
     packed[o + 39] = m.nuclear.macroSigTr;
     // [10] fus: Gate 1 light-isotope fusion fuel ratios relative to plasma electron density n_e
+    // [11] fus2: Gate 1 breeder/aneutronic ratios (n_Li6/n_e, n_B11/n_e, n_H1/n_e, macro_sig_Li6_th_m1)
     const fus = deriveMaterialFusionFuelFractions(m);
     const invZOverA = fus.meanIonMassAmu / Math.max(1.0, fus.avgZ);
     const xD = fus.isFusionFuel ? clamp((fus.fD / 2.014102) * invZOverA, 0.0, 1.0) : 0.0;
     const xT = fus.isFusionFuel ? clamp((fus.fT / 3.016049) * invZOverA, 0.0, 1.0) : 0.0;
     const xHe3 = fus.isFusionFuel ? clamp((fus.fHe3 / 3.016029) * invZOverA, 0.0, 1.0) : 0.0;
-    const neCondE20 = fus.isFusionFuel
+    const neCondE20 = (fus.isFusionFuel || fus.isTritiumBreeder)
       ? clamp((Math.max(1.0, m.rhoSolid) * fus.avgZ) / (Math.max(1.0, fus.meanIonMassAmu) * 1.6605391e-7), 0.1, 1.0e9)
       : 0.0;
+    const xLi6 = clamp((fus.fLi6 / 6.015123) * invZOverA, 0.0, 1.0);
+    const xB11 = clamp((fus.fB11 / 11.009305) * invZOverA, 0.0, 1.0);
+    const xH1 = clamp((fus.fH1 / 1.007825) * invZOverA, 0.0, 1.0);
+    const nLi6M3 = fus.fLi6 > 1e-6 ? ((Math.max(1.0, m.rhoSolid) * fus.fLi6) / 6.015123e-3) * N_AVOGADRO : 0.0;
+    const macroSigLi6ThM1 = nLi6M3 * 940.0 * BARN_M2;
     packed[o + 40] = xD;
     packed[o + 41] = xT;
     packed[o + 42] = xHe3;
     packed[o + 43] = neCondE20;
+    packed[o + 44] = xLi6;
+    packed[o + 45] = xB11;
+    packed[o + 46] = xH1;
+    packed[o + 47] = macroSigLi6ThM1;
   }
 
   return Object.freeze({
@@ -1459,101 +1529,182 @@ export function deriveCombustionEnthalpyJKg(fuelFormula = 'CH4') {
 }
 
 /**
- * Derive nuclear fusion fuel mass fractions `(fD, fT, fHe3)` and mean ion properties
- * strictly from ULG Gate 1 `(Z, A)` isotope identity and stoichiometry (ZERO role tags,
- * ZERO part-name checks).
+ * Derive nuclear fusion fuel & tritium-breeder mass fractions `(fD, fT, fHe3, fLi6, fB11, fH1)`
+ * and mean ion properties strictly from ULG Gate 1 `(Z, A)` isotope identity and stoichiometry
+ * (ZERO role tags, ZERO part-name checks).
  *
  * Examples:
- *   - `H@H-2` (Deuterium): fD = 1.0, fT = 0, fHe3 = 0, isFusionFuel = true
- *   - `H@H-3` (Tritium):   fD = 0, fT = 1.0, fHe3 = 0, isFusionFuel = true
- *   - `He@He-3`:           fD = 0, fT = 0, fHe3 = 1.0, isFusionFuel = true
- *   - `Li6D` (⁶LiD):       fD = 2.0141 / (6.0151 + 2.0141) = 0.25085, isFusionFuel = true
- *   - `H@H-1` (Protium), `He@He-4`, `Fe`, `Au`: fD = fT = fHe3 = 0, isFusionFuel = false
+ *   - `H@H-2` (Deuterium): fD = 1.0, isFusionFuel = true
+ *   - `H@H-3` (Tritium):   fT = 1.0, isFusionFuel = true
+ *   - `He@He-3`:           fHe3 = 1.0, isFusionFuel = true
+ *   - `Li6D` (⁶LiD):       fD = 0.25085, fLi6 = 0.74915, isFusionFuel = true, isTritiumBreeder = true
+ *   - `BH3`, `B2H6`, `NaBH4`: fB11 > 0 && fH1 > 0, isFusionFuel = true
+ *   - `Li@Li-6`, nat `Li`: fLi6 > 0, isTritiumBreeder = true, isFusionFuel = false
+ *   - `H@H-1`, `He@He-4`, `Li@Li-7`, `B@B-10`, `B@B-11` alone, `Fe`, `Au`, `H2O`, `U-238`: isFusionFuel = false
  */
 export function deriveMaterialFusionFuelFractions(mat) {
   if (!mat || typeof mat !== 'object') {
-    return Object.freeze({ fD: 0, fT: 0, fHe3: 0, isFusionFuel: false, meanIonMassAmu: 12.0, avgZ: 6.0 });
+    return Object.freeze({
+      fD: 0, fT: 0, fHe3: 0, fLi6: 0, fB11: 0, fH1: 0,
+      isFusionFuel: false, isTritiumBreeder: false, meanIonMassAmu: 12.0, avgZ: 6.0
+    });
   }
   const iso = String(mat.isotope || '').trim();
-  const baseKey = String(mat.baseMaterial || mat.key || '').split('@')[0].trim();
+  const baseKey = String(mat.baseMaterial || mat.key || '').split('#')[0].split('@')[0].trim();
   const formula = String(mat.formula || baseKey || '').trim();
   const species = Array.isArray(mat.species) ? mat.species : [];
+  const isoZ = Number(mat.isotopeZ) || 0;
+  const isoA = Number(mat.isotopeA) || (iso.includes('-') ? Number.parseInt(iso.split('-')[1], 10) : 0);
 
-  // 1. Pure single-element Gate 1 isotope check (H-2, H-3, He-3 vs non-fusing H-1, He-4, Fe, ...)
+  const packFuel = (fD, fT, fHe3, fLi6, fB11, fH1, meanIonMassAmu, avgZ) => {
+    const isFusionFuel = (fD + fT + fHe3) > 1.0e-6 || (fB11 > 1.0e-6 && fH1 > 1.0e-6);
+    const isTritiumBreeder = fLi6 > 1.0e-6;
+    return Object.freeze({
+      fD, fT, fHe3, fLi6, fB11, fH1,
+      isFusionFuel, isTritiumBreeder, meanIonMassAmu, avgZ
+    });
+  };
+
+  // 1. Pure single-element Gate 1 isotope check
   if (species.length === 1) {
     const z = Number(species[0].Z) || 0;
-    const aIso = Number(mat.isotopeA) || (iso.includes('-') ? Number.parseInt(iso.split('-')[1], 10) : 0);
     if (z === 1) {
-      if (aIso === 2 || iso === 'H-2' || baseKey === 'D' || baseKey === 'D2') {
-        return Object.freeze({ fD: 1.0, fT: 0.0, fHe3: 0.0, isFusionFuel: true, meanIonMassAmu: 2.014102, avgZ: 1.0 });
+      if (baseKey === 'DT' || formula === 'DT') {
+        const tot = 2.014102 + 3.016049;
+        return packFuel(2.014102 / tot, 3.016049 / tot, 0.0, 0.0, 0.0, 0.0, 0.5 * tot, 1.0);
       }
-      if (aIso === 3 || iso === 'H-3' || baseKey === 'T' || baseKey === 'T2') {
-        return Object.freeze({ fD: 0.0, fT: 1.0, fHe3: 0.0, isFusionFuel: true, meanIonMassAmu: 3.016049, avgZ: 1.0 });
+      if (baseKey === 'HD' || formula === 'HD') {
+        const tot = 1.007825 + 2.014102;
+        return packFuel(2.014102 / tot, 0.0, 0.0, 0.0, 0.0, 1.007825 / tot, 0.5 * tot, 1.0);
       }
-      return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: 1.007825, avgZ: 1.0 });
+      if (baseKey === 'HT' || formula === 'HT') {
+        const tot = 1.007825 + 3.016049;
+        return packFuel(0.0, 3.016049 / tot, 0.0, 0.0, 0.0, 1.007825 / tot, 0.5 * tot, 1.0);
+      }
+      if (isoA === 2 || iso === 'H-2' || baseKey === 'D' || baseKey === 'D2') {
+        return packFuel(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.014102, 1.0);
+      }
+      if (isoA === 3 || iso === 'H-3' || baseKey === 'T' || baseKey === 'T2') {
+        return packFuel(0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 3.016049, 1.0);
+      }
+      return packFuel(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.007825, 1.0);
     }
     if (z === 2) {
-      if (aIso === 3 || iso === 'He-3') {
-        return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 1.0, isFusionFuel: true, meanIonMassAmu: 3.016029, avgZ: 2.0 });
+      if (isoA === 3 || iso === 'He-3') {
+        return packFuel(0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.016029, 2.0);
       }
-      return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: 4.002603, avgZ: 2.0 });
+      return packFuel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.002603, 2.0);
+    }
+    if (z === 3) {
+      if (isoA === 6 || iso === 'Li-6') {
+        return packFuel(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 6.015123, 3.0);
+      }
+      if (isoA === 7 || iso === 'Li-7') {
+        return packFuel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.016004, 3.0);
+      }
+      // Natural Li: 7.59 at.% Li-6 -> mass fraction (0.0759 * 6.015123) / 6.941
+      return packFuel(0.0, 0.0, 0.0, (0.0759 * 6.015123) / 6.941, 0.0, 0.0, 6.941, 3.0);
+    }
+    if (z === 5) {
+      if (isoA === 11 || iso === 'B-11') {
+        return packFuel(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 11.009305, 5.0);
+      }
+      if (isoA === 10 || iso === 'B-10') {
+        return packFuel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.012937, 5.0);
+      }
+      // Natural B: 80.1 at.% B-11 -> mass fraction (0.801 * 11.009305) / 10.811
+      return packFuel(0.0, 0.0, 0.0, 0.0, (0.801 * 11.009305) / 10.811, 0.0, 10.811, 5.0);
     }
     const amu = Math.max(1.0, (Number(mat.molarMassKgMol) || 0.012) * 1000.0);
-    return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu: amu, avgZ: Math.max(1.0, z) });
+    return packFuel(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, amu, Math.max(1.0, z));
   }
 
-  // 2. Deuterated / tritiated isotopologue compounds (e.g. Li6D / 6LiD, D2O, T2O)
+  // 2. Deuterated / tritiated / lithiated isotopologue compounds (honoring explicit iso overrides like LiD@Li-7!)
   const compact = baseKey.replace(/[^A-Za-z0-9]/g, '');
-  if (compact === 'Li6D' || compact === '6LiD' || formula === '6LiD') {
-    const mLi6 = 6.015123;
-    const mD = 2.014102;
-    return Object.freeze({
-      fD: mD / (mLi6 + mD),
-      fT: 0.0,
-      fHe3: 0.0,
-      isFusionFuel: true,
-      meanIonMassAmu: 0.5 * (mLi6 + mD),
-      avgZ: 2.0
-    });
+  const mD = 2.014102; const mT = 3.016049; const mH = 1.007825;
+  const mLi6 = 6.015123; const mLi7 = 7.016004; const mLiNat = 6.941;
+  const mO = 15.9994; const mC = 12.011;
+  const li6MassFor = (isSix) => (isoZ === 3 && isoA === 7 ? 0.0 : (isoZ === 3 && isoA === 6 ? mLi6 : (isSix ? mLi6 : 0.0759 * mLi6)));
+  const liTotFor = (isSix) => (isoZ === 3 && isoA === 7 ? mLi7 : (isoZ === 3 && isoA === 6 ? mLi6 : (isSix ? mLi6 : mLiNat)));
+
+  if (compact === 'Li6D' || compact === '6LiD' || formula === '6LiD' || compact === 'LiD') {
+    const isSix = compact !== 'LiD' || formula === '6LiD';
+    const mLiTot = liTotFor(isSix);
+    const mLi6Part = li6MassFor(isSix);
+    const tot = mLiTot + mD;
+    return packFuel(mD / tot, 0.0, 0.0, mLi6Part / tot, 0.0, 0.0, 0.5 * tot, 2.0);
+  }
+  if (compact === 'Li6T' || compact === '6LiT' || compact === 'LiT') {
+    const isSix = compact !== 'LiT';
+    const mLiTot = liTotFor(isSix);
+    const mLi6Part = li6MassFor(isSix);
+    const tot = mLiTot + mT;
+    return packFuel(0.0, mT / tot, 0.0, mLi6Part / tot, 0.0, 0.0, 0.5 * tot, 2.0);
   }
   if (compact === 'D2O' || formula === 'D2O') {
-    const mD2 = 2.0 * 2.014102;
-    const mO = 15.9994;
-    return Object.freeze({
-      fD: mD2 / (mD2 + mO),
-      fT: 0.0,
-      fHe3: 0.0,
-      isFusionFuel: true,
-      meanIonMassAmu: (mD2 + mO) / 3.0,
-      avgZ: 10.0 / 3.0
-    });
+    const tot = 2.0 * mD + mO;
+    return packFuel((2.0 * mD) / tot, 0.0, 0.0, 0.0, 0.0, 0.0, tot / 3.0, 10.0 / 3.0);
   }
   if (compact === 'T2O' || formula === 'T2O') {
-    const mT2 = 2.0 * 3.016049;
-    const mO = 15.9994;
-    return Object.freeze({
-      fD: 0.0,
-      fT: mT2 / (mT2 + mO),
-      fHe3: 0.0,
-      isFusionFuel: true,
-      meanIonMassAmu: (mT2 + mO) / 3.0,
-      avgZ: 10.0 / 3.0
-    });
+    const tot = 2.0 * mT + mO;
+    return packFuel(0.0, (2.0 * mT) / tot, 0.0, 0.0, 0.0, 0.0, tot / 3.0, 10.0 / 3.0);
+  }
+  if (compact === 'HDO' || formula === 'HDO') {
+    const tot = mH + mD + mO;
+    return packFuel(mD / tot, 0.0, 0.0, 0.0, 0.0, mH / tot, tot / 3.0, 10.0 / 3.0);
+  }
+  if (compact === 'CD2' || formula === 'CD2') {
+    const tot = mC + 2.0 * mD;
+    return packFuel((2.0 * mD) / tot, 0.0, 0.0, 0.0, 0.0, 0.0, tot / 3.0, 8.0 / 3.0);
+  }
+  if (compact === 'C2D4' || formula === 'C2D4') {
+    const tot = 2.0 * mC + 4.0 * mD;
+    return packFuel((4.0 * mD) / tot, 0.0, 0.0, 0.0, 0.0, 0.0, tot / 6.0, 16.0 / 6.0);
+  }
+  if (compact === 'DT' || formula === 'DT') {
+    const tot = mD + mT;
+    return packFuel(mD / tot, mT / tot, 0.0, 0.0, 0.0, 0.0, 0.5 * tot, 1.0);
+  }
+  if (compact === 'HD' || formula === 'HD') {
+    const tot = mH + mD;
+    return packFuel(mD / tot, 0.0, 0.0, 0.0, 0.0, mH / tot, 0.5 * tot, 1.0);
+  }
+  if (compact === 'HT' || formula === 'HT') {
+    const tot = mH + mT;
+    return packFuel(0.0, mT / tot, 0.0, 0.0, 0.0, mH / tot, 0.5 * tot, 1.0);
   }
 
-  // General non-fusing multi-element compound
+  // 3. General multi-element Gate 1 stoichiometry (handles H2O@H-2, LiH@H-2, LiH@Li-6, CH2@H-2, BH3, B2H6, NaBH4, FLiBe, LiF, etc.)
   let totalAtoms = 0;
   let zSum = 0;
   let massSum = 0;
+  let mDSum = 0; let mTSum = 0; let mHe3Sum = 0;
+  let mLi6Sum = 0; let mB11Sum = 0; let mH1Sum = 0;
   for (const sp of species) {
     const c = Math.max(0, Number(sp.count) || 0);
     const z = Math.max(1, Number(sp.Z) || 1);
-    const a = ATOMIC_MASS_U[z] || (2 * z);
+    let a = ATOMIC_MASS_U[z - 1] || (2 * z);
+    if (isoZ === z && isoA > 0) {
+      if (z === 1 && isoA === 2) { a = mD; mDSum += c * mD; }
+      else if (z === 1 && isoA === 3) { a = mT; mTSum += c * mT; }
+      else if (z === 1 && isoA === 1) { a = mH; mH1Sum += c * mH; }
+      else if (z === 2 && isoA === 3) { a = 3.016029; mHe3Sum += c * 3.016029; }
+      else if (z === 3 && isoA === 6) { a = mLi6; mLi6Sum += c * mLi6; }
+      else if (z === 3 && isoA === 7) { a = mLi7; }
+      else if (z === 5 && isoA === 11) { a = 11.009305; mB11Sum += c * 11.009305; }
+      else if (z === 5 && isoA === 10) { a = 10.012937; }
+      else { a = isoA; }
+    } else {
+      if (z === 1) { a = mH; mH1Sum += c * mH; }
+      else if (z === 3) { a = mLiNat; mLi6Sum += c * (0.0759 * mLi6); }
+      else if (z === 5) { a = 10.811; mB11Sum += c * (0.801 * 11.009305); }
+    }
     totalAtoms += c;
     zSum += c * z;
     massSum += c * a;
   }
   const avgZ = totalAtoms > 0 ? Math.max(1.0, zSum / totalAtoms) : Math.max(1.0, Number(mat.Z) || 10.0);
   const meanIonMassAmu = totalAtoms > 0 ? Math.max(1.0, massSum / totalAtoms) : Math.max(1.0, (Number(mat.molarMassKgMol) || 0.02) * 1000.0);
-  return Object.freeze({ fD: 0.0, fT: 0.0, fHe3: 0.0, isFusionFuel: false, meanIonMassAmu, avgZ });
+  const invM = massSum > 0 ? (1.0 / massSum) : 0.0;
+  return packFuel(mDSum * invM, mTSum * invM, mHe3Sum * invM, mLi6Sum * invM, mB11Sum * invM, mH1Sum * invM, meanIonMassAmu, avgZ);
 }

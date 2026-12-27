@@ -1143,6 +1143,7 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let lam_d = 0.08;
   let chi_eff = (1.0 - beta_eff) + beta_eff * (lam_d * dt) / (1.0 + lam_d * dt);
   let s_prec = (lam_d / (1.0 + lam_d * dt)) * np_c.prec0.x;
+  let s_fus_n = clamp(np_c.prec0.z, 0.0, 1.0e28);
   // Physical spontaneous-fission / background seed strictly inside fissile mass (zero flash when subcritical!)
   let s_spont = select(0.0, 5.0e7 * xs.fv, (xs.sf1 + xs.sf2) > 1.0e-4);
 
@@ -1151,7 +1152,7 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let a21 = -xs.ss12;
   let a22 = inv_v2dt + diag2 + xs.sa2;
 
-  let b1 = inv_v1dt * np_c.phi_p.x + nb1 + s_prec + s_spont;
+  let b1 = inv_v1dt * np_c.phi_p.x + nb1 + s_prec + s_spont + s_fus_n;
   let b2 = inv_v2dt * np_c.phi_p.y + nb2;
 
   let det = a11 * a22 - a12 * a21;
@@ -1318,7 +1319,17 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
   let q_fiss = xs.efiss * (xs.sf1 * phi1 + xs.sf2 * phi2);
   let prod = xs.nusf1 * phi1 + xs.nusf2 * phi2;
   let c_new = (n_prev[idx].prec0.x + dt * beta_eff * prod) / (1.0 + dt * lam_d);
-  n_curr[idx].prec0.x = clamp(c_new, 0.0, 1.0e23);
+  let vc_k = vox[idx];
+  var x_t_next = clamp(n_prev[idx].prec0.y, 0.0, 0.5);
+  var dn_t_m3s = 0.0;
+  // GPU 6Li(n,alpha)T tritium breeding (Q = 4.783 MeV; thermal 940 b, fast ~3.2 b eq. cross section)
+  if (vc_k.fus_ext.x > 1.0e-4 && vc_k.fus_ext.w > 0.0) {
+    let fv_b = select(decode_solid_fv(vc_k.occ_ids.x), 0.25, vc_k.occ_ids.x <= 0.005);
+    let rate_frac = (9.4e-26 * phi2 + 3.2e-28 * phi1) * dt;
+    x_t_next = clamp(x_t_next + max(0.0, vc_k.fus_ext.x - x_t_next) * (1.0 - exp(-rate_frac)), 0.0, 0.5);
+    dn_t_m3s = vc_k.fus_ext.w * fv_b * (phi2 + 0.0034 * phi1);
+  }
+  n_curr[idx].prec0 = vec4<f32>(clamp(c_new, 0.0, 1.0e23), x_t_next, n_prev[idx].prec0.z * 0.5, dn_t_m3s);
   n_curr[idx].phi_p = vec4<f32>(phi1, phi2, q_fiss, select(0.0, k_eff_global, xs.sf1 + xs.sf2 > 1.0e-4));
 }
 
@@ -1386,6 +1397,15 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
           vn_atomic_add_f32(&wrenches[woff + 2u], f_disasm.z);
         }
       }
+    }
+  }
+
+  // 1b. Exothermic 6Li(n,alpha)T recoil heating (Q = 4.783 MeV = 7.663e-13 J per reaction)
+  if (nc.prec0.w > 1.0 && vc.occ_ids.y >= 0.0) {
+    let bi_br = u32(round(vc.occ_ids.y));
+    if (bi_br < bcnt) {
+      let q_breed_w = clamp(7.663e-13 * nc.prec0.w * dvol * time_scale_s, 0.0, 5.0e9 * max(1.0, time_scale_s));
+      vn_atomic_add_f32(&wrenches[bi_br * 8u + 6u], q_breed_w);
     }
   }
 
@@ -1469,17 +1489,12 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-function createSolidVoxelNeutronicsOperator(world, {
-  id = ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
-  after = [],
-  sorSweeps = 16,
-  sorOmega = 1.40,
-  chartScaleM = 1.0,
-  timeScaleS = 1.0,
-  active = true
-} = {}) {
-  const { device, grid } = world;
-  const mod = device.createShaderModule({ label: `${world.label}-vox-nuc-wgsl`, code: VOXEL_NEUTRONICS_WGSL });
+const VOXEL_NEUTRONICS_PIPELINE_CACHE = new WeakMap();
+
+function getCachedVoxelNeutronicsPipelines(device) {
+  let c = VOXEL_NEUTRONICS_PIPELINE_CACHE.get(device);
+  if (c) return c;
+  const mod = device.createShaderModule({ label: 'ulg-vox-nuc-wgsl', code: VOXEL_NEUTRONICS_WGSL });
   const bgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -1493,26 +1508,28 @@ function createSolidVoxelNeutronicsOperator(world, {
     ]
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
-  const sorPipe = device.createComputePipeline({
-    label: `${world.label}-vox-nuc-sor`,
-    layout: pl,
-    compute: { module: mod, entryPoint: 'voxel_neutronics_sor_rb' }
-  });
-  const keffPipe = device.createComputePipeline({
-    label: `${world.label}-vox-nuc-keff`,
-    layout: pl,
-    compute: { module: mod, entryPoint: 'voxel_neutronics_reduce_keff' }
-  });
-  const kineticsPipe = device.createComputePipeline({
-    label: `${world.label}-vox-nuc-kinetics`,
-    layout: pl,
-    compute: { module: mod, entryPoint: 'voxel_neutronics_apply_kinetics' }
-  });
-  const commitPipe = device.createComputePipeline({
-    label: `${world.label}-vox-nuc-commit`,
-    layout: pl,
-    compute: { module: mod, entryPoint: 'voxel_neutronics_commit_heat' }
-  });
+  c = {
+    bgl,
+    sorPipe: device.createComputePipeline({ label: 'ulg-vox-nuc-sor', layout: pl, compute: { module: mod, entryPoint: 'voxel_neutronics_sor_rb' } }),
+    keffPipe: device.createComputePipeline({ label: 'ulg-vox-nuc-keff', layout: pl, compute: { module: mod, entryPoint: 'voxel_neutronics_reduce_keff' } }),
+    kineticsPipe: device.createComputePipeline({ label: 'ulg-vox-nuc-kinetics', layout: pl, compute: { module: mod, entryPoint: 'voxel_neutronics_apply_kinetics' } }),
+    commitPipe: device.createComputePipeline({ label: 'ulg-vox-nuc-commit', layout: pl, compute: { module: mod, entryPoint: 'voxel_neutronics_commit_heat' } })
+  };
+  VOXEL_NEUTRONICS_PIPELINE_CACHE.set(device, c);
+  return c;
+}
+
+function createSolidVoxelNeutronicsOperator(world, {
+  id = ULG_MULTIGROUP_NEUTRONICS_OPERATOR_ID,
+  after = [],
+  sorSweeps = 16,
+  sorOmega = 1.40,
+  chartScaleM = 1.0,
+  timeScaleS = 1.0,
+  active = true
+} = {}) {
+  const { device, grid } = world;
+  const { bgl, sorPipe, keffPipe, kineticsPipe, commitPipe } = getCachedVoxelNeutronicsPipelines(device);
   const MAX_LEVEL_SLOTS = 16;
   const PARAM_STRIDE = 256;
   const pRedBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p0`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
@@ -1690,6 +1707,7 @@ function createSolidVoxelNeutronicsOperator(world, {
       return null;
     },
     getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-2group' }),
+    setActive(flag) { state.active = Boolean(flag); },
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
       if (disposed) return;

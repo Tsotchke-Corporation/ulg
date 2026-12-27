@@ -1484,7 +1484,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
   const l0M = Math.max(1e-9, Number(radiusM) || 1.2e-3);
   const rho0 = Math.max(1.0, Number(rho0KgM3) || 170.0);
   const boxHalfSim = 2.0;
-  const initOriginM = [Number(originM?.[0]) || 0, Number(originM?.[1]) || 0, Number(originM?.[2]) || 0];
+  let curOriginM = [Number(originM?.[0]) || 0, Number(originM?.[1]) || 0, Number(originM?.[2]) || 0];
   const initialMassKg = rho0 * (4.0 / 3.0) * Math.PI * l0M * l0M * l0M;
 
   const pipelines = getIcfPipelines(device);
@@ -1645,7 +1645,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
-  let packedEmitters = packIcfXrayEmitters(emittersSi, { originM: initOriginM, lengthScaleM: l0M });
+  let packedEmitters = packIcfXrayEmitters(emittersSi, { originM: curOriginM, lengthScaleM: l0M });
   device.queue.writeBuffer(emittersBuf, 0, packedEmitters.data);
 
   const makeBgGrid = (srcBuf) => device.createBindGroup({
@@ -1751,10 +1751,10 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     initialRadiusM: l0M,
     initialDensityKgM3: rho0,
     initialMassKg,
-    originM: [...initOriginM],
+    originM: [...curOriginM],
     liveComSim: [0, 0, 0],
-    liveComSiM: [...initOriginM],
-    liveCorePosSiM: [...initOriginM],
+    liveComSiM: [...curOriginM],
+    liveCorePosSiM: [...curOriginM],
     r50Sim: 0.7937,
     r90Sim: 0.9655,
     r50M: l0M * 0.7937,
@@ -1796,10 +1796,30 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     eshkolReceipt: decodeEshkolReceiptWords(new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS), { enabled: enableEshkolClosures })
   };
 
-  function updateEmitters(nextEmittersSi) {
+  function updateEmitters(nextEmittersSi, nextOriginM = null) {
     if (disposed) return;
-    packedEmitters = packIcfXrayEmitters(nextEmittersSi, { originM: initOriginM, lengthScaleM: l0M });
+    if (Array.isArray(nextOriginM) && nextOriginM.length >= 3) {
+      curOriginM = [Number(nextOriginM[0]) || 0, Number(nextOriginM[1]) || 0, Number(nextOriginM[2]) || 0];
+    }
+    packedEmitters = packIcfXrayEmitters(nextEmittersSi, { originM: curOriginM, lengthScaleM: l0M });
     device.queue.writeBuffer(emittersBuf, 0, packedEmitters.data);
+  }
+
+  function updateExternalEm(nextExternalEm = null) {
+    if (disposed || !nextExternalEm) return;
+    const prevHas = Boolean(extEmState.hasExternalEm);
+    const nextHas = Boolean(nextExternalEm.hasExternalEm);
+    extEmState = {
+      bExtT: [...(nextExternalEm.bExtT || [0, 0, 0])],
+      pinchCurrentA: Math.max(0, Number(nextExternalEm.pinchCurrentA) || 0),
+      pinchAxis: [...(nextExternalEm.pinchAxis || [0, 1, 0])],
+      hasExternalEm: nextHas
+    };
+    if (!prevHas && nextHas) {
+      const mhdSeed = buildMhdSeedArray(extEmState);
+      device.queue.writeBuffer(mhdStateBufA, 0, mhdSeed);
+      device.queue.writeBuffer(mhdStateBufB, 0, mhdSeed);
+    }
   }
 
   const wgParticles = Math.ceil(count / 64);
@@ -1962,9 +1982,9 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
           const peakCompRatio = peakDensityKgM3 / rho0;
           const burnFrac = fD > 1e-6 ? Math.max(0, Math.min(1, (fD - meanFDNow) / fD)) : 0;
           const liveComSiM = [
-            initOriginM[0] + comSim[0] * l0M,
-            initOriginM[1] + comSim[1] * l0M,
-            initOriginM[2] + comSim[2] * l0M
+            curOriginM[0] + comSim[0] * l0M,
+            curOriginM[1] + comSim[1] * l0M,
+            curOriginM[2] + comSim[2] * l0M
           ];
           const stage = classifyStage({
             xrayDriveFluxWM2: xrayFluxNow,
@@ -1985,7 +2005,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
             initialRadiusM: l0M,
             initialDensityKgM3: rho0,
             initialMassKg,
-            originM: [...initOriginM],
+            originM: [...curOriginM],
             liveComSim: comSim,
             liveComSiM,
             liveCorePosSiM: [...liveComSiM],
@@ -2079,8 +2099,8 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
       simTimeS: 0,
       stepIndex: 0,
       liveComSim: [0, 0, 0],
-      liveComSiM: [...initOriginM],
-      liveCorePosSiM: [...initOriginM],
+      liveComSiM: [...curOriginM],
+      liveCorePosSiM: [...curOriginM],
       r50Sim: 0.7937,
       r90Sim: 0.9655,
       r50M: l0M * 0.7937,
@@ -2149,7 +2169,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     count,
     radiusM: l0M,
     rho0KgM3: rho0,
-    originM: [...initOriginM],
+    get originM() { return [...curOriginM]; },
     gridDim: ICF_GRID_N,
     boxHalfSim,
     boxHalfM: boxHalfSim * l0M,
@@ -2157,6 +2177,7 @@ export function createRadiationHydroFusionOperatorWebGpu(device, {
     getHydroGridBuffer: () => hydroGridBuf,
     getTelemetry: () => lastTelemetry,
     updateEmitters,
+    updateExternalEm,
     step,
     reset,
     dispose

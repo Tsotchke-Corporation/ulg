@@ -1343,6 +1343,172 @@ export function resolveWorkshopScaleChart(assembly) {
 }
 
 /**
+ * Extract surrounding solid primitives as live Stefan-Boltzmann thermal radiation emitters
+ * and Biot-Savart / Curie-gated permanent magnet external EM drives for ICF targets.
+ * Shared identically by `compileWorkshopAssembly` (t = 0) and `workshopMultiphysicsGpu` (live updates).
+ */
+export function extractIcfEmittersAndEmFromParts(parts = [], materialBank = null, comSiM = [0, 0, 0], {
+  excludeOrigIndices = null,
+  liveBodiesByOrigIdx = null
+} = {}) {
+  const emittersSi = [];
+  const MU0_ICF = 4.0 * Math.PI * 1e-7;
+  let bxExt = 0; let byExt = 0; let bzExt = 0;
+  let pinchCurrentA = 0;
+  let axSumX = 0; let axSumY = 0; let axSumZ = 0;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    if (excludeOrigIndices && excludeOrigIndices.has(i)) continue;
+    const origPart = parts[i];
+    if (!origPart) continue;
+    const live = liveBodiesByOrigIdx ? liveBodiesByOrigIdx.get(i) : null;
+    const isHotRadiativePlasma = Boolean(live && Number(live.tempK) >= 1.0e5);
+    if (live && (live.outsideActiveChart || (!isHotRadiativePlasma && Number.isFinite(live.intactFrac) && live.intactFrac < 0.05))) continue;
+
+    const mKey = formatWorkshopMaterialKey(origPart.material, origPart.isotope, origPart.polytopeId || null);
+    const mat = materialBank?.materials ? (materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0]) : null;
+    const pos = live?.pos || origPart.pos || [0, 0, 0];
+    const q = live?.quat || eulerDegToQuat(origPart.rotDeg || [0, 0, 0]);
+    const sc = origPart.scale || [0.001, 0.001, 0.001];
+    const sx = Math.abs(sc[0] || 0);
+    const sy = Math.abs(sc[1] || 0);
+    const sz = Math.abs(sc[2] || 0);
+    let areaM2 = 8.0 * (sx * sy + sy * sz + sz * sx);
+    if (origPart.shape === 'Sphere') {
+      const r = (sx + sy + sz) / 3;
+      areaM2 = 4.0 * Math.PI * r * r;
+    } else if (origPart.shape === 'Cylinder' || origPart.shape === 'Gear') {
+      const r = 0.5 * (sx + sz);
+      areaM2 = 2.0 * Math.PI * r * r + 4.0 * Math.PI * r * sy;
+    } else if (origPart.shape === 'Tube') {
+      const rOut = 0.5 * (sx + sz);
+      const rIn = rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92);
+      areaM2 = 4.0 * Math.PI * (rOut + rIn) * sy + 2.0 * Math.PI * Math.max(0, rOut * rOut - rIn * rIn);
+    } else if (origPart.shape === 'Torus') {
+      const rOut = 0.5 * (sx + sz);
+      const rMaj = rOut * 0.72;
+      const rMin = Math.min(sy, rOut * 0.28);
+      areaM2 = 4.0 * Math.PI * Math.PI * rMaj * rMin;
+    }
+    const f0Avg = mat?.f0Rgb ? (mat.f0Rgb[0] + mat.f0Rgb[1] + mat.f0Rgb[2]) / 3.0 : 0.2;
+    const tempK = Math.max(4.0, Number(live?.tempK ?? origPart.tempK) || 300.0);
+    const baseEps = clamp(1.0 - f0Avg * 0.75, 0.22, 0.96);
+    const emissivity = tempK >= 5.0e4 ? Math.max(0.85, baseEps) : baseEps;
+    const totalAreaM2 = Math.max(1e-12, areaM2);
+    if (origPart.shape === 'Tube' || origPart.shape === 'Torus') {
+      const rOut = 0.5 * (sx + sz);
+      const rIn = origPart.shape === 'Torus'
+        ? Math.max(0, rOut * 0.44)
+        : rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92);
+      const rMid = 0.5 * (rOut + rIn);
+      const segArea = totalAreaM2 * 0.25;
+      const segRad = Math.max(1e-6, Math.hypot(Math.max(1e-6, rOut - rIn) * 0.5, sy) * 0.8);
+      const offsets = [[rMid, 0, 0], [-rMid, 0, 0], [0, 0, rMid], [0, 0, -rMid]];
+      for (let oi = 0; oi < offsets.length; oi += 1) {
+        const rotOff = quatRotateVec(q, offsets[oi]);
+        emittersSi.push(Object.freeze({
+          origPartIndex: i,
+          posSi: Object.freeze([pos[0] + rotOff[0], pos[1] + rotOff[1], pos[2] + rotOff[2]]),
+          radiusM: segRad,
+          areaM2: segArea,
+          tempK,
+          emissivity
+        }));
+      }
+    } else {
+      emittersSi.push(Object.freeze({
+        origPartIndex: i,
+        posSi: Object.freeze([pos[0], pos[1], pos[2]]),
+        radiusM: Math.max(1e-6, Math.hypot(sx, sy, sz) * 0.6),
+        areaM2: totalAreaM2,
+        tempK,
+        emissivity
+      }));
+    }
+
+    const drx = comSiM[0] - (Number(pos[0]) || 0);
+    const dry = comSiM[1] - (Number(pos[1]) || 0);
+    const drz = comSiM[2] - (Number(pos[2]) || 0);
+    const dist = Math.hypot(drx, dry, drz);
+
+    const iRaw = Number(origPart.coilCurrentA) || 0;
+    if (Math.abs(iRaw) > 1.0 && (mat?.sigmaSPerM || 0) > 1.0) {
+      const tcSc = Number(mat?.tcScK) || 0;
+      const coilAlive = tcSc > 1.0 ? (tempK < tcSc ? 1.0 : 0.02) : 1.0;
+      const iEff = iRaw * coilAlive;
+      const axis = quatRotateVec(q, [0, 1, 0]);
+      const rOut = Math.max(1e-6, 0.5 * (sx + sz));
+      const rIn = origPart.shape === 'Torus'
+        ? rOut * 0.44
+        : (origPart.shape === 'Tube' ? rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92) : 0.0);
+      const rLoop = Math.max(1e-6, (origPart.shape === 'Tube' || origPart.shape === 'Torus') ? 0.5 * (rOut + rIn) : rOut);
+      const zAx = drx * axis[0] + dry * axis[1] + drz * axis[2];
+      const rPerp2 = Math.max(0.0, dist * dist - zAx * zAx);
+      const denom = Math.pow(rLoop * rLoop + zAx * zAx + 0.5 * rPerp2, 1.5);
+      const bLoop = (MU0_ICF * iEff * rLoop * rLoop) / Math.max(1e-24, 2.0 * denom);
+      bxExt += axis[0] * bLoop;
+      byExt += axis[1] * bLoop;
+      bzExt += axis[2] * bLoop;
+      const geomCoupling = rLoop / Math.max(rLoop, Math.hypot(rLoop, dist));
+      const iCoupled = Math.abs(iEff) * geomCoupling;
+      pinchCurrentA += iCoupled;
+      axSumX += axis[0] * iCoupled;
+      axSumY += axis[1] * iCoupled;
+      axSumZ += axis[2] * iCoupled;
+    }
+
+    const magLocal = Array.isArray(origPart.magnetizationT) ? origPart.magnetizationT : [0, 0, 0];
+    const magLen = Math.hypot(magLocal[0] || 0, magLocal[1] || 0, magLocal[2] || 0);
+    if (magLen > 1e-4 && (mat?.mSatT || 0) > 0.05) {
+      const tcMag = Number(mat?.curieTK) || 0;
+      if (tcMag > 1.0 && tempK < tcMag) {
+        const curieFac = Math.sqrt(Math.max(0.0, 1.0 - (tempK / tcMag) * (tempK / tcMag)));
+        const scaleM = Math.min(1.0, (mat.mSatT || 1.0) / magLen) * curieFac;
+        const mWorld = quatRotateVec(q, [magLocal[0] * scaleM, magLocal[1] * scaleM, magLocal[2] * scaleM]);
+        const rMag = Math.max(1e-6, Math.hypot(sx, sy, sz));
+        if (dist <= rMag * 1.15) {
+          bxExt += 0.667 * mWorld[0];
+          byExt += 0.667 * mWorld[1];
+          bzExt += 0.667 * mWorld[2];
+        } else {
+          const volM = Math.max(1e-18, 8.0 * sx * sy * sz);
+          const rEff = Math.max(rMag, dist);
+          const rxH = drx / rEff; const ryH = dry / rEff; const rzH = drz / rEff;
+          const mDotR = mWorld[0] * rxH + mWorld[1] * ryH + mWorld[2] * rzH;
+          const fac = volM / (4.0 * Math.PI * rEff * rEff * rEff);
+          bxExt += fac * (3.0 * mDotR * rxH - mWorld[0]);
+          byExt += fac * (3.0 * mDotR * ryH - mWorld[1]);
+          bzExt += fac * (3.0 * mDotR * rzH - mWorld[2]);
+        }
+      }
+    }
+  }
+
+  let maxEmitterTempK = 0;
+  for (let ei = 0; ei < emittersSi.length; ei += 1) {
+    if (emittersSi[ei].tempK > maxEmitterTempK) maxEmitterTempK = emittersSi[ei].tempK;
+  }
+  const bExtMag = Math.hypot(bxExt, byExt, bzExt);
+  const axLen = Math.hypot(axSumX, axSumY, axSumZ);
+  const pinchAxis = axLen > 1e-6
+    ? [axSumX / axLen, axSumY / axLen, axSumZ / axLen]
+    : (bExtMag > 1e-6 ? [bxExt / bExtMag, byExt / bExtMag, bzExt / bExtMag] : [0, 1, 0]);
+  const hasExternalEm = bExtMag >= 0.05 || pinchCurrentA >= 1.0e4;
+  const externalEm = Object.freeze({
+    bExtT: Object.freeze([
+      clamp(bxExt, -2000.0, 2000.0),
+      clamp(byExt, -2000.0, 2000.0),
+      clamp(bzExt, -2000.0, 2000.0)
+    ]),
+    bExtMagT: clamp(bExtMag, 0.0, 2000.0),
+    pinchCurrentA: clamp(pinchCurrentA, 0.0, 5.0e7),
+    pinchAxis: Object.freeze(pinchAxis),
+    hasExternalEm
+  });
+  return { emittersSi, maxEmitterTempK, externalEm };
+}
+
+/**
  * Compile a pure-material Workshop Assembly into GPU-ready rigid bodies (`WorkshopBody[]`),
  * sub-primitive geometries (`WorkshopSubPrim[]`), Gate 1-2 material LUT, canonical 40-OOM
  * `SchroederScaleAtlas` chart plan, and dynamic ActiveGrid3D domain + active law flags!
@@ -1378,6 +1544,7 @@ export function compileWorkshopAssembly(assemblyIn, {
   const continuumParts = [];
   const selfGravitatingHydroParts = [];
   const icfHydroParts = [];
+  const icfCandidateParts = [];
   for (let i = 0; i < assembly.parts.length; i += 1) {
     const pSi = assembly.parts[i];
     const partLv = partLevels[i];
@@ -1434,6 +1601,34 @@ export function compileWorkshopAssembly(assemblyIn, {
         kappaXrayM2Kg: icfPhys.kappaXrayM2Kg
       });
       continue;
+    }
+
+    if (
+      !outsideActiveChart
+      && pSi.shape === 'Sphere'
+      && !pSi.isStatic
+      && !pSi.weldGroupId
+      && !gasPhys.isSelfGravitatingGasCloud
+      && icfPhys.rEffM >= 1e-6
+      && icfPhys.rEffM <= 0.05
+      && (icfPhys.isFusionFuel || Boolean(pSi.continuum))
+    ) {
+      icfCandidateParts.push(Object.freeze({
+        origPartIndex: i,
+        matIdx: matIdxSi,
+        pos: Object.freeze([...pSi.pos]),
+        rEffM: icfPhys.rEffM,
+        rho0KgM3: icfPhys.rho0KgM3,
+        massKg: icfPhys.massKg,
+        tempK: icfPhys.tempK,
+        meanIonMassAmu: icfPhys.meanIonMassAmu,
+        avgZ: icfPhys.avgZ,
+        fD: icfPhys.fD,
+        fT: icfPhys.fT,
+        fHe3: icfPhys.fHe3,
+        isFusionFuel: icfPhys.isFusionFuel,
+        kappaXrayM2Kg: icfPhys.kappaXrayM2Kg
+      }));
     }
 
     let pChart = pSi;
@@ -2027,193 +2222,31 @@ export function compileWorkshopAssembly(assemblyIn, {
       if (d > radiusM) radiusM = d;
     }
     const rho0KgM3 = clamp(totalMassKg / Math.max(1e-30, (4.0 / 3.0) * Math.PI * radiusM * radiusM * radiusM), 1.0, 2.5e4);
-    // Extract ALL surrounding solid primitives as physical Stefan-Boltzmann thermal radiation sources
-    // strictly from their SI geometry, Gate 1-2 emissivity, and temperature (ZERO role tags!)
-    const emittersSi = [];
+    const activeRigidOrigSet = new Set();
     for (let ri = 0; ri < rigidParts.length; ri += 1) {
       const rm = rigidMeta[ri];
-      const origPart = rm ? assembly.parts[rm.origPartIndex] : null;
-      if (!origPart || rm?.outsideActiveChart) continue;
-      const mKey = formatWorkshopMaterialKey(origPart.material, origPart.isotope, origPart.polytopeId || null);
-      const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
-      const sc = origPart.scale;
-      const sx = Math.abs(sc[0] || 0);
-      const sy = Math.abs(sc[1] || 0);
-      const sz = Math.abs(sc[2] || 0);
-      let areaM2 = 8.0 * (sx * sy + sy * sz + sz * sx);
-      if (origPart.shape === 'Sphere') {
-        const r = (sx + sy + sz) / 3;
-        areaM2 = 4.0 * Math.PI * r * r;
-      } else if (origPart.shape === 'Cylinder' || origPart.shape === 'Gear') {
-        const r = 0.5 * (sx + sz);
-        areaM2 = 2.0 * Math.PI * r * r + 4.0 * Math.PI * r * sy;
-      } else if (origPart.shape === 'Tube') {
-        const rOut = 0.5 * (sx + sz);
-        const rIn = rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92);
-        areaM2 = 4.0 * Math.PI * (rOut + rIn) * sy + 2.0 * Math.PI * Math.max(0, rOut * rOut - rIn * rIn);
-      } else if (origPart.shape === 'Torus') {
-        const rOut = 0.5 * (sx + sz);
-        const rMaj = rOut * 0.72;
-        const rMin = Math.min(sy, rOut * 0.28);
-        areaM2 = 4.0 * Math.PI * Math.PI * rMaj * rMin;
-      }
-      const f0Avg = mat?.f0Rgb ? (mat.f0Rgb[0] + mat.f0Rgb[1] + mat.f0Rgb[2]) / 3.0 : 0.2;
-      // High-T plasma-facing hohlraum walls become optically thick blackbody converters (Kirchhoff eps -> 0.85)
-      const baseEps = clamp(1.0 - f0Avg * 0.75, 0.22, 0.96);
-      const emissivity = origPart.tempK >= 5.0e4 ? Math.max(0.85, baseEps) : baseEps;
-      const tempK = Math.max(4.0, Number(origPart.tempK) || 300.0);
-      const totalAreaM2 = Math.max(1e-12, areaM2);
-      // Hollow rings (`Tube` / `Torus` with open bore) radiate from their annular wall perimeter
-      // rather than from the empty bore center; 4-quadrant ring quadrature preserves exact solid angle & P2 symmetry.
-      if (origPart.shape === 'Tube' || origPart.shape === 'Torus') {
-        const rOut = 0.5 * (sx + sz);
-        const rIn = origPart.shape === 'Torus'
-          ? Math.max(0, rOut * 0.44)
-          : rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92);
-        const rMid = 0.5 * (rOut + rIn);
-        const q = eulerDegToQuat(origPart.rotDeg || [0, 0, 0]);
-        const segArea = totalAreaM2 * 0.25;
-        const segRad = Math.max(1e-6, Math.hypot(Math.max(1e-6, rOut - rIn) * 0.5, sy) * 0.8);
-        const offsets = [
-          [rMid, 0, 0],
-          [-rMid, 0, 0],
-          [0, 0, rMid],
-          [0, 0, -rMid]
-        ];
-        for (let oi = 0; oi < offsets.length; oi += 1) {
-          const rotOff = quatRotateVec(q, offsets[oi]);
-          emittersSi.push(Object.freeze({
-            origPartIndex: rm.origPartIndex,
-            posSi: Object.freeze([
-              origPart.pos[0] + rotOff[0],
-              origPart.pos[1] + rotOff[1],
-              origPart.pos[2] + rotOff[2]
-            ]),
-            radiusM: segRad,
-            areaM2: segArea,
-            tempK,
-            emissivity
-          }));
-        }
-      } else {
-        emittersSi.push(Object.freeze({
-          origPartIndex: rm.origPartIndex,
-          posSi: Object.freeze([...origPart.pos]),
-          radiusM: Math.max(1e-6, Math.hypot(sx, sy, sz) * 0.6),
-          areaM2: totalAreaM2,
-          tempK,
-          emissivity
-        }));
-      }
+      if (rm && !rm.outsideActiveChart) activeRigidOrigSet.add(rm.origPartIndex);
     }
-    let maxEmitterTempK = 0;
-    for (let ei = 0; ei < emittersSi.length; ei += 1) {
-      if (emittersSi[ei].tempK > maxEmitterTempK) maxEmitterTempK = emittersSi[ei].tempK;
+    const excludeIcfSet = new Set();
+    for (let i = 0; i < assembly.parts.length; i += 1) {
+      if (!activeRigidOrigSet.has(i)) excludeIcfSet.add(i);
     }
-    // Extract exact external magnetic field B_ext (Biot-Savart coil loops + permanent magnet dipoles)
-    // and inductive pinch current drive I_pinch from ALL surrounding solid primitives (ZERO role tags!)
-    const MU0_ICF = 4.0 * Math.PI * 1e-7;
-    let bxExt = 0; let byExt = 0; let bzExt = 0;
-    let pinchCurrentA = 0;
-    let axSumX = 0; let axSumY = 0; let axSumZ = 0;
-    for (let ri = 0; ri < rigidParts.length; ri += 1) {
-      const rm = rigidMeta[ri];
-      const origPart = rm ? assembly.parts[rm.origPartIndex] : null;
-      if (!origPart || rm?.outsideActiveChart) continue;
-      const mKey = formatWorkshopMaterialKey(origPart.material, origPart.isotope, origPart.polytopeId || null);
-      const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
-      const q = eulerDegToQuat(origPart.rotDeg || [0, 0, 0]);
-      const sc = origPart.scale;
-      const sx = Math.abs(sc[0] || 0);
-      const sy = Math.abs(sc[1] || 0);
-      const sz = Math.abs(sc[2] || 0);
-      const drx = comSiM[0] - (Number(origPart.pos?.[0]) || 0);
-      const dry = comSiM[1] - (Number(origPart.pos?.[1]) || 0);
-      const drz = comSiM[2] - (Number(origPart.pos?.[2]) || 0);
-      const dist = Math.hypot(drx, dry, drz);
-
-      // 1. Coil current Biot-Savart loop field & inductive pinch drive (respects SC Tc quench!)
-      const iRaw = Number(origPart.coilCurrentA) || 0;
-      if (Math.abs(iRaw) > 1.0 && (mat?.sigmaSPerM || 0) > 1.0) {
-        const tcSc = Number(mat?.tcScK) || 0;
-        const tPart = Math.max(1.8, Number(origPart.tempK) || 300.0);
-        const coilAlive = tcSc > 1.0 ? (tPart < tcSc ? 1.0 : 0.02) : 1.0;
-        const iEff = iRaw * coilAlive;
-        const axis = quatRotateVec(q, [0, 1, 0]);
-        const rOut = Math.max(1e-6, 0.5 * (sx + sz));
-        const rIn = origPart.shape === 'Torus'
-          ? rOut * 0.44
-          : (origPart.shape === 'Tube' ? rOut * clamp(origPart.innerRadiusRatio || 0.65, 0.15, 0.92) : 0.0);
-        const rLoop = Math.max(1e-6, (origPart.shape === 'Tube' || origPart.shape === 'Torus') ? 0.5 * (rOut + rIn) : rOut);
-        const zAx = drx * axis[0] + dry * axis[1] + drz * axis[2];
-        const rPerp2 = Math.max(0.0, dist * dist - zAx * zAx);
-        const denom = Math.pow(rLoop * rLoop + zAx * zAx + 0.5 * rPerp2, 1.5);
-        const bLoop = (MU0_ICF * iEff * rLoop * rLoop) / Math.max(1e-24, 2.0 * denom);
-        bxExt += axis[0] * bLoop;
-        byExt += axis[1] * bLoop;
-        bzExt += axis[2] * bLoop;
-        const geomCoupling = rLoop / Math.max(rLoop, Math.hypot(rLoop, dist));
-        const iCoupled = Math.abs(iEff) * geomCoupling;
-        pinchCurrentA += iCoupled;
-        axSumX += axis[0] * iCoupled;
-        axSumY += axis[1] * iCoupled;
-        axSumZ += axis[2] * iCoupled;
-      }
-
-      // 2. Permanent magnet Curie-gated 3D dipole field
-      const magLocal = Array.isArray(origPart.magnetizationT) ? origPart.magnetizationT : [0, 0, 0];
-      const magLen = Math.hypot(magLocal[0] || 0, magLocal[1] || 0, magLocal[2] || 0);
-      if (magLen > 1e-4 && (mat?.mSatT || 0) > 0.05) {
-        const tPart = Math.max(1.8, Number(origPart.tempK) || 300.0);
-        const tcMag = Number(mat?.curieTK) || 0;
-        if (tcMag > 1.0 && tPart < tcMag) {
-          const curieFac = Math.sqrt(Math.max(0.0, 1.0 - (tPart / tcMag) * (tPart / tcMag)));
-          const scaleM = Math.min(1.0, (mat.mSatT || 1.0) / magLen) * curieFac;
-          const mWorld = quatRotateVec(q, [magLocal[0] * scaleM, magLocal[1] * scaleM, magLocal[2] * scaleM]);
-          const rMag = Math.max(1e-6, Math.hypot(sx, sy, sz));
-          if (dist <= rMag * 1.15) {
-            bxExt += 0.667 * mWorld[0];
-            byExt += 0.667 * mWorld[1];
-            bzExt += 0.667 * mWorld[2];
-          } else {
-            const volM = Math.max(1e-18, 8.0 * sx * sy * sz);
-            const rEff = Math.max(rMag, dist);
-            const rxH = drx / rEff; const ryH = dry / rEff; const rzH = drz / rEff;
-            const mDotR = mWorld[0] * rxH + mWorld[1] * ryH + mWorld[2] * rzH;
-            const fac = volM / (4.0 * Math.PI * rEff * rEff * rEff);
-            bxExt += fac * (3.0 * mDotR * rxH - mWorld[0]);
-            byExt += fac * (3.0 * mDotR * ryH - mWorld[1]);
-            bzExt += fac * (3.0 * mDotR * rzH - mWorld[2]);
-          }
-        }
-      }
-    }
-    const bExtMag = Math.hypot(bxExt, byExt, bzExt);
-    const axLen = Math.hypot(axSumX, axSumY, axSumZ);
-    const pinchAxis = axLen > 1e-6
-      ? [axSumX / axLen, axSumY / axLen, axSumZ / axLen]
-      : (bExtMag > 1e-6 ? [bxExt / bExtMag, byExt / bExtMag, bzExt / bExtMag] : [0, 1, 0]);
-    const hasExternalEm = bExtMag >= 0.05 || pinchCurrentA >= 1.0e4;
-    const externalEm = Object.freeze({
-      bExtT: Object.freeze([
-        clamp(bxExt, -2000.0, 2000.0),
-        clamp(byExt, -2000.0, 2000.0),
-        clamp(bzExt, -2000.0, 2000.0)
-      ]),
-      bExtMagT: clamp(bExtMag, 0.0, 2000.0),
-      pinchCurrentA: clamp(pinchCurrentA, 0.0, 5.0e7),
-      pinchAxis: Object.freeze(pinchAxis),
-      hasExternalEm
-    });
+    const { emittersSi, maxEmitterTempK, externalEm } = extractIcfEmittersAndEmFromParts(
+      assembly.parts,
+      materialBank,
+      comSiM,
+      { excludeOrigIndices: excludeIcfSet }
+    );
 
     const tempInitMeanK = sumT * invM;
     // Physical ionization onset (>= 8,000 K thermal drive OR external coil/magnet MagLIF/pinch drive):
     // a cold 300 K hohlraum with 0 A coils & 0 T magnets + 20 K cryogenic sphere stays strictly non-ionized (em = false)!
-    const hasIonizingDrive = maxEmitterTempK >= 8000.0 || tempInitMeanK >= 8000.0 || hasExternalEm;
+    const hasIonizingDrive = maxEmitterTempK >= 8000.0 || tempInitMeanK >= 8000.0 || externalEm.hasExternalEm;
     if (hasIonizingDrive) {
       hasEmActive = true;
     }
     icfHydroConfig = Object.freeze({
+      targetOrigPartIndex: icfHydroParts[0]?.origPartIndex,
       partCount: icfHydroParts.length,
       totalMassKg,
       comSiM: Object.freeze(comSiM),
@@ -2238,14 +2271,28 @@ export function compileWorkshopAssembly(assemblyIn, {
     });
   }
 
-  // Dynamic EM/MHD wake capability: fissile assemblies, Gate-1 fusion fuels, and ICF plasma assemblies
-  // can dynamically wake EM/MHD strictly from live GPU physical state (0 GPU passes while cold/subcritical!).
-  const hasAnyFusionFuelPart = assembly.parts.some((p) => {
+  // Dynamic runtime law activation: ALL canonical UnifiedLawGraph operators are armed unconditionally
+  // (0 GPU passes while dormant) and wake strictly from live GPU physical state!
+  let hasAnyFusionFuelPart = false;
+  let hasAnyBreederPart = false;
+  let hasThermalPlasmaInit = false;
+  let hasHypervelocityInit = false;
+  for (const p of assembly.parts) {
     const mKey = formatWorkshopMaterialKey(p.material, p.isotope, p.polytopeId || null);
     const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
-    return Boolean(deriveMaterialFusionFuelFractions(mat).isFusionFuel);
-  });
-  const emDynamicCapable = Boolean(hasEmActive || hasFissile || hasAnyFusionFuelPart || icfHydroParts.length > 0);
+    const fuel = deriveMaterialFusionFuelFractions(mat);
+    if (fuel.isFusionFuel) {
+      hasAnyFusionFuelPart = true;
+      if ((Number(p.tempK) || 0) >= 3500.0) hasThermalPlasmaInit = true;
+    }
+    if (fuel.isTritiumBreeder) hasAnyBreederPart = true;
+    const vInit = Array.isArray(p.initVel) ? Math.hypot(Number(p.initVel[0]) || 0, Number(p.initVel[1]) || 0, Number(p.initVel[2]) || 0) : 0;
+    if (vInit >= 2000.0) hasHypervelocityInit = true;
+  }
+  if (hasThermalPlasmaInit) {
+    hasEmActive = true;
+  }
+  const emDynamicCapable = Boolean(hasEmActive || hasFissile || hasAnyFusionFuelPart || hasAnyBreederPart || hasHypervelocityInit || icfHydroParts.length > 0 || icfCandidateParts.length > 0);
 
   return {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
@@ -2258,6 +2305,7 @@ export function compileWorkshopAssembly(assemblyIn, {
     selfGravitatingHydroParts,
     selfGravitatingHydroConfig,
     icfHydroParts,
+    icfCandidateParts: Object.freeze(icfCandidateParts),
     icfHydroConfig,
     bodyCount,
     subCount,
@@ -2283,6 +2331,11 @@ export function compileWorkshopAssembly(assemblyIn, {
       astroRegime: selfGravitatingHydroConfig?.astroRegime || 'none',
       em: hasEmActive,
       emDynamicCapable,
+      allLawsArmed: true,
+      hasAnyFusionFuelPart,
+      hasAnyBreederPart,
+      hasThermalPlasmaInit,
+      hasHypervelocityInit,
       neutronics: hasFissile,
       fluid: hasFluidActive || hasFissile,
       plasma: hasPlasmaActive,
@@ -4029,17 +4082,21 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     )
     : emLiveScene;
 
+  const apLive = telemetry?.activePhysicsLive || ap;
+  const nucLiveScene = Boolean(ap.neutronics || apLive.neutronics);
+  const fvmLiveScene = Boolean(ap.fluid || apLive.fluid);
+  const icfLiveScene = Boolean(ap.icfRadiationHydro || apLive.icfRadiationHydro);
   const partNucActive = hasPart
     ? Boolean(
       !outsideChart && (
         isFissileMat
-        || (Boolean(ap.neutronics) && (isAbsorberMat || isModeratorMat))
+        || (nucLiveScene && (isAbsorberMat || isModeratorMat || deriveMaterialFusionFuelFractions(mat).isTritiumBreeder))
       )
     )
-    : Boolean(ap.neutronics);
+    : nucLiveScene;
 
-  const partHydroActive = hasPart ? Boolean(hydroPart || icfPart) : Boolean(ap.selfGravitatingHydro || ap.icfRadiationHydro);
-  const partIcfActive = hasPart ? Boolean(icfPart) : Boolean(ap.icfRadiationHydro);
+  const partHydroActive = hasPart ? Boolean(hydroPart || icfPart) : Boolean(ap.selfGravitatingHydro || icfLiveScene);
+  const partIcfActive = hasPart ? Boolean(icfPart) : icfLiveScene;
   const partRigidActive = hasPart ? Boolean(body && !outsideChart && intactFrac >= 0.05) : Boolean(ap.mechanics);
   const partGravFloorActive = hasPart
     ? Boolean(!part.isStatic && !outsideChart && (env.gravityEnabled || env.floorEnabled || sc.selfGravityGChart > 0 || Boolean(hydroPart)))
@@ -4049,10 +4106,10 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
       !outsideChart && !partHydroActive && (
         part.cavityFill === 'h2o'
         || part.cavityFill === 'fuel_air'
-        || Boolean(ap.fluid)
+        || fvmLiveScene
       )
     )
-    : Boolean(ap.fluid);
+    : fvmLiveScene;
   const partIsGate1FusionFuel = hasPart && Boolean(deriveMaterialFusionFuelFractions(mat).isFusionFuel);
   const liveFusionBurning = (telemetry?.fusionPowerW || 0) > 1.0;
   const partFusionActive = hasPart
@@ -4295,7 +4352,7 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     ),
     makeNode(
       'neutronics-2g', '2-Group Neutronics', 'Neutronics', 2, 50, 150,
-      partNucActive, Boolean(ap.neutronics),
+      partNucActive, nucLiveScene,
       nucSummary,
       nucReason,
       [
@@ -4303,36 +4360,48 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
         { k: 'Bare Fast k∞', v: kInfFast > 0 ? kInfFast.toFixed(3) : '0.000' },
         { k: 'Live k_eff', v: telemetry?.nucPeakKInf > 0 ? telemetry.nucPeakKInf.toFixed(3) : '—' },
         { k: 'Fission Power', v: fmtLawSi(telemetry?.nucFissionPowerW || 0, 'W') }
-      ]
+      ],
+      {
+        armed: Boolean(!nucLiveScene && ap.allLawsArmed),
+        dynamicWake: Boolean(!ap.neutronics && nucLiveScene)
+      }
     ),
     makeNode(
       'fvm-fsi', 'Compressible FVM & FSI', 'FVM / FSI', 2, 142, 150,
-      partFvmActive, Boolean(ap.fluid),
-      partFvmActive ? (part?.cavityFill && part.cavityFill !== 'none' ? part.cavityFill : 'Coupled') : 'Dormant',
+      partFvmActive, fvmLiveScene,
+      partFvmActive ? (part?.cavityFill && part.cavityFill !== 'none' ? part.cavityFill : 'Coupled') : (ap.allLawsArmed ? 'Armed' : 'Dormant'),
       partFvmActive
         ? `Active 3D compressible multiphase FVM (${compiled.eosMode === 0 ? 'IAPWS-97 H₂O / Air-Plasma' : 'Multi-Species Gas'}) coupled to solid faces via ALE pressure/drag FSI across Schroeder Tree.`
-        : 'Dormant: no fluid cavity or fissile fireball in scene (0 GPU passes).',
+        : 'Armed (0 GPU passes while dormant): wakes automatically on fluid cavity, fission/fusion burst, or T > 2,000 K.',
       [
         { k: 'Cavity Fill', v: part?.cavityFill || 'none' },
         { k: 'Peak P / T', v: `${((telemetry?.fvmPeakPressurePa || env.ambientPressurePa) / 1e5).toFixed(2)} bar · ${Math.round(telemetry?.fvmPeakTempK || env.ambientTempK)} K` },
         { k: 'FSI Force', v: fmtLawSi(liveBody?.fsiForceN ?? telemetry?.fvmFsiForceN ?? 0, 'N') }
-      ]
+      ],
+      {
+        armed: Boolean(!fvmLiveScene && ap.allLawsArmed),
+        dynamicWake: Boolean(!ap.fluid && fvmLiveScene)
+      }
     ),
     makeNode(
       'bosch-hale', 'Thermonuclear Fusion', 'Fusion', 2, 234, 150,
-      partFusionActive, Boolean(ap.plasma || liveFusionBurning || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
-      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : (partIsGate1FusionFuel ? 'EM Pinch Eshkol' : 'D–T Eshkol'))) : 'Dormant',
+      partFusionActive, Boolean(ap.plasma || apLive.plasma || liveFusionBurning || (icfLiveScene && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
+      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : (partIsGate1FusionFuel ? 'EM Pinch Eshkol' : 'D–T Eshkol'))) : (ap.allLawsArmed ? 'Armed' : 'Dormant'),
       partFusionActive
         ? (partIcfActive
           ? `Certified Eshkol Chebyshev Bosch–Hale Table IV D(d,n)³He + D(d,p)T + secondary bred D–T & D–³He burn (f_D=${((compiled.icfHydroConfig?.fD || 0) * 100).toFixed(0)}%, yield=${fmtLawSi(liveIcf?.totalFusionEnergyJ || 0, 'J')}).`
           : (partHydroActive
             ? `Gate 1 stellar pp-chain / CNO / 3α burn coupled to self-gravitating hydro core (X_H=${(gasPhys?.xH || 0).toFixed(2)}, X_He=${(gasPhys?.xHe || 0).toFixed(2)}).`
-            : 'Eshkol Chebyshev Bosch–Hale D–T fusion active inside magnetically confined plasma torus.'))
-        : 'Dormant: requires D/T/³He fusion fuel, D–T plasma cavity, or collapsing stellar core (T > 10⁶ K).',
+            : 'Eshkol Chebyshev fusion (D–T, D–D, D–³He, T–T, ³He–³He, p–¹¹B) active inside ionized plasma.'))
+        : 'Armed: wakes automatically when D/T/³He/⁶LiD/p–¹¹B fuel ionizes under thermal, shock, radiation, or EM drive.',
       [
         { k: 'Fusion Power', v: fmtLawSi(telemetry?.fusionPowerW || liveIcf?.fusionPowerW || liveHydro?.fusionPowerW || 0, 'W') },
         { k: 'Yield / ε_nuc', v: liveIcf ? `${fmtLawSi(liveIcf.totalFusionEnergyJ || 0, 'J')} · ${(liveIcf.totalNeutronYield || 0).toExponential(2)} n` : (liveHydro ? fmtLawSi(liveHydro.peakEpsNucWPerKg || 0, 'W/kg') : '—') }
-      ]
+      ],
+      {
+        armed: Boolean(!(ap.plasma || apLive.plasma || liveFusionBurning) && ap.allLawsArmed),
+        dynamicWake: Boolean(!ap.plasma && (apLive.plasma || liveFusionBurning))
+      }
     ),
     makeNode(
       'gate2-chem', 'Gate 2 Chemistry', 'Gate 2 Chem', 3, 50, 212,
@@ -4533,7 +4602,8 @@ export function inspectWorkshopFullLawGraph(
     )
     : plasmaMhdScene;
 
-  const icfScene = Boolean(ap.icfRadiationHydro);
+  const apLiveFull = telemetry?.activePhysicsLive || ap;
+  const icfScene = Boolean(ap.icfRadiationHydro || apLiveFull.icfRadiationHydro);
   const icfEntity = hasPart ? Boolean(icfPart || (icfScene && (part?.tempK || 0) >= 5000)) : icfScene;
 
   const protoScene = Boolean(ap.selfGravitatingHydro && astroRegime === 'protoplanetary-disk');
@@ -4702,6 +4772,8 @@ export function inspectWorkshopFullLawGraph(
       shortLabel: 'Rad-Hydro ICF',
       operatorId: 'radiation-hydro-icf@1',
       equation: 'F_X = εσT⁴(A/4πr²)e⁻ᵗ · ρDv/Dt = −∇P − κρF/c',
+      dynamicWake: Boolean(!ap.icfRadiationHydro && icfScene),
+      armed: Boolean(ap.allLawsArmed && !icfScene),
       activeForEntity: icfEntity,
       activeInScene: icfScene,
       summary: icfScene

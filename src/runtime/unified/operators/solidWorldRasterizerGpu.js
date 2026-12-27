@@ -368,6 +368,10 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   var port_body_idx = -1;
   var mag_sum = vec3<f32>(0.0);
   var coil_j_sum = vec3<f32>(0.0);
+  var vap_t = 0.0;
+  var vap_best_d2 = 1.0e18;
+  var vap_fus = vec4<f32>(0.0);
+  var vap_fus2 = vec4<f32>(0.0);
 
   let scnt = ru.counts.y;
   let max_ds = max(ru.spacing.x, max(ru.spacing.y, ru.spacing.z));
@@ -409,8 +413,31 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bi = u32(round(s.sub_meta.x));
     if (bi >= ru.counts.x) { continue; }
     let b = bodies[bi];
-    // Fully melted/fractured rigid body or shattered sub-primitive no longer occupies rigid solid voxels!
-    if (b.thermo.y < 0.05 || s.state.z >= 0.999) { continue; }
+    // Preserve melted/vaporized hot fusion-fuel/breeder clouds in open voxels (occ_ids.x stays 0.0!)
+    if (b.thermo.y < 0.05) {
+      if (b.thermo.w >= 0.5 && s.state.z < 0.999) {
+        let mid_v = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
+        let mv = mats[mid_v];
+        if (mv.fus.w > 0.0 || mv.fus2.x > 1.0e-4 || mv.fus2.y > 1.0e-4 || mv.fus2.z > 1.0e-4) {
+          let wp_v = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
+          let r_cloud = max(length(s.scale_inner.xyz) * 1.35, 0.75 * max_ds);
+          let dp_v = p - wp_v;
+          let d2_v = dot(dp_v, dp_v);
+          if (d2_v <= r_cloud * r_cloud) {
+            let t_v = clamp(max(b.thermo.x, s.state.x), 1.8, 3.0e9);
+            vap_t = max(vap_t, t_v);
+            if (d2_v < vap_best_d2) {
+              vap_best_d2 = d2_v;
+              vap_fus = mv.fus;
+              vap_fus2 = mv.fus2;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    // Fully shattered sub-primitive no longer occupies rigid solid voxels!
+    if (s.state.z >= 0.999) { continue; }
     let wp = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
     let dp = p - wp;
     let r_bound = length(s.scale_inner.xyz) + max_ds + 0.06;
@@ -447,7 +474,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
         sub_best_body = i32(bi);
         sub_best_sub = i32(si);
         sub_best_mat = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
-        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 8000.0);
+        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 3.0e9);
       }
     } else if (d < cell_r) {
       let sp = ru.spacing.xyz;
@@ -483,7 +510,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
         sub_best_body = i32(bi);
         sub_best_sub = i32(si);
         sub_best_mat = min(ru.counts.z - 1u, u32(round(s.sub_meta.y)));
-        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 8000.0);
+        sub_best_t = clamp(s.state.x + (b.thermo.x - s.state.y), 1.8, 3.0e9);
       }
     }
 
@@ -588,7 +615,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
       let w_b = apply_inv_I_world(b.quat, inv_I, b.ang_mom_drag.xyz);
       v_body = v_cm + cross(w_b, p - b.pos_m.xyz);
     }
-    let t_s = clamp(s_best.state.x + (b.thermo.x - s_best.state.y), 1.8, 2.5e5);
+    let t_s = clamp(s_best.state.x + (b.thermo.x - s_best.state.y), 1.8, 3.0e9);
     let tc_sc = mrow.em0.w;
     var sig = mrow.em0.x;
     var em_flag = mrow.optics.w;
@@ -624,9 +651,11 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_v.coil_sb = vec4<f32>(coil_j_sum, mrow.em0.z);
     out_v.surf_n = vec4<f32>(n_world_best, 1.0);
     out_v.fus_fuel = mrow.fus;
+    out_v.fus_ext = mrow.fus2;
   } else {
     let fv_part = f32(countOneBits(occ_mask_lo) + countOneBits(occ_mask_hi)) * 0.015625;
     var sub_fus = vec4<f32>(0.0);
+    var sub_fus_ext = vec4<f32>(0.0);
     if (sub_best_body >= 0 && fv_part > 0.005) {
       // Partial sub-voxel solid overlap (< 0.5 so FVM/EM/Chemistry/MPM keep open fluid,
       // while 2-group neutronics & EM fusion integrate exact sub-voxel fissile/fusion mass!).
@@ -636,9 +665,15 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (msub.fus.w > 0.0) {
         sub_fus = vec4<f32>(msub.fus.xyz, msub.fus.w * fv_part);
       }
+      sub_fus_ext = vec4<f32>(msub.fus2.xyz, msub.fus2.w * fv_part);
     } else {
       out_v.occ_ids = vec4<f32>(0.0, -1.0, -1.0, 0.0);
       out_v.vel_t = vec4<f32>(0.0, 0.0, 0.0, ru.domain_min.w);
+    }
+    if (vap_t > 0.0) {
+      out_v.vel_t.w = max(out_v.vel_t.w, vap_t);
+      if (sub_fus.w <= 0.0 && vap_fus.w > 0.0) { sub_fus = vap_fus; }
+      if (sub_fus_ext.x <= 0.0 && sub_fus_ext.y <= 0.0 && sub_fus_ext.z <= 0.0) { sub_fus_ext = vap_fus2; }
     }
     if (cav_fill > 2.5 && sub_fus.w <= 0.0) {
       sub_fus = vec4<f32>(0.5, 0.5, 0.0, 1.2);
@@ -648,6 +683,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_v.coil_sb = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     out_v.surf_n = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     out_v.fus_fuel = sub_fus;
+    out_v.fus_ext = sub_fus_ext;
   }
   vox[idx] = out_v;
 }

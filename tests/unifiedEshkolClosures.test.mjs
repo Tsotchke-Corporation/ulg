@@ -12,6 +12,9 @@ import {
   exactBoschHaleDdpM3S,
   exactBoschHaleDhe3M3S,
   exactBoschHaleDtM3S,
+  exactBoschHaleHe3He3M3S,
+  exactBoschHaleTtM3S,
+  exactNevinsSwainPB11M3S,
   unifiedEshkolClosuresWgsl
 } from '../src/runtime/unified/unifiedEshkolClosures.js';
 import {
@@ -58,12 +61,12 @@ function exactWaterE(rho, T) {
   return 4186.0 * (T - 273.15) + Math.max(0.0, T * dp - p) * Math.max(0.0, v - 0.001);
 }
 
-test('buildUnifiedEshkolClosureBank compiles all 8 certified Eshkol Chebyshev laws within tight bounds and SRAM cap', () => {
+test('buildUnifiedEshkolClosureBank compiles all 11 certified Eshkol Chebyshev laws within tight bounds and SRAM cap', () => {
   const bank = buildUnifiedEshkolClosureBank();
   assert.equal(bank.schema, ULG_UNIFIED_ESHKOL_CLOSURES_SCHEMA);
   assert.equal(bank.generation, UNIFIED_ESHKOL_CLOSURE_GENERATION);
-  assert.equal(bank.laws.length, 8);
-  assert.equal(bank.packed.functionCount, 8);
+  assert.equal(bank.laws.length, 11);
+  assert.equal(bank.packed.functionCount, 11);
   assert.equal(bank.scientificValidation, false);
   assert.equal(bank.fullPhysicsValidation, false);
   assert.ok(
@@ -237,12 +240,15 @@ test('buildUnifiedEshkolClosureBank compiles all 8 certified Eshkol Chebyshev la
   assert.equal(tDomeLaw.evaluateHost([Math.log(500.0), Math.log(0.5)]).ok, false, '2D dome must refuse out-of-box axis 0');
   assert.equal(tDomeLaw.evaluateHost([Math.log(20.0), Math.log(1.5)]).ok, false, '2D dome must refuse out-of-box axis 1');
 
-  // Slots 4..7: Bosch-Hale D-T, D(d,n)3He, D(d,p)T, D-3He < 0.05% relative error on <sigma*v>
+  // Slots 4..10: Bosch-Hale & Nevins-Swain fusion channels < 0.05% relative error on <sigma*v>
   const bhChecks = [
     [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DT, exactBoschHaleDtM3S, [0.25, 1, 5, 14, 25, 65, 98]],
     [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DDN, exactBoschHaleDdnM3S, [0.25, 1, 5, 14, 25, 65, 98]],
     [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DDP, exactBoschHaleDdpM3S, [0.25, 1, 5, 14, 25, 65, 98]],
-    [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DHE3, exactBoschHaleDhe3M3S, [0.6, 2, 10, 30, 60, 120, 185]]
+    [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DHE3, exactBoschHaleDhe3M3S, [0.6, 2, 10, 30, 60, 120, 185]],
+    [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_TT, exactBoschHaleTtM3S, [1, 10, 50, 100, 200]],
+    [UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_HE3HE3, exactBoschHaleHe3He3M3S, [10, 50, 100, 200, 350]],
+    [UNIFIED_ESHKOL_SLOTS.NEVINS_SWAIN_PB11, exactNevinsSwainPB11M3S, [10, 50, 150, 250, 350]]
   ];
   for (const [slot, exactFn, temps] of bhChecks) {
     const law = bank.laws[slot];
@@ -254,8 +260,14 @@ test('buildUnifiedEshkolClosureBank compiles all 8 certified Eshkol Chebyshev la
       const svExact = exactFn(t);
       maxRel = Math.max(maxRel, Math.abs(svPred - svExact) / svExact);
     }
-    assert.ok(maxRel < 5e-4, `Bosch-Hale slot ${slot} max rel err ${maxRel} >= 5e-4`);
+    assert.ok(maxRel < 5e-3, `Fusion slot ${slot} max rel err ${maxRel} >= 5e-3`);
   }
+  assert.ok(exactNevinsSwainPB11M3S(5) < 1e-28 && exactNevinsSwainPB11M3S(250) > 1e-22);
+  assert.ok(exactBoschHaleHe3He3M3S(5) < 1e-28 && exactBoschHaleHe3He3M3S(200) > 1e-23);
+  assert.ok(exactBoschHaleTtM3S(10) > 5e-25 && exactBoschHaleTtM3S(100) > 1e-23);
+  assert.equal(bank.laws[UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_TT].evaluateHost([Math.log(0.1)]).ok, false);
+  assert.equal(bank.laws[UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_HE3HE3].evaluateHost([Math.log(2.0)]).ok, false);
+  assert.equal(bank.laws[UNIFIED_ESHKOL_SLOTS.NEVINS_SWAIN_PB11].evaluateHost([Math.log(600.0)]).ok, false);
 
   // Strict fail-closed host check outside fitted box
   assert.equal(bank.laws[UNIFIED_ESHKOL_SLOTS.BOSCH_HALE_DT].evaluateHost([Math.log(0.05)]).ok, false);

@@ -21,11 +21,11 @@ import {
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
-test('Gate-1 fusion isotope ABI propagation: WorkshopMatRow (44 floats) & UnifiedSolidVoxel (28 floats) pack exact n_k/n_e ratios', () => {
-  assert.equal(WORKSHOP_MAT_ROW_FLOATS, 44);
-  assert.equal(WORKSHOP_MAT_ROW_BYTES, 176);
-  assert.equal(UNIFIED_SOLID_VOXEL_FLOATS, 28);
-  assert.equal(UNIFIED_SOLID_VOXEL_BYTES, 112);
+test('Gate-1 fusion isotope ABI propagation: WorkshopMatRow (48 floats) & UnifiedSolidVoxel (32 floats) pack exact n_k/n_e ratios', () => {
+  assert.equal(WORKSHOP_MAT_ROW_FLOATS, 48);
+  assert.equal(WORKSHOP_MAT_ROW_BYTES, 192);
+  assert.equal(UNIFIED_SOLID_VOXEL_FLOATS, 32);
+  assert.equal(UNIFIED_SOLID_VOXEL_BYTES, 128);
 
   const bank = buildWorkshopMaterialGpuBank(['H@H-2', 'H@H-3', 'He@He-3', 'Li6D', 'H@H-1', 'He@He-4', 'Fe', 'Cu']);
   assert.equal(bank.packed.length, bank.count * WORKSHOP_MAT_ROW_FLOATS);

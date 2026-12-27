@@ -2303,20 +2303,22 @@ fn em_solve_split_a_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   a_split[n_cells + idx] = vec4<f32>(clamp(am_new, vec3<f32>(-500.0), vec3<f32>(500.0)), 0.0);
 }
 
-fn encode_plasma_fuel_code(xd: f32, xt: f32, xhe3: f32) -> f32 {
+fn encode_plasma_fuel_code(xd: f32, xt: f32, xhe3: f32, x_pb_prod: f32) -> f32 {
   let qd = u32(round(clamp(xd, 0.0, 1.0) * 100.0));
   let qt = u32(round(clamp(xt, 0.0, 1.0) * 100.0));
   let qh = u32(round(clamp(xhe3, 0.0, 1.0) * 100.0));
-  return f32(qd + qt * 128u + qh * 16384u);
+  let qpb = select(0u, clamp(u32(round(x_pb_prod * 140.0)), 1u, 7u), x_pb_prod > 1.0e-4);
+  return f32(qd + qt * 128u + qh * 16384u + qpb * 2097152u);
 }
 
-fn decode_plasma_fuel_code(code_f: f32) -> vec3<f32> {
-  if (!(code_f > 0.5)) { return vec3<f32>(0.0); }
-  let code = u32(round(clamp(code_f, 0.0, 2000000.0)));
+fn decode_plasma_fuel_code(code_f: f32) -> vec4<f32> {
+  if (!(code_f > 0.5)) { return vec4<f32>(0.0); }
+  let code = u32(round(clamp(code_f, 0.0, 16777215.0)));
   let xd = f32(code & 127u) * 0.01;
   let xt = f32((code >> 7u) & 127u) * 0.01;
   let xh = f32((code >> 14u) & 127u) * 0.01;
-  return vec3<f32>(xd, xt, xh);
+  let pb = f32((code >> 21u) & 7u) / 140.0;
+  return vec4<f32>(xd, xt, xh, pb);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -2420,63 +2422,99 @@ fn em_lorentz_kelvin_and_fusion(
     let e_loop_mag = (0.25 * l_char * length(db_vec)) / tau_ind_s;
     let e_ind_mag = max(length(e_ind_vec), e_loop_mag);
     let j_galv_mag = length(j_vec);
-    let has_gate1_fuel = (vc.fus_fuel.w > 0.0) && ((vc.fus_fuel.x + vc.fus_fuel.y + vc.fus_fuel.z) > 1.0e-4);
+    let mix_dirs_p = array<vec3<i32>, 6>(
+      vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
+      vec3<i32>(0, 1, 0), vec3<i32>(0, -1, 0),
+      vec3<i32>(0, 0, 1), vec3<i32>(0, 0, -1)
+    );
+    var nb_b11_p = 0.0;
+    var nb_h1_p = 0.0;
+    for (var pd = 0u; pd < 6u; pd = pd + 1u) {
+      let px = i32(gid.x) + mix_dirs_p[pd].x;
+      let py = i32(gid.y) + mix_dirs_p[pd].y;
+      let pz = i32(gid.z) + mix_dirs_p[pd].z;
+      if (px >= 0 && py >= 0 && pz >= 0 && px < i32(nx) && py < i32(ny) && pz < i32(nz)) {
+        let vn_p = vox[ve2_idx(u32(px), u32(py), u32(pz))];
+        nb_b11_p = max(nb_b11_p, vn_p.fus_ext.y);
+        nb_h1_p = max(nb_h1_p, vn_p.fus_ext.z);
+      }
+    }
+    let self_pb_prod = vc.fus_ext.y * vc.fus_ext.z;
+    let has_pb_mix = (self_pb_prod > 1.0e-4)
+      || (vc.fus_ext.y > 1.0e-4 && nb_h1_p > 1.0e-4)
+      || (vc.fus_ext.z > 1.0e-4 && nb_b11_p > 1.0e-4);
+    let pb_prod_vox = select(self_pb_prod, max(self_pb_prod, 0.25 * max(vc.fus_ext.y, nb_b11_p) * max(vc.fus_ext.z, nb_h1_p)), has_pb_mix);
+    let has_gate1_fuel = ((vc.fus_fuel.w > 0.0) && ((vc.fus_fuel.x + vc.fus_fuel.y + vc.fus_fuel.z) > 1.0e-4))
+      || (pb_prod_vox > 1.0e-4);
     let is_dt_cav = vc.em_prop.w > 2.5;
 
-    // Resolve local plasma fuel composition (n_D/n_e, n_T/n_e, n_He3/n_e) from persisted cell or Gate-1 voxel
-    // (preserving cumulative diffusive D-T isotope mixing across steps once ionized!)
+    // Resolve local plasma fuel composition (n_D/n_e, n_T/n_e, n_He3/n_e, p*B11) from persisted cell or Gate-1 voxel
+    // (preserving cumulative diffusive isotope mixing across steps once ionized!)
     var fuel_fracs = decode_plasma_fuel_code(te_ti.w);
-    if ((fuel_fracs.x + fuel_fracs.y + fuel_fracs.z) < 1.0e-4) {
+    if ((fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w) < 1.0e-4) {
       if (has_gate1_fuel) {
-        fuel_fracs = vc.fus_fuel.xyz;
+        fuel_fracs = vec4<f32>(vc.fus_fuel.xyz, pb_prod_vox);
       } else if (is_dt_cav) {
-        fuel_fracs = vec3<f32>(0.5, 0.5, 0.0);
+        fuel_fracs = vec4<f32>(0.5, 0.5, 0.0, 0.0);
       }
+    } else if (pb_prod_vox > fuel_fracs.w) {
+      fuel_fracs.w = pb_prod_vox;
     }
 
     // Paschen / Townsend inductive or galvanic dielectric breakdown + Saha thermal ionization of Gate-1 fuels
     let t_solid_k = vc.vel_t.w;
     let breakdown_drive = (e_ind_mag > 5.0) || (e_galv_bd > 1.0) || (t_solid_k > 3500.0) || (j_galv_mag > 500.0 && !is_coil_wire);
+    let ne_ref_e20 = select(1.0e8, vc.fus_fuel.w, vc.fus_fuel.w > 0.0);
+    let ne_gas_seed = clamp(ne_ref_e20 * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20);
+    let ne_dense_seed = clamp(ne_ref_e20 * 1.0e20 * 1.0e-5, 1.0e20, 5.0e22);
+    let hot_blend = smoothstep(5.0e4, 2.0e6, t_solid_k);
     if (te_ti.z < 1.0e16 && has_gate1_fuel && !is_coil_wire && breakdown_drive) {
-      let ne_seed = clamp(vc.fus_fuel.w * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20);
-      let ti_seed = clamp(max(5.0, t_solid_k / 11604.518), 5.0, 500.0);
-      let fcode = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z);
+      let ne_seed = mix(ne_gas_seed, ne_dense_seed, hot_blend);
+      let ti_seed = clamp(max(5.0, t_solid_k / 11604.518), 5.0, 3.0e5);
+      let fcode = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z, fuel_fracs.w);
       te_ti = vec4<f32>(ti_seed, ti_seed, ne_seed, fcode);
       a_split[3u * n_cells + idx].w = ne_seed * 1.0e-20;
     }
 
+    var s_fus_n_avg = 0.0;
     if ((is_dt_cav || te_ti.z > 1.0e16) && !is_coil_wire) {
       var ne = clamp(te_ti.z, 1.0e17, 1.0e23);
       var ne_base_e20 = a_split[3u * n_cells + idx].w;
-      if (!(ne_base_e20 > 1.0e-4)) {
+      if (!(ne_base_e20 > 1.0e-4) || ne > ne_base_e20 * 6.0e20) {
         ne_base_e20 = clamp(ne * 1.0e-20, 0.01, 1.0e3);
       }
-      var ti_ev = clamp(max(te_ti.x, te_ti.y), 2.0, 9.0e4);
+      var ti_ev = clamp(max(te_ti.x, te_ti.y), 2.0, 3.5e5);
+      if (has_gate1_fuel && t_solid_k > 3500.0) {
+        let t_solid_ev = clamp(t_solid_k / 11604.518, 2.0, 3.0e5);
+        if (t_solid_ev > ti_ev) {
+          ti_ev = t_solid_ev;
+        }
+        if (t_solid_k > 5.0e4) {
+          let ne_hot = mix(ne_gas_seed, ne_dense_seed, hot_blend);
+          if (ne_hot > ne) {
+            ne = ne_hot;
+            ne_base_e20 = max(ne_base_e20, ne_hot * 1.0e-20);
+          }
+        }
+      }
 
       // Exact race-free Jacobi neighbor diffusive isotope mixing ONLY between adjacent ionized fusion fuel plasmas
-      // (reads previous-step snapshot from read-only a_split[nb_idx].w, allowing touching H@H-2 + H@H-3 pieces
-      //  to interdiffuse and react via D-T while keeping non-fusing H@H-1 / Fe strictly 0!)
-      let f_sum_self = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z;
+      let f_sum_self = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w;
       if (f_sum_self > 1.0e-4) {
-        let mix_dirs = array<vec3<i32>, 6>(
-          vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
-          vec3<i32>(0, 1, 0), vec3<i32>(0, -1, 0),
-          vec3<i32>(0, 0, 1), vec3<i32>(0, 0, -1)
-        );
-        var nb_fuel = vec3<f32>(0.0);
+        var nb_fuel = vec4<f32>(0.0);
         var nb_cnt = 0.0;
         for (var md = 0u; md < 6u; md = md + 1u) {
-          let mx = i32(gid.x) + mix_dirs[md].x;
-          let my = i32(gid.y) + mix_dirs[md].y;
-          let mz = i32(gid.z) + mix_dirs[md].z;
+          let mx = i32(gid.x) + mix_dirs_p[md].x;
+          let my = i32(gid.y) + mix_dirs_p[md].y;
+          let mz = i32(gid.z) + mix_dirs_p[md].z;
           if (mx >= 0 && my >= 0 && mz >= 0 && mx < i32(nx) && my < i32(ny) && mz < i32(nz)) {
             let nb_idx_m = ve2_idx(u32(mx), u32(my), u32(mz));
             var nb_f = decode_plasma_fuel_code(a_split[nb_idx_m].w);
-            if ((nb_f.x + nb_f.y + nb_f.z) < 1.0e-4) {
+            if ((nb_f.x + nb_f.y + nb_f.z + nb_f.w) < 1.0e-4) {
               let vn_m = vox[nb_idx_m];
-              if (vn_m.fus_fuel.w > 0.0) { nb_f = vn_m.fus_fuel.xyz; }
+              if (vn_m.fus_fuel.w > 0.0) { nb_f = vec4<f32>(vn_m.fus_fuel.xyz, vn_m.fus_ext.y * vn_m.fus_ext.z); }
             }
-            if ((nb_f.x + nb_f.y + nb_f.z) > 1.0e-4) {
+            if ((nb_f.x + nb_f.y + nb_f.z + nb_f.w) > 1.0e-4) {
               nb_fuel = nb_fuel + nb_f;
               nb_cnt = nb_cnt + 1.0;
             }
@@ -2511,10 +2549,11 @@ fn em_lorentz_kelvin_and_fusion(
       let n_sub_em = 8u;
       let sub_dt = dt / f32(n_sub_em);
       let eshkol_on = ep.timing.y > 0.5;
-      let f_tot_frac = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z;
+      let f_tot_frac = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w;
       let z_eff_p = select(1.0, clamp(1.0 / max(0.25, f_tot_frac), 1.0, 4.0), f_tot_frac > 1.0e-4);
       let tau_conf = 0.008 + 0.42 * (b_mag_tot * b_mag_tot);
       var p_neut_avg = 0.0;
+      var p_chg_avg = 0.0;
       var eta_last = 1.0e-4;
       var j_tot_last = j_vec + j_ind;
 
@@ -2534,8 +2573,7 @@ fn em_lorentz_kelvin_and_fusion(
         eta_last = eta_eff;
         j_tot_last = j_tot;
 
-        // 1. Exact 1st-Law Lenz magnetic energy -> Ohmic thermal energy conversion FIRST (so heating precedes
-        //    reversible Bennett pressure equilibration instead of over-compressing cold 5 eV plasma!)
+        // 1. Exact 1st-Law Lenz magnetic energy -> Ohmic thermal energy conversion FIRST
         let tau_lr = l2_mu0 / max(1.0e-10, eta_eff);
         let decay_lr = exp(-sub_dt / max(1.0e-7, tau_lr));
         let u_mag_pre = 0.5 * l2_mu0 * dot(j_ind, j_ind);
@@ -2544,9 +2582,9 @@ fn em_lorentz_kelvin_and_fusion(
         let e_ohm_ind = max(0.0, u_mag_pre - u_mag_post);
         let e_ohm_galv = min(5.0e9 * sub_dt, eta_eff * dot(j_vec, j_vec) * sub_dt);
         let e_ohm_sub = e_ohm_ind + e_ohm_galv;
-        ti_ev = clamp(ti_ev + clamp(e_ohm_sub / cap_pre, 0.0, 4.0e4), 2.0, 9.0e4);
+        ti_ev = clamp(ti_ev + clamp(e_ohm_sub / cap_pre, 0.0, 4.0e4), 2.0, 3.5e5);
 
-        // 2. Reversible Lorentz magnetic pinch compression (driven strictly by |J_tot x B_tot| * L <= B^2/(2*mu_0))
+        // 2. Reversible Lorentz magnetic pinch compression
         let p_b_cap = (0.5 * dot(b_tot, b_tot)) / VE_MU0;
         let p_pinch = min(p_b_cap, length(cross(j_tot, b_tot)) * l_char);
         let p_th = max(1.0e2, 2.0 * ne * 1.602176634e-19 * ti_ev);
@@ -2556,15 +2594,15 @@ fn em_lorentz_kelvin_and_fusion(
         let pinch_alpha = clamp((v_alfven / max(0.02, l_char)) * sub_dt, 0.0, 0.35);
         let ne_target = clamp(ne_base_e20 * 1.0e20 * c_target, 1.0e17, 1.0e23);
         let ne_next = clamp(mix(ne, ne_target, pinch_alpha), 1.0e17, 1.0e23);
-        // Exact reversible adiabatic P*dV compression heating / expansion cooling (gamma = 5/3 -> T ~ n^(2/3))
-        ti_ev = clamp(ti_ev * pow(ne_next / max(1.0e16, ne), 0.6666667), 2.0, 9.0e4);
+        ti_ev = clamp(ti_ev * pow(ne_next / max(1.0e16, ne), 0.6666667), 2.0, 3.5e5);
         ne = ne_next;
 
-        // 3. Multi-fuel Eshkol Chebyshev Bosch-Hale Table IV (D-T, D-D both branches, D-He3)
+        // 3. Multi-fuel Eshkol Chebyshev fusion (D-T, D-D both branches, D-He3, T-T, He3-He3, p-11B)
         let ne20_now = clamp(ne * 1.0e-20, 0.001, 1.0e3);
         let ti_kev = ti_ev * 1.0e-3;
         var p_chg = 0.0;
         var p_neut = 0.0;
+        var s_fus_n_sub = 0.0;
         if (f_tot_frac > 1.0e-4 && ti_kev >= 0.15) {
           let nd20 = ne20_now * fuel_fracs.x;
           let nt20 = ne20_now * fuel_fracs.y;
@@ -2575,38 +2613,59 @@ fn em_lorentz_kelvin_and_fusion(
             let rate_dt = nd20 * nt20 * sv22_dt;
             p_chg = p_chg + rate_dt * 5.63966e5;
             p_neut = p_neut + rate_dt * 2.25586e6;
+            s_fus_n_sub = s_fus_n_sub + rate_dt * 1.0e18;
           }
           if (nd20 > 1.0e-5) {
             let sv_dd = eshkol_bosch_hale_dd_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_ddp = clamp(sv_dd.x * 1.0e22, 0.0, 1.0e5);
             let sv22_ddn = clamp(sv_dd.y * 1.0e22, 0.0, 1.0e5);
             let half_nd2 = 0.5 * nd20 * nd20;
-            // D(d,p)T: 4.03 MeV charged; D(d,n)He3: 0.82 MeV charged + 2.45 MeV neutron
             p_chg = p_chg + half_nd2 * (sv22_ddp * 6.45677e5 + sv22_ddn * 1.31378e5);
             p_neut = p_neut + half_nd2 * (sv22_ddn * 3.92533e5);
+            s_fus_n_sub = s_fus_n_sub + half_nd2 * sv22_ddn * 1.0e18;
           }
           if (nd20 > 1.0e-5 && nhe320 > 1.0e-5) {
             let sv_dhe3 = eshkol_bosch_hale_dhe3_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_h3 = clamp(sv_dhe3 * 1.0e22, 0.0, 1.0e5);
             p_chg = p_chg + (nd20 * nhe320) * sv22_h3 * 2.93999e6;
           }
+          if (nt20 > 1.0e-5) {
+            let sv_tt = eshkol_bosch_hale_tt_m3s(ti_kev, eshkol_on, &eshkol_rec);
+            let sv22_tt = clamp(sv_tt * 1.0e22, 0.0, 1.0e5);
+            let half_nt2 = 0.5 * nt20 * nt20;
+            p_chg = p_chg + half_nt2 * sv22_tt * 1.92261e5;
+            p_neut = p_neut + half_nt2 * sv22_tt * 1.61820e6;
+            s_fus_n_sub = s_fus_n_sub + half_nt2 * sv22_tt * 2.0e18;
+          }
+          if (nhe320 > 1.0e-5) {
+            let sv_h3h3 = eshkol_bosch_hale_he3he3_m3s(ti_kev, eshkol_on, &eshkol_rec);
+            let sv22_h3h3 = clamp(sv_h3h3 * 1.0e22, 0.0, 1.0e5);
+            p_chg = p_chg + (0.5 * nhe320 * nhe320) * sv22_h3h3 * 2.06040e6;
+          }
+          if (fuel_fracs.w > 1.0e-5 && ti_kev >= 2.0) {
+            let sv_pb = eshkol_nevins_swain_pb11_m3s(ti_kev, eshkol_on, &eshkol_rec);
+            let sv22_pb = clamp(sv_pb * 1.0e22, 0.0, 1.0e5);
+            p_chg = p_chg + (ne20_now * ne20_now * fuel_fracs.w) * sv22_pb * 1.39069e6;
+          }
         }
         p_neut_avg = p_neut_avg + p_neut / f32(n_sub_em);
+        p_chg_avg = p_chg_avg + p_chg / f32(n_sub_em);
+        s_fus_n_avg = s_fus_n_avg + s_fus_n_sub / f32(n_sub_em);
 
         let p_brem = 5.35e3 * z_eff_p * ne20_now * ne20_now * sqrt(max(0.05, ti_kev));
         let cap_now = max(1.0e-3, 3.0 * ne20_now * 16.02176634);
         let p_loss = (cap_now * max(0.0, ti_ev - 50.0)) / tau_conf;
         let d_ev = clamp(((p_chg - p_brem - p_loss) * sub_dt) / cap_now, -0.45 * ti_ev, 4.0e4);
-        ti_ev = clamp(ti_ev + d_ev, 10.0, 8.0e4);
+        ti_ev = clamp(ti_ev + d_ev, 10.0, 3.5e5);
       }
 
       a_split[3u * n_cells + idx] = vec4<f32>(j_ind, ne_base_e20);
-      let fcode_out = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z);
+      let fcode_out = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z, fuel_fracs.w);
       em_cells[idx].te_ti = vec4<f32>(ti_ev, ti_ev, ne, fcode_out);
       em_cells[idx].j_eta = vec4<f32>(j_tot_last, max(1.0e-10, eta_last));
-      let p_neut = p_neut_avg;
+      let p_wall_src = p_neut_avg + 0.25 * p_chg_avg;
 
-      if (p_neut > 1.0) {
+      if (p_wall_src > 1.0) {
         let nb_dirs = array<vec3<i32>, 6>(
           vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
           vec3<i32>(0, 1, 0), vec3<i32>(0, -1, 0),
@@ -2625,8 +2684,7 @@ fn em_lorentz_kelvin_and_fusion(
           }
         }
         if (solid_hits > 0u) {
-          // Physical thin-first-wall 14.1 MeV neutron volumetric deposition after Li breeding blanket cooling (~1.8% net wall load)
-          let q_each = clamp((p_neut * dvol * 0.018) / f32(solid_hits), 0.0, 1.6e5);
+          let q_each = clamp((p_wall_src * dvol * 0.018) / f32(solid_hits), 0.0, 5.0e6);
           for (var d = 0u; d < 6u; d = d + 1u) {
             let sx = i32(gid.x) + nb_dirs[d].x;
             let sy = i32(gid.y) + nb_dirs[d].y;
@@ -2644,6 +2702,8 @@ fn em_lorentz_kelvin_and_fusion(
         }
       }
     }
+    // b_psi.w is 100% free after reading e_galv_bd above; pass live fusion neutron rate to neutronics!
+    em_cells[idx].b_psi.w = clamp(s_fus_n_avg, 0.0, 1.0e28);
     eshkol_wg_receipt_accum(eshkol_rec);
   }
   workgroupBarrier();
@@ -2692,13 +2752,42 @@ fn emp_center(ix: u32, iy: u32, iz: u32) -> vec3<f32> {
 fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
-  if (ep.counts.w == 0u) { return; }
   let idx = emp_idx(gid.x, gid.y, gid.z);
   let vc = vox[idx];
   let dx = max(1e-4, grid.spacing_g.x);
   let dy = max(1e-4, grid.spacing_g.y);
   let dz = max(1e-4, grid.spacing_g.z);
   let p_c = emp_center(gid.x, gid.y, gid.z);
+  let dt_s = max(1e-5, ep.emp1.w);
+
+  // 0. Always merge GPU-bred Tritium from neutronics prec0.y into fuel_code on 6Li-bearing voxels
+  if (ep.counts.y != 0u && vc.fus_ext.x > 1.0e-4) {
+    let x_t_bred = clamp(n_cells[idx].prec0.y, 0.0, 0.5);
+    if (x_t_bred > 1.0e-4) {
+      var cur_te_b = em_cells[idx].te_ti;
+      let code_b = u32(round(clamp(cur_te_b.w, 0.0, 16777215.0)));
+      var xd_b = f32(code_b & 127u) * 0.01;
+      var xt_b = f32((code_b >> 7u) & 127u) * 0.01;
+      var xh_b = f32((code_b >> 14u) & 127u) * 0.01;
+      let qpb_b = (code_b >> 21u) & 7u;
+      if (xd_b + xt_b + xh_b < 1.0e-4 && vc.fus_fuel.w > 0.0) {
+        xd_b = vc.fus_fuel.x;
+        xt_b = vc.fus_fuel.y;
+        xh_b = vc.fus_fuel.z;
+      }
+      if (x_t_bred > xt_b) {
+        xt_b = x_t_bred;
+        let qd_n = u32(round(clamp(xd_b, 0.0, 1.0) * 100.0));
+        let qt_n = u32(round(clamp(xt_b, 0.0, 1.0) * 100.0));
+        let qh_n = u32(round(clamp(xh_b, 0.0, 1.0) * 100.0));
+        cur_te_b.w = f32(qd_n + qt_n * 128u + qh_n * 16384u + qpb_b * 2097152u);
+        em_cells[idx].te_ti = cur_te_b;
+      }
+    }
+  }
+
+  // Remaining Compton EMP, fireball Spitzer MHD, and Teller-Ulam ablation steps require active EMP
+  if (ep.counts.w == 0u) { return; }
 
   var j_add = vec3<f32>(0.0);
   var sigma_plasma = 0.0;
@@ -2711,14 +2800,12 @@ fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rho_f = max(1e-4, fc.cons0.x);
     t_fl = max(1.0, fc.prim.y);
     u_fl = fc.cons0.yzw / rho_f;
-    // Saha air/plasma thermal ionization onset around 3,500..12,000 K -> real Spitzer conductivity
     let ion_f = smoothstep(3500.0, 12000.0, t_fl);
     if (ion_f > 1e-4) {
       let t_ev = max(0.3, t_fl / EMP_EV_TO_K);
       sigma_plasma = ion_f * clamp(1400.0 * t_ev * sqrt(t_ev), 0.0, 2.5e5);
       let b_earth = vec3<f32>(0.0, -0.5 * ep.emp1.y, 0.866 * ep.emp1.y);
       let b_loc = em_cells[idx].b_psi.xyz + b_earth;
-      let dt_s = max(1e-5, ep.emp1.w);
       let h2 = dx * dx + dy * dy + dz * dz;
       let rl_damp = 1.0 / (1.0 + EMP_MU0 * sigma_plasma * h2 / max(1e-4, dt_s));
       let j_mhd = sigma_plasma * rl_damp * cross(u_fl, b_loc);
@@ -2800,6 +2887,78 @@ fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
       let fcode_emp = select(0.0, f32(qd + qt * 128u + qh * 16384u), vc.fus_fuel.w > 0.0);
       em_cells[idx].te_ti = vec4<f32>(t_ev_fl, t_ev_fl, ne_fl, fcode_emp);
     }
+  }
+
+  // 4. First-principles Teller-Ulam inverse-square fission X-ray ablation compression & un-clamped prompt
+  //    neutron 6Li(n,alpha)T breeding onto Gate-1 fusion-fuel/breeder voxels (strictly 0 when rad_p_w <= 1e11 W
+  //    or outside intense radiation zone f_xray <= 1e13 W/m^2, e.g. 500 m standoff / U-238 / Fe!)
+  if (rad_p_w > 1.0e11 && (vc.fus_fuel.w > 0.0 || vc.fus_ext.x > 1.0e-4)) {
+    let r_tu = max(0.08, length(p_c - ep.emp0.xyz));
+    let inv_4pir2 = 1.0 / (12.5663706 * r_tu * r_tu);
+    let e_step_j = rad_p_w * dt_s;
+    let f_xray = (0.75 * (e_step_j / 1.0e-5)) * inv_4pir2;
+    let phi_n_burst = (2.5 / 3.20435e-11) * rad_p_w * inv_4pir2;
+    var cur_tu = em_cells[idx].te_ti;
+    let code_tu = u32(round(clamp(cur_tu.w, 0.0, 16777215.0)));
+    var xd_tu = f32(code_tu & 127u) * 0.01;
+    var xt_tu = f32((code_tu >> 7u) & 127u) * 0.01;
+    var xh_tu = f32((code_tu >> 14u) & 127u) * 0.01;
+    let qpb_tu = (code_tu >> 21u) & 7u;
+    if (xd_tu + xt_tu + xh_tu < 1.0e-4 && vc.fus_fuel.w > 0.0) {
+      xd_tu = vc.fus_fuel.x;
+      xt_tu = vc.fus_fuel.y;
+      xh_tu = vc.fus_fuel.z;
+    }
+    var changed_tu = false;
+    if (vc.fus_ext.x > 1.0e-4) {
+      let sig_li6_eff = select(5.0e-27, 1.5e-25, vc.fus_fuel.x > 0.05);
+      let dx_t_tu = max(0.0, vc.fus_ext.x - xt_tu) * (1.0 - exp(-sig_li6_eff * phi_n_burst * dt_s));
+      if (dx_t_tu > 1.0e-6) {
+        xt_tu = clamp(xt_tu + dx_t_tu, 0.0, 0.5);
+        changed_tu = true;
+      }
+    }
+    if (f_xray > 1.0e14) {
+      let t_rad_ev = pow(f_xray / 5.670374419e-8, 0.25) / EMP_EV_TO_K;
+      let c_abl = clamp(pow(f_xray / 5.0e13, 0.42), 1.0, 40.0);
+      let ti_abl = clamp(t_rad_ev * pow(c_abl, 0.666667), 5.0, 8.0e4);
+      let ne_abl = clamp(max(1.0e20, vc.fus_fuel.w * 1.0e20 * 1.0e-5 * c_abl), 1.0e20, 4.0e21);
+      if (ti_abl > cur_tu.y || ne_abl > cur_tu.z) {
+        cur_tu.x = max(cur_tu.x, ti_abl);
+        cur_tu.y = max(cur_tu.y, ti_abl);
+        cur_tu.z = max(cur_tu.z, ne_abl);
+        changed_tu = true;
+      }
+    }
+    if (changed_tu) {
+      let qd_t = u32(round(clamp(xd_tu, 0.0, 1.0) * 100.0));
+      let qt_t = u32(round(clamp(xt_tu, 0.0, 1.0) * 100.0));
+      let qh_t = u32(round(clamp(xh_tu, 0.0, 1.0) * 100.0));
+      cur_tu.w = f32(qd_t + qt_t * 128u + qh_t * 16384u + qpb_tu * 2097152u);
+      em_cells[idx].te_ti = cur_tu;
+    }
+  }
+}
+`;
+
+// Pass 1h (2 storage buffers, Apple Metal safe): copy fusion neutron source b_psi.w -> n_curr.prec0.z
+const VOXEL_EM_SYNC_FUS_N_WGSL = /* wgsl */ `
+${UNIFIED_FLUID_ABI_WGSL}
+${UNIFIED_EM_ABI_WGSL}
+${UNIFIED_NEUTRON_ABI_WGSL}
+
+@group(0) @binding(0) var<uniform> grid: ActiveGridHeader;
+@group(0) @binding(1) var<storage, read> em_cells: array<UnifiedEmCell>;
+@group(0) @binding(2) var<storage, read_write> n_curr: array<UnifiedNeutronCell>;
+
+@compute @workgroup_size(4, 4, 4)
+fn em_sync_fusion_neutrons(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
+  let idx = (gid.z * ny + gid.y) * nx + gid.x;
+  let s_n = em_cells[idx].b_psi.w;
+  if (s_n > 0.0) {
+    n_curr[idx].prec0.z = max(n_curr[idx].prec0.z, clamp(s_n, 0.0, 1.0e28));
   }
 }
 `;
@@ -3034,6 +3193,8 @@ function getCachedVoxelEmPipelines(device) {
     trPipe: null,
     comptonBgl: null,
     comptonPipe: null,
+    fusNSyncBgl: null,
+    fusNSyncPipe: null,
     outerBgl: null,
     outerClearPipe: null,
     outerAPipe: null,
@@ -3192,6 +3353,40 @@ function createSolidVoxelEmOperator(world, {
     });
   };
   let comptonBgs = null;
+  let fusNSyncBgl = null;
+  let fusNSyncPipe = null;
+  let fusNSyncBg = null;
+  const mkFusNSyncBg = () => {
+    const tree = world.schroederFieldTree;
+    return device.createBindGroup({
+      layout: fusNSyncBgl,
+      entries: [
+        { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
+        { binding: 1, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
+        { binding: 2, resource: tree ? tree.getLevelNeutronBinding(0, 'A') : { buffer: world.neutronBufA } }
+      ]
+    });
+  };
+  if (world.hasNeutrons) {
+    if (!cachedEmPipes.fusNSyncPipe) {
+      const fnMod = device.createShaderModule({ label: 'ulg-vox-em-sync-fus-n', code: VOXEL_EM_SYNC_FUS_N_WGSL });
+      cachedEmPipes.fusNSyncBgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+        ]
+      });
+      cachedEmPipes.fusNSyncPipe = device.createComputePipeline({
+        label: 'ulg-vox-em-sync-fusion-neutrons',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.fusNSyncBgl] }),
+        compute: { module: fnMod, entryPoint: 'em_sync_fusion_neutrons' }
+      });
+    }
+    fusNSyncBgl = cachedEmPipes.fusNSyncBgl;
+    fusNSyncPipe = cachedEmPipes.fusNSyncPipe;
+    fusNSyncBg = mkFusNSyncBg();
+  }
   const outerComptonBgCache = new Map();
   const outerSolveBgCache = new Map();
   const getOuterPipelines = () => {
@@ -3279,6 +3474,7 @@ function createSolidVoxelEmOperator(world, {
     bgVp0 = mkVpBg(pRedBuf);
     bgVp1 = mkVpBg(pBlkBuf);
     if (hasPlasmaTracers && trBgl) trBg = mkTrBg();
+    if (world.hasNeutrons && fusNSyncBgl) fusNSyncBg = mkFusNSyncBg();
     if (canCoupleEmp && comptonBgl) {
       comptonBgs = {
         '0_0': mkComptonBg(0, 0),
@@ -3324,7 +3520,7 @@ function createSolidVoxelEmOperator(world, {
     }
     device.queue.writeBuffer(pRedBuf, 0, pAb0);
     device.queue.writeBuffer(pBlkBuf, 0, pAb1);
-    if (canCoupleEmp && state.empActive) {
+    if (canCoupleEmp) {
       empU32[0] = cellCount >>> 0;
       empU32[1] = world.hasNeutrons ? 1 : 0;
       empU32[2] = world.hasFluid ? 1 : 0;
@@ -3424,8 +3620,8 @@ function createSolidVoxelEmOperator(world, {
       pass.setPipeline(evalJPipe);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
 
-      // 1g. Dynamic Prompt-Gamma Compton EMP + Ionized Fireball Spitzer MHD Current Coupling (0 passes when dormant!)
-      if (canCoupleEmp && state.empActive && comptonPipe && comptonBgs) {
+      // 1g. Dynamic Prompt-Gamma Compton EMP, Bred-Tritium Merge, & Teller-Ulam Ablation Coupling
+      if (canCoupleEmp && (state.empActive || world.hasNeutrons || world.hasFluid) && comptonPipe && comptonBgs) {
         const cBg = comptonBgs[`${w.fluidPing}_${w.neutronPing}`];
         if (cBg) {
           pass.setPipeline(comptonPipe);
@@ -3445,6 +3641,11 @@ function createSolidVoxelEmOperator(world, {
       pass.setPipeline(lorentzPipe);
       pass.setBindGroup(0, bgVp0);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      if (world.hasNeutrons && fusNSyncPipe && fusNSyncBg) {
+        pass.setPipeline(fusNSyncPipe);
+        pass.setBindGroup(0, fusNSyncBg);
+        pass.dispatchWorkgroups(wgX, wgY, wgZ);
+      }
       if (hasPlasmaTracers && trPipe && trBg) {
         pass.setPipeline(trPipe);
         pass.setBindGroup(0, trBg);

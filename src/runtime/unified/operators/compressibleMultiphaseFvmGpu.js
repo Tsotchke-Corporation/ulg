@@ -1064,7 +1064,7 @@ fn step_voxel_fvm_fsi(
           // couples hot plasma radiation into immersed targets without quenching the expanding blast core!
           let eps_plasma_to_wall = select(0.0, clamp((t_c - 1800.0) / 10000.0, 0.0, 0.38) * clamp(rho_c * 0.55, 0.15, 1.0), !cell_is_wet_h2o && t_c > max(t_w, 1800.0));
           let eps_rad_f = max(eps_wall_to_gas, eps_plasma_to_wall);
-          let t_w_r = min(t_w, 50000.0);
+          let t_w_r = min(t_w, 5.0e5);
           let t_c_r = min(t_c, 50000.0);
           let t_w4 = t_w_r * t_w_r * t_w_r * t_w_r;
           let t_c4 = t_c_r * t_c_r * t_c_r * t_c_r;
@@ -1521,8 +1521,9 @@ fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
     fc.aux.z = max(fc.aux.z, prim_em.x);
   } else {
     let e_int_spec = max(2.0e4, (fc.cons1.x - ke_new) / rho);
-    let t_new = clamp(e_int_spec / cv_loc, 220.0, 4000.0);
-    let p_new = clamp(rho * 287.0 * t_new, 1.0e4, 3.5e7);
+    let t_max_em = select(4000.0, 50000.0, has_plasma && ec.te_ti.y > 10.0);
+    let t_new = clamp(e_int_spec / cv_loc, 220.0, t_max_em);
+    let p_new = clamp(rho * 287.0 * t_new, 1.0e4, select(3.5e7, 2.5e8, has_plasma && ec.te_ti.y > 10.0));
     fc.prim = vec4<f32>(p_new, t_new, fc.prim.z, 1.0);
     fc.aux.z = max(fc.aux.z, p_new);
   }
@@ -1866,6 +1867,7 @@ function createSolidVoxelFvmOperator(world, {
     },
     getTelemetry: () => ({ hasReadback: false, mode: 'solid-voxel-fvm' }),
     getEshkolReceiptBuffer: () => receiptBuf,
+    setActive(flag) { state.active = Boolean(flag); },
     setParams(patch = {}) { Object.assign(state, patch); },
     dispose() {
       if (disposed) return;

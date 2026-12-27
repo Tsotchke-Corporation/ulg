@@ -1716,3 +1716,25 @@ invariants:
       path: "src/demos/workshopScaleLabController.js"
     forbidden_override:
       pattern: "let\\s+autoByScale\\s*=\\s*true;"
+
+  - id: workshop-runtime-dynamic-law-activation-no-compile-lockout
+    kind: authority
+    severity: critical
+    incident: "Workshop previously locked out emOp, nucOp, and fvmOp at compile time (compiled.activePhysics.*), leaving cold or neutral assemblies unable to wake EM/MHD, 2-group neutronics, compressible FVM, plasma fusion, or ICF radiation-hydrodynamics dynamically when heated, struck, irradiated, or driven past thresholds at runtime. Must unconditionally arm emOp, nucOp, and fvmOp (0 GPU passes while dormant) and wake them strictly from live GPU physical state with HUD dynamic-wake badges and zero preset/role lock-outs."
+    config:
+      name: "emDynamicActive"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+    forbidden_override:
+      pattern: "if\\s*\\(compiled\\.activePhysics\\.em\\)\\s*\\{\\s*emOp\\s*="
+
+  - id: workshop-universal-first-principles-fusion-no-caps
+    kind: authority
+    severity: critical
+    incident: "Multiple physical fusion pathways previously failed silently due to missing Gate-1 fuel/breeder fractions (T-T, He3-He3, p-11B, Li6D/LiT/D2O/BH3), artificial thermal/plasma/velocity ceilings (500 eV / 80 keV / 12 kK / 250 kK), uncoupled 6Li(n,alpha)T breeding and fusion neutron feedback, buoyant mushroom cy used as radiative standoff origin, early melt-spawn bypassing hypervelocity shock, hot MPM particles failing to ionize em_cells, and cold hohlraum emitters failing to wake radiation-hydro-icf@1. Must derive all 6 fusion channels and breeders from Gate 1-2 with lifted physical caps, certified Eshkol Chebyshev slots 0..10, exact contact shock, substep-averaged fusion telemetry, and strictly 0 W negative controls."
+    config:
+      name: "em_couple_plasma_compton_emp"
+    decision:
+      path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
+    forbidden_override:
+      pattern: "clamp\\(ti_ev,\\s*2\\.0,\\s*8\\.0e4\\)"

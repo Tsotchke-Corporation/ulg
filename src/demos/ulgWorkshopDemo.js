@@ -707,7 +707,7 @@ export async function mountUlgWorkshopDemo() {
   function isLabScaleContext() {
     const sc = session?.scaleChart || compiledPreview?.scaleChart;
     const isId = !sc || sc.isIdentityChart !== false;
-    return isId && workingScaleM >= 0.1 && workingScaleM <= 10.0;
+    return isId && assembly.floorEnabled !== false && workingScaleM >= 0.02 && workingScaleM <= 5000.0;
   }
 
   function getGridSnapStepM() {
@@ -1135,27 +1135,22 @@ export async function mountUlgWorkshopDemo() {
     const sc = session?.scaleChart || compiledPreview?.scaleChart;
     const hasLabIdentity = !sc || sc.isIdentityChart !== false;
     const inLabBand = d >= 0.45 && d <= 48.0;
-    let nextScale;
-    if (inLabBand && hasLabIdentity && workingScaleM >= 0.1 && workingScaleM <= 10.0) {
-      nextScale = 1.0;
-    } else if (d >= 1.2 && d <= 6.0 && (assembly.parts.length === 0 || hasLabIdentity)) {
-      nextScale = 1.0;
-    } else {
-      nextScale = clampWorkshopScaleM(d / 2.65);
-    }
+    const nextScale = (inLabBand && hasLabIdentity) ? 1.0 : clampWorkshopScaleM(d / 2.65);
     const prevLog = Math.log10(clampWorkshopScaleM(workingScaleM));
     const nextLog = Math.log10(clampWorkshopScaleM(nextScale));
     if (Math.abs(nextLog - prevLog) < 0.015 && nextScale === workingScaleM) return workingScaleM;
     workingScaleM = nextScale;
-    if (Math.abs(nextLog) > 0.05) {
-      assembly.workingScaleM = workingScaleM;
-    } else {
-      delete assembly.workingScaleM;
+    if (assembly.parts.length === 0 || !hasLabIdentity) {
+      if (Math.abs(nextLog) > 0.05) {
+        assembly.workingScaleM = workingScaleM;
+      } else {
+        delete assembly.workingScaleM;
+      }
     }
     syncScaleUi();
     syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
     if (!isLoadingAssembly) {
-      scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: true });
+      scaleLabCtrl?.refreshForScaleAndPart?.({ allowAutoActivate: false });
     }
     if (syncUrl) syncBrowserUrl({});
     else scheduleScaleUrlSync();
@@ -6023,32 +6018,33 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
   canvas.addEventListener('contextmenu', (ev) => ev.preventDefault(), { signal: sig });
   let wheelStreakDir = 0;
-  let wheelStreakCount = 0;
+  let wheelStreakNotches = 0;
   let lastWheelTs = 0;
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const dy = normalizeWheelDeltaY(ev);
     const dir = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
     const nowTs = performance.now();
+    const norm = Math.max(-2.5, Math.min(2.5, dy / 120));
+    const streakDelta = Math.min(1.0, Math.abs(norm));
     if (dir !== 0 && dir === wheelStreakDir && (nowTs - lastWheelTs) < 650) {
-      wheelStreakCount += 1;
+      wheelStreakNotches += streakDelta;
     } else {
       wheelStreakDir = dir;
-      wheelStreakCount = 1;
+      wheelStreakNotches = streakDelta;
     }
     lastWheelTs = nowTs;
-    const norm = Math.max(-2.5, Math.min(2.5, dy / 120));
-    const labZoomOutPrecision = dir > 0 && camera.distance <= 500.0;
-    let zoomBase = labZoomOutPrecision ? 1.085 : 1.11;
+    const inLabPrecisionBand = camera.distance >= 0.05 && camera.distance <= 500.0;
+    let zoomBase = inLabPrecisionBand ? 1.085 : 1.11;
     if (ev.shiftKey) {
       zoomBase = 3.50;
-    } else if (labZoomOutPrecision) {
-      if (wheelStreakCount > 22) {
-        const ramp = Math.min(1.0, (wheelStreakCount - 22) / 26);
+    } else if (inLabPrecisionBand) {
+      if (wheelStreakNotches > 22) {
+        const ramp = Math.min(1.0, (wheelStreakNotches - 22) / 26);
         zoomBase = 1.085 + 1.265 * ramp * ramp;
       }
-    } else if (wheelStreakCount > 10) {
-      const ramp = Math.min(1.0, (wheelStreakCount - 10) / 22);
+    } else if (wheelStreakNotches > 10) {
+      const ramp = Math.min(1.0, (wheelStreakNotches - 10) / 22);
       zoomBase = 1.11 + 1.34 * ramp * ramp;
     }
     applyWorkshopZoomFactor(Math.pow(zoomBase, norm));

@@ -1705,3 +1705,14 @@ invariants:
       path: "src/demos/ulgWorkshopRenderer.js"
     forbidden_override:
       pattern: "let\\s+s_j\\s*=\\s*jf\\s*\\*\\s*0\\.34;"
+
+  - id: workshop-zoom-no-uninvited-lab-popin
+    kind: authority
+    severity: critical
+    incident: "Workshop previously defaulted autoByScale = true and passed allowAutoActivate: true from mousewheel zoom (syncWorkingScaleFromCamera), abruptly spawning Bio Lab creatures, Protocells, Crystals, Orbitals, and Fission volumes on top of machines and hijacking the right dock and floating viewport strip mid-scroll. autoByScale must default false (opt-in only for explicit scale-button jumps), floating strip must stay hidden unless active or opted in, and camera wheel/pinch zoom must pass allowAutoActivate: false."
+    config:
+      name: "createWorkshopScaleLabController"
+    decision:
+      path: "src/demos/workshopScaleLabController.js"
+    forbidden_override:
+      pattern: "let\\s+autoByScale\\s*=\\s*true;"

@@ -202,7 +202,54 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     });
     assert.equal(initCheck.iframeCount, 0, 'Workshop must contain ZERO iframes');
     assert.equal(initCheck.scaleLabInit.active, false, 'Scale lab must NOT auto-clobber 1 m macro preset on boot');
+    assert.equal(initCheck.scaleLabInit.autoByScale, false, 'Scale lab autoByScale must default false so zooming never pops in Bio Lab creatures');
     assert.equal(initCheck.selectedIso, 'U-235');
+
+    // 2.0 Zoom-in/zoom-out regression: zooming deep through mm / um / nm AND clicking `1 mm` with default autoByScale=false
+    // must NEVER pop in Bio Lab creatures, hijack the right dock, or show #ws-viewport-lab-strip!
+    const zoomNoPop = await page.evaluate(async () => {
+      const api = window.__ulgWorkshop;
+      const canvas = document.getElementById('ws-canvas');
+      let minScale = Infinity;
+      let anyActive = false;
+      let anyDockHijack = false;
+      let anyVbarShown = false;
+      for (let i = 0; i < 55; i += 1) {
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+        const st = api.getScaleLabState();
+        minScale = Math.min(minScale, st.scaleM);
+        if (st.active) anyActive = true;
+        if (api.getRightDockTab() === 'scale-lab') anyDockHijack = true;
+        if (!document.getElementById('ws-viewport-lab-strip')?.classList.contains('hidden')) anyVbarShown = true;
+      }
+      for (let i = 0; i < 55; i += 1) {
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+        const st = api.getScaleLabState();
+        if (st.active) anyActive = true;
+        if (api.getRightDockTab() === 'scale-lab') anyDockHijack = true;
+        if (!document.getElementById('ws-viewport-lab-strip')?.classList.contains('hidden')) anyVbarShown = true;
+      }
+      return { minScale, anyActive, anyDockHijack, anyVbarShown };
+    });
+    assert.ok(zoomNoPop.minScale < 1e-4, `Expected wheel zoom-in past mm/um (< 1e-4 m), got ${zoomNoPop.minScale}`);
+    assert.equal(zoomNoPop.anyActive, false, 'Mousewheel zoom must NEVER auto-activate Bio/Scale Lab creatures');
+    assert.equal(zoomNoPop.anyDockHijack, false, 'Mousewheel zoom must NEVER hijack right dock to scale-lab');
+    assert.equal(zoomNoPop.anyVbarShown, false, 'Mousewheel zoom must NEVER pop #ws-viewport-lab-strip when Labs and autoByScale are OFF');
+
+    await page.locator('#scale-regime-bar button[data-scale-m="1e-3"]').click();
+    await page.waitForTimeout(150);
+    const clickNoPop = await page.evaluate(() => ({
+      active: window.__ulgWorkshop.getScaleLabState().active,
+      dock: window.__ulgWorkshop.getRightDockTab(),
+      vbarHidden: document.getElementById('ws-viewport-lab-strip')?.classList.contains('hidden')
+    }));
+    assert.equal(clickNoPop.active, false, 'Clicking 1 mm scale button while autoByScale is unchecked must NOT pop in Bio Lab');
+    assert.notEqual(clickNoPop.dock, 'scale-lab', 'Clicking 1 mm while autoByScale is unchecked must NOT hijack right dock');
+    assert.equal(clickNoPop.vbarHidden, true, '#ws-viewport-lab-strip must stay hidden while autoByScale is unchecked');
+
+    // Explicit user opt-in via #chk-scale-auto-lab enables scale-button jump auto-activation:
+    await page.locator('#chk-scale-auto-lab').check();
+    await page.waitForTimeout(80);
 
     // 2A. Click `1 fm` -> Auto-activate U-235 Nuclear Fission directly inside `#ws-canvas`!
     await page.locator('#scale-regime-bar button[data-scale-m="1e-15"]').click();

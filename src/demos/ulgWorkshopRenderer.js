@@ -164,8 +164,8 @@ export function buildCameraViewProj(camera, aspect) {
     -dot3(r, eye), -dot3(u, eye), dot3(f, eye), 1
   ]);
   const fovRad = 0.72;
-  const near = isFloatingOrigin ? Math.max(1e-4, distRender * 0.0025) : 0.05;
-  const far = isFloatingOrigin ? Math.max(400.0, distRender * 4000.0) : 6000.0;
+  const near = Math.max(1e-4, distRender * 0.0025);
+  const far = Math.max(400.0, isFloatingOrigin ? distRender * 4000.0 : Math.max(6000.0, distRender * 4000.0));
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -687,7 +687,7 @@ struct FrameUniforms {
   sel_mask: array<vec4<u32>, 3>, // 384-bit multi-part selection bitmask (1 bit per sub_idx in 0..383)
   sim_xform: vec4<f32>,        // xyz = (simOrigin - renderOrigin) / renderScale, w = simScale / renderScale
   grid_params: vec4<f32>,      // x = floor_y_render, y = grid_minor_render, z = grid_major_render, w = grid_extent_render
-  grid_origin: vec4<f32>,      // x = phase_minor_x, y = phase_minor_z, z = phase_major_x, w = phase_major_z
+  grid_origin: vec4<f32>,      // x = phase_major_x, y = phase_major_z, z = world_origin_x_render, w = world_origin_z_render
   em_sensor: vec4<f32>,        // x = log10LambdaMin [-13..+1], y = log10LambdaMax, z = sensorActive (0|1), w = gain
 };
 `;
@@ -1039,7 +1039,7 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let u_min = (p + fr.grid_origin.xy) / g_min_step;
   let g_min = abs(fract(u_min - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_min));
   let line_min = 1.0 - clamp(min(g_min.x, g_min.y), 0.0, 1.0);
-  let u_maj = (p + fr.grid_origin.zw) / g_maj_step;
+  let u_maj = (p + fr.grid_origin.xy) / g_maj_step;
   let g_maj = abs(fract(u_maj - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_maj));
   let line_maj = 1.0 - clamp(min(g_maj.x, g_maj.y), 0.0, 1.0);
 
@@ -1050,8 +1050,8 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   col_lin = mix(col_lin, major_lin, line_maj * 0.78 * fade);
   let ax_w0 = g_maj_step * 0.008;
   let ax_w1 = g_maj_step * 0.025;
-  let ax_x = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.y + fr.grid_origin.w));
-  let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x + fr.grid_origin.z));
+  let ax_x = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.y - fr.grid_origin.w));
+  let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x - fr.grid_origin.z));
   col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * 0.45 * fade);
   col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * 0.45 * fade);
   if (fr.em_sensor.z > 0.5) {
@@ -3356,24 +3356,20 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     // Scale-adaptive gizmo & reticle size + adaptive SI decade floor grid!
     const camDistSi = Math.max(1e-16, Number.isFinite(camera?.distance) ? camera.distance : 2.65);
     const camDistRender = camDistSi * invRenderScale;
-    const gizmoScaleRender = isXr
-      ? 1.0
-      : (isFloatingOrigin ? (camDistRender * 0.36) : Math.max(0.45, Math.min(18.0, camDistSi * 0.38)));
+    const gizmoScaleRender = isXr ? 1.0 : (camDistRender * 0.36);
 
-    // Adaptive base-10 SI decade floor spacing (exact 0.2 m / 1.0 m at standard lab zoom!)
-    const floorMajorSi = (!isFloatingOrigin && camDistSi <= 30.0)
-      ? 1.0
-      : Math.pow(10, Math.floor(Math.log10(Math.max(1e-16, camDistSi * 0.45))));
+    // Smooth continuous base-10 SI decade floor spacing (exact 0.2 m / 1.0 m at default lab zoom)
+    const floorMajorSi = Math.pow(10, Math.floor(Math.log10(Math.max(1e-16, camDistSi * 0.45))));
     const floorMinorSi = floorMajorSi * 0.2;
     const floorYRender = (0.0 - renderOrigin[1]) * invRenderScale;
     const floorMinorRender = floorMinorSi * invRenderScale;
     const floorMajorRender = floorMajorSi * invRenderScale;
     const floorExtentRender = isFloatingOrigin ? Math.max(60.0, camDistRender * 90.0) : 2600.0;
     const modPos = (v, m) => ((v % m) + m) % m;
-    const phaseMinX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMinorSi) * invRenderScale) : 0.0;
-    const phaseMinZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMinorSi) * invRenderScale) : 0.0;
     const phaseMajX = isFloatingOrigin ? (modPos(renderOrigin[0], floorMajorSi) * invRenderScale) : 0.0;
     const phaseMajZ = isFloatingOrigin ? (modPos(renderOrigin[2], floorMajorSi) * invRenderScale) : 0.0;
+    const worldOriginXRender = isFloatingOrigin ? Math.max(-1e7, Math.min(1e7, -renderOrigin[0] * invRenderScale)) : 0.0;
+    const worldOriginZRender = isFloatingOrigin ? Math.max(-1e7, Math.min(1e7, -renderOrigin[2] * invRenderScale)) : 0.0;
 
     // Sim-chart -> render-chart transform (`(0,0,0,1)` at L=0 or when Build mode pre-rebased into render-chart!)
     const simXform = useDirectRenderChartBuild
@@ -3414,7 +3410,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     for (let wi = 0; wi < 12; wi += 1) u32[64 + wi] = selMaskWords[wi];
     f32[76] = simXform[0]; f32[77] = simXform[1]; f32[78] = simXform[2]; f32[79] = simXform[3];
     f32[80] = floorYRender; f32[81] = floorMinorRender; f32[82] = floorMajorRender; f32[83] = floorExtentRender;
-    f32[84] = phaseMinX; f32[85] = phaseMinZ; f32[86] = phaseMajX; f32[87] = phaseMajZ;
+    f32[84] = phaseMajX; f32[85] = phaseMajZ; f32[86] = worldOriginXRender; f32[87] = worldOriginZRender;
     f32[88] = emVec[0]; f32[89] = emVec[1]; f32[90] = emVec[2]; f32[91] = emVec[3];
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 

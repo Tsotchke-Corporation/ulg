@@ -102,6 +102,16 @@ test('ULG Workshop Multi-Level SS EM & Same-Viewport-Volume Labs: strict zero-if
   assert.equal(/workshopEmbeddedLabs|ws-embedded-lab/i.test(demoSrc), false, 'ulgWorkshopDemo.js must wire in-volume scale labs, zero iframes');
   assert.ok(htmlSrc.includes('id="tab-btn-scale-lab"') && htmlSrc.includes('id="workshop-scale-lab-mount"'), 'Missing Scale Lab dock tab in workshop.html');
 
+  // Zoom must NEVER pop in Bio Lab creatures or other in-volume labs uninvited
+  assert.match(ctrlSrc, /let\s+autoByScale\s*=\s*false;/, 'workshopScaleLabController.js must default autoByScale to false');
+  assert.match(ctrlSrc, /const\s+showBar\s*=\s*active\s*\|\|\s*\(autoByScale\s*&&\s*rec\.autoActivate\);/, 'Floating viewport lab strip must stay hidden unless active or autoByScale opted in');
+  assert.equal(/id="chk-scale-auto-lab"[^>]*\bchecked\b/.test(htmlSrc), false, '#chk-scale-auto-lab must default unchecked in workshop.html');
+  const syncFnStart = demoSrc.indexOf('function syncWorkingScaleFromCamera');
+  const syncFnEnd = demoSrc.indexOf('function setWorkingScaleM', syncFnStart);
+  assert.ok(syncFnStart > 0 && syncFnEnd > syncFnStart);
+  const syncFnSrc = demoSrc.slice(syncFnStart, syncFnEnd);
+  assert.match(syncFnSrc, /allowAutoActivate:\s*false/, 'syncWorkingScaleFromCamera must never auto-activate scale labs during wheel/pinch zoom');
+
   // In-Volume WebGPU sub-renderer hygiene: zero @workgroup_size(1), <= 3 storage buffers per shader, zero inverted smoothstep
   assert.equal(/@workgroup_size\(\s*1\s*(,\s*1\s*(,\s*1\s*)?)?\)/.test(ivRendSrc), false, 'Zero @workgroup_size(1) in workshopInVolumeRenderer.js');
   const ivShaderBlocks = ivRendSrc.match(/\/\* wgsl \*\/ `[\s\S]*?`;/g) || [];

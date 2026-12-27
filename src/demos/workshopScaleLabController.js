@@ -349,7 +349,7 @@ export function createWorkshopScaleLabController({
   let activeDomain = null; // 'materials' | 'organic' | 'life' | null
   let activeModeId = null;
   let playing = true;
-  let autoByScale = true;
+  let autoByScale = false;
   let lastAutoRegimeId = null;
   let suppressAutoSnap = false;
   let anchorWorldM = [0, 0.35, 0];
@@ -1419,7 +1419,7 @@ export function createWorkshopScaleLabController({
     if (!active) {
       const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
       dockMountEl.appendChild(domEl('div', { className: 'note-muted' },
-        `Zoom to 1 fm / 1 Å / 1 nm / 1 µm / 1 mm — or pick Materials, Organic, or Bio Lab above — to run ULG's full GPU engines directly inside this same 3D Workshop viewport volume (${rec.scaleLabel}).`));
+        `Pick Materials, Organic, or Bio Lab above — or click a scale-matched chip in the Scale Atlas — to run ULG's full GPU engines directly inside this same 3D Workshop viewport volume (${rec.scaleLabel}).`));
       return;
     }
 
@@ -1753,7 +1753,7 @@ export function createWorkshopScaleLabController({
 
     if (viewportBarEl) {
       viewportBarEl.replaceChildren();
-      const showBar = rec.autoActivate || active;
+      const showBar = active || (autoByScale && rec.autoActivate);
       viewportBarEl.classList.toggle('hidden', !showBar);
       if (showBar) {
         viewportBarEl.appendChild(domEl('span', { className: 'ws-vlab-label' }, `${rec.scaleLabel} In-Volume:`));

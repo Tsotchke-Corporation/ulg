@@ -1738,3 +1738,59 @@ invariants:
       path: "src/runtime/unified/operators/unifiedMhdPlasmaEmGpu.js"
     forbidden_override:
       pattern: "clamp\\(ti_ev,\\s*2\\.0,\\s*8\\.0e4\\)"
+
+  - id: workshop-source-anchored-em-field-lines-bounds
+    kind: authority
+    severity: high
+    incident: "3D EM field lines previously clamped seeding to the camera view volume, clipping away outer field topology when zooming or orbiting. Must anchor field-line seeding and bounds to live GPU source emFieldBounds across all active Schroeder levels so the whole field remains visible in world space."
+    config:
+      name: "emFieldBounds"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-em-darkroom-and-blackbody-point-lights
+    kind: authority
+    severity: high
+    incident: "Workshop EM tab must expose both overhead Darkroom (lightsOut) and Planck Blackbody Spectral Point Lights (blackbodyLights, FRAME_UNIFORMS_BYTES = 640) wired directly into the live PBR shader so glowing objects illuminate surrounding materials strictly from their emission temperature."
+    config:
+      name: "blackbodyLights"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"
+
+  - id: workshop-custom-template-auto-reload
+    kind: authority
+    severity: high
+    incident: "Reloading Workshop while a custom template was selected previously snapped back to the default preset. Must persist active custom template selection via URL + sessionStorage/localStorage with IndexedDB hydration fallback (resolveBootWorkshopTemplate) while clearing on explicit preset/empty selection."
+    config:
+      name: "resolveBootWorkshopTemplate"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-multipart-clipboard-copy-paste
+    kind: authority
+    severity: high
+    incident: "Workshop editing lacked multi-part copy/paste. Must serialize/instantiate clipboard payloads via instantiateClipboardWorkshopParts with deep-cloned customMesh (verts/faces), remapped multi-part weldGroupId (null for single-part pastes), progressive scale-aware +X offset, and cross-tab storage sync."
+    config:
+      name: "instantiateClipboardWorkshopParts"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-native-nuclear-facilities-zero-iframe
+    kind: authority
+    severity: critical
+    incident: "Strict ULG Dogfooding & Same-Viewport-Volume Mandate: all 5 Nuclear Infrastructure facilities (tokamak, stellarator, accelerator, rbmk, msr; 19 scenarios) must run natively inside Workshop's single #ws-canvas render context via createWorkshopNuclearFacilityLab + nuclearInfrastructureShared.js with ZERO iframes and strict zero-innerHTML DOM construction."
+    config:
+      name: "createWorkshopNuclearFacilityLab"
+    decision:
+      path: "src/demos/workshopNuclearFacilityLab.js"
+    forbidden_override:
+      pattern: "innerHTML\\s*=|createElement\\(['\"]iframe"
+
+  - id: unified-world-renderer-em-sensor-ubo-alignment
+    kind: authority
+    severity: critical
+    incident: "RenderUniforms previously lacked aspect_pad padding before em_sensor in all three MPM shaders, colliding float offsets [56..59] with [60..63]. Must declare aspect_pad: vec4<f32> immediately before em_sensor: vec4<f32> and support existingContext/existingFormat swapchain reuse for native Workshop embedding."
+    config:
+      name: "aspect_pad"
+    decision:
+      path: "src/runtime/unified/unifiedWorldRenderer.js"

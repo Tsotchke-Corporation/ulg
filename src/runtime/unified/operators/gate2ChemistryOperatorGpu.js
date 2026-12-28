@@ -834,6 +834,8 @@ fn chem_commit_mpm_to_fluid(@builtin(global_invocation_id) gid: vec3<u32>) {
 /**
  * Create ULG's Canonical Gate 2 GPU Chemistry Operator over a `SpatialWorld`.
  */
+const GATE2_CHEM_PIPELINE_CACHE = new WeakMap();
+
 export function createGate2ChemistryOperator(world, {
   id = ULG_GATE2_CHEMISTRY_OPERATOR_ID,
   materialKeys = null,
@@ -887,24 +889,67 @@ export function createGate2ChemistryOperator(world, {
   });
   device.queue.writeBuffer(statsBuf, 0, new Uint32Array(8));
 
-  const fluidMod = device.createShaderModule({ label: `${world.label}-gate2-fluid-chem`, code: GATE2_FLUID_CHEM_WGSL });
-  const bglFluid = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-    ]
-  });
-  const fluidPipe = device.createComputePipeline({
-    label: `${world.label}-gate2-fluid-chem-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bglFluid] }),
-    compute: { module: fluidMod, entryPoint: 'chem_fluid_and_voxel_iface' }
-  });
+  let cachedChem = GATE2_CHEM_PIPELINE_CACHE.get(device);
+  if (!cachedChem) {
+    const fluidMod = device.createShaderModule({ label: 'ulg-gate2-fluid-chem', code: GATE2_FLUID_CHEM_WGSL });
+    const bglFluid = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      ]
+    });
+    const fluidPipe = device.createComputePipeline({
+      label: 'ulg-gate2-fluid-chem-pipe',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bglFluid] }),
+      compute: { module: fluidMod, entryPoint: 'chem_fluid_and_voxel_iface' }
+    });
+
+    // MPM solid-solid & solid-fluid reaction pipelines (strictly 7 storage buffers <= 8 WebGPU min!)
+    const mpmMod = device.createShaderModule({ label: 'ulg-gate2-mpm-chem', code: GATE2_MPM_CHEM_WGSL });
+    const bglMpm = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const mpmLayout = device.createPipelineLayout({ bindGroupLayouts: [bglMpm] });
+    const mpmClearPipe = device.createComputePipeline({
+      label: 'ulg-gate2-mpm-clear',
+      layout: mpmLayout,
+      compute: { module: mpmMod, entryPoint: 'chem_clear_scratch' }
+    });
+    const mpmSplatPipe = device.createComputePipeline({
+      label: 'ulg-gate2-mpm-splat',
+      layout: mpmLayout,
+      compute: { module: mpmMod, entryPoint: 'chem_splat_mpm' }
+    });
+    const mpmReactPipe = device.createComputePipeline({
+      label: 'ulg-gate2-mpm-react',
+      layout: mpmLayout,
+      compute: { module: mpmMod, entryPoint: 'chem_react_mpm' }
+    });
+    const mpmCommitPipe = device.createComputePipeline({
+      label: 'ulg-gate2-mpm-commit',
+      layout: mpmLayout,
+      compute: { module: mpmMod, entryPoint: 'chem_commit_mpm_to_fluid' }
+    });
+    cachedChem = { bglFluid, fluidPipe, bglMpm, mpmClearPipe, mpmSplatPipe, mpmReactPipe, mpmCommitPipe };
+    GATE2_CHEM_PIPELINE_CACHE.set(device, cachedChem);
+  }
+  const { bglFluid, fluidPipe, bglMpm, mpmClearPipe, mpmSplatPipe, mpmReactPipe, mpmCommitPipe } = cachedChem;
 
   const makeFluidBg = (ping) => {
     const tree = world.schroederFieldTree;
@@ -924,43 +969,6 @@ export function createGate2ChemistryOperator(world, {
   };
   let bgFluidA = makeFluidBg(0);
   let bgFluidB = makeFluidBg(1);
-
-  // MPM solid-solid & solid-fluid reaction pipelines (strictly 7 storage buffers <= 8 WebGPU min!)
-  const mpmMod = device.createShaderModule({ label: `${world.label}-gate2-mpm-chem`, code: GATE2_MPM_CHEM_WGSL });
-  const bglMpm = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const mpmLayout = device.createPipelineLayout({ bindGroupLayouts: [bglMpm] });
-  const mpmClearPipe = device.createComputePipeline({
-    label: `${world.label}-gate2-mpm-clear`,
-    layout: mpmLayout,
-    compute: { module: mpmMod, entryPoint: 'chem_clear_scratch' }
-  });
-  const mpmSplatPipe = device.createComputePipeline({
-    label: `${world.label}-gate2-mpm-splat`,
-    layout: mpmLayout,
-    compute: { module: mpmMod, entryPoint: 'chem_splat_mpm' }
-  });
-  const mpmReactPipe = device.createComputePipeline({
-    label: `${world.label}-gate2-mpm-react`,
-    layout: mpmLayout,
-    compute: { module: mpmMod, entryPoint: 'chem_react_mpm' }
-  });
-  const mpmCommitPipe = device.createComputePipeline({
-    label: `${world.label}-gate2-mpm-commit`,
-    layout: mpmLayout,
-    compute: { module: mpmMod, entryPoint: 'chem_commit_mpm_to_fluid' }
-  });
 
   const makeMpmBg = (ping) => {
     const tree = world.schroederFieldTree;

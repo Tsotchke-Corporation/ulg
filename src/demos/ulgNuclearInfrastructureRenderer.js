@@ -15,8 +15,15 @@ export const NUCLEAR_BASE_PBR_MATERIAL_IDS = Object.freeze([
   'CoAl2O4_enamel', 'Fe2O3_enamel', 'FeOOH_enamel', 'Fe3O4', 'Cu70Zn30', 'SerpentiniteSteel'
 ]);
 
-export function createUlgNuclearInfrastructureRenderer(device, canvas) {
-  const worldRenderer = createUnifiedWorldRenderer(device, canvas, { maxRigidInstances: 512 });
+export function createUlgNuclearInfrastructureRenderer(device, canvas, {
+  existingContext = null,
+  existingFormat = null
+} = {}) {
+  const worldRenderer = createUnifiedWorldRenderer(device, canvas, {
+    maxRigidInstances: 512,
+    existingContext,
+    existingFormat
+  });
 
   return Object.freeze({
     schema: ULG_NUCLEAR_RENDERER_SCHEMA,
@@ -31,6 +38,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
       cutawayDeg = 250,
       lightMode = false,
       mainLights = true,
+      emSensor = null,
       timeS = 0
     } = {}) {
       const world = session?.getWorld?.();
@@ -67,6 +75,7 @@ export function createUlgNuclearInfrastructureRenderer(device, canvas) {
         rigidCount: rigids.count,
         lightMode,
         mainLights,
+        emSensor,
         timeS
       });
     },

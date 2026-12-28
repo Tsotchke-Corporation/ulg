@@ -49,18 +49,28 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         console.error('[workshop-console-error]', s);
       }
     });
-    await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
+    await page.route(`${BASE_URL}__gpu_blank__.html`, (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><html><head><meta charset="utf-8"><title>GPU Probe</title></head><body></body></html>'
+    }));
+    await page.goto(`${BASE_URL}__gpu_blank__.html`, { waitUntil: 'load', timeout: 60_000 });
 
     const gpuProof = await page.evaluate(async () => {
-      let adapter = null;
-      for (let i = 0; i < 8 && !adapter; i += 1) {
-        adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
-        if (!adapter) await new Promise((r) => setTimeout(r, 200));
-      }
-      if (!adapter) return { status: 'unsupported' };
-      const device = await adapter.requestDevice();
       const gpuErrors = [];
-      device.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
+      async function acquireDevice() {
+        let adapter = null;
+        for (let i = 0; i < 8 && !adapter; i += 1) {
+          adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+          if (!adapter) await new Promise((r) => setTimeout(r, 200));
+        }
+        if (!adapter) return null;
+        const dev = await adapter.requestDevice();
+        dev.addEventListener('uncapturederror', (e) => gpuErrors.push(String(e.error?.message || e)));
+        return dev;
+      }
+      let device = await acquireDevice();
+      if (!device) return { status: 'unsupported' };
 
       const {
         buildWorkshopPresets,
@@ -202,6 +212,11 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
         ))
       }), 18);
 
+      // Rotate GPUDevice between heavy session groups to avoid cumulative Dawn Vulkan command-recording slowdown
+      device.destroy();
+      device = await acquireDevice();
+      if (!device) throw new Error('WebGPU device rotation failed before Section 4');
+
       // 4. Fusion Tokamak (Cryo Nb3Sn 4.2 K) + Coil Thermal Quench (45 K > Tc) A/B Proof
       const tokColdTel = await runSteps(byId['fusion-tokamak'], 16);
       const tokQuenchAsm = normalizeWorkshopAssembly({
@@ -250,6 +265,11 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
       const evalBadFp = evaluateDistilledWorkshopClosure(distilled, 700, {
         expectedGeometryFingerprint: 'wrong-machine-fp'
       });
+
+      // Rotate GPUDevice before running all 68 narrowphase invariance checks
+      device.destroy();
+      device = await acquireDevice();
+      if (!device) throw new Error('WebGPU device rotation failed before Section 7');
 
       // 7. Narrowphase geometric invariance proofs (crossed 3D Box beams, off-center horiz Cylinder-on-Box, off-center small-on-large Cyl, & off-center Cyl-on-Tube rim!)
       const crossBoxTel = await runSteps(normalizeWorkshopAssembly({
@@ -1436,6 +1456,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     );
 
     // 7. Unconditional Real UI Interaction, Blur-Safe Parts List Selection, Theme Sync & Mobile 390x844 Check!
+    await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 25_000 });
     await page.selectOption('#sel-preset', 'electric-motor-cart');
     await page.click('#btn-load-preset');

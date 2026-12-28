@@ -668,7 +668,8 @@ function buildToolReticleMesh() {
 
 // ---- WGSL Shaders ----
 
-const FRAME_UNIFORMS_BYTES = 368;
+const MAX_BB_POINT_LIGHTS = 8;
+const FRAME_UNIFORMS_BYTES = 640;
 
 const WORKSHOP_EM_SENSOR_WGSL = buildEmSensorWgsl('fr.em_sensor');
 
@@ -677,7 +678,7 @@ struct FrameUniforms {
   vp: mat4x4<f32>,
   inv_vp: mat4x4<f32>,
   eye_time: vec4<f32>,         // xyz = eye (render-chart), w = sim_time
-  light_dir: vec4<f32>,        // xyz = sun dir, w = light_theme (0 dark, 1 paper light)
+  light_dir: vec4<f32>,        // xyz = sun dir, w = light_theme (0 dark, 1 paper light, -1 lights out)
   grid_dims: vec4<u32>,        // xyz = nx, ny, nz, w = cell_count
   domain_min: vec4<f32>,       // xyz = minM (sim-chart), w = overlay_mode (0=auto, 1=em, 2=fluid, 3=neutron, 4=off)
   domain_max: vec4<f32>,       // xyz = maxM (sim-chart), w = primary selected_sub_idx (-1 none)
@@ -689,7 +690,113 @@ struct FrameUniforms {
   grid_params: vec4<f32>,      // x = floor_y_render, y = grid_minor_render, z = grid_major_render, w = grid_extent_render
   grid_origin: vec4<f32>,      // x = phase_major_x, y = phase_major_z, z = world_origin_x_render, w = world_origin_z_render
   em_sensor: vec4<f32>,        // x = log10LambdaMin [-13..+1], y = log10LambdaMax, z = sensorActive (0|1), w = gain
+  bb_meta: vec4<f32>,                  // x = active_count (0..8), y = enabled (0|1), z = reserved, w = reserved
+  bb_lights_pos: array<vec4<f32>, 8>,  // xyz = pos (render-chart), w = radius_render
+  bb_lights_spec: array<vec4<f32>, 8>, // x = temp_k, y = emissivity, z = radius_si, w = source_sub_idx (-1 non-solid)
 };
+`;
+
+const WORKSHOP_BB_POINT_LIGHTS_WGSL = /* wgsl */ `
+fn ws_planck_vis_radiance(temp_k: f32, eps: f32) -> vec3<f32> {
+  if (temp_k <= 760.0 || eps <= 1.0e-4) { return vec3<f32>(0.0); }
+  let t_p = clamp(temp_k, 760.0, 40000.0);
+  let c2 = 14387.769;
+  let lam = vec3<f32>(0.615, 0.540, 0.455);
+  let lam5 = lam * lam * lam * lam * lam;
+  let ex = min(vec3<f32>(70.0), vec3<f32>(c2) / (lam * t_p));
+  let b_raw = vec3<f32>(1.0) / (lam5 * max(vec3<f32>(1.0e-6), exp(ex) - vec3<f32>(1.0)));
+  let ex65 = vec3<f32>(c2) / (lam * 6500.0);
+  let b65 = vec3<f32>(1.0) / (lam5 * (exp(ex65) - vec3<f32>(1.0)));
+  let wb_ref = b65 / max(1.0e-12, max(b65.r, max(b65.g, b65.b)));
+  let wb = b_raw / max(vec3<f32>(1.0e-12), wb_ref);
+  let max_c = max(1.0e-20, max(wb.r, max(wb.g, wb.b)));
+  let chrom = wb / max_c;
+  let ramp = smoothstep(760.0, 1140.0, t_p);
+  let sb_lin = clamp(pow(t_p / 1200.0, 1.55) * 0.90 + log(1.0 + max(0.0, t_p - 1200.0) / 1400.0) * 0.70, 0.0, 9.0);
+  return chrom * (ramp * sb_lin * eps);
+}
+
+fn ws_planck_point_radiance(temp_k: f32, eps: f32) -> vec3<f32> {
+  if (eps <= 1.0e-4) { return vec3<f32>(0.0); }
+  if (fr.em_sensor.z > 0.5) {
+    if (temp_k <= 330.0) { return vec3<f32>(0.0); }
+    let t_p = clamp(temp_k, 330.0, 40000.0);
+    let bb_vis = ws_planck_vis_radiance(t_p, eps);
+    let uv_s = smoothstep(2400.0, 8500.0, t_p) * 1.15 * eps;
+    let xr_s = (smoothstep(8000.0, 24000.0, t_p) * 0.92 + smoothstep(1.0e5, 2.0e7, t_p) * 0.58) * eps;
+    let warm_gain = smoothstep(330.0, 520.0, t_p) * eps;
+    return em_sensor_map_rgb(bb_vis, t_p, uv_s, xr_s, 0.0, 0.0) * max(0.35, warm_gain);
+  }
+  return ws_planck_vis_radiance(temp_k, eps);
+}
+
+fn ws_bb_point_atten(dist_c: f32, light_r: f32) -> f32 {
+  let r_eff = max(1.0e-5, light_r);
+  let d_ratio = max(0.35, (dist_c - r_eff * 0.55) / r_eff);
+  return 3.2 / (0.40 + d_ratio * d_ratio * 0.14);
+}
+
+fn ws_eval_bb_solid(
+  world_pos: vec3<f32>,
+  n: vec3<f32>,
+  v: vec3<f32>,
+  albedo_lin: vec3<f32>,
+  f0_rgb: vec3<f32>,
+  metallic: f32,
+  roughness: f32,
+  transmission: f32,
+  self_sub_idx: f32
+) -> vec3<f32> {
+  if (fr.bb_meta.y < 0.5 || fr.bb_meta.x < 0.5) { return vec3<f32>(0.0); }
+  let cnt = min(8u, u32(round(fr.bb_meta.x)));
+  var acc = vec3<f32>(0.0);
+  for (var i = 0u; i < cnt; i = i + 1u) {
+    let spec = fr.bb_lights_spec[i];
+    if (spec.w >= -0.25 && abs(spec.w - self_sub_idx) < 0.25) { continue; }
+    let lp = fr.bb_lights_pos[i];
+    let to_l = lp.xyz - world_pos;
+    let dist_c = length(to_l);
+    let l_dir = to_l / max(1.0e-5, dist_c);
+    let rad = ws_planck_point_radiance(spec.x, spec.y) * ws_bb_point_atten(dist_c, lp.w);
+    acc = acc + ulg_pbr_direct(n, v, l_dir, albedo_lin, f0_rgb, metallic, roughness, rad);
+    if (transmission > 0.05) {
+      let wrap = clamp(dot(n, l_dir) * 0.45 + 0.55, 0.0, 1.0);
+      acc = acc + albedo_lin * transmission * rad * wrap * 0.16;
+    }
+  }
+  return acc;
+}
+
+fn ws_eval_bb_floor(world_pos: vec3<f32>, v: vec3<f32>, albedo_lin: vec3<f32>, roughness: f32) -> vec3<f32> {
+  if (fr.bb_meta.y < 0.5 || fr.bb_meta.x < 0.5) { return vec3<f32>(0.0); }
+  let cnt = min(8u, u32(round(fr.bb_meta.x)));
+  let n_up = vec3<f32>(0.0, 1.0, 0.0);
+  var acc = vec3<f32>(0.0);
+  for (var i = 0u; i < cnt; i = i + 1u) {
+    let lp = fr.bb_lights_pos[i];
+    let spec = fr.bb_lights_spec[i];
+    let to_l = lp.xyz - world_pos;
+    let dist_c = length(to_l);
+    let l_dir = to_l / max(1.0e-5, dist_c);
+    let rad = ws_planck_point_radiance(spec.x, spec.y) * ws_bb_point_atten(dist_c, lp.w);
+    acc = acc + ulg_pbr_direct(n_up, v, l_dir, albedo_lin, vec3<f32>(0.04), 0.0, roughness, rad);
+  }
+  return acc;
+}
+
+fn ws_eval_bb_vol_scatter(p_sim: vec3<f32>) -> vec3<f32> {
+  if (fr.bb_meta.y < 0.5 || fr.bb_meta.x < 0.5) { return vec3<f32>(0.0); }
+  let p_render = fr.sim_xform.xyz + p_sim * fr.sim_xform.w;
+  let cnt = min(8u, u32(round(fr.bb_meta.x)));
+  var acc = vec3<f32>(0.0);
+  for (var i = 0u; i < cnt; i = i + 1u) {
+    let lp = fr.bb_lights_pos[i];
+    let spec = fr.bb_lights_spec[i];
+    let dist_c = length(lp.xyz - p_render);
+    acc = acc + ws_planck_point_radiance(spec.x, spec.y) * (ws_bb_point_atten(dist_c, lp.w) * 0.28);
+  }
+  return acc;
+}
 `;
 
 const WORKSHOP_PBR_SOLID_WGSL = /* wgsl */ `
@@ -697,6 +804,7 @@ ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${WORKSHOP_MAT_ROW_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
 ${WORKSHOP_EM_SENSOR_WGSL}
+${WORKSHOP_BB_POINT_LIGHTS_WGSL}
 
 struct WorkshopBody {
   pos_m: vec4<f32>,
@@ -747,6 +855,7 @@ struct VsOut {
   @location(4) @interpolate(flat) selected: f32,
   @location(5) @interpolate(flat) damage: f32,
   @location(6) @interpolate(flat) em_mag_curr: vec2<f32>, // x = |M| (T), y = |I_coil| (A)
+  @location(7) @interpolate(flat) sub_idx_f: f32,
 };
 
 @vertex
@@ -768,6 +877,7 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
     hidden.selected = 0.0;
     hidden.damage = 0.0;
     hidden.em_mag_curr = vec2<f32>(0.0);
+    hidden.sub_idx_f = -1.0;
     return hidden;
   }
   let wp_sub = b.pos_m.xyz + q_rot(b.quat, s.lpos_shape.xyz);
@@ -842,6 +952,7 @@ fn vs_solid(in: VsIn, @builtin(instance_index) inst: u32) -> VsOut {
   out.selected = select(select(0.0, 0.7, is_multi), 1.0, is_primary);
   out.damage = clamp(max(s.state.z, 1.0 - b.thermo.y), 0.0, 1.0);
   out.em_mag_curr = vec2<f32>(length(s.mag_curr.xyz), abs(s.mag_curr.w));
+  out.sub_idx_f = f32(sub_idx);
   return out;
 }
 
@@ -853,6 +964,8 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
   let v = normalize(fr.eye_time.xyz - in.wpos);
   let l1 = normalize(fr.light_dir.xyz);
   let l2 = normalize(vec3<f32>(-0.65, 0.55, -0.52));
+  let lights_out = fr.light_dir.w < -0.5;
+  let room_lit = select(1.0, 0.0, lights_out);
   let is_light = fr.light_dir.w > 0.5;
 
   let sky_zen = select(vec3<f32>(0.16, 0.24, 0.36), vec3<f32>(0.34, 0.44, 0.58), is_light);
@@ -895,12 +1008,13 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
     thermal_em = mix(thermal_em, rj_sheath, hi_blend);
   }
 
-  var col = direct1 + direct2 + env + thermal_em;
+  let bb_col = ws_eval_bb_solid(in.wpos, n, v, albedo_eff, f0_eff, m.pbr0.w, rough_eff, trans_m, in.sub_idx_f);
+  var col = (direct1 + direct2 + env) * room_lit + thermal_em;
   if (is_trans_diel && fr.em_sensor.z < 0.5) {
     // Physical Fresnel glazing + subtle internal scatter glow on translucent cryogenic/glass solids
     let fres_d = pow(max(0.0, 1.0 - ndv_surf), 2.8);
     let core_tint = albedo_m * vec3<f32>(0.38, 0.72, 1.12);
-    col = col + core_tint * (0.08 + 0.58 * fres_d);
+    col = col + core_tint * (0.08 + 0.58 * fres_d) * room_lit;
   }
   if (fr.em_sensor.z > 0.5) {
     let t_solid = max(2.7, in.temp_k);
@@ -937,7 +1051,9 @@ fn fs_solid(in: VsOut) -> @location(0) vec4<f32> {
     }
     // Preserve readable 3D shading across non-visible EM bands
     let lam_n = 0.48 + 0.52 * clamp(dot(n, l1) * 0.5 + 0.5, 0.0, 1.0);
-    col = col * mix(1.0, lam_n, select(0.45, 0.20, is_xray_band));
+    col = col * mix(1.0, lam_n, select(0.45, 0.20, is_xray_band)) + bb_col;
+  } else {
+    col = col + bb_col;
   }
   if (in.selected > 0.35) {
     let rim = pow(clamp(1.0 - max(0.0, dot(n, v)), 0.0, 1.0), 2.0);
@@ -962,6 +1078,7 @@ const WORKSHOP_FLOOR_BACKDROP_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
 ${WORKSHOP_EM_SENSOR_WGSL}
+${WORKSHOP_BB_POINT_LIGHTS_WGSL}
 
 @group(0) @binding(0) var<uniform> fr: FrameUniforms;
 
@@ -986,12 +1103,13 @@ fn bg_unproj(ndc: vec2<f32>, z: f32) -> vec3<f32> {
 
 @fragment
 fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
+  let lights_out = fr.light_dir.w < -0.5;
   let is_light = fr.light_dir.w > 0.5;
   let rd = normalize(bg_unproj(in.ndc, 1.0) - bg_unproj(in.ndc, 0.0));
   let t = clamp(rd.y * 0.95 + 0.45, 0.0, 1.0);
   let bot = select(vec3<f32>(0.035, 0.045, 0.065), vec3<f32>(0.86, 0.84, 0.80), is_light);
   let top = select(vec3<f32>(0.085, 0.12, 0.19), vec3<f32>(0.96, 0.95, 0.92), is_light);
-  var sky = mix(bot, top, t);
+  var sky = select(mix(bot, top, t), vec3<f32>(0.0, 0.0, 0.0), lights_out);
   if (fr.em_sensor.z > 0.5) {
     // True 2.725 K Cosmic Microwave Background sky response (glows softly in CMB mm band, dark observatory sky elsewhere!)
     let sky_em = em_sensor_map_rgb(sky * 0.15, 2.725, 0.0, 0.0, 0.0, 0.0) * 0.24;
@@ -1043,17 +1161,21 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
   let g_maj = abs(fract(u_maj - 0.5) - 0.5) / max(vec2<f32>(1e-4), fwidth(u_maj));
   let line_maj = 1.0 - clamp(min(g_maj.x, g_maj.y), 0.0, 1.0);
 
-  let base_lin = select(vec3<f32>(0.008, 0.011, 0.017), vec3<f32>(0.68, 0.66, 0.60), is_light);
-  let minor_lin = select(vec3<f32>(0.022, 0.036, 0.058), vec3<f32>(0.48, 0.47, 0.42), is_light);
-  let major_lin = select(vec3<f32>(0.065, 0.13, 0.24), vec3<f32>(0.22, 0.27, 0.34), is_light);
+  let base_lin = select(select(vec3<f32>(0.008, 0.011, 0.017), vec3<f32>(0.68, 0.66, 0.60), is_light), vec3<f32>(0.0), fr.light_dir.w < -0.5);
+  let minor_lin = select(select(vec3<f32>(0.022, 0.036, 0.058), vec3<f32>(0.48, 0.47, 0.42), is_light), vec3<f32>(0.002, 0.003, 0.005), fr.light_dir.w < -0.5);
+  let major_lin = select(select(vec3<f32>(0.065, 0.13, 0.24), vec3<f32>(0.22, 0.27, 0.34), is_light), vec3<f32>(0.006, 0.011, 0.020), fr.light_dir.w < -0.5);
   var col_lin = mix(base_lin, minor_lin, line_min * 0.48 * fade);
   col_lin = mix(col_lin, major_lin, line_maj * 0.78 * fade);
   let ax_w0 = g_maj_step * 0.008;
   let ax_w1 = g_maj_step * 0.025;
   let ax_x = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.y - fr.grid_origin.w));
   let ax_z = 1.0 - smoothstep(ax_w0, ax_w1, abs(p.x - fr.grid_origin.z));
-  col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * 0.45 * fade);
-  col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * 0.45 * fade);
+  let ax_gain = select(0.45, 0.08, fr.light_dir.w < -0.5);
+  col_lin = mix(col_lin, vec3<f32>(0.45, 0.06, 0.06), ax_x * ax_gain * fade);
+  col_lin = mix(col_lin, vec3<f32>(0.06, 0.18, 0.52), ax_z * ax_gain * fade);
+  let v_fl = normalize(fr.eye_time.xyz - in.wpos);
+  let floor_albedo = select(vec3<f32>(0.34, 0.36, 0.40), vec3<f32>(0.68, 0.66, 0.60), is_light);
+  let bb_floor = ws_eval_bb_floor(in.wpos, v_fl, floor_albedo, 0.72) * fade;
   if (fr.em_sensor.z > 0.5) {
     // 300 K laboratory bench baseline under active EM passband: dim dark-indigo/cool baseline so heated parts pop!
     let l_mid_f = 0.5 * (fr.em_sensor.x + fr.em_sensor.y);
@@ -1061,7 +1183,9 @@ fn fs_floor(in: FlOut) -> @location(0) vec4<f32> {
     let floor_base_scale = select(0.08, 0.035, is_ir_f);
     let floor_em = em_sensor_map_rgb(col_lin * 0.15, 300.0, 0.0, 0.0, 0.0, 0.0) * floor_base_scale;
     let grid_hint = vec3<f32>(0.025, 0.055, 0.095) * ((line_min * 0.25 + line_maj * 0.65) * fade);
-    col_lin = floor_em + grid_hint;
+    col_lin = floor_em + grid_hint + bb_floor;
+  } else {
+    col_lin = col_lin + bb_floor;
   }
   return vec4<f32>(ulg_linear_to_srgb(ulg_aces_filmic(col_lin)), 1.0);
 }
@@ -1075,6 +1199,7 @@ const WORKSHOP_VOLUMETRIC_WGSL = /* wgsl */ `
 ${WORKSHOP_RENDER_UNIFORMS_WGSL}
 ${ULG_MATERIAL_PBR_WGSL}
 ${WORKSHOP_EM_SENSOR_WGSL}
+${WORKSHOP_BB_POINT_LIGHTS_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_EM_ABI_WGSL}
 ${UNIFIED_NEUTRON_ABI_WGSL}
@@ -1403,6 +1528,10 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
     // scattering (real cumulus / oxide fume onset at 0.6 g/m^3 = 0.0006 kg/m^3), real 3-tap cross-level
     // Beer-Lambert sun self-shadowing (bright sunlit cream-white mushroom cap tops, sculpted 3D grey folds,
     // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
+    let has_media_scatter = (rho_aer > 0.0006)
+      || (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0)
+      || ((eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0));
+    let bb_vol_irr = select(vec3<f32>(0.0), ws_eval_bb_vol_scatter(p), has_media_scatter);
     if (rho_aer > 0.0006) {
       let aer_n = smoothstep(0.0006, 0.006, rho_aer);
       let s_sm = clamp(aer_n * sqrt(aer_n) * 0.36 + rho_aer * 14.0, 0.0, 2.6) * w_fl * vol_scale_sm;
@@ -1434,28 +1563,30 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
         }
       }
       let sun_trans = exp(-tau_sun);
+      let lights_out_v = fr.light_dir.w < -0.5;
       let stem_col = select(vec3<f32>(0.05, 0.05, 0.06), vec3<f32>(0.18, 0.17, 0.17), is_light_bg);
       let cap_col = select(vec3<f32>(0.96, 0.90, 0.82), vec3<f32>(0.84, 0.80, 0.74), is_light_bg);
-      let lit_smoke = mix(stem_col, cap_col, clamp(0.05 + 0.95 * sun_trans, 0.0, 1.0));
+      let lit_smoke = mix(stem_col, cap_col, clamp(0.05 + 0.95 * sun_trans, 0.0, 1.0)) * select(1.0, 0.03, lights_out_v);
       // Warm incandescent orange-gold inner glow when heated by the core fireball (440-4600 K) without bleaching to chalk!
       let ember_f = smoothstep(440.0, 2200.0, t_fl);
       let bb_ember = blackbody_plasma_lin(clamp(t_fl, 950.0, 4600.0)) * (1.15 + 0.90 * ember_f);
-      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92);
+      let smoke_rad = mix(lit_smoke, bb_ember, ember_f * 0.92) + bb_vol_irr * vec3<f32>(0.68, 0.64, 0.58);
       emit += smoke_rad * s_sm;
       sigma_t += s_sm;
     }
 
     // Boiler H2O steam OR adiabatic Wilson condensation cloud in supersonic rarefaction behind shockwave!
     let is_wilson = (eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0);
+    let scatter_lit_gain = select(1.0, 0.06, fr.light_dir.w < -0.5);
     if (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0) {
       let sf = clamp(z_fl * 0.75, 0.0, 0.85);
       let s_s = sf * 0.42 * w_fl * vol_scale;
-      emit += vec3<f32>(0.74, 0.85, 0.96) * sf * s_s;
+      emit += (vec3<f32>(0.74, 0.85, 0.96) * scatter_lit_gain * sf + bb_vol_irr * vec3<f32>(0.78, 0.84, 0.90)) * s_s;
       sigma_t += s_s;
     } else if (is_wilson) {
       let wf = clamp((p_amb * 0.82 - p_fl) / (0.28 * p_amb), 0.0, 1.0);
       let s_w = wf * 0.42 * w_fl * vol_scale_sh;
-      emit += vec3<f32>(0.90, 0.95, 1.00) * s_w;
+      emit += (vec3<f32>(0.90, 0.95, 1.00) * scatter_lit_gain + bb_vol_irr * vec3<f32>(0.88, 0.92, 0.96)) * s_w;
       sigma_t += s_w;
     } else if (eos_mode == 0u && rho_h2o > 25.0 && z_fl <= 0.25 && t_fl <= 370.0) {
       // Physical liquid H2O optical scattering & high-speed whitewater froth aeration (e.g. hydro reservoir & penstock jet!)
@@ -2142,13 +2273,18 @@ fn fs_overlay(in: OvOut) -> @location(0) vec4<f32> {
 // Zero-Copy 100% GPU-Native 3D EM Field Lines Tracer (RK2 forward+backward streamlines + directional arrowheads)
 // Reads live GPU vector fields directly from EITHER macroscopic `session.emBuf` (UnifiedEmCell, stride=3, b=0, j=1)
 // OR capsule-scale ICF/MagLIF `hydroGridBuf` (stride=4, b=2, j=3) with strictly 2 storage buffers and @workgroup_size(64).
-const EM_FL_SEEDS_X = 8;
-const EM_FL_SEEDS_Y = 6;
-const EM_FL_SEEDS_Z = 8;
-const EM_FL_SEEDS_PER_FIELD = EM_FL_SEEDS_X * EM_FL_SEEDS_Y * EM_FL_SEEDS_Z; // 384
-const EM_FL_MAX_STREAMS = EM_FL_SEEDS_PER_FIELD * 2; // 768 (B + J)
-const EM_FL_SEGS_PER_STREAM = 30; // 14 fwd + 14 bwd + 2 arrowhead wings
-const EM_FL_VERTS_PER_STREAM = EM_FL_SEGS_PER_STREAM * 2; // 60 vertices (28 B each -> overlayLinePipe)
+const EM_FL_OUTER_SEEDS_X = 8;
+const EM_FL_OUTER_SEEDS_Y = 6;
+const EM_FL_OUTER_SEEDS_Z = 8;
+const EM_FL_OUTER_COUNT = EM_FL_OUTER_SEEDS_X * EM_FL_OUTER_SEEDS_Y * EM_FL_OUTER_SEEDS_Z; // 384
+const EM_FL_CORE_SEEDS_X = 6;
+const EM_FL_CORE_SEEDS_Y = 4;
+const EM_FL_CORE_SEEDS_Z = 6;
+const EM_FL_CORE_COUNT = EM_FL_CORE_SEEDS_X * EM_FL_CORE_SEEDS_Y * EM_FL_CORE_SEEDS_Z; // 144
+const EM_FL_SEEDS_PER_FIELD = EM_FL_OUTER_COUNT + EM_FL_CORE_COUNT; // 528
+const EM_FL_MAX_STREAMS = EM_FL_SEEDS_PER_FIELD * 2; // 1056 (B + J)
+const EM_FL_SEGS_PER_STREAM = 42; // 20 fwd + 20 bwd + 2 arrowhead wings
+const EM_FL_VERTS_PER_STREAM = EM_FL_SEGS_PER_STREAM * 2; // 84 vertices (28 B each -> overlayLinePipe)
 const EM_FL_FLOATS_PER_VERT = 7;
 
 const WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL = /* wgsl */ `
@@ -2227,12 +2363,13 @@ fn em_fl_sample(p_loc: vec3<f32>, vec_off: u32) -> vec4<f32> {
 
   // Smooth cross-level feathering near fine-level boundary so field lines arch across SS levels without kinks!
   if (lv + 1u < active_levels) {
+    let ld_p = ss_tree.levels[lv + 1u];
     let d_x = min(p_loc.x - ld.domain_min.x, ld.domain_max.x - p_loc.x) / max(1.0e-4, ld.spacing.x);
     let d_z = min(p_loc.z - ld.domain_min.z, ld.domain_max.z - p_loc.z) / max(1.0e-4, ld.spacing.z);
-    let d_y = (ld.domain_max.y - p_loc.y) / max(1.0e-4, ld.spacing.y);
+    let d_y_lo = select(100.0, (p_loc.y - ld.domain_min.y) / max(1.0e-4, ld.spacing.y), ld.domain_min.y > ld_p.domain_min.y + 1.0e-4);
+    let d_y = min(d_y_lo, (ld.domain_max.y - p_loc.y) / max(1.0e-4, ld.spacing.y));
     let d_edge = min(min(d_x, d_z), d_y);
     if (d_edge < 2.0) {
-      let ld_p = ss_tree.levels[lv + 1u];
       let slot_p = u32(max(0.0, round(ld_p.inv_span.w)));
       let span_p = max(vec3<f32>(1.0e-5), ld_p.domain_max.xyz - ld_p.domain_min.xyz);
       let v_p = em_fl_sample_slot(p_loc, vec_off, ld_p.domain_min.xyz, span_p, nx, ny, nz, slot_p * cell_stride);
@@ -2276,10 +2413,15 @@ fn em_fl_color(mag: f32, is_j: bool, phase_t: f32, taper: f32) -> vec4<f32> {
 
 @compute @workgroup_size(64)
 fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let sx = fp.seeds.x;
-  let sy = fp.seeds.y;
-  let sz = fp.seeds.z;
-  let per_field = sx * sy * sz;
+  let sx_o = fp.seeds.x;
+  let sy_o = fp.seeds.y;
+  let sz_o = fp.seeds.z;
+  let outer_count = sx_o * sy_o * sz_o;
+  let sx_c = 6u;
+  let sy_c = 4u;
+  let sz_c = 6u;
+  let core_count = sx_c * sy_c * sz_c;
+  let per_field = outer_count + core_count;
   let flags = fp.seeds.w;
   let do_b = (flags & 1u) != 0u;
   let do_j = (flags & 2u) != 0u;
@@ -2289,49 +2431,81 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let is_j = select(!do_b, sid >= per_field, do_b && do_j);
   let local_id = select(sid, sid - per_field, do_b && do_j && is_j);
-  let iz = local_id / (sx * sy);
-  let rem = local_id - iz * (sx * sy);
-  let iy = rem / sx;
-  let ix = rem - iy * sx;
-
+  let is_core = local_id >= outer_count;
   let b_off = (flags >> 2u) & 3u;
   let j_off = (flags >> 4u) & 3u;
   let vec_off = select(b_off, j_off, is_j);
   let thresh = select(fp.style.x, fp.style.y, is_j);
-
-  // Subtle spatial offset between B and J seed lattices when both are visible so lines never overlap identically
-  let j_jitter = select(vec3<f32>(0.0), vec3<f32>(0.22, 0.22, 0.22), is_j && do_b);
-  let u_seed = (vec3<f32>(f32(ix), f32(iy), f32(iz)) + vec3<f32>(0.5) + j_jitter)
-    / vec3<f32>(f32(sx), f32(sy), f32(sz));
-  let u_clamped = clamp(vec3<f32>(0.07) + u_seed * 0.86, vec3<f32>(0.05), vec3<f32>(0.95));
-  let p0 = fp.dom_min.xyz + u_clamped * fp.dom_span.xyz;
   let use_ss = (fp.seeds.w & 64u) != 0u;
   let active_levels = clamp(ss_tree.counts.x, 1u, 16u);
   let outer_min = select(fp.dom_min.xyz, ss_tree.levels[active_levels - 1u].domain_min.xyz, use_ss);
   let outer_max = select(fp.dom_min.xyz + fp.dom_span.xyz, ss_tree.levels[active_levels - 1u].domain_max.xyz, use_ss);
-  let base_stream_v = sid * 60u;
+
+  // Subtle spatial offset between B and J seed lattices when both are visible so lines never overlap identically
+  let j_jitter = select(vec3<f32>(0.0), vec3<f32>(0.22, 0.22, 0.22), is_j && do_b);
+  var p0 = vec3<f32>(0.0);
+  var is_dense_core = false;
+  if (!is_core) {
+    let iz = local_id / (sx_o * sy_o);
+    let rem = local_id - iz * (sx_o * sy_o);
+    let iy = rem / sx_o;
+    let ix = rem - iy * sx_o;
+    let u_seed = (vec3<f32>(f32(ix), f32(iy), f32(iz)) + vec3<f32>(0.5) + j_jitter)
+      / vec3<f32>(f32(sx_o), f32(sy_o), f32(sz_o));
+    let u_clamped = clamp(vec3<f32>(0.04) + u_seed * 0.92, vec3<f32>(0.03), vec3<f32>(0.97));
+    p0 = fp.dom_min.xyz + u_clamped * fp.dom_span.xyz;
+  } else {
+    let cid = local_id - outer_count;
+    let iz = cid / (sx_c * sy_c);
+    let rem = cid - iz * (sx_c * sy_c);
+    let iy = rem / sx_c;
+    let ix = rem - iy * sx_c;
+    let u_seed = (vec3<f32>(f32(ix), f32(iy), f32(iz)) + vec3<f32>(0.5) + j_jitter)
+      / vec3<f32>(f32(sx_c), f32(sy_c), f32(sz_c));
+    let u_clamped = clamp(vec3<f32>(0.06) + u_seed * 0.88, vec3<f32>(0.04), vec3<f32>(0.96));
+    if (use_ss && active_levels >= 2u) {
+      let l0 = ss_tree.levels[0u];
+      let l0_span = max(vec3<f32>(1.0e-4), l0.domain_max.xyz - l0.domain_min.xyz);
+      if (max(fp.dom_span.x, fp.dom_span.z) > 2.2 * max(l0_span.x, l0_span.z)) {
+        let c_em = fp.dom_min.xyz + 0.5 * fp.dom_span.xyz;
+        let half_c = max(0.5 * l0_span, 0.22 * fp.dom_span.xyz);
+        let c_min = max(outer_min, c_em - half_c);
+        let c_max = min(outer_max, c_em + half_c);
+        p0 = c_min + u_clamped * max(vec3<f32>(1.0e-4), c_max - c_min);
+        is_dense_core = true;
+      } else {
+        let u_stag = fract(u_clamped + vec3<f32>(0.5) / vec3<f32>(f32(sx_c), f32(sy_c), f32(sz_c)));
+        p0 = fp.dom_min.xyz + (vec3<f32>(0.04) + u_stag * 0.92) * fp.dom_span.xyz;
+      }
+    } else {
+      let u_stag = fract(u_clamped + vec3<f32>(0.5) / vec3<f32>(f32(sx_c), f32(sy_c), f32(sz_c)));
+      p0 = fp.dom_min.xyz + (vec3<f32>(0.04) + u_stag * 0.92) * fp.dom_span.xyz;
+    }
+  }
+  let base_stream_v = sid * 84u;
 
   let s_seed = em_fl_sample(p0, vec_off);
   let f_seed = s_seed.xyz;
   let m_seed = length(f_seed);
   if (!(m_seed >= thresh)) {
     let zc = vec4<f32>(0.0);
-    for (var k = 0u; k < 30u; k = k + 1u) {
+    for (var k = 0u; k < 42u; k = k + 1u) {
       em_fl_write_seg(base_stream_v + k * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zc, zc);
     }
     return;
   }
 
   let base_step_len = max(1.0e-7, fp.dom_min.w);
+  let l0_dx = max(1.0e-5, ss_tree.levels[0u].domain_max.w);
   let zero_c = vec4<f32>(0.0);
 
-  // Trace 14 adaptive multi-scale RK2 midpoint segments forward (+F) and 14 backward (-F)
+  // Trace 20 adaptive multi-scale RK2 midpoint segments forward (+F) and 20 backward (-F)
   for (var dir_i = 0u; dir_i < 2u; dir_i = dir_i + 1u) {
     let dir_sign = select(1.0, -1.0, dir_i == 1u);
     var p = p0;
     var alive = true;
-    for (var s = 0u; s < 14u; s = s + 1u) {
-      let seg_idx = dir_i * 14u + s;
+    for (var s = 0u; s < 20u; s = s + 1u) {
+      let seg_idx = dir_i * 20u + s;
       if (!alive) {
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
         continue;
@@ -2344,7 +2518,11 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
         continue;
       }
-      let step_len = select(base_step_len, max(base_step_len, smp0.w * 0.72), use_ss);
+      let step_len = select(
+        select(base_step_len, max(base_step_len, smp0.w * 0.85), use_ss),
+        max(l0_dx * 0.75, smp0.w * 0.72),
+        is_dense_core
+      );
       let d0 = (f0 / m0) * dir_sign;
       let p_mid = p + d0 * (0.5 * step_len);
       let smp1 = em_fl_sample(p_mid, vec_off);
@@ -2358,10 +2536,10 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
         em_fl_write_seg(base_stream_v + seg_idx * 2u, vec3<f32>(0.0), vec3<f32>(0.0), zero_c, zero_c);
         continue;
       }
-      let taper0 = 1.0 - f32(s) / 14.5;
-      let taper1 = 1.0 - f32(s + 1u) / 14.5;
-      let ph0 = dir_sign * f32(s) * 0.16;
-      let ph1 = dir_sign * f32(s + 1u) * 0.16;
+      let taper0 = 1.0 - f32(s) / 20.5;
+      let taper1 = 1.0 - f32(s + 1u) / 20.5;
+      let ph0 = dir_sign * f32(s) * 0.14;
+      let ph1 = dir_sign * f32(s + 1u) * 0.14;
       let c0 = em_fl_color(m0, is_j, ph0, taper0);
       let c1 = em_fl_color(max(m0 * 0.5, m1), is_j, ph1, taper1);
       em_fl_write_seg(base_stream_v + seg_idx * 2u, p, p_next, c0, c1);
@@ -2378,8 +2556,8 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
   let wing_a = tip - t_hat * alen + perp * (0.46 * alen);
   let wing_b = tip - t_hat * alen - perp * (0.46 * alen);
   let ca = em_fl_color(m_seed * 1.4, is_j, 0.0, 1.0);
-  em_fl_write_seg(base_stream_v + 56u, tip, wing_a, ca, ca);
-  em_fl_write_seg(base_stream_v + 58u, tip, wing_b, ca, ca);
+  em_fl_write_seg(base_stream_v + 80u, tip, wing_a, ca, ca);
+  em_fl_write_seg(base_stream_v + 82u, tip, wing_b, ca, ca);
 }
 `;
 
@@ -2824,6 +3002,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
   let cachedEmFlSrcBuf = null;
   let cachedEmFlTreeBuf = null;
   let cachedEmFlBg = null;
+  let lastEmFieldLineBounds = null;
+  let lastBlackbodyLightCount = 0;
 
   function uploadOverlayBuf(slot, data) {
     if (!data || data.byteLength === 0) return null;
@@ -3007,6 +3187,8 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     emFieldLines = null,
     inVolumeScene = null,
     lightTheme = false,
+    lightsOut = false,
+    blackbodyLights = true,
     wingsOverlay = null,
     xrOverlay = null,
     xrPanel = null,
@@ -3381,16 +3563,103 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         simScale * invRenderScale
       ];
 
-    // Pack FrameUniforms (368 B = 92 words)
+    // Pack FrameUniforms (640 B = 160 words, incl. up to 8 live Planck blackbody spectral point lights)
     const emVec = packEmSensorUniformVec4(emSensor);
+    const emSensorActive = emVec[2] > 0.5;
+    const g = session?.world?.grid || { nx: 24, ny: 18, nz: 24, cellCount: 10368, domainMinM: [-1.5, 0, -1.5], domainMaxM: [2.5, 2.0, 1.5] };
+    const bbCandidates = [];
+    if (blackbodyLights && activeCompiled) {
+      const minLightT = emSensorActive ? 330.0 : 760.0;
+      const telNowBb = session?.getTelemetry?.() || null;
+      const telBodiesBb = Array.isArray(telNowBb?.bodies) ? telNowBb.bodies : null;
+      const bodyListBb = Array.isArray(activeCompiled.bodies) ? activeCompiled.bodies : [];
+      const subListBb = Array.isArray(activeCompiled.subPrims) ? activeCompiled.subPrims : [];
+      const matListBb = activeCompiled.materialBank?.materials || [];
+      for (let si = 0; si < Math.min(MAX_WORKSHOP_SUB_PRIMS, subListBb.length); si += 1) {
+        const sub = subListBb[si];
+        if (!sub || sub.outsideActiveChart) continue;
+        const bDesc = bodyListBb[sub.bodyIdx];
+        if (!bDesc || bDesc.outsideActiveChart) continue;
+        const mat = matListBb[sub.matIdx];
+        const trans = Math.max(0.0, Math.min(1.0, Number(mat?.transmission) || 0.0));
+        const eps = Math.pow(Math.max(0.0, 1.0 - trans), 3.0);
+        if (eps <= 1.0e-4) continue;
+        const st = telBodiesBb ? telBodiesBb[sub.bodyIdx] : null;
+        if (telBodiesBb && (!st || (Number.isFinite(st.intactFrac) && st.intactFrac < 0.05))) continue;
+        const tempK = st && Number.isFinite(st.tempK)
+          ? st.tempK
+          : (Number.isFinite(sub.tempK) ? sub.tempK : (Number.isFinite(bDesc.tempK) ? bDesc.tempK : 300.0));
+        if (!(tempK > minLightT)) continue;
+        const lp = sub.localPos || [0, 0, 0];
+        const qBody = st?.quat || bDesc.quat || [0, 0, 0, 1];
+        const rotOff = quatRotateVec(qBody, [lp[0] * simScale, lp[1] * simScale, lp[2] * simScale]);
+        const bPosSi = st?.pos || bDesc.posSi || [
+          simOrigin[0] + (bDesc.pos?.[0] || 0) * simScale,
+          simOrigin[1] + (bDesc.pos?.[1] || 0) * simScale,
+          simOrigin[2] + (bDesc.pos?.[2] || 0) * simScale
+        ];
+        const pxSi = bPosSi[0] + rotOff[0];
+        const pySi = bPosSi[1] + rotOff[1];
+        const pzSi = bPosSi[2] + rotOff[2];
+        const scSi = Array.isArray(sub.scaleSi)
+          ? sub.scaleSi
+          : [(sub.scale?.[0] || 0.05) * simScale, (sub.scale?.[1] || 0.05) * simScale, (sub.scale?.[2] || 0.05) * simScale];
+        const rSi = Math.max(1.0e-6, (Math.abs(scSi[0]) + Math.abs(scSi[1]) + Math.abs(scSi[2])) / 3.0);
+        const tRank = Math.min(tempK, 25000.0);
+        const tRank2 = tRank * tRank;
+        const score = eps * rSi * rSi * tRank2 * tRank2;
+        bbCandidates.push({
+          rx: (pxSi - renderOrigin[0]) * invRenderScale,
+          ry: (pySi - renderOrigin[1]) * invRenderScale,
+          rz: (pzSi - renderOrigin[2]) * invRenderScale,
+          rRender: Math.max(1.0e-5, rSi * invRenderScale),
+          rSi,
+          tempK,
+          eps,
+          sourceSubIdx: si,
+          score
+        });
+      }
+      if (session && telNowBb && Number(telNowBb.fvmPeakTempK) > 1200.0) {
+        const emB = session.emFieldBounds;
+        const fbCx = (emB && emB.valid)
+          ? 0.5 * (emB.minM[0] + emB.maxM[0])
+          : 0.5 * (g.domainMinM[0] + g.domainMaxM[0]);
+        const fbCy = (emB && emB.valid)
+          ? 0.5 * (emB.minM[1] + emB.maxM[1])
+          : 0.5 * (g.domainMinM[1] + g.domainMaxM[1]);
+        const fbCz = (emB && emB.valid)
+          ? 0.5 * (emB.minM[2] + emB.maxM[2])
+          : 0.5 * (g.domainMinM[2] + g.domainMaxM[2]);
+        const spanXSim = Math.max(0.5, g.domainMaxM[0] - g.domainMinM[0]);
+        const rSi = Math.max(0.25, 0.12 * spanXSim) * simScale;
+        const fbT = Math.min(40000.0, Number(telNowBb.fvmPeakTempK));
+        const tRank = Math.min(fbT, 25000.0);
+        const tRank2 = tRank * tRank;
+        bbCandidates.push({
+          rx: simXform[0] + fbCx * simXform[3],
+          ry: simXform[1] + fbCy * simXform[3],
+          rz: simXform[2] + fbCz * simXform[3],
+          rRender: Math.max(1.0e-5, rSi * invRenderScale),
+          rSi,
+          tempK: fbT,
+          eps: 1.0,
+          sourceSubIdx: -1,
+          score: rSi * rSi * tRank2 * tRank2
+        });
+      }
+      bbCandidates.sort((a, b) => b.score - a.score);
+    }
+    const bbCount = Math.min(MAX_BB_POINT_LIGHTS, bbCandidates.length);
+    lastBlackbodyLightCount = bbCount;
+
     const ab = new ArrayBuffer(FRAME_UNIFORMS_BYTES);
     const f32 = new Float32Array(ab);
     const u32 = new Uint32Array(ab);
     f32.set(vp, 0);
     f32.set(invVp, 16);
     f32[32] = eye[0]; f32[33] = eye[1]; f32[34] = eye[2]; f32[35] = session?.simTimeS || 0;
-    f32[36] = 0.58; f32[37] = 0.78; f32[38] = 0.42; f32[39] = lightTheme ? 1.0 : 0.0;
-    const g = session?.world?.grid || { nx: 24, ny: 18, nz: 24, cellCount: 10368, domainMinM: [-1.5, 0, -1.5], domainMaxM: [2.5, 2.0, 1.5] };
+    f32[36] = 0.58; f32[37] = 0.78; f32[38] = 0.42; f32[39] = lightsOut ? -1.0 : (lightTheme ? 1.0 : 0.0);
     u32[40] = g.nx >>> 0; u32[41] = g.ny >>> 0; u32[42] = g.nz >>> 0; u32[43] = g.cellCount >>> 0;
     f32[44] = g.domainMinM[0]; f32[45] = g.domainMinM[1]; f32[46] = g.domainMinM[2]; f32[47] = session ? overlayMode : 4;
     f32[48] = g.domainMaxM[0]; f32[49] = g.domainMaxM[1]; f32[50] = g.domainMaxM[2]; f32[51] = selectedSubIdx;
@@ -3412,6 +3681,14 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     f32[80] = floorYRender; f32[81] = floorMinorRender; f32[82] = floorMajorRender; f32[83] = floorExtentRender;
     f32[84] = phaseMajX; f32[85] = phaseMajZ; f32[86] = worldOriginXRender; f32[87] = worldOriginZRender;
     f32[88] = emVec[0]; f32[89] = emVec[1]; f32[90] = emVec[2]; f32[91] = emVec[3];
+    f32[92] = bbCount; f32[93] = blackbodyLights ? 1.0 : 0.0; f32[94] = 0.0; f32[95] = 0.0;
+    for (let li = 0; li < bbCount; li += 1) {
+      const c = bbCandidates[li];
+      const po = 96 + li * 4;
+      const so = 128 + li * 4;
+      f32[po + 0] = c.rx; f32[po + 1] = c.ry; f32[po + 2] = c.rz; f32[po + 3] = c.rRender;
+      f32[so + 0] = c.tempK; f32[so + 1] = c.eps; f32[so + 2] = c.rSi; f32[so + 3] = c.sourceSubIdx;
+    }
     device.queue.writeBuffer(frameUniformBuf, 0, ab);
 
     if (!cachedSolidBg || cachedSolidKey?.b !== bodiesBuf || cachedSolidKey?.s !== subsBuf || cachedSolidKey?.m !== matBuf) {
@@ -3450,7 +3727,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         storeOp: 'store',
         clearValue: transparentAr
           ? { r: 0, g: 0, b: 0, a: 0 }
-          : (lightTheme ? { r: 0.92, g: 0.91, b: 0.88, a: 1 } : { r: 0.04, g: 0.05, b: 0.07, a: 1 })
+          : (lightsOut ? { r: 0, g: 0, b: 0, a: 1 } : (lightTheme ? { r: 0.92, g: 0.91, b: 0.88, a: 1 } : { r: 0.04, g: 0.05, b: 0.07, a: 1 }))
       }],
       depthStencilAttachment: {
         view: dView,
@@ -3512,10 +3789,10 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       mru.set(mpmVp, 0);
       mru.set(mpmInvVp, 16);
       mru[32] = mpmEye[0]; mru[33] = mpmEye[1]; mru[34] = mpmEye[2]; mru[35] = 0;
-      mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = 1.0; // cutaway disabled, li=1.0
-      const envZen = lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36];
-      const envHor = lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16];
-      const envGnd = lightTheme ? [0.16, 0.16, 0.15] : [0.04, 0.05, 0.06];
+      mru[36] = 0; mru[37] = 0; mru[38] = 0; mru[39] = lightsOut ? 0.0 : 1.0; // cutaway disabled, li=1.0 (0 in darkroom)
+      const envZen = lightsOut ? [0.0, 0.0, 0.0] : (lightTheme ? [0.34, 0.44, 0.58] : [0.16, 0.24, 0.36]);
+      const envHor = lightsOut ? [0.0, 0.0, 0.0] : (lightTheme ? [0.46, 0.48, 0.48] : [0.08, 0.11, 0.16]);
+      const envGnd = lightsOut ? [0.0, 0.0, 0.0] : (lightTheme ? [0.16, 0.16, 0.15] : [0.04, 0.05, 0.06]);
       mru[40] = envZen[0]; mru[41] = envZen[1]; mru[42] = envZen[2]; mru[43] = 0;
       mru[44] = envHor[0]; mru[45] = envHor[1]; mru[46] = envHor[2]; mru[47] = 0;
       mru[48] = envGnd[0]; mru[49] = envGnd[1]; mru[50] = envGnd[2]; mru[51] = 0;
@@ -3676,37 +3953,42 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           nyFl = Math.max(1, g.ny || 18);
           nzFl = Math.max(1, g.nz || 24);
           strideVec4 = 3; bOff = 0; jOff = 1;
-          // Scale seed volume dynamically across the full expanded Schroeder Field Tree (L0..L_k)
-          // while tracking camera zoom so close-up views stay crisp AND zoomed-out multi-km views
-          // trace field lines seamlessly across the entire expanding EMP/blast dome!
+          // Anchor seed volume strictly to the physical live EM field & Schroeder Field Tree
+          // (zero camera/view confinement so panning or zooming never clips the field!)
           const ssSum = session.schroederFieldTree?.getSummary?.() || null;
           const outerMin = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMinM) ? ssSum.outerDomainMinM : g.domainMinM;
           const outerMax = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMaxM) ? ssSum.outerDomainMaxM : g.domainMaxM;
-          if (ssSum && ssSum.activeLevelCount >= 2) {
-            const camDistSim = Math.max(1.5, (Number(camera?.dist) || 4.0) / Math.max(1e-9, simScale));
-            const camTgt = Array.isArray(camera?.target) ? camera.target : [0, 0.5, 0];
-            const tgtSimX = (camTgt[0] - simOrigin[0]) / Math.max(1e-9, simScale);
-            const tgtSimY = (camTgt[1] - simOrigin[1]) / Math.max(1e-9, simScale);
-            const tgtSimZ = (camTgt[2] - simOrigin[2]) / Math.max(1e-9, simScale);
-            const baseSpan = Math.max(g.domainMaxM[0] - g.domainMinM[0], g.domainMaxM[2] - g.domainMinM[2]);
-            const outerSpan = Math.max(outerMax[0] - outerMin[0], outerMax[2] - outerMin[2]);
-            // Cover both the visible camera envelope and at least 75% of the active expanded tree when zoomed out
-            const halfFocus = Math.min(0.5 * outerSpan, Math.max(0.5 * baseSpan, camDistSim * 0.95));
-            const minX = Math.max(outerMin[0], Math.min(g.domainMinM[0], tgtSimX - halfFocus));
-            const maxX = Math.min(outerMax[0], Math.max(g.domainMaxM[0], tgtSimX + halfFocus));
-            const minY = Math.max(outerMin[1], Math.min(g.domainMinM[1], tgtSimY - halfFocus * 0.65));
-            const maxY = Math.min(outerMax[1], Math.max(g.domainMaxM[1], tgtSimY + halfFocus * 1.15));
-            const minZ = Math.max(outerMin[2], Math.min(g.domainMinM[2], tgtSimZ - halfFocus));
-            const maxZ = Math.min(outerMax[2], Math.max(g.domainMaxM[2], tgtSimZ + halfFocus));
+          const baseSpanX = Math.max(1e-4, g.domainMaxM[0] - g.domainMinM[0]);
+          const baseSpanY = Math.max(1e-4, g.domainMaxM[1] - g.domainMinM[1]);
+          const baseSpanZ = Math.max(1e-4, g.domainMaxM[2] - g.domainMinM[2]);
+          const telNow = session.getTelemetry?.() || null;
+          const emB = (session.emFieldBounds && session.emFieldBounds.valid)
+            ? session.emFieldBounds
+            : (telNow?.emFieldBoundsMinM && telNow?.emFieldBoundsMaxM
+              ? { valid: true, minM: telNow.emFieldBoundsMinM, maxM: telNow.emFieldBoundsMaxM }
+              : null);
+          if (emB && emB.valid && emB.maxM[0] > emB.minM[0] && emB.maxM[1] > emB.minM[1] && emB.maxM[2] > emB.minM[2]) {
+            const cx = 0.5 * (emB.minM[0] + emB.maxM[0]);
+            const cy = 0.5 * (emB.minM[1] + emB.maxM[1]);
+            const cz = 0.5 * (emB.minM[2] + emB.maxM[2]);
+            const halfX = Math.max(0.25 * baseSpanX, 0.56 * (emB.maxM[0] - emB.minM[0]));
+            const halfY = Math.max(0.25 * baseSpanY, 0.56 * (emB.maxM[1] - emB.minM[1]));
+            const halfZ = Math.max(0.25 * baseSpanZ, 0.56 * (emB.maxM[2] - emB.minM[2]));
+            const minX = Math.max(outerMin[0], cx - halfX);
+            const maxX = Math.min(outerMax[0], cx + halfX);
+            const minY = Math.max(outerMin[1], cy - halfY);
+            const maxY = Math.min(outerMax[1], cy + halfY);
+            const minZ = Math.max(outerMin[2], cz - halfZ);
+            const maxZ = Math.min(outerMax[2], cz + halfZ);
             domMinX = minX; domMinY = minY; domMinZ = minZ;
             spanX = Math.max(1e-4, maxX - minX);
             spanY = Math.max(1e-4, maxY - minY);
             spanZ = Math.max(1e-4, maxZ - minZ);
           } else {
-            domMinX = g.domainMinM[0]; domMinY = g.domainMinM[1]; domMinZ = g.domainMinM[2];
-            spanX = Math.max(1e-5, g.domainMaxM[0] - g.domainMinM[0]);
-            spanY = Math.max(1e-5, g.domainMaxM[1] - g.domainMinM[1]);
-            spanZ = Math.max(1e-5, g.domainMaxM[2] - g.domainMinM[2]);
+            domMinX = outerMin[0]; domMinY = outerMin[1]; domMinZ = outerMin[2];
+            spanX = Math.max(1e-5, outerMax[0] - outerMin[0]);
+            spanY = Math.max(1e-5, outerMax[1] - outerMin[1]);
+            spanZ = Math.max(1e-5, outerMax[2] - outerMin[2]);
           }
           xfOx = (simOrigin[0] - renderOrigin[0]) * invRenderScale;
           xfOy = (simOrigin[1] - renderOrigin[1]) * invRenderScale;
@@ -3714,21 +3996,28 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           xfScale = simScale * invRenderScale;
         }
         const minSpan = Math.min(spanX, spanY, spanZ);
-        const stepLen = minSpan * 0.032;
-        const arrowLen = minSpan * 0.030;
+        const maxSpan = Math.max(spanX, spanY, spanZ);
+        const stepLen = maxSpan * 0.036;
+        const arrowLen = minSpan * 0.028;
+        lastEmFieldLineBounds = {
+          valid: true,
+          minM: [domMinX, domMinY, domMinZ],
+          maxM: [domMinX + spanX, domMinY + spanY, domMinZ + spanZ],
+          spanM: [spanX, spanY, spanZ]
+        };
         const flFlags = (doB ? 1 : 0) | (doJ ? 2 : 0) | ((bOff & 3) << 2) | ((jOff & 3) << 4) | (useSsTree ? 64 : 0);
         const flAb = new ArrayBuffer(96);
         const flU = new Uint32Array(flAb);
         const flF = new Float32Array(flAb);
         flU[0] = nxFl >>> 0; flU[1] = nyFl >>> 0; flU[2] = nzFl >>> 0; flU[3] = strideVec4 >>> 0;
-        flU[4] = EM_FL_SEEDS_X; flU[5] = EM_FL_SEEDS_Y; flU[6] = EM_FL_SEEDS_Z; flU[7] = flFlags >>> 0;
+        flU[4] = EM_FL_OUTER_SEEDS_X; flU[5] = EM_FL_OUTER_SEEDS_Y; flU[6] = EM_FL_OUTER_SEEDS_Z; flU[7] = flFlags >>> 0;
         const flTimeS = (typeof performance !== 'undefined' ? performance.now() * 0.001 : 0);
         flF[8] = domMinX; flF[9] = domMinY; flF[10] = domMinZ; flF[11] = stepLen;
         flF[12] = spanX; flF[13] = spanY; flF[14] = spanZ; flF[15] = flTimeS;
         flF[16] = xfOx; flF[17] = xfOy; flF[18] = xfOz; flF[19] = xfScale;
         flF[20] = useIcfMhd ? 1.0e-3 : 1.0e-6; // B threshold (T): captures outer-SS multi-km EMP fields too!
         flF[21] = useIcfMhd ? 1.0e4 : 2.0;     // J threshold (A/m^2)
-        flF[22] = lightTheme ? 1.0 : 0.0;
+        flF[22] = (lightTheme && !lightsOut) ? 1.0 : 0.0;
         flF[23] = arrowLen;
         device.queue.writeBuffer(emFieldLineUniformBuf, 0, flAb);
 
@@ -4067,8 +4356,18 @@ export function createWorkshopRendererWebGpu(device, canvas) {
 
   return {
     schema: ULG_WORKSHOP_RENDERER_SCHEMA,
+    context,
     format,
     render,
+    getLastBlackbodyLightCount: () => lastBlackbodyLightCount,
+    getLastEmFieldLineBounds: () => lastEmFieldLineBounds
+      ? {
+        valid: lastEmFieldLineBounds.valid,
+        minM: [...lastEmFieldLineBounds.minM],
+        maxM: [...lastEmFieldLineBounds.maxM],
+        spanM: [...lastEmFieldLineBounds.spanM]
+      }
+      : null,
     dispose
   };
 }

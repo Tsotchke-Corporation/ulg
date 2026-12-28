@@ -369,9 +369,10 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   var mag_sum = vec3<f32>(0.0);
   var coil_j_sum = vec3<f32>(0.0);
   var vap_t = 0.0;
-  var vap_best_d2 = 1.0e18;
-  var vap_fus = vec4<f32>(0.0);
-  var vap_fus2 = vec4<f32>(0.0);
+  var vap_fus_cnt = 0.0;
+  var vap_fus_xyz_sum = vec3<f32>(0.0);
+  var vap_fus_w_max = 0.0;
+  var vap_fus2_max = vec4<f32>(0.0);
 
   let scnt = ru.counts.y;
   let max_ds = max(ru.spacing.x, max(ru.spacing.y, ru.spacing.z));
@@ -426,11 +427,12 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
           if (d2_v <= r_cloud * r_cloud) {
             let t_v = clamp(max(b.thermo.x, s.state.x), 1.8, 3.0e9);
             vap_t = max(vap_t, t_v);
-            if (d2_v < vap_best_d2) {
-              vap_best_d2 = d2_v;
-              vap_fus = mv.fus;
-              vap_fus2 = mv.fus2;
+            if (mv.fus.w > 0.0) {
+              vap_fus_xyz_sum = vap_fus_xyz_sum + mv.fus.xyz;
+              vap_fus_cnt = vap_fus_cnt + 1.0;
+              vap_fus_w_max = max(vap_fus_w_max, mv.fus.w);
             }
+            vap_fus2_max = max(vap_fus2_max, mv.fus2);
           }
         }
       }
@@ -576,7 +578,7 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
           m_loc = q_rot(wq, s.mag_curr.xyz) * curie_fac;
         }
         var cj_loc = vec3<f32>(0.0);
-        if (abs(s.mag_curr.w) > 1.0 && mrow.em0.x > 1.0) {
+        if (abs(s.mag_curr.w) > 1.0 && (mrow.em0.x > 1.0 || mrow.fus.w > 0.0 || (mrow.fus2.y * mrow.fus2.z) > 1.0e-4)) {
           let tc_sc = mrow.em0.w;
           let coil_alive = select(1.0, select(0.02, 1.0, t_loc < tc_sc), tc_sc > 1.0);
           let r_xz = length(lp.xz);
@@ -672,8 +674,12 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if (vap_t > 0.0) {
       out_v.vel_t.w = max(out_v.vel_t.w, vap_t);
-      if (sub_fus.w <= 0.0 && vap_fus.w > 0.0) { sub_fus = vap_fus; }
-      if (sub_fus_ext.x <= 0.0 && sub_fus_ext.y <= 0.0 && sub_fus_ext.z <= 0.0) { sub_fus_ext = vap_fus2; }
+      if (sub_fus.w <= 0.0 && vap_fus_cnt > 0.0) {
+        sub_fus = vec4<f32>(vap_fus_xyz_sum / vap_fus_cnt, vap_fus_w_max);
+      }
+      if (sub_fus_ext.x <= 0.0 && sub_fus_ext.y <= 0.0 && sub_fus_ext.z <= 0.0) {
+        sub_fus_ext = vap_fus2_max;
+      }
     }
     if (cav_fill > 2.5 && sub_fus.w <= 0.0) {
       sub_fus = vec4<f32>(0.5, 0.5, 0.0, 1.2);
@@ -688,6 +694,8 @@ fn rasterize_solid_components(@builtin(global_invocation_id) gid: vec3<u32>) {
   vox[idx] = out_v;
 }
 `;
+
+const SOLID_RASTER_PIPELINE_CACHE = new WeakMap();
 
 export function createSolidWorldRasterizerOperator(world, {
   bodiesBuf,
@@ -727,39 +735,45 @@ export function createSolidWorldRasterizerOperator(world, {
   const effMeshVertsBuf = meshVertsBuf || makeDummyBuf('verts', 64);
   const effMeshTrisBuf = meshTrisBuf || makeDummyBuf('tris', 80);
 
-  const clearMod = device.createShaderModule({ label: `${world.label}-clear-wrenches-wgsl`, code: CLEAR_WRENCHES_WGSL });
-  const mod = device.createShaderModule({ label: `${world.label}-solid-raster-wgsl`, code: SOLID_WORLD_RASTER_WGSL });
+  let cachedRaster = SOLID_RASTER_PIPELINE_CACHE.get(device);
+  if (!cachedRaster) {
+    const clearMod = device.createShaderModule({ label: 'ulg-clear-wrenches-wgsl', code: CLEAR_WRENCHES_WGSL });
+    const mod = device.createShaderModule({ label: 'ulg-solid-raster-wgsl', code: SOLID_WORLD_RASTER_WGSL });
 
-  // Split clear_world_wrenches into a dedicated 1-storage-buffer layout so rasterize_solid_components
-  // stays strictly at 7 <= 8 storage buffers (Apple Metal safe) while binding exact mesh buffers!
-  const bglClear = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const bglRaster = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-    ]
-  });
-  const clearPipe = device.createComputePipeline({
-    label: `${world.label}-clear-wrenches`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bglClear] }),
-    compute: { module: clearMod, entryPoint: 'clear_world_wrenches' }
-  });
-  const rasterPipe = device.createComputePipeline({
-    label: `${world.label}-raster-solids`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bglRaster] }),
-    compute: { module: mod, entryPoint: 'rasterize_solid_components' }
-  });
+    // Split clear_world_wrenches into a dedicated 1-storage-buffer layout so rasterize_solid_components
+    // stays strictly at 7 <= 8 storage buffers (Apple Metal safe) while binding exact mesh buffers!
+    const bglClear = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const bglRaster = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      ]
+    });
+    const clearPipe = device.createComputePipeline({
+      label: 'ulg-clear-wrenches',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bglClear] }),
+      compute: { module: clearMod, entryPoint: 'clear_world_wrenches' }
+    });
+    const rasterPipe = device.createComputePipeline({
+      label: 'ulg-raster-solids',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bglRaster] }),
+      compute: { module: mod, entryPoint: 'rasterize_solid_components' }
+    });
+    cachedRaster = { bglClear, bglRaster, clearPipe, rasterPipe };
+    SOLID_RASTER_PIPELINE_CACHE.set(device, cachedRaster);
+  }
+  const { bglClear, bglRaster, clearPipe, rasterPipe } = cachedRaster;
   const bgClear = device.createBindGroup({
     layout: bglClear,
     entries: [

@@ -2349,9 +2349,11 @@ fn em_lorentz_kelvin_and_fusion(
     let dt = max(1.0e-5, ep.timing.x);
     let a_tot = a_split[idx].xyz + a_split[n_cells + idx].xyz;
     let a_prev_v = a_split[2u * n_cells + idx];
-    let da_vec = select(a_tot, a_tot - a_prev_v.xyz, a_prev_v.w > 0.5);
-    let db_vec = select(b_tot, b_tot - b_prev_cell, a_prev_v.w > 0.5);
-    let tau_ind_s = max(dt, select(2.0e-3, dt, a_prev_v.w > 0.5));
+    let is_first_em = a_prev_v.w <= 0.5;
+    let a_free_cur = a_split[idx].xyz;
+    let da_vec = select(a_tot - a_prev_v.xyz, a_free_cur, is_first_em);
+    let db_vec = select(b_tot - b_prev_cell, b_free, is_first_em);
+    let tau_ind_s = max(dt, select(dt, 2.0e-3, is_first_em));
     let e_ind_vec = -da_vec / tau_ind_s;
     a_split[2u * n_cells + idx] = vec4<f32>(a_tot, 1.0);
 
@@ -2416,11 +2418,11 @@ fn em_lorentz_kelvin_and_fusion(
     //    (ZERO role tags, ZERO preset checks — works identically for dt_plasma cavities AND real Gate-1
     //     H@H-2 / H@H-3 / He@He-3 / Li6D fuels under inductive coils, Z-pinch electrodes, or EMP!)
     var te_ti = em_cells[idx].te_ti;
-    let is_coil_wire = length(vc.coil_sb.xyz) > 1.0;
     let b_mag_tot = length(b_tot);
     let l_char = max(dx, max(dy, dz));
     let e_loop_mag = (0.25 * l_char * length(db_vec)) / tau_ind_s;
     let e_ind_mag = max(length(e_ind_vec), e_loop_mag);
+    let e_mot_mag = length(cross(vc.vel_t.xyz, b_tot));
     let j_galv_mag = length(j_vec);
     let mix_dirs_p = array<vec3<i32>, 6>(
       vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
@@ -2447,6 +2449,8 @@ fn em_lorentz_kelvin_and_fusion(
     let has_gate1_fuel = ((vc.fus_fuel.w > 0.0) && ((vc.fus_fuel.x + vc.fus_fuel.y + vc.fus_fuel.z) > 1.0e-4))
       || (pb_prod_vox > 1.0e-4);
     let is_dt_cav = vc.em_prop.w > 2.5;
+    let has_fuel_zpinch = (length(vc.coil_sb.xyz) > 1.0) && has_gate1_fuel;
+    let is_coil_wire = (length(vc.coil_sb.xyz) > 1.0) && !has_gate1_fuel && !is_dt_cav;
 
     // Resolve local plasma fuel composition (n_D/n_e, n_T/n_e, n_He3/n_e, p*B11) from persisted cell or Gate-1 voxel
     // (preserving cumulative diffusive isotope mixing across steps once ionized!)
@@ -2463,7 +2467,7 @@ fn em_lorentz_kelvin_and_fusion(
 
     // Paschen / Townsend inductive or galvanic dielectric breakdown + Saha thermal ionization of Gate-1 fuels
     let t_solid_k = vc.vel_t.w;
-    let breakdown_drive = (e_ind_mag > 5.0) || (e_galv_bd > 1.0) || (t_solid_k > 3500.0) || (j_galv_mag > 500.0 && !is_coil_wire);
+    let breakdown_drive = (e_ind_mag > 1.2) || (e_mot_mag > 1.2) || (e_galv_bd > 1.0) || (t_solid_k > 3500.0) || has_fuel_zpinch || (j_galv_mag > 500.0 && !is_coil_wire);
     let ne_ref_e20 = select(1.0e8, vc.fus_fuel.w, vc.fus_fuel.w > 0.0);
     let ne_gas_seed = clamp(ne_ref_e20 * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20);
     let ne_dense_seed = clamp(ne_ref_e20 * 1.0e20 * 1.0e-5, 1.0e20, 5.0e22);
@@ -2477,6 +2481,7 @@ fn em_lorentz_kelvin_and_fusion(
     }
 
     var s_fus_n_avg = 0.0;
+    var p_chg_avg = 0.0;
     if ((is_dt_cav || te_ti.z > 1.0e16) && !is_coil_wire) {
       var ne = clamp(te_ti.z, 1.0e17, 1.0e23);
       var ne_base_e20 = a_split[3u * n_cells + idx].w;
@@ -2551,9 +2556,10 @@ fn em_lorentz_kelvin_and_fusion(
       let eshkol_on = ep.timing.y > 0.5;
       let f_tot_frac = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w;
       let z_eff_p = select(1.0, clamp(1.0 / max(0.25, f_tot_frac), 1.0, 4.0), f_tot_frac > 1.0e-4);
-      let tau_conf = 0.008 + 0.42 * (b_mag_tot * b_mag_tot);
+      let tau_conf_base = select(0.008, 0.04, ne > 5.0e20 && ti_ev > 500.0);
+      let tau_conf = tau_conf_base + 0.42 * (b_mag_tot * b_mag_tot);
       var p_neut_avg = 0.0;
-      var p_chg_avg = 0.0;
+      p_chg_avg = 0.0;
       var eta_last = 1.0e-4;
       var j_tot_last = j_vec + j_ind;
 
@@ -2663,7 +2669,15 @@ fn em_lorentz_kelvin_and_fusion(
       let fcode_out = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z, fuel_fracs.w);
       em_cells[idx].te_ti = vec4<f32>(ti_ev, ti_ev, ne, fcode_out);
       em_cells[idx].j_eta = vec4<f32>(j_tot_last, max(1.0e-10, eta_last));
-      let p_wall_src = p_neut_avg + 0.25 * p_chg_avg;
+      let p_wall_src = 0.80 * p_neut_avg + 0.50 * p_chg_avg;
+
+      if (p_chg_avg > 1.0 && vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
+        let bi_self = u32(round(vc.occ_ids.y));
+        if (bi_self < bcnt) {
+          let q_self = clamp(0.50 * p_chg_avg * dvol, 0.0, 5.0e11);
+          ve2_atomic_add_f32(&wrenches[bi_self * 8u + 6u], q_self);
+        }
+      }
 
       if (p_wall_src > 1.0) {
         let nb_dirs = array<vec3<i32>, 6>(
@@ -2684,7 +2698,7 @@ fn em_lorentz_kelvin_and_fusion(
           }
         }
         if (solid_hits > 0u) {
-          let q_each = clamp((p_wall_src * dvol * 0.018) / f32(solid_hits), 0.0, 5.0e6);
+          let q_each = clamp((p_wall_src * dvol * 0.45) / f32(solid_hits), 0.0, 5.0e11);
           for (var d = 0u; d < 6u; d = d + 1u) {
             let sx = i32(gid.x) + nb_dirs[d].x;
             let sy = i32(gid.y) + nb_dirs[d].y;
@@ -2702,8 +2716,9 @@ fn em_lorentz_kelvin_and_fusion(
         }
       }
     }
-    // b_psi.w is 100% free after reading e_galv_bd above; pass live fusion neutron rate to neutronics!
-    em_cells[idx].b_psi.w = clamp(s_fus_n_avg, 0.0, 1.0e28);
+    // b_psi.w is 100% free after reading e_galv_bd above; pass live fusion neutron rate (>0) or
+    // direct aneutronic charged fusion power density (<0) to neutronics/FVM/telemetry!
+    em_cells[idx].b_psi.w = select(-clamp(p_chg_avg, 0.0, 1.0e28), clamp(s_fus_n_avg, 0.0, 1.0e28), s_fus_n_avg > 0.0);
     eshkol_wg_receipt_accum(eshkol_rec);
   }
   workgroupBarrier();
@@ -2890,13 +2905,12 @@ fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // 4. First-principles Teller-Ulam inverse-square fission X-ray ablation compression & un-clamped prompt
-  //    neutron 6Li(n,alpha)T breeding onto Gate-1 fusion-fuel/breeder voxels (strictly 0 when rad_p_w <= 1e11 W
-  //    or outside intense radiation zone f_xray <= 1e13 W/m^2, e.g. 500 m standoff / U-238 / Fe!)
-  if (rad_p_w > 1.0e11 && (vc.fus_fuel.w > 0.0 || vc.fus_ext.x > 1.0e-4)) {
+  //    neutron 6Li(n,alpha)T breeding onto Gate-1 fusion-fuel/breeder voxels (strictly 0 when rad_p_w <= 1e9 W
+  //    or outside intense radiation zone f_xray <= 1e14 W/m^2, e.g. 500 m standoff / U-238 / Fe!)
+  if (rad_p_w > 1.0e9 && (vc.fus_fuel.w > 0.0 || vc.fus_ext.x > 1.0e-4)) {
     let r_tu = max(0.08, length(p_c - ep.emp0.xyz));
     let inv_4pir2 = 1.0 / (12.5663706 * r_tu * r_tu);
-    let e_step_j = rad_p_w * dt_s;
-    let f_xray = (0.75 * (e_step_j / 1.0e-5)) * inv_4pir2;
+    let f_xray = (0.75 * rad_p_w * 1000.0) * inv_4pir2;
     let phi_n_burst = (2.5 / 3.20435e-11) * rad_p_w * inv_4pir2;
     var cur_tu = em_cells[idx].te_ti;
     let code_tu = u32(round(clamp(cur_tu.w, 0.0, 16777215.0)));
@@ -3212,50 +3226,51 @@ function createSolidVoxelEmOperator(world, {
   pcgIters = 64,
   vecPotSweeps = 12,
   enableEshkolClosures = true,
+  hasFusionFuel = false,
+  hasBreeder = false,
   active = true
 } = {}) {
   const { device, grid } = world;
   const cellCount = grid.cellCount;
   const wgCells = Math.max(1, Math.ceil(cellCount / 64));
   const RW = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC;
-
   const ownsReceipt = !eshkolReceiptBuf;
-  const receiptBuf = eshkolReceiptBuf || device.createBuffer({
-    label: `${world.label}-vox-em-eshkol-receipt`,
-    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
-    usage: RW
-  });
-  if (ownsReceipt) device.queue.writeBuffer(receiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
-
-  const pcgBuf = device.createBuffer({ label: `${world.label}-vox-em-pcg`, size: Math.max(64, cellCount * 48), usage: RW });
-  const dotsBuf = device.createBuffer({ label: `${world.label}-vox-em-dots`, size: Math.max(64, (4 + wgCells + 128) * 8), usage: RW });
-  const aggBuf = device.createBuffer({ label: `${world.label}-vox-em-agg`, size: Math.max(64, (cellCount * 2 + 65 + 4096) * 4), usage: RW });
-  const acLdlBuf = device.createBuffer({ label: `${world.label}-vox-em-ac-ldl`, size: 4096 * 8, usage: RW });
-  const aSplitBuf = device.createBuffer({ label: `${world.label}-vox-em-asplit`, size: Math.max(64, cellCount * 4 * 16), usage: RW });
-  const aOuterBuf = device.createBuffer({ label: `${world.label}-vox-em-aouter`, size: Math.max(64, cellCount * 16), usage: RW });
-  const outerPClrJBuf = device.createBuffer({ label: `${world.label}-vox-em-opclrj`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const outerP0Buf = device.createBuffer({ label: `${world.label}-vox-em-op0`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const outerP1Buf = device.createBuffer({ label: `${world.label}-vox-em-op1`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  device.queue.writeBuffer(outerPClrJBuf, 0, new Uint32Array([cellCount >>> 0, 0, 1, 0]));
-  device.queue.writeBuffer(outerP0Buf, 0, new Uint32Array([cellCount >>> 0, 0, 0, 0]));
-  device.queue.writeBuffer(outerP1Buf, 0, new Uint32Array([cellCount >>> 0, 1, 0, 0]));
-  const pRedBuf = device.createBuffer({ label: `${world.label}-vox-em-p0`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-em-p1`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-
-  const cachedEmPipes = getCachedVoxelEmPipelines(device);
-  const {
-    bglPcg,
-    diffuseVbPipe, assemblePipe, aggPropPipe, aggClaimPipe, aggSortPipe, aggAssignPipe,
-    aggBuildAcPipe, aggFactorAcPipe, aggRestrRhsPipe, aggRestrRPipe, aggSolveAcPipe,
-    initPhiCoarsePipe, initResPipe, initPPipe, redInitPipe, apPipe, redAlphaPipe,
-    updatePipe, evalRzPipe, redBetaPipe, dirPipe, evalJPipe,
-    bglVp, solveAPipe, lorentzPipe
-  } = cachedEmPipes;
+  const canCoupleEmp = Boolean(world.hasFluid && world.hasNeutrons);
+  const hasPlasmaTracers = Boolean(world.tracerCount > 0);
+  const dummyBodies = bodiesBuf || world.solidNodesBuf;
+  const state = {
+    pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
+    vecPotSweeps: Math.max(4, Math.min(32, Math.trunc(vecPotSweeps))),
+    enableEshkolClosures: Boolean(enableEshkolClosures),
+    hasFusionFuel: Boolean(hasFusionFuel),
+    hasBreeder: Boolean(hasBreeder),
+    active: Boolean(active),
+    empActive: false,
+    empOrigin: [0, 0.25, 0],
+    empRadiusM: 1.0,
+    empPowerW: 0.0,
+    empBEarthT: 5.0e-5,
+    empFloorY: 0.0
+  };
+  let receiptBuf = eshkolReceiptBuf || null;
+  let gpuInit = false;
+  let pcgBuf = null; let dotsBuf = null; let aggBuf = null; let acLdlBuf = null;
+  let aSplitBuf = null; let aOuterBuf = null;
+  let outerPClrJBuf = null; let outerP0Buf = null; let outerP1Buf = null;
+  let pRedBuf = null; let pBlkBuf = null; let empParamBuf = null;
+  let cachedEmPipes = null;
+  let bgPcg = null; let bgPcg1 = null; let bgVp0 = null; let bgVp1 = null;
+  let trBgl = null; let trPipe = null; let trBg = null; let wgTracers = 0;
+  let comptonBgl = null; let comptonPipe = null; let comptonBgs = null;
+  let fusNSyncBgl = null; let fusNSyncPipe = null; let fusNSyncBg = null;
+  const outerComptonBgCache = new Map();
+  const outerSolveBgCache = new Map();
+  let boundTreeEpoch = world.treeEpoch || 0;
 
   const mkPcgBg = (pBuf) => {
     const tree = world.schroederFieldTree;
     return device.createBindGroup({
-      layout: bglPcg,
+      layout: cachedEmPipes.bglPcg,
       entries: [
         { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
         { binding: 1, resource: { buffer: pBuf } },
@@ -3269,14 +3284,10 @@ function createSolidVoxelEmOperator(world, {
       ]
     });
   };
-  let bgPcg = mkPcgBg(pRedBuf);
-  let bgPcg1 = mkPcgBg(pBlkBuf);
-
-  const dummyBodies = bodiesBuf || world.solidNodesBuf;
   const mkVpBg = (pBuf) => {
     const tree = world.schroederFieldTree;
     return device.createBindGroup({
-      layout: bglVp,
+      layout: cachedEmPipes.bglVp,
       entries: [
         { binding: 0, resource: tree ? tree.getLevelHeaderBinding(0) : { buffer: world.gridHeaderBuf } },
         { binding: 1, resource: { buffer: pBuf } },
@@ -3290,14 +3301,6 @@ function createSolidVoxelEmOperator(world, {
       ]
     });
   };
-  let bgVp0 = mkVpBg(pRedBuf);
-  let bgVp1 = mkVpBg(pBlkBuf);
-
-  const hasPlasmaTracers = Boolean(world.tracerCount > 0);
-  let trBgl = null;
-  let trPipe = null;
-  let trBg = null;
-  let wgTracers = 0;
   const mkTrBg = () => {
     const tree = world.schroederFieldTree;
     return device.createBindGroup({
@@ -3309,33 +3312,6 @@ function createSolidVoxelEmOperator(world, {
       ]
     });
   };
-  if (hasPlasmaTracers) {
-    if (!cachedEmPipes.trPipe) {
-      const trMod = device.createShaderModule({ label: 'ulg-vox-em-tracers', code: VOXEL_EM_TRACER_WGSL });
-      cachedEmPipes.trBgl = device.createBindGroupLayout({
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-        ]
-      });
-      cachedEmPipes.trPipe = device.createComputePipeline({
-        label: 'ulg-vox-em-advect-tracers',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.trBgl] }),
-        compute: { module: trMod, entryPoint: 'em_advect_plasma_tracers' }
-      });
-    }
-    trBgl = cachedEmPipes.trBgl;
-    trPipe = cachedEmPipes.trPipe;
-    trBg = mkTrBg();
-    wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
-  }
-  const empParamBuf = device.createBuffer({ label: `${world.label}-vox-em-emp-params`, size: 48, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const canCoupleEmp = Boolean(world.hasFluid && world.hasNeutrons);
-  let comptonBgl = null;
-  let comptonPipe = null;
-  let comptonBg0 = null;
-  let comptonBg1 = null;
   const mkComptonBg = (fPing, nPing, slotIdx = 0) => {
     const tree = world.schroederFieldTree;
     const fBuf = tree ? tree.getLevelFluidBinding(slotIdx, fPing) : { buffer: fPing === 0 ? world.fluidBufA : world.fluidBufB };
@@ -3352,10 +3328,6 @@ function createSolidVoxelEmOperator(world, {
       ]
     });
   };
-  let comptonBgs = null;
-  let fusNSyncBgl = null;
-  let fusNSyncPipe = null;
-  let fusNSyncBg = null;
   const mkFusNSyncBg = () => {
     const tree = world.schroederFieldTree;
     return device.createBindGroup({
@@ -3367,28 +3339,6 @@ function createSolidVoxelEmOperator(world, {
       ]
     });
   };
-  if (world.hasNeutrons) {
-    if (!cachedEmPipes.fusNSyncPipe) {
-      const fnMod = device.createShaderModule({ label: 'ulg-vox-em-sync-fus-n', code: VOXEL_EM_SYNC_FUS_N_WGSL });
-      cachedEmPipes.fusNSyncBgl = device.createBindGroupLayout({
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-        ]
-      });
-      cachedEmPipes.fusNSyncPipe = device.createComputePipeline({
-        label: 'ulg-vox-em-sync-fusion-neutrons',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.fusNSyncBgl] }),
-        compute: { module: fnMod, entryPoint: 'em_sync_fusion_neutrons' }
-      });
-    }
-    fusNSyncBgl = cachedEmPipes.fusNSyncBgl;
-    fusNSyncPipe = cachedEmPipes.fusNSyncPipe;
-    fusNSyncBg = mkFusNSyncBg();
-  }
-  const outerComptonBgCache = new Map();
-  const outerSolveBgCache = new Map();
   const getOuterPipelines = () => {
     if (!cachedEmPipes.outerAPipe) {
       const oMod = device.createShaderModule({ label: 'ulg-vox-em-outer-ss-wgsl', code: VOXEL_EM_OUTER_SS_WGSL });
@@ -3436,36 +3386,113 @@ function createSolidVoxelEmOperator(world, {
     }
     return bg;
   };
-  if (canCoupleEmp) {
-    if (!cachedEmPipes.comptonPipe) {
-      const empMod = device.createShaderModule({ label: 'ulg-vox-em-compton-wgsl', code: VOXEL_EM_COMPTON_PLASMA_WGSL });
-      cachedEmPipes.comptonBgl = device.createBindGroupLayout({
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-        ]
+  const ensureGpuInit = () => {
+    if (gpuInit) return;
+    gpuInit = true;
+    if (!receiptBuf) {
+      receiptBuf = device.createBuffer({
+        label: `${world.label}-vox-em-eshkol-receipt`,
+        size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+        usage: RW
       });
-      cachedEmPipes.comptonPipe = device.createComputePipeline({
-        label: 'ulg-vox-em-compton-plasma',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.comptonBgl] }),
-        compute: { module: empMod, entryPoint: 'em_couple_plasma_compton_emp' }
-      });
+      device.queue.writeBuffer(receiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
     }
-    comptonBgl = cachedEmPipes.comptonBgl;
-    comptonPipe = cachedEmPipes.comptonPipe;
-    comptonBgs = {
-      '0_0': mkComptonBg(0, 0),
-      '0_1': mkComptonBg(0, 1),
-      '1_0': mkComptonBg(1, 0),
-      '1_1': mkComptonBg(1, 1)
-    };
+    pcgBuf = device.createBuffer({ label: `${world.label}-vox-em-pcg`, size: Math.max(64, cellCount * 48), usage: RW });
+    dotsBuf = device.createBuffer({ label: `${world.label}-vox-em-dots`, size: Math.max(64, (4 + wgCells + 128) * 8), usage: RW });
+    aggBuf = device.createBuffer({ label: `${world.label}-vox-em-agg`, size: Math.max(64, (cellCount * 2 + 65 + 4096) * 4), usage: RW });
+    acLdlBuf = device.createBuffer({ label: `${world.label}-vox-em-ac-ldl`, size: 4096 * 8, usage: RW });
+    aSplitBuf = device.createBuffer({ label: `${world.label}-vox-em-asplit`, size: Math.max(64, cellCount * 4 * 16), usage: RW });
+    aOuterBuf = device.createBuffer({ label: `${world.label}-vox-em-aouter`, size: Math.max(64, cellCount * 16), usage: RW });
+    outerPClrJBuf = device.createBuffer({ label: `${world.label}-vox-em-opclrj`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    outerP0Buf = device.createBuffer({ label: `${world.label}-vox-em-op0`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    outerP1Buf = device.createBuffer({ label: `${world.label}-vox-em-op1`, size: 16, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    device.queue.writeBuffer(outerPClrJBuf, 0, new Uint32Array([cellCount >>> 0, 0, 1, 0]));
+    device.queue.writeBuffer(outerP0Buf, 0, new Uint32Array([cellCount >>> 0, 0, 0, 0]));
+    device.queue.writeBuffer(outerP1Buf, 0, new Uint32Array([cellCount >>> 0, 1, 0, 0]));
+    pRedBuf = device.createBuffer({ label: `${world.label}-vox-em-p0`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    pBlkBuf = device.createBuffer({ label: `${world.label}-vox-em-p1`, size: 32, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    empParamBuf = device.createBuffer({ label: `${world.label}-vox-em-emp-params`, size: 48, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+
+    cachedEmPipes = getCachedVoxelEmPipelines(device);
+    bgPcg = mkPcgBg(pRedBuf);
+    bgPcg1 = mkPcgBg(pBlkBuf);
+    bgVp0 = mkVpBg(pRedBuf);
+    bgVp1 = mkVpBg(pBlkBuf);
+    if (hasPlasmaTracers) {
+      if (!cachedEmPipes.trPipe) {
+        const trMod = device.createShaderModule({ label: 'ulg-vox-em-tracers', code: VOXEL_EM_TRACER_WGSL });
+        cachedEmPipes.trBgl = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+          ]
+        });
+        cachedEmPipes.trPipe = device.createComputePipeline({
+          label: 'ulg-vox-em-advect-tracers',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.trBgl] }),
+          compute: { module: trMod, entryPoint: 'em_advect_plasma_tracers' }
+        });
+      }
+      trBgl = cachedEmPipes.trBgl;
+      trPipe = cachedEmPipes.trPipe;
+      trBg = mkTrBg();
+      wgTracers = Math.max(1, Math.ceil(world.tracerCount / 64));
+    }
+    if (world.hasNeutrons) {
+      if (!cachedEmPipes.fusNSyncPipe) {
+        const fnMod = device.createShaderModule({ label: 'ulg-vox-em-sync-fus-n', code: VOXEL_EM_SYNC_FUS_N_WGSL });
+        cachedEmPipes.fusNSyncBgl = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+          ]
+        });
+        cachedEmPipes.fusNSyncPipe = device.createComputePipeline({
+          label: 'ulg-vox-em-sync-fusion-neutrons',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.fusNSyncBgl] }),
+          compute: { module: fnMod, entryPoint: 'em_sync_fusion_neutrons' }
+        });
+      }
+      fusNSyncBgl = cachedEmPipes.fusNSyncBgl;
+      fusNSyncPipe = cachedEmPipes.fusNSyncPipe;
+      fusNSyncBg = mkFusNSyncBg();
+    }
+    if (canCoupleEmp) {
+      if (!cachedEmPipes.comptonPipe) {
+        const empMod = device.createShaderModule({ label: 'ulg-vox-em-compton-wgsl', code: VOXEL_EM_COMPTON_PLASMA_WGSL });
+        cachedEmPipes.comptonBgl = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+            { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+            { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+            { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+          ]
+        });
+        cachedEmPipes.comptonPipe = device.createComputePipeline({
+          label: 'ulg-vox-em-compton-plasma',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [cachedEmPipes.comptonBgl] }),
+          compute: { module: empMod, entryPoint: 'em_couple_plasma_compton_emp' }
+        });
+      }
+      comptonBgl = cachedEmPipes.comptonBgl;
+      comptonPipe = cachedEmPipes.comptonPipe;
+      comptonBgs = {
+        '0_0': mkComptonBg(0, 0),
+        '0_1': mkComptonBg(0, 1),
+        '1_0': mkComptonBg(1, 0),
+        '1_1': mkComptonBg(1, 1)
+      };
+    }
+    boundTreeEpoch = world.treeEpoch || 0;
+  };
+  if (state.active) {
+    ensureGpuInit();
   }
 
-  let boundTreeEpoch = world.treeEpoch || 0;
   const ensureEmTreeBgs = () => {
     const ep = world.treeEpoch || 0;
     if (ep === boundTreeEpoch) return;
@@ -3488,24 +3515,13 @@ function createSolidVoxelEmOperator(world, {
     boundTreeEpoch = ep;
   };
 
-  const state = {
-    pcgIters: Math.max(8, Math.min(128, Math.trunc(pcgIters))),
-    vecPotSweeps: Math.max(4, Math.min(32, Math.trunc(vecPotSweeps))),
-    enableEshkolClosures: Boolean(enableEshkolClosures),
-    active: Boolean(active),
-    empActive: false,
-    empOrigin: [0, 0.25, 0],
-    empRadiusM: 1.0,
-    empPowerW: 0.0,
-    empBEarthT: 5.0e-5,
-    empFloorY: 0.0
-  };
   const empAb = new ArrayBuffer(48);
   const empU32 = new Uint32Array(empAb, 0, 4);
   const empF32 = new Float32Array(empAb, 16, 8);
   const pAb0 = new ArrayBuffer(32);
   const pAb1 = new ArrayBuffer(32);
   const writeUniforms = (dtS) => {
+    if (!gpuInit) return;
     for (const [ab, col] of [[pAb0, 0], [pAb1, 1]]) {
       const u32 = new Uint32Array(ab, 0, 4);
       const f32 = new Float32Array(ab, 16, 4);
@@ -3544,12 +3560,21 @@ function createSolidVoxelEmOperator(world, {
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(state.active && w.hasEm && w.hasSolidVoxels),
     prepareStep(_w, dtS) {
-      if (disposed) return;
+      if (disposed || !state.active) return;
+      ensureGpuInit();
       writeUniforms(dtS);
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasEm || !w.hasSolidVoxels) return null;
+      ensureGpuInit();
       ensureEmTreeBgs();
+      const {
+        diffuseVbPipe, assemblePipe, aggPropPipe, aggClaimPipe, aggSortPipe, aggAssignPipe,
+        aggBuildAcPipe, aggFactorAcPipe, aggRestrRhsPipe, aggRestrRPipe, aggSolveAcPipe,
+        initPhiCoarsePipe, initResPipe, initPPipe, redInitPipe, apPipe, redAlphaPipe,
+        updatePipe, evalRzPipe, redBetaPipe, dirPipe, evalJPipe,
+        solveAPipe, lorentzPipe
+      } = cachedEmPipes;
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
@@ -3621,7 +3646,7 @@ function createSolidVoxelEmOperator(world, {
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
 
       // 1g. Dynamic Prompt-Gamma Compton EMP, Bred-Tritium Merge, & Teller-Ulam Ablation Coupling
-      if (canCoupleEmp && (state.empActive || world.hasNeutrons || world.hasFluid) && comptonPipe && comptonBgs) {
+      if (canCoupleEmp && (state.empActive || (world.hasNeutrons && state.hasBreeder)) && comptonPipe && comptonBgs) {
         const cBg = comptonBgs[`${w.fluidPing}_${w.neutronPing}`];
         if (cBg) {
           pass.setPipeline(comptonPipe);
@@ -3641,7 +3666,7 @@ function createSolidVoxelEmOperator(world, {
       pass.setPipeline(lorentzPipe);
       pass.setBindGroup(0, bgVp0);
       pass.dispatchWorkgroups(wgX, wgY, wgZ);
-      if (world.hasNeutrons && fusNSyncPipe && fusNSyncBg) {
+      if (world.hasNeutrons && (state.hasFusionFuel || state.empActive) && fusNSyncPipe && fusNSyncBg) {
         pass.setPipeline(fusNSyncPipe);
         pass.setBindGroup(0, fusNSyncBg);
         pass.dispatchWorkgroups(wgX, wgY, wgZ);
@@ -3688,7 +3713,7 @@ function createSolidVoxelEmOperator(world, {
             pass.setBindGroup(0, obgs.p0);
             pass.dispatchWorkgroups(wgX, wgY, wgZ);
             pass.setPipeline(oPipes.outerAPipe);
-            for (let os = 0; os < 8; os += 1) {
+            for (let os = 0; os < 12; os += 1) {
               pass.setBindGroup(0, obgs.p0);
               pass.dispatchWorkgroups(wgX, wgY, wgZ);
               pass.setBindGroup(0, obgs.p1);
@@ -3706,6 +3731,7 @@ function createSolidVoxelEmOperator(world, {
       return null;
     },
     resetPotentials() {
+      if (!gpuInit || disposed) return;
       device.queue.writeBuffer(pcgBuf, 0, new Uint8Array(Math.max(64, cellCount * 48)));
       device.queue.writeBuffer(aSplitBuf, 0, new Uint8Array(Math.max(64, cellCount * 4 * 16)));
       device.queue.writeBuffer(world.emPotBuf, 0, new Uint8Array(Math.max(64, cellCount * 16)));
@@ -3725,8 +3751,10 @@ function createSolidVoxelEmOperator(world, {
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, aOuterBuf, outerPClrJBuf, outerP0Buf, outerP1Buf, pRedBuf, pBlkBuf, empParamBuf]) { try { b.destroy(); } catch {} }
-      if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
+      if (gpuInit) {
+        for (const b of [pcgBuf, dotsBuf, aggBuf, acLdlBuf, aSplitBuf, aOuterBuf, outerPClrJBuf, outerP0Buf, outerP1Buf, pRedBuf, pBlkBuf, empParamBuf]) { try { b.destroy(); } catch {} }
+        if (ownsReceipt && receiptBuf) { try { receiptBuf.destroy(); } catch {} }
+      }
     }
   });
 }
@@ -3761,12 +3789,17 @@ export function createUnifiedMhdPlasmaEmOperator(world, {
   substeps = 4,
   scCircuit = null,
   enableEshkolClosures = true,
+  hasFusionFuel = false,
+  hasBreeder = false,
   vesselMatId = UNIFIED_MAT_IDS['316LN'],
   divertorMatId = UNIFIED_MAT_IDS.W
 } = {}) {
   if (useSolidVoxels && world?.hasSolidVoxels) {
     return createSolidVoxelEmOperator(world, {
-      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, pcgIters, vecPotSweeps, enableEshkolClosures, active
+      id, after, bodiesBuf, eshkolReceiptBuf: externalEshkolReceiptBuf, pcgIters, vecPotSweeps, enableEshkolClosures,
+      hasFusionFuel,
+      hasBreeder,
+      active
     });
   }
   const { device } = world;

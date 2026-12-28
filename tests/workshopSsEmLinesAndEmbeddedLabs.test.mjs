@@ -10,12 +10,13 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
-test('ULG Workshop In-Volume Scale Labs: Material Physics, Organic, and Bio domains resolve cleanly across 40 OOM', () => {
+test('ULG Workshop In-Volume Scale Labs: Material Physics, Organic, Bio, and Nuclear domains resolve cleanly across 40 OOM', () => {
   const domainIds = WORKSHOP_SCALE_LAB_DOMAINS.map((d) => d.id);
-  assert.deepEqual(domainIds, ['materials', 'organic', 'life']);
+  assert.deepEqual(domainIds, ['materials', 'organic', 'life', 'nuclear']);
   assert.ok(WORKSHOP_SCALE_LAB_DOMAINS[0].modes.length >= 5, 'Materials domain must expose nuclear/atomic/crystal/spin modes');
   assert.ok(WORKSHOP_SCALE_LAB_DOMAINS[1].modes.length >= 16, 'Organic domain must expose molecular/reactive/RD modes');
   assert.ok(WORKSHOP_SCALE_LAB_DOMAINS[2].modes.length >= 12, 'Bio Lab domain must expose all 7 emergent life layers');
+  assert.equal(WORKSHOP_SCALE_LAB_DOMAINS[3].modes.length, 19, 'Nuclear domain must expose all 19 scenarios across 5 facilities');
 
   // Part element/isotope extraction
   const u235Part = { name: 'Fissile Core', material: 'UO2', isotope: 'U-235', polytopeId: 'fluorite-C1', tempK: 600 };
@@ -81,7 +82,8 @@ test('ULG Workshop In-Volume Scale Labs: Material Physics, Organic, and Bio doma
   assert.equal(macro.regimeId, 'macro');
   assert.equal(macro.autoActivate, false);
   assert.equal(macro.primary, null);
-  assert.equal(macro.chips.length, 3);
+  assert.equal(macro.chips.length, 4);
+  assert.ok(macro.chips.some((c) => c.domain === 'nuclear' && c.modeId === 'iter-q10'), 'Macro chips must include Nuclear Lab');
 
   const astro = resolveWorkshopScaleLabRecommendation(1e25, null);
   assert.equal(astro.regimeId, 'astro');
@@ -98,6 +100,11 @@ test('ULG Workshop Multi-Level SS EM & Same-Viewport-Volume Labs: strict zero-if
   assert.equal(/\.innerHTML\s*=/.test(ctrlSrc), false, 'workshopScaleLabController.js must never use innerHTML');
   assert.equal(/insertAdjacentHTML|outerHTML/.test(ctrlSrc), false, 'workshopScaleLabController.js must never inject HTML');
   assert.equal(/createElement\(\s*['"]iframe['"]\s*\)/i.test(ctrlSrc), false, 'workshopScaleLabController.js must never create iframes');
+  const nucLabSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/demos/workshopNuclearFacilityLab.js'), 'utf8');
+  const nucSharedSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/demos/nuclearInfrastructureShared.js'), 'utf8');
+  assert.equal(/\.innerHTML\s*=|insertAdjacentHTML|outerHTML/.test(nucLabSrc), false, 'workshopNuclearFacilityLab.js must never inject HTML');
+  assert.equal(/createElement\(\s*['"]iframe['"]\s*\)/i.test(nucLabSrc), false, 'workshopNuclearFacilityLab.js must never create iframes');
+  assert.equal(/\.innerHTML\s*=|insertAdjacentHTML|outerHTML/.test(nucSharedSrc), false, 'nuclearInfrastructureShared.js must never inject HTML');
   assert.equal(/<iframe\b|ws-embedded-lab/i.test(htmlSrc), false, 'workshop.html must have zero iframes / embedded lab overlays');
   assert.equal(/workshopEmbeddedLabs|ws-embedded-lab/i.test(demoSrc), false, 'ulgWorkshopDemo.js must wire in-volume scale labs, zero iframes');
   assert.ok(htmlSrc.includes('id="tab-btn-scale-lab"') && htmlSrc.includes('id="workshop-scale-lab-mount"'), 'Missing Scale Lab dock tab in workshop.html');
@@ -148,4 +155,27 @@ test('ULG Workshop Multi-Level SS EM & Same-Viewport-Volume Labs: strict zero-if
   assert.equal(/@workgroup_size\(\s*1\s*(,\s*1\s*(,\s*1\s*)?)?\)/.test(flWgsl), false, 'Zero @workgroup_size(1) in em_trace_field_lines');
   assert.ok(rendSrc.includes('1.0 - smoothstep(0.68, 0.99, r_ellip)'), 'Missing Metal-safe ellipsoidal outer volumetric fade');
   assert.ok(rendSrc.includes('inVolumeRenderer.drawInPass('), 'Workshop renderer must invoke inVolumeRenderer inside pass3');
+
+  // Source-anchored whole-field EM field lines (zero camera/view confinement!)
+  const flSetupStart = rendSrc.indexOf('if (Boolean(emFieldLines?.enabled) && session)');
+  const flSetupEnd = rendSrc.indexOf('const hasInVolumeScene =', flSetupStart);
+  assert.ok(flSetupStart > 0 && flSetupEnd > flSetupStart, 'Missing EM field lines setup block');
+  const flSetupSrc = rendSrc.slice(flSetupStart, flSetupEnd);
+  assert.equal(/camera\??\.(dist|distance|target)/.test(flSetupSrc), false, 'EM field lines bounds must NOT depend on camera dist/distance/target');
+  assert.ok(flSetupSrc.includes('emFieldBounds') && flSetupSrc.includes('outerDomainMinM'), 'EM field lines must anchor to live emFieldBounds / outerDomainMinM');
+  assert.ok(rendSrc.includes('getLastEmFieldLineBounds'), 'Renderer must expose getLastEmFieldLineBounds');
+  assert.ok(demoSrc.includes('getLastEmFieldLineBounds'), 'Workshop demo API must expose getLastEmFieldLineBounds');
+
+  // EM tab Lights Out (Darkroom) & Blackbody Spectral Point Lights toggles + strict-DOM hygiene
+  const emWidgetSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/demos/ulgEmSpectrumSensor.js'), 'utf8');
+  assert.ok(emWidgetSrc.includes('setLightsOutState'), 'EM widget must expose setLightsOutState');
+  assert.ok(emWidgetSrc.includes('setBlackbodyLightsState'), 'EM widget must expose setBlackbodyLightsState');
+  assert.equal(/\.innerHTML\s*=/.test(emWidgetSrc), false, 'ulgEmSpectrumSensor.js must never use innerHTML');
+  assert.ok(rendSrc.includes('fr.light_dir.w < -0.5'), 'Workshop renderer shaders must implement lightsOut darkroom mode');
+  assert.ok(rendSrc.includes('mru[39] = lightsOut ? 0.0 : 1.0;'), 'MPM renderer must dim overhead lighting in lightsOut mode');
+  assert.ok(rendSrc.includes('const FRAME_UNIFORMS_BYTES = 640;'), 'FrameUniforms must expand to 640 B for 8 blackbody point lights');
+  assert.ok(rendSrc.includes('fn ws_planck_point_radiance('), 'Workshop renderer must define Planck spectral point-light radiance helper');
+  assert.ok(rendSrc.includes('ws_eval_bb_solid(') && rendSrc.includes('ws_eval_bb_floor(') && rendSrc.includes('ws_eval_bb_vol_scatter('), 'Blackbody point lights must wire into fs_solid, fs_floor, and fs_vol');
+  assert.ok(rendSrc.includes('bb_lights_pos') && rendSrc.includes('bb_lights_spec'), 'FrameUniforms must declare bb_lights_pos and bb_lights_spec');
+  assert.ok(demoSrc.includes('getBlackbodyLightsState') && demoSrc.includes('setBlackbodyLightsState') && demoSrc.includes('getLastBlackbodyLightCount'), 'Workshop demo API must expose blackbody point-light controls');
 });

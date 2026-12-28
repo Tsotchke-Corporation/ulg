@@ -581,7 +581,18 @@ export function parseWorkshopUrlOptions(
   const rawEmpty = query.has('empty') ? query.get('empty') : hashParams.get('empty');
   const startEmpty = parseWorkshopBooleanParam(rawEmpty) === true;
 
+  const rawTemplate = query.has('template')
+    ? query.get('template')
+    : (query.has('tpl')
+      ? query.get('tpl')
+      : (hashParams.has('template') ? hashParams.get('template') : hashParams.get('tpl')));
+  const templateId = rawTemplate && String(rawTemplate).trim()
+    ? String(rawTemplate).trim().slice(0, 64)
+    : null;
+  const hasExplicitTemplate = Boolean(templateId);
+
   const rawPreset = query.has('preset') ? query.get('preset') : hashParams.get('preset');
+  const hasExplicitPreset = Boolean(rawPreset && String(rawPreset).trim());
   const matchedPreset = resolveWorkshopPresetByQuery(presets, rawPreset);
   const fallbackPreset = resolveWorkshopPresetByQuery(presets, defaultPresetId) || presets[0] || null;
   const resolvedPreset = matchedPreset || fallbackPreset;
@@ -608,7 +619,10 @@ export function parseWorkshopUrlOptions(
   return {
     startEmpty,
     rawPreset: rawPreset == null ? null : String(rawPreset),
+    hasExplicitPreset,
     presetMatched: Boolean(matchedPreset),
+    templateId,
+    hasExplicitTemplate,
     resolvedPreset,
     resolvedPresetId: resolvedPreset?.id ?? null,
     autoStartSim,
@@ -624,13 +638,20 @@ export function parseWorkshopUrlOptions(
   };
 }
 
-export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, roomId = undefined, relayUrl = undefined, benchMode = undefined } = {}) {
+export function buildWorkshopPresetUrl(currentHref, { presetId = null, templateId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, roomId = undefined, relayUrl = undefined, benchMode = undefined } = {}) {
   const url = new URL(String(currentHref || 'http://localhost/workshop.html'));
+  url.searchParams.delete('tpl');
   if (empty) {
     url.searchParams.delete('preset');
+    url.searchParams.delete('template');
     url.searchParams.set('empty', '1');
+  } else if (templateId) {
+    url.searchParams.delete('empty');
+    url.searchParams.delete('preset');
+    url.searchParams.set('template', String(templateId));
   } else {
     url.searchParams.delete('empty');
+    url.searchParams.delete('template');
     if (presetId) {
       url.searchParams.set('preset', String(presetId));
     } else {
@@ -684,13 +705,20 @@ export function buildWorkshopPresetUrl(currentHref, { presetId = null, empty = f
   return url.toString();
 }
 
-export function buildWorkshopRelativePresetHref({ presetId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, baseSearch = '' } = {}) {
+export function buildWorkshopRelativePresetHref({ presetId = null, templateId = null, empty = false, sim = false, dtSec = null, scaleM = null, emSensor = null, baseSearch = '' } = {}) {
   const params = new URLSearchParams(String(baseSearch || ''));
+  params.delete('tpl');
   if (empty) {
     params.delete('preset');
+    params.delete('template');
     params.set('empty', '1');
+  } else if (templateId) {
+    params.delete('empty');
+    params.delete('preset');
+    params.set('template', String(templateId));
   } else {
     params.delete('empty');
+    params.delete('template');
     if (presetId) {
       params.set('preset', String(presetId));
     } else {

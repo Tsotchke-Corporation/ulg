@@ -168,20 +168,163 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
       const flInit = api.getEmFieldLinesState();
       api.setMode('simulate');
       await api.stepOnce(65, 1 / 60);
+      const waitFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       api.setCamera({ target: [0, 8, 0], distance: 80.0, yaw: 0.65, pitch: 0.36 });
       const tel = await api.stepOnce(4, 1 / 60);
+      await waitFrames();
+      const bCenter = api.getLastEmFieldLineBounds();
+      api.setCamera({ target: [-35, 8, 0], distance: 12.0, yaw: 0.25, pitch: 0.30 });
+      await waitFrames();
+      const bLeftNear = api.getLastEmFieldLineBounds();
+      api.setCamera({ target: [35, 8, 0], distance: 400.0, yaw: -0.55, pitch: 0.42 });
+      await waitFrames();
+      const bRightFar = api.getLastEmFieldLineBounds();
       return {
         flEnabled: flInit.enabled,
         flMode: flInit.mode,
         activeLevels: tel?.schroederTree?.activeLevelCount || 1,
         outerSpanM: tel?.schroederTree?.outerSpanM || 0,
         emPeakBT: tel?.emPeakBT || 0,
-        nanEvents: tel?.nanEvents || 0
+        nanEvents: tel?.nanEvents || 0,
+        bCenter,
+        bLeftNear,
+        bRightFar
       };
     });
     assert.equal(renderZoomCheck.flEnabled, true);
     assert.equal(renderZoomCheck.nanEvents, 0);
     assert.ok(renderZoomCheck.activeLevels >= 2, `Expected multi-level Schroeder render, got ${renderZoomCheck.activeLevels}`);
+    assert.ok(renderZoomCheck.bCenter?.valid, 'EM field line bounds must be recorded');
+    const maxSpanFl = Math.max(...(renderZoomCheck.bCenter.spanM || [0]));
+    assert.ok(maxSpanFl >= 10.0, `Source-anchored EM field lines must span >= 10 m across active EMP, got ${maxSpanFl} m`);
+    for (const [label, other] of [['left-near', renderZoomCheck.bLeftNear], ['right-far', renderZoomCheck.bRightFar]]) {
+      assert.deepEqual(other.minM, renderZoomCheck.bCenter.minM, `EM field line minM drifted on ${label} camera pan/zoom`);
+      assert.deepEqual(other.maxM, renderZoomCheck.bCenter.maxM, `EM field line maxM drifted on ${label} camera pan/zoom`);
+    }
+
+    // EM tab Lights Out (Darkroom) toggle live pixel-luma proof on cold room-lit bench
+    await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.locator('#tab-btn-em').click();
+    await page.waitForSelector('#ws-em-lights-out-toggle', { timeout: 10_000 });
+    const measureLuma = async () => page.evaluate(async () => {
+      const waitFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await waitFrames();
+      const pngUrl = window.__ulgWorkshop.capturePng();
+      const img = new Image();
+      img.src = pngUrl;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = 160; c.height = 100;
+      const g2 = c.getContext('2d');
+      g2.drawImage(img, 0, 0, 160, 100);
+      const px = g2.getImageData(0, 0, 160, 100).data;
+      let sum = 0;
+      for (let i = 0; i < px.length; i += 4) sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      return sum / (160 * 100);
+    });
+    const litMeanLuma = await measureLuma();
+    await page.locator('#ws-em-lights-out-toggle').check();
+    const lightsOutStateOn = await page.evaluate(() => window.__ulgWorkshop.getLightsOutState());
+    const lightsOutMeanLuma = await measureLuma();
+    await page.locator('#ws-em-lights-out-toggle').uncheck();
+    const lightsOutStateOff = await page.evaluate(() => window.__ulgWorkshop.getLightsOutState());
+    const restoredMeanLuma = await measureLuma();
+    assert.equal(lightsOutStateOn, true);
+    assert.equal(lightsOutStateOff, false);
+    assert.ok(
+      lightsOutMeanLuma < litMeanLuma * 0.25,
+      `Lights Out must darken cold room-lit bench (< 25% luma), got lit=${litMeanLuma.toFixed(2)} vs dark=${lightsOutMeanLuma.toFixed(2)}`
+    );
+    assert.ok(
+      restoredMeanLuma > lightsOutMeanLuma * 2.5,
+      `Turning lights back ON must restore illumination (> 2.5x dark), got dark=${lightsOutMeanLuma.toFixed(2)} vs restored=${restoredMeanLuma.toFixed(2)}`
+    );
+
+    // Blackbody Spectral Point Lights live pixel proof in Darkroom:
+    //  1) 1,800 K Fe sphere casts warm orange-amber light (R > B) onto nearby cold 300 K Al wall + dark floor
+    //  2) Toggling #ws-em-bb-lights-toggle OFF zeroes light count & darkens the wall+floor region significantly
+    //  3) Raising sphere to 18,000 K shifts cast light dramatically cooler (B/R ratio rises sharply!)
+    const measureCanvasStats = async (crop) => page.evaluate(async (cBox) => {
+      const waitFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await waitFrames();
+      const pngUrl = window.__ulgWorkshop.capturePng();
+      const img = new Image();
+      img.src = pngUrl;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = 160; c.height = 100;
+      const g2 = c.getContext('2d');
+      g2.drawImage(img, 0, 0, 160, 100);
+      const x0 = Math.max(0, Math.floor(cBox.x0 * 160));
+      const y0 = Math.max(0, Math.floor(cBox.y0 * 100));
+      const x1 = Math.min(160, Math.ceil(cBox.x1 * 160));
+      const y1 = Math.min(100, Math.ceil(cBox.y1 * 100));
+      const px = g2.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+      let r = 0; let g = 0; let b = 0; let l = 0;
+      const n = (x1 - x0) * (y1 - y0);
+      for (let i = 0; i < px.length; i += 4) {
+        r += px[i]; g += px[i + 1]; b += px[i + 2];
+        l += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      }
+      return { r: r / n, g: g / n, b: b / n, luma: l / n };
+    }, crop);
+
+    await page.goto(`${BASE_URL}workshop.html?empty=1&lights=off`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.locator('#tab-btn-em').click();
+    await page.waitForSelector('#ws-em-bb-lights-toggle', { timeout: 10_000 });
+
+    const setupBbScene = async (tempK) => page.evaluate((tK) => {
+      const api = window.__ulgWorkshop;
+      api.loadAssembly({
+        schema: 'ulg.workshop.emergent-assembly.v1',
+        id: 'bb-point-light-proof',
+        name: 'Blackbody Spectral Point Light Proof',
+        environment: 'earth_lab',
+        parts: [
+          { id: 'bb-emitter', name: 'Hot Fe Sphere', shape: 'Sphere', material: 'Fe', pos: [-0.22, 0.22, 0.0], rotDeg: [0, 0, 0], scale: [0.09, 0.09, 0.09], isStatic: true, tempK: tK },
+          { id: 'cold-wall', name: 'Cold Al Wall', shape: 'Box', material: 'Al', pos: [0.22, 0.30, 0.0], rotDeg: [0, 0, 0], scale: [0.04, 0.30, 0.45], isStatic: true, tempK: 300 }
+        ]
+      });
+      api.setLightsOutState(true);
+      api.setCamera({ target: [0.06, 0.22, 0.0], distance: 1.45, yaw: 0.0, pitch: 0.28 });
+    }, tempK);
+
+    // Inspect the cold Al wall + dark floor strictly to the RIGHT of the emitter sphere (x in [0.50, 0.90])
+    const wallCrop = { x0: 0.50, y0: 0.25, x1: 0.90, y1: 0.85 };
+    await setupBbScene(1800);
+    const bbOn1800 = await measureCanvasStats(wallCrop);
+    const bbCountOn = await page.evaluate(() => window.__ulgWorkshop.getLastBlackbodyLightCount());
+    await page.locator('#ws-em-bb-lights-toggle').uncheck();
+    const bbOff1800 = await measureCanvasStats(wallCrop);
+    const bbCountOff = await page.evaluate(() => window.__ulgWorkshop.getLastBlackbodyLightCount());
+    const bbStateOff = await page.evaluate(() => window.__ulgWorkshop.getBlackbodyLightsState());
+    await page.locator('#ws-em-bb-lights-toggle').check();
+    const bbStateOn = await page.evaluate(() => window.__ulgWorkshop.getBlackbodyLightsState());
+    await setupBbScene(18000);
+    const bbOn18000 = await measureCanvasStats(wallCrop);
+    const bbCount18000 = await page.evaluate(() => window.__ulgWorkshop.getLastBlackbodyLightCount());
+
+    assert.equal(bbStateOff, false);
+    assert.equal(bbStateOn, true);
+    assert.equal(bbCountOn, 1, `Expected 1 active blackbody point light at 1800 K, got ${bbCountOn}`);
+    assert.equal(bbCountOff, 0, `Expected 0 active blackbody point lights when toggled OFF, got ${bbCountOff}`);
+    assert.equal(bbCount18000, 1, `Expected 1 active blackbody point light at 18000 K, got ${bbCount18000}`);
+    assert.ok(
+      bbOn1800.luma > bbOff1800.luma * 1.15 && bbOn1800.luma > 3.0,
+      `1800 K blackbody point light must illuminate cold wall+floor in darkroom (on=${JSON.stringify(bbOn1800)}, off=${JSON.stringify(bbOff1800)})`
+    );
+    assert.ok(
+      bbOn1800.r > bbOn1800.b * 1.4,
+      `1800 K blackbody point light must cast warm orange light (R > 1.4*B), got ${JSON.stringify(bbOn1800)}`
+    );
+    const bToR1800 = bbOn1800.b / Math.max(1.0, bbOn1800.r);
+    const bToR18000 = bbOn18000.b / Math.max(1.0, bbOn18000.r);
+    assert.ok(
+      bToR18000 > bToR1800 * 1.8,
+      `18000 K blackbody point light must shift dramatically cooler than 1800 K (bToR 1800=${bToR1800.toFixed(3)} vs 18000=${bToR18000.toFixed(3)}, on18k=${JSON.stringify(bbOn18000)})`
+    );
 
     // ------------------------------------------------------------------------
     // PART 2: True Same-Viewport-Volume Multiscale Labs Inside `#ws-canvas` (ZERO IFRAMES!)

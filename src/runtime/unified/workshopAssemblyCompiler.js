@@ -43,6 +43,9 @@ import {
 
 export const ULG_WORKSHOP_ASSEMBLY_SCHEMA = 'ulg.workshop.emergent-assembly.v1';
 export const ULG_WORKSHOP_TEMPLATE_STORAGE_KEY = 'ulg_workshop_emergent_templates_v1';
+export const ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY = 'ulg_workshop_active_template_v1';
+export const ULG_WORKSHOP_CLIPBOARD_SCHEMA = 'ulg.workshop.parts-clipboard.v1';
+export const ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY = 'ulg_workshop_parts_clipboard_v1';
 export const ULG_WORKSHOP_TEMPLATE_IDB_NAME = 'ulg_workshop_templates_idb_v1';
 export const ULG_WORKSHOP_TEMPLATE_IDB_STORE = 'kv';
 export const ULG_WORKSHOP_TEMPLATE_IDB_KEY = 'templates';
@@ -663,7 +666,7 @@ export function computePartGasCloudJeansPhysics(part, matIn = null, envIn = null
  *   - Either explicitly marked deformable `continuum: true` (allowing exact same-solver A/B
  *     controls with cold 300 K emitters or non-fusing `H@H-1` / `Fe` material swaps!)
  *     OR a Gate 1 light-isotope fusion fuel (`H@H-2`, `H@H-3`, `He@He-3`, `Li6D`) placed near
- *     an intense EUV/X-ray thermal radiator (`T >= 200,000 K`).
+ *     an intense EUV/X-ray thermal radiator (`T >= 50,000 K`).
  */
 export function computePartIcfTargetPhysics(part, mat, allParts = [], env = null) {
   const sc = part?.scale || [0.1, 0.1, 0.1];
@@ -674,8 +677,8 @@ export function computePartIcfTargetPhysics(part, mat, allParts = [], env = null
   const gasPhys = computePartGasCloudJeansPhysics(part, mat, env);
 
   const isCapsuleScale = rEffM >= 1e-6 && rEffM <= 0.05;
-  const isFreeSphere = Boolean(part && part.shape === 'Sphere' && !part.isStatic && !part.weldGroupId && !gasPhys.isSelfGravitatingGasCloud);
-  const hasHotXrayRadiator = Array.isArray(allParts) && allParts.some((other) => other && other !== part && (Number(other.tempK) || 0) >= 2.0e5);
+  const isFreeCapsule = Boolean(part && (part.shape === 'Sphere' || part.shape === 'Cylinder') && !part.isStatic && !part.weldGroupId && !gasPhys.isSelfGravitatingGasCloud);
+  const hasHotXrayRadiator = Array.isArray(allParts) && allParts.some((other) => other && other !== part && (Number(other.tempK) || 0) >= 5.0e4);
   const hasStrongEmDriver = Array.isArray(allParts) && allParts.some((other) => {
     if (!other || other === part) return false;
     const iCoil = Math.abs(Number(other.coilCurrentA) || 0);
@@ -685,7 +688,7 @@ export function computePartIcfTargetPhysics(part, mat, allParts = [], env = null
     return iCoil >= 1.0e4 || mag >= 0.5;
   });
   const isIcfTarget = Boolean(
-    isFreeSphere && isCapsuleScale && (Boolean(part.continuum) || (fuel.isFusionFuel && (hasHotXrayRadiator || hasStrongEmDriver)))
+    isFreeCapsule && isCapsuleScale && (Boolean(part.continuum) || (fuel.isFusionFuel && (hasHotXrayRadiator || hasStrongEmDriver)))
   );
 
   // Cryogenic condensed-phase density for cold hydrogen/helium isotopes (<= 35 K) vs
@@ -1605,7 +1608,7 @@ export function compileWorkshopAssembly(assemblyIn, {
 
     if (
       !outsideActiveChart
-      && pSi.shape === 'Sphere'
+      && (pSi.shape === 'Sphere' || pSi.shape === 'Cylinder')
       && !pSi.isStatic
       && !pSi.weldGroupId
       && !gasPhys.isSelfGravitatingGasCloud
@@ -1654,9 +1657,9 @@ export function compileWorkshopAssembly(assemblyIn, {
         customMesh: (!outsideActiveChart && pSi.customMesh) ? scaleCustomMeshCoords(pSi.customMesh, invChartScale) : null,
         isStatic: outsideActiveChart ? true : pSi.isStatic,
         initVel: outsideActiveChart ? [0, 0, 0] : [
-          clamp(pSi.initVel[0] * velToChart, -60.0, 60.0),
-          clamp(pSi.initVel[1] * velToChart, -60.0, 60.0),
-          clamp(pSi.initVel[2] * velToChart, -60.0, 60.0)
+          clamp(pSi.initVel[0] * velToChart, -5.0e6, 5.0e6),
+          clamp(pSi.initVel[1] * velToChart, -5.0e6, 5.0e6),
+          clamp(pSi.initVel[2] * velToChart, -5.0e6, 5.0e6)
         ],
         initAngVel: outsideActiveChart ? [0, 0, 0] : [
           clamp(pSi.initAngVel[0] * timeScaleS, -80.0, 80.0),
@@ -1844,6 +1847,28 @@ export function compileWorkshopAssembly(assemblyIn, {
         minZ = Math.min(minZ, m.part.pos[2] - m.geom.boundR);
         maxZ = Math.max(maxZ, m.part.pos[2] + m.geom.boundR);
       }
+      const mFuelInfo = deriveMaterialFusionFuelFractions(m.mat);
+      const isNearbyFuel = Boolean(
+        (mFuelInfo.isFusionFuel || mFuelInfo.isTritiumBreeder)
+        && assembly.parts.some((other) => {
+          if (!other || other === m.part) return false;
+          const oMatKey = formatWorkshopMaterialKey(other.material, other.isotope, other.polytopeId || null);
+          const oMat = materialBank.materials[materialBank.keyToIndex.get(oMatKey) ?? 0];
+          const isEnergeticCore = Boolean(
+            (oMat?.nuclear?.macroSigF1 || 0) > 1e-4
+            || (oMat?.nuclear?.macroSigF2 || 0) > 1e-4
+            || other.cavityFill === 'dt_plasma'
+            || Math.abs(Number(other.coilCurrentA) || 0) > 1.0
+            || Math.abs((Number(other.tempK) || 0) - env.ambientTempK) > 1000.0
+          );
+          if (!isEnergeticCore) return false;
+          const pBase = Array.isArray(m.meta?.posSi) ? m.meta.posSi : m.part.pos;
+          const dxF = (pBase[0] || 0) - (other.pos?.[0] || 0);
+          const dyF = (pBase[1] || 0) - (other.pos?.[1] || 0);
+          const dzF = (pBase[2] || 0) - (other.pos?.[2] || 0);
+          return Math.hypot(dxF, dyF, dzF) <= 4.0 * chartScaleM;
+        })
+      );
       const isFieldSource = Boolean(
         !m.meta.outsideActiveChart && (
           m.mat.nuclear.macroSigF2 > 1e-4
@@ -1853,6 +1878,7 @@ export function compileWorkshopAssembly(assemblyIn, {
           || (m.mat.mSatT > 0.05 && Math.hypot(m.part.magnetizationT[0], m.part.magnetizationT[1], m.part.magnetizationT[2]) > 1e-4)
           || Math.abs(m.part.coilCurrentA) > 1.0
           || Math.abs(m.part.tempK - env.ambientTempK) > 25.0
+          || isNearbyFuel
         )
       );
       if (isFieldSource) {
@@ -2275,12 +2301,16 @@ export function compileWorkshopAssembly(assemblyIn, {
   // (0 GPU passes while dormant) and wake strictly from live GPU physical state!
   let hasAnyFusionFuelPart = false;
   let hasAnyBreederPart = false;
+  let hasB11Part = false;
+  let hasH1Part = false;
   let hasThermalPlasmaInit = false;
   let hasHypervelocityInit = false;
   for (const p of assembly.parts) {
     const mKey = formatWorkshopMaterialKey(p.material, p.isotope, p.polytopeId || null);
     const mat = materialBank.materials[materialBank.keyToIndex.get(mKey) ?? 0];
     const fuel = deriveMaterialFusionFuelFractions(mat);
+    if (fuel.fB11 > 1e-4) hasB11Part = true;
+    if (fuel.fH1 > 1e-4) hasH1Part = true;
     if (fuel.isFusionFuel) {
       hasAnyFusionFuelPart = true;
       if ((Number(p.tempK) || 0) >= 3500.0) hasThermalPlasmaInit = true;
@@ -2288,6 +2318,11 @@ export function compileWorkshopAssembly(assemblyIn, {
     if (fuel.isTritiumBreeder) hasAnyBreederPart = true;
     const vInit = Array.isArray(p.initVel) ? Math.hypot(Number(p.initVel[0]) || 0, Number(p.initVel[1]) || 0, Number(p.initVel[2]) || 0) : 0;
     if (vInit >= 2000.0) hasHypervelocityInit = true;
+  }
+  const hasCrossPartPB11 = hasB11Part && hasH1Part;
+  if (hasCrossPartPB11) {
+    hasAnyFusionFuelPart = true;
+    if (assembly.parts.some((p) => (Number(p.tempK) || 0) >= 3500.0)) hasThermalPlasmaInit = true;
   }
   if (hasThermalPlasmaInit) {
     hasEmActive = true;
@@ -2334,6 +2369,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       allLawsArmed: true,
       hasAnyFusionFuelPart,
       hasAnyBreederPart,
+      hasCrossPartPB11,
       hasThermalPlasmaInit,
       hasHypervelocityInit,
       neutronics: hasFissile,
@@ -3834,6 +3870,236 @@ export function deleteTemplateFromStorage(templateId, storage = undefined, fallb
   return deleteTemplateFromStorageWithStatus(templateId, storage, fallbackList).templates;
 }
 
+// ---- Active Custom Template Reload Persistence (sessionStorage + localStorage) ----
+
+function getDefaultSessionStorage() {
+  try {
+    return typeof globalThis !== 'undefined' ? globalThis.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveWorkshopTemplateSelection(templateId, stores = undefined) {
+  const cleanId = trimClamp(templateId, 64, '');
+  if (!cleanId) {
+    clearActiveWorkshopTemplateSelection(stores);
+    return null;
+  }
+  const sess = stores?.sessionStorage !== undefined ? stores.sessionStorage : getDefaultSessionStorage();
+  const loc = stores?.localStorage !== undefined ? stores.localStorage : getDefaultStorage();
+  try { sess?.setItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY, cleanId); } catch {}
+  try { loc?.setItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY, cleanId); } catch {}
+  return cleanId;
+}
+
+export function loadActiveWorkshopTemplateSelection(stores = undefined) {
+  const sess = stores?.sessionStorage !== undefined ? stores.sessionStorage : getDefaultSessionStorage();
+  const loc = stores?.localStorage !== undefined ? stores.localStorage : getDefaultStorage();
+  try {
+    const sVal = sess?.getItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY);
+    if (sVal && String(sVal).trim()) return trimClamp(sVal, 64, '') || null;
+  } catch {}
+  try {
+    const lVal = loc?.getItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY);
+    if (lVal && String(lVal).trim()) return trimClamp(lVal, 64, '') || null;
+  } catch {}
+  return null;
+}
+
+export function clearActiveWorkshopTemplateSelection(stores = undefined) {
+  const sess = stores?.sessionStorage !== undefined ? stores.sessionStorage : getDefaultSessionStorage();
+  const loc = stores?.localStorage !== undefined ? stores.localStorage : getDefaultStorage();
+  try { sess?.removeItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY); } catch {}
+  try { loc?.removeItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY); } catch {}
+}
+
+export function resolveBootWorkshopTemplate({
+  urlOpts = null,
+  savedTemplates = [],
+  storedActiveTemplateId = null
+} = {}) {
+  const emptyResult = { template: null, templateId: null, source: null, pendingIdbTemplateId: null };
+  if (urlOpts?.startEmpty) return emptyResult;
+  const hasExplicitTpl = Boolean(urlOpts?.hasExplicitTemplate && urlOpts?.templateId);
+  if (urlOpts?.hasExplicitPreset && !hasExplicitTpl) return emptyResult;
+  const list = Array.isArray(savedTemplates) ? savedTemplates : [];
+  if (hasExplicitTpl) {
+    const tid = trimClamp(urlOpts.templateId, 64, '');
+    if (!tid) return emptyResult;
+    const found = list.find((t) => t && t.id === tid) || null;
+    return found
+      ? { template: found, templateId: found.id, source: 'url', pendingIdbTemplateId: null }
+      : { template: null, templateId: null, source: null, pendingIdbTemplateId: tid };
+  }
+  const storedId = storedActiveTemplateId ? trimClamp(storedActiveTemplateId, 64, '') : '';
+  if (storedId) {
+    const found = list.find((t) => t && t.id === storedId) || null;
+    return found
+      ? { template: found, templateId: found.id, source: 'storage', pendingIdbTemplateId: null }
+      : { template: null, templateId: null, source: null, pendingIdbTemplateId: storedId };
+  }
+  return emptyResult;
+}
+
+// ---- Multi-Part Workshop Clipboard (Deep-Clone CustomMesh + Safe Weld Remap) ----
+
+export function serializeWorkshopPartsClipboard(parts, {
+  workingScaleM = 1.0,
+  sourceAssemblyId = null
+} = {}) {
+  const srcList = Array.isArray(parts) ? parts : [];
+  const normParts = srcList
+    .filter((p) => p && typeof p === 'object')
+    .slice(0, MAX_WORKSHOP_SUB_PRIMS)
+    .map((p, idx) => {
+      const n = normalizeWorkshopPrimitive(p, idx);
+      return {
+        ...n,
+        customMesh: n.customMesh ? sanitizeWingsMesh(n.customMesh) : null
+      };
+    });
+  return JSON.stringify({
+    schema: ULG_WORKSHOP_CLIPBOARD_SCHEMA,
+    workingScaleM: clampWorkshopScaleM(workingScaleM),
+    sourceAssemblyId: sourceAssemblyId ? trimClamp(sourceAssemblyId, 64, '') : null,
+    parts: normParts
+  });
+}
+
+export function parseWorkshopPartsClipboard(raw) {
+  if (raw === null || raw === undefined) return null;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim() || raw.length > MAX_IMPORT_JSON_BYTES * 2) return null;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (obj.schema !== ULG_WORKSHOP_CLIPBOARD_SCHEMA) return null;
+  if (!Array.isArray(obj.parts) || obj.parts.length === 0 || obj.parts.length > MAX_WORKSHOP_SUB_PRIMS) {
+    return null;
+  }
+  const parts = [];
+  for (let i = 0; i < obj.parts.length; i += 1) {
+    const rawPart = obj.parts[i];
+    if (!rawPart || typeof rawPart !== 'object' || Array.isArray(rawPart)) return null;
+    const norm = normalizeWorkshopPrimitive(rawPart, i);
+    parts.push({
+      ...norm,
+      customMesh: norm.customMesh ? sanitizeWingsMesh(norm.customMesh) : null
+    });
+  }
+  return {
+    schema: ULG_WORKSHOP_CLIPBOARD_SCHEMA,
+    workingScaleM: clampWorkshopScaleM(obj.workingScaleM ?? 1.0),
+    sourceAssemblyId: obj.sourceAssemblyId ? trimClamp(obj.sourceAssemblyId, 64, '') : null,
+    parts
+  };
+}
+
+export function instantiateClipboardWorkshopParts(targetAssembly, clipboardPayload, {
+  pasteCount = 1,
+  workingScaleM = 1.0,
+  tagPrefix = null,
+  offset = null
+} = {}) {
+  const payload = parseWorkshopPartsClipboard(clipboardPayload);
+  if (!payload) {
+    return { ok: false, error: 'Clipboard is empty or does not contain valid Workshop parts.' };
+  }
+  const target = normalizeWorkshopAssembly(targetAssembly || { parts: [] });
+  const srcParts = payload.parts;
+  if (target.parts.length + srcParts.length > MAX_WORKSHOP_SUB_PRIMS) {
+    return { ok: false, error: `Cannot paste ${srcParts.length} part(s): exceeds ${MAX_WORKSHOP_SUB_PRIMS} primitive limit.` };
+  }
+
+  const baseScale = clampWorkshopScaleM(workingScaleM ?? payload.workingScaleM ?? 1.0);
+  const safePasteCount = Math.max(1, Math.trunc(Number(pasteCount) || 1));
+  let ox = 0; let oy = 0; let oz = 0;
+  if (Array.isArray(offset) && offset.length >= 3 && offset.every((v) => Number.isFinite(Number(v)))) {
+    ox = Number(offset[0]);
+    oy = Number(offset[1]);
+    oz = Number(offset[2]);
+  } else {
+    let minX = Infinity; let maxX = -Infinity;
+    for (const p of srcParts) {
+      const halfX = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, Number(p.scale?.[0]) || 0);
+      minX = Math.min(minX, (Number(p.pos?.[0]) || 0) - halfX);
+      maxX = Math.max(maxX, (Number(p.pos?.[0]) || 0) + halfX);
+    }
+    const spanX = Math.max(WORKSHOP_MIN_HALF_EXTENT_M, maxX - minX);
+    const stepX = spanX + Math.max(0.04 * baseScale, spanX * 0.15);
+    ox = stepX * safePasteCount;
+  }
+
+  const basePrefix = trimClamp(tagPrefix || `paste${Date.now().toString(36).slice(-4)}`, 12, 'paste') || 'paste';
+  const existingIds = new Set(target.parts.map((p) => p.id));
+  const usedWelds = new Set(target.parts.map((p) => p.weldGroupId).filter(Boolean));
+  const weldMap = new Map();
+  if (srcParts.length > 1) {
+    for (const p of srcParts) {
+      if (!p.weldGroupId || weldMap.has(p.weldGroupId)) continue;
+      const rawWg = p.weldGroupId;
+      const maxTail = Math.max(1, 48 - basePrefix.length - 1);
+      let cand = `${basePrefix}-${rawWg.slice(0, maxTail).trim()}`.slice(0, 48).trim();
+      let k = 1;
+      while (usedWelds.has(cand)) {
+        const suf = `-${k}`;
+        const headLen = Math.max(1, 48 - basePrefix.length - 1 - suf.length);
+        cand = `${basePrefix}-${rawWg.slice(0, headLen).trim()}${suf}`.slice(0, 48).trim();
+        k += 1;
+      }
+      usedWelds.add(cand);
+      weldMap.set(rawWg, cand);
+    }
+  }
+
+  const clampFloorY = resolveWorkshopEnvironmentSettings(target).floorEnabled;
+  const roundPos = (v) => (Math.abs(v) >= 1e-3 && Math.abs(v) < 1e4 ? Number(v.toFixed(4)) : v);
+  const pasted = srcParts.map((p, i) => {
+    const maxIdTail = Math.max(1, 64 - basePrefix.length - 1);
+    let uid = `${basePrefix}-${p.id.slice(0, maxIdTail).trim()}`.slice(0, 64).trim();
+    let k = 1;
+    while (existingIds.has(uid)) {
+      const suf = `-${k}`;
+      const tailLen = Math.max(1, 64 - basePrefix.length - 1 - suf.length);
+      uid = `${basePrefix}-${p.id.slice(0, tailLen).trim()}${suf}`.slice(0, 64).trim();
+      k += 1;
+    }
+    existingIds.add(uid);
+    const charExt = Math.max(p.scale[0], p.scale[1], p.scale[2], WORKSHOP_MIN_HALF_EXTENT_M);
+    const minDropY = charExt >= 0.015 ? 0.03 : charExt * 0.5;
+    const nx = Math.max(-WORKSHOP_MAX_POS_M, Math.min(WORKSHOP_MAX_POS_M, roundPos(p.pos[0] + ox)));
+    const rawY = Math.max(-WORKSHOP_MAX_POS_M, Math.min(WORKSHOP_MAX_POS_M, roundPos(p.pos[1] + oy)));
+    const nz = Math.max(-WORKSHOP_MAX_POS_M, Math.min(WORKSHOP_MAX_POS_M, roundPos(p.pos[2] + oz)));
+    return normalizeWorkshopPrimitive({
+      ...p,
+      id: uid,
+      customMesh: p.customMesh ? sanitizeWingsMesh(p.customMesh) : null,
+      pos: [nx, clampFloorY ? Math.max(minDropY, rawY) : rawY, nz],
+      weldGroupId: srcParts.length > 1 && p.weldGroupId ? weldMap.get(p.weldGroupId) : null
+    }, target.parts.length + i);
+  });
+
+  const nextParts = [...target.parts, ...pasted];
+  if (partitionPhysicalWeldGroups(nextParts).groups.length > MAX_WORKSHOP_BODIES) {
+    return { ok: false, error: `Cannot paste ${pasted.length} part(s): exceeds ${MAX_WORKSHOP_BODIES} rigid body limit.` };
+  }
+  if (countDistinctWorkshopMaterials(nextParts) > MAX_WORKSHOP_MATERIALS) {
+    return { ok: false, error: `Cannot paste ${pasted.length} part(s): exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit.` };
+  }
+  return {
+    ok: true,
+    parts: pasted,
+    nextParts,
+    firstNewIdx: target.parts.length
+  };
+}
+
 /**
  * Drop a saved template into an existing assembly at an offset, cloning all part IDs
  * and weld-group IDs cleanly so multiple dropped sub-assemblies stay distinct!
@@ -4110,21 +4376,36 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
       )
     )
     : fvmLiveScene;
-  const partIsGate1FusionFuel = hasPart && Boolean(deriveMaterialFusionFuelFractions(mat).isFusionFuel);
-  const liveFusionBurning = (telemetry?.fusionPowerW || 0) > 1.0;
+  const partFuelInfo = hasPart ? deriveMaterialFusionFuelFractions(mat) : null;
+  const partIsGate1FusionFuel = hasPart && Boolean(partFuelInfo.isFusionFuel || (ap.hasCrossPartPB11 && (partFuelInfo.fB11 > 1e-4 || partFuelInfo.fH1 > 1e-4)));
+  const partIsTritiumBreeder = hasPart && Boolean(partFuelInfo.isTritiumBreeder);
+  const liveFusPeakW = Math.max(
+    telemetry?.fusionPowerW || 0,
+    telemetry?.peakFusionPowerSeenW || 0,
+    liveIcf?.fusionPowerW || 0,
+    liveHydro?.fusionPowerW || 0
+  );
+  const liveFusTotJ = Math.max(
+    telemetry?.totalFusionEnergyJ || 0,
+    liveIcf?.totalFusionEnergyJ || 0
+  );
+  const liveFusionBurning = Boolean(liveFusPeakW > 1.0 || liveFusTotJ > 1.0);
+  const boschSceneActive = Boolean(
+    ap.plasma
+    || apLive.plasma
+    || liveFusionBurning
+    || (icfLiveScene && compiled.icfHydroConfig?.isFusionFuel)
+    || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)
+  );
   const partFusionActive = hasPart
     ? Boolean(
       part.cavityFill === 'dt_plasma'
       || (icfPart && icfPart.isFusionFuel)
-      || (partIsGate1FusionFuel && liveFusionBurning)
+      || (partIsGate1FusionFuel && (liveFusionBurning || apLive.plasma || (icfLiveScene && compiled.icfHydroConfig?.isFusionFuel)))
+      || (partIsTritiumBreeder && liveFusionBurning)
       || (Boolean(hydroPart) && ((liveHydro?.coreTempK || 0) > 1e6 || (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6 || (gasPhys?.massSolar || 0) >= 0.08))
     )
-    : Boolean(
-      ap.plasma
-      || liveFusionBurning
-      || (ap.icfRadiationHydro && compiled.icfHydroConfig?.isFusionFuel)
-      || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)
-    );
+    : boschSceneActive;
   const isChemReactiveMat = Boolean(
     mat && (
       part?.cavityFill === 'fuel_air'
@@ -4192,9 +4473,9 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     nucReason = isAbsorberMat
       ? `${mat.name}: strong thermal neutron absorber (Σa2=${sa2.toFixed(1)}/m) actively suppressing local neutron flux.`
       : `${mat.name}: elastic neutron moderator (Σs12=${ss12.toFixed(2)}/m) slowing fast fission neutrons into the thermal group.`;
-  } else if (ap.neutronics) {
+  } else if (nucLiveScene) {
     nucSummary = 'Scene active';
-    nucReason = '2-group neutronics is active on fissile parts elsewhere in this assembly; this object has negligible fission/absorption cross-section.';
+    nucReason = '2-group neutronics is active on fissile/fusing parts elsewhere in this assembly; this object has negligible fission/absorption cross-section.';
   }
 
   const nodes = [
@@ -4328,7 +4609,7 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
           : (partIcfActive || (ap.icfRadiationHydro && emLiveScene)
             ? (liveIcf?.emPeakBT > 1e-3 ? `${liveIcf.emPeakBT.toFixed(1)} T MHD` : 'Biermann MHD')
             : (mat?.tcScK > 1 && liveTempK < mat.tcScK ? 'Supercond.' : (magLen > 1e-4 ? `${magLen.toFixed(2)} T` : 'Active'))))
-        : (ap.emDynamicCapable ? 'Armed' : 'Dormant'),
+        : (emLiveScene ? 'Scene Active' : (ap.emDynamicCapable ? 'Armed' : 'Dormant')),
       partEmActive
         ? (emDynamicWake
           ? `Dynamically awakened on GPU (${emWakeReason}): prompt-gamma Compton electron recoil currents, Spitzer ionized fireball plasma conductivity, and emergent conductor ΔT drive live 3D |J|=${fmtLawSi(telemetry?.emPeakJ || 0, 'A/m²')} and |B|=${(telemetry?.emPeakBT || 0).toFixed(3)} T.`
@@ -4369,10 +4650,12 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     makeNode(
       'fvm-fsi', 'Compressible FVM & FSI', 'FVM / FSI', 2, 142, 150,
       partFvmActive, fvmLiveScene,
-      partFvmActive ? (part?.cavityFill && part.cavityFill !== 'none' ? part.cavityFill : 'Coupled') : (ap.allLawsArmed ? 'Armed' : 'Dormant'),
+      partFvmActive ? (part?.cavityFill && part.cavityFill !== 'none' ? part.cavityFill : 'Coupled') : (fvmLiveScene ? 'Scene Active' : (ap.allLawsArmed ? 'Armed' : 'Dormant')),
       partFvmActive
         ? `Active 3D compressible multiphase FVM (${compiled.eosMode === 0 ? 'IAPWS-97 H₂O / Air-Plasma' : 'Multi-Species Gas'}) coupled to solid faces via ALE pressure/drag FSI across Schroeder Tree.`
-        : 'Armed (0 GPU passes while dormant): wakes automatically on fluid cavity, fission/fusion burst, or T > 2,000 K.',
+        : (fvmLiveScene
+          ? 'Compressible multiphase FVM/FSI is active in this scene; this object is not directly coupled as a fluid cavity or active FSI face.'
+          : 'Armed (0 GPU passes while dormant): wakes automatically on fluid cavity, fission/fusion burst, or T > 2,000 K.'),
       [
         { k: 'Cavity Fill', v: part?.cavityFill || 'none' },
         { k: 'Peak P / T', v: `${((telemetry?.fvmPeakPressurePa || env.ambientPressurePa) / 1e5).toFixed(2)} bar · ${Math.round(telemetry?.fvmPeakTempK || env.ambientTempK)} K` },
@@ -4385,22 +4668,25 @@ export function inspectWorkshopEntityLawGraph(compiled, partIdx = -1, telemetry 
     ),
     makeNode(
       'bosch-hale', 'Thermonuclear Fusion', 'Fusion', 2, 234, 150,
-      partFusionActive, Boolean(ap.plasma || apLive.plasma || liveFusionBurning || (icfLiveScene && compiled.icfHydroConfig?.isFusionFuel) || (ap.selfGravitatingHydro && (liveHydro?.peakEpsNucWPerKg || 0) > 1e-6)),
-      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : (partIsGate1FusionFuel ? 'EM Pinch Eshkol' : 'D–T Eshkol'))) : (ap.allLawsArmed ? 'Armed' : 'Dormant'),
+      partFusionActive, boschSceneActive,
+      partFusionActive ? (partIcfActive ? 'D–D Eshkol' : (partHydroActive ? 'pp / CNO' : (partIsGate1FusionFuel ? 'EM Pinch Eshkol' : (partIsTritiumBreeder ? '6Li Blanket' : 'D–T Eshkol')))) : (boschSceneActive ? (liveFusPeakW > 1 ? fmtLawSi(liveFusPeakW, 'W') : 'Scene Active') : (ap.allLawsArmed ? 'Armed' : 'Dormant')),
       partFusionActive
         ? (partIcfActive
           ? `Certified Eshkol Chebyshev Bosch–Hale Table IV D(d,n)³He + D(d,p)T + secondary bred D–T & D–³He burn (f_D=${((compiled.icfHydroConfig?.fD || 0) * 100).toFixed(0)}%, yield=${fmtLawSi(liveIcf?.totalFusionEnergyJ || 0, 'J')}).`
           : (partHydroActive
             ? `Gate 1 stellar pp-chain / CNO / 3α burn coupled to self-gravitating hydro core (X_H=${(gasPhys?.xH || 0).toFixed(2)}, X_He=${(gasPhys?.xHe || 0).toFixed(2)}).`
             : 'Eshkol Chebyshev fusion (D–T, D–D, D–³He, T–T, ³He–³He, p–¹¹B) active inside ionized plasma.'))
-        : 'Armed: wakes automatically when D/T/³He/⁶LiD/p–¹¹B fuel ionizes under thermal, shock, radiation, or EM drive.',
+        : (boschSceneActive
+          ? `Thermonuclear fusion is ACTIVE in this scene (peak ${fmtLawSi(liveFusPeakW, 'W')}, total ${fmtLawSi(liveFusTotJ, 'J')}); the currently selected part is not the fusing fuel.`
+          : 'Armed: wakes automatically when D/T/³He/⁶LiD/p–¹¹B fuel ionizes under thermal, shock, radiation, or EM drive.'),
       [
         { k: 'Fusion Power', v: fmtLawSi(telemetry?.fusionPowerW || liveIcf?.fusionPowerW || liveHydro?.fusionPowerW || 0, 'W') },
+        { k: 'Peak / Total E', v: `${fmtLawSi(telemetry?.peakFusionPowerSeenW || telemetry?.fusionPowerW || liveIcf?.fusionPowerW || 0, 'W')} · ${fmtLawSi(telemetry?.totalFusionEnergyJ || liveIcf?.totalFusionEnergyJ || 0, 'J')}` },
         { k: 'Yield / ε_nuc', v: liveIcf ? `${fmtLawSi(liveIcf.totalFusionEnergyJ || 0, 'J')} · ${(liveIcf.totalNeutronYield || 0).toExponential(2)} n` : (liveHydro ? fmtLawSi(liveHydro.peakEpsNucWPerKg || 0, 'W/kg') : '—') }
       ],
       {
-        armed: Boolean(!(ap.plasma || apLive.plasma || liveFusionBurning) && ap.allLawsArmed),
-        dynamicWake: Boolean(!ap.plasma && (apLive.plasma || liveFusionBurning))
+        armed: Boolean(!boschSceneActive && ap.allLawsArmed),
+        dynamicWake: Boolean(!ap.plasma && boschSceneActive)
       }
     ),
     makeNode(
@@ -4580,9 +4866,15 @@ export function inspectWorkshopFullLawGraph(
   const emWake = Boolean(base.emDynamicWake);
   const emWakeReason = base.emWakeReason || 'dormant';
 
+  const apLiveFull = telemetry?.activePhysicsLive || ap;
   const plasmaMhdScene = Boolean(
     ap.plasma
+    || apLiveFull.plasma
     || (telemetry?.fusionPowerW || 0) > 1.0
+    || (telemetry?.peakFusionPowerSeenW || 0) > 1.0
+    || (telemetry?.totalFusionEnergyJ || 0) > 1.0
+    || (liveIcf?.fusionPowerW || 0) > 1.0
+    || (liveIcf?.totalFusionEnergyJ || 0) > 1.0
     || (ap.icfRadiationHydro && (compiled?.icfHydroConfig?.hasIonizingDrive || liveIcf?.mhdActive))
     || (emLiveScene && (
       emWakeReason === 'compton-emp-plasma-mhd'
@@ -4602,7 +4894,6 @@ export function inspectWorkshopFullLawGraph(
     )
     : plasmaMhdScene;
 
-  const apLiveFull = telemetry?.activePhysicsLive || ap;
   const icfScene = Boolean(ap.icfRadiationHydro || apLiveFull.icfRadiationHydro);
   const icfEntity = hasPart ? Boolean(icfPart || (icfScene && (part?.tempK || 0) >= 5000)) : icfScene;
 
@@ -4661,8 +4952,8 @@ export function inspectWorkshopFullLawGraph(
       shortLabel: extra.shortLabel || b?.shortLabel || id,
       operatorId: extra.operatorId,
       equation: extra.equation,
-      dynamicWake: extra.dynamicWake || false,
-      armed: extra.armed || false,
+      dynamicWake: extra.dynamicWake || b?.dynamicWake || false,
+      armed: extra.armed ?? b?.armed ?? false,
       activeForEntity: extra.activeForEntity ?? b?.activeForEntity ?? false,
       activeInScene: extra.activeInScene ?? b?.activeInScene ?? false,
       summary: extra.summary ?? b?.summary ?? 'Dormant',
@@ -4778,7 +5069,7 @@ export function inspectWorkshopFullLawGraph(
       activeInScene: icfScene,
       summary: icfScene
         ? `${(liveIcf?.compressionRatio ?? 1).toFixed(1)}× ρ · ${((liveIcf?.peakPressurePa || 0) / 1e14).toFixed(1)} Gbar`
-        : 'Dormant',
+        : (ap.allLawsArmed ? 'Armed' : 'Dormant'),
       reason: icfScene
         ? `Active 3D X-ray radiation-hydrodynamics: 8-tap Beer–Lambert soft-X-ray ablation from ${compiled?.icfHydroConfig?.emittersSi?.length || 0} surrounding solid emitters, 32³ COM-centered CIC rocket implosion, and converging shock heating.`
         : 'Dormant: no deformable sub-cm cryogenic fusion target sphere in scene (0 GPU passes).',

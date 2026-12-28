@@ -63,7 +63,9 @@ export function mountEmSpectrumSensorWidget(container, {
   tipText = '',
   idPrefix = 'ulg-em',
   onChange = null,
-  fieldLines = null
+  fieldLines = null,
+  roomLights = null,
+  blackbodyLights = null
 } = {}) {
   if (!container) {
     throw new Error('mountEmSpectrumSensorWidget requires a valid DOM container');
@@ -252,6 +254,112 @@ export function mountEmSpectrumSensorWidget(container, {
     root.appendChild(flBox);
   }
 
+  let rlState = roomLights ? { lightsOut: Boolean(roomLights.lightsOut) } : null;
+  let rlToggleInput = null;
+  let rlButtons = null;
+  let rlLegendEl = null;
+
+  if (rlState) {
+    const rlBox = mk('div', { class: 'ulg-em-fieldlines', id: `${idPrefix}-lights-out-box` });
+    const rlRow = mk('div', { class: 'ulg-em-fl-row' });
+    const rlLabel = mk('label', { class: 'ulg-em-fl-toggle', for: `${idPrefix}-lights-out-toggle` });
+    rlToggleInput = mk('input', {
+      id: `${idPrefix}-lights-out-toggle`,
+      type: 'checkbox',
+      'aria-label': 'Turn out lab room lights (Darkroom mode)'
+    });
+    rlToggleInput.checked = rlState.lightsOut;
+    rlLabel.append(rlToggleInput, mk('span', null, '🌙 Lights Out'));
+
+    const rlModes = mk('div', {
+      class: 'ulg-em-fl-modes',
+      role: 'group',
+      'aria-label': 'Lab Room Illumination'
+    });
+    rlButtons = new Map();
+    for (const [isOut, bLabel, bTitle] of [
+      [false, 'Room On', 'Keep overhead lab lighting on'],
+      [true, 'Darkroom', 'Turn out overhead lab lights so only live emissions glow']
+    ]) {
+      const bEl = mk('button', {
+        type: 'button',
+        'data-em-lights': isOut ? 'off' : 'on',
+        title: bTitle,
+        'aria-pressed': rlState.lightsOut === isOut ? 'true' : 'false'
+      }, bLabel);
+      bEl.addEventListener('click', () => {
+        setLightsOutState(isOut, { silent: false });
+      }, { signal: sig });
+      rlModes.appendChild(bEl);
+      rlButtons.set(isOut, bEl);
+    }
+    rlToggleInput.addEventListener('change', () => {
+      setLightsOutState(Boolean(rlToggleInput.checked), { silent: false });
+    }, { signal: sig });
+
+    rlLegendEl = mk(
+      'div',
+      { class: 'ulg-em-fl-legend', id: `${idPrefix}-lights-out-legend` },
+      roomLights.hint || 'Turns off overhead lab lighting so only real thermal, plasma, Cherenkov & EM emissions glow'
+    );
+    rlRow.append(rlLabel, rlModes);
+    rlBox.append(rlRow, rlLegendEl);
+    root.appendChild(rlBox);
+  }
+
+  let bbState = blackbodyLights ? { enabled: Boolean(blackbodyLights.enabled) } : null;
+  let bbToggleInput = null;
+  let bbButtons = null;
+  let bbLegendEl = null;
+
+  if (bbState) {
+    const bbBox = mk('div', { class: 'ulg-em-fieldlines', id: `${idPrefix}-bb-lights-box` });
+    const bbRow = mk('div', { class: 'ulg-em-fl-row' });
+    const bbLabel = mk('label', { class: 'ulg-em-fl-toggle', for: `${idPrefix}-bb-lights-toggle` });
+    bbToggleInput = mk('input', {
+      id: `${idPrefix}-bb-lights-toggle`,
+      type: 'checkbox',
+      'aria-label': 'Enable spectral blackbody point lights from glowing bodies'
+    });
+    bbToggleInput.checked = bbState.enabled;
+    bbLabel.append(bbToggleInput, mk('span', null, '🔥 Blackbody Lights'));
+
+    const bbModes = mk('div', {
+      class: 'ulg-em-fl-modes',
+      role: 'group',
+      'aria-label': 'Blackbody Point Lights'
+    });
+    bbButtons = new Map();
+    for (const [isOn, bLabel, bTitle] of [
+      [true, 'On', 'Glowing bodies & fireballs cast Planck spectral point lights'],
+      [false, 'Off', 'Disable point lights cast by blackbody radiation']
+    ]) {
+      const bEl = mk('button', {
+        type: 'button',
+        'data-em-bb-lights': isOn ? 'on' : 'off',
+        title: bTitle,
+        'aria-pressed': bbState.enabled === isOn ? 'true' : 'false'
+      }, bLabel);
+      bEl.addEventListener('click', () => {
+        setBlackbodyLightsState(isOn, { silent: false });
+      }, { signal: sig });
+      bbModes.appendChild(bEl);
+      bbButtons.set(isOn, bEl);
+    }
+    bbToggleInput.addEventListener('change', () => {
+      setBlackbodyLightsState(Boolean(bbToggleInput.checked), { silent: false });
+    }, { signal: sig });
+
+    bbLegendEl = mk(
+      'div',
+      { class: 'ulg-em-fl-legend', id: `${idPrefix}-bb-lights-legend` },
+      blackbodyLights.hint || 'Glowing objects & fireballs cast Planck spectral point lights matching their emission temperature'
+    );
+    bbRow.append(bbLabel, bbModes);
+    bbBox.append(bbRow, bbLegendEl);
+    root.appendChild(bbBox);
+  }
+
   if (tipText) {
     const tipEl = mk('div', { class: 'ulg-em-tip' }, tipText);
     root.appendChild(tipEl);
@@ -294,6 +402,52 @@ export function mountEmSpectrumSensorWidget(container, {
         flLegendEl.classList.toggle('active', Boolean(flState.enabled));
       }
     }
+    if (rlState && rlToggleInput) {
+      rlToggleInput.checked = Boolean(rlState.lightsOut);
+      if (rlButtons) {
+        for (const [isOut, bEl] of rlButtons.entries()) {
+          const isCur = rlState.lightsOut === isOut;
+          bEl.classList.toggle('active', isCur);
+          bEl.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+        }
+      }
+      if (rlLegendEl) {
+        rlLegendEl.classList.toggle('active', Boolean(rlState.lightsOut));
+      }
+    }
+    if (bbState && bbToggleInput) {
+      bbToggleInput.checked = Boolean(bbState.enabled);
+      if (bbButtons) {
+        for (const [isOn, bEl] of bbButtons.entries()) {
+          const isCur = bbState.enabled === isOn;
+          bEl.classList.toggle('active', isCur);
+          bEl.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+        }
+      }
+      if (bbLegendEl) {
+        bbLegendEl.classList.toggle('active', Boolean(bbState.enabled));
+      }
+    }
+  }
+
+  function setBlackbodyLightsState(nextEnabled, { silent = true } = {}) {
+    if (!bbState) return false;
+    bbState = { enabled: Boolean(nextEnabled) };
+    syncUi();
+    if (!silent && typeof blackbodyLights?.onChange === 'function') {
+      blackbodyLights.onChange(bbState.enabled);
+    }
+    return bbState.enabled;
+  }
+
+  function setLightsOutState(nextLightsOut, { silent = true } = {}) {
+    if (!rlState) return false;
+    rlState = { lightsOut: Boolean(nextLightsOut) };
+    syncUi();
+    if (!silent && typeof roomLights?.onChange === 'function') {
+      roomLights.onChange(rlState.lightsOut);
+    }
+    return rlState.lightsOut;
   }
 
   function setFieldLinesState(nextFl, { silent = true } = {}) {
@@ -433,6 +587,10 @@ export function mountEmSpectrumSensorWidget(container, {
     setPreset,
     getFieldLinesState: () => (flState ? { ...flState } : null),
     setFieldLinesState,
+    getLightsOutState: () => (rlState ? Boolean(rlState.lightsOut) : false),
+    setLightsOutState,
+    getBlackbodyLightsState: () => (bbState ? Boolean(bbState.enabled) : false),
+    setBlackbodyLightsState,
     syncUi,
     dispose() {
       abortCtrl.abort();

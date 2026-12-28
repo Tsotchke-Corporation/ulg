@@ -54,6 +54,8 @@ import {
 } from '../runtime/biology/xenobiologySynthesizer.js';
 import { createVivariumOrganismController } from '../runtime/biology/xenobiologyAnatomyMesh.js';
 import { bakeOrganismMeshWebGpu } from '../runtime/biology/organismSdfMorphogenesisGpu.js';
+import { NUCLEAR_PRESETS } from './nuclearInfrastructureShared.js';
+import { createWorkshopNuclearFacilityLab } from './workshopNuclearFacilityLab.js';
 
 const ORGANIC_SPATIAL_MODES = new Set(['frank-chiral', 'belousov-zhabotinsky', 'prebiotic-raf']);
 
@@ -119,6 +121,18 @@ export const WORKSHOP_SCALE_LAB_DOMAINS = Object.freeze([
       Object.freeze({ id: 'turing-labyrinth', label: 'Embryonic Stripes + 2K Cells (1 mm)', scaleM: 1e-3 }),
       Object.freeze({ id: 'mitosis-division', label: 'Cellular Mitosis RD (1 mm)', scaleM: 1e-3 })
     ])
+  }),
+  Object.freeze({
+    id: 'nuclear',
+    label: 'Nuclear',
+    icon: '☢',
+    title: 'Nuclear Infrastructure (Tokamak · Stellarator · Collider · RBMK · Thorium MSR)',
+    modes: Object.freeze(NUCLEAR_PRESETS.map((p) => Object.freeze({
+      id: p.id,
+      label: `[${p.facility.toUpperCase()}] ${p.name}`,
+      scaleM: 10.0,
+      facility: p.facility
+    })))
   })
 ]);
 
@@ -271,7 +285,8 @@ export function resolveWorkshopScaleLabRecommendation(scaleM = 1.0, selectedPart
     chips: [
       { domain: 'materials', modeId: 'atomic-orbital', label: `⚛ ${elCtx.symbol} Materials`, primary: false },
       { domain: 'organic', modeId: 'sulflower-bearing', label: '⬡ Organic Lab', primary: false },
-      { domain: 'life', modeId: 'organism-overview', label: '🧬 Bio Lab', primary: false }
+      { domain: 'life', modeId: 'organism-overview', label: '🧬 Bio Lab', primary: false },
+      { domain: 'nuclear', modeId: 'iter-q10', label: '☢ Nuclear Lab', primary: false }
     ]
   };
 }
@@ -330,6 +345,9 @@ function drawSimple2DPlot(canvas, { title = '', series = [], xMin = 0, xMax = 1,
  */
 export function createWorkshopScaleLabController({
   device,
+  canvas = null,
+  existingContext = null,
+  existingFormat = null,
   dockMountEl = null,
   scaleStripEl = null,
   viewportBarEl = null,
@@ -340,11 +358,30 @@ export function createWorkshopScaleLabController({
   getSelectedPart = () => null,
   isLightTheme = () => false,
   onSnapScale = null,
+  onApplyCameraPose = null,
   onFocusDockTab = null,
   onStateChange = null,
   showToast = () => {},
   signal = null
 } = {}) {
+  const nuclearLab = (device && canvas)
+    ? createWorkshopNuclearFacilityLab({
+      device,
+      canvas,
+      existingContext,
+      existingFormat,
+      isLightTheme,
+      onApplyCameraPose,
+      onStateChange: () => {
+        if (activeDomain === 'nuclear') {
+          onStateChange?.(getState());
+        }
+      },
+      showToast,
+      signal
+    })
+    : null;
+  let nuclearDockBodyEl = null;
   let active = false;
   let activeDomain = null; // 'materials' | 'organic' | 'life' | null
   let activeModeId = null;
@@ -779,8 +816,11 @@ export function createWorkshopScaleLabController({
     plotHistoryA = [];
     plotHistoryB = [];
     disposeDomainSessions();
+    if (domainId !== 'nuclear') {
+      nuclearLab?.deactivate?.();
+    }
 
-    if (snapScale && modeSpec?.scaleM && onSnapScale) {
+    if (snapScale && domainId !== 'nuclear' && modeSpec?.scaleM && onSnapScale) {
       suppressAutoSnap = true;
       try {
         onSnapScale(modeSpec.scaleM);
@@ -804,6 +844,13 @@ export function createWorkshopScaleLabController({
       if (domainId === 'materials') await initMaterialsMode(chosenMode, myToken);
       else if (domainId === 'organic') await initOrganicMode(chosenMode, myToken, customGraph);
       else if (domainId === 'life') await initBioMode(chosenMode, myToken);
+      else if (domainId === 'nuclear') {
+        if (!nuclearLab) {
+          showToast('Nuclear Infrastructure Lab requires a live WebGPU canvas.');
+        } else {
+          await nuclearLab.activate(modeId || chosenMode, nuclearDockBodyEl);
+        }
+      }
     } catch (err) {
       console.error('[ws-scale-lab-init-error]', err);
       showToast(`Scale Lab init error: ${err?.message || err}`);
@@ -811,9 +858,11 @@ export function createWorkshopScaleLabController({
     if (myToken !== switchToken || disposed) return getState();
     initializing = false;
 
-    renderDockUi();
+    if (domainId !== 'nuclear') {
+      renderDockUi();
+      updateTelemetryAndPlot();
+    }
     renderScaleChips();
-    updateTelemetryAndPlot();
     onStateChange?.(getState());
     return getState();
   }
@@ -827,6 +876,7 @@ export function createWorkshopScaleLabController({
     activeModeId = null;
     lastAutoRegimeId = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart()).regimeId;
     disposeDomainSessions();
+    nuclearLab?.deactivate?.();
     renderDockUi();
     renderScaleChips();
     onStateChange?.(getState());
@@ -835,6 +885,10 @@ export function createWorkshopScaleLabController({
   }
 
   async function stepFrame(dtSec = 1 / 60) {
+    if (active && activeDomain === 'nuclear') {
+      if (playing) nuclearLab?.stepFrame?.(dtSec);
+      return;
+    }
     if (!active || !playing || initializing || stepping || disposed || !device) return;
     stepping = true;
     const myToken = switchToken;
@@ -971,7 +1025,7 @@ export function createWorkshopScaleLabController({
    * `ulgWorkshopRenderer.js` inside Workshop's single `#ws-canvas` render pass!
    */
   function getRenderScene() {
-    if (!active || !activeDomain) return null;
+    if (!active || !activeDomain || activeDomain === 'nuclear') return null;
     const scaleM = Math.max(1e-16, Number(anchorScaleM) || Number(getScaleM()) || 1.0);
     // Keep 3D quantum/molecular/bio volumes floating cleanly above Workshop's y=0 grid plane
     const centerWorldM = [
@@ -1389,8 +1443,8 @@ export function createWorkshopScaleLabController({
     if (!dockMountEl) return;
     dockMountEl.replaceChildren();
 
-    // Domain switcher row
-    const domRow = domEl('div', { className: 'grid-4 ws-slab-dom-row' });
+    // Domain switcher row (3-column CSS grid for 5 buttons: Materials, Organic, Bio Lab, Nuclear, Off)
+    const domRow = domEl('div', { className: 'ws-slab-dom-row' });
     for (const dom of WORKSHOP_SCALE_LAB_DOMAINS) {
       const isAct = active && activeDomain === dom.id;
       const b = domEl('button', {
@@ -1402,7 +1456,7 @@ export function createWorkshopScaleLabController({
       b.addEventListener('click', () => {
         const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
         const recForDom = rec.chips.find((c) => c.domain === dom.id);
-        void activate(dom.id, recForDom?.modeId || dom.modes[0].id, { snapScale: !recForDom, syncPart: true });
+        void activate(dom.id, recForDom?.modeId || dom.modes[0].id, { snapScale: !recForDom && dom.id !== 'nuclear', syncPart: true });
       }, { signal });
       domRow.appendChild(b);
     }
@@ -1417,11 +1471,24 @@ export function createWorkshopScaleLabController({
     dockMountEl.appendChild(domRow);
 
     if (!active) {
+      nuclearDockBodyEl = null;
       const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
       dockMountEl.appendChild(domEl('div', { className: 'note-muted' },
-        `Pick Materials, Organic, or Bio Lab above — or click a scale-matched chip in the Scale Atlas — to run ULG's full GPU engines directly inside this same 3D Workshop viewport volume (${rec.scaleLabel}).`));
+        `Pick Materials, Organic, Bio Lab, or Nuclear above — or click a scale-matched chip in the Scale Atlas — to run ULG's full GPU engines directly inside this same 3D Workshop viewport (${rec.scaleLabel}).`));
       return;
     }
+
+    if (activeDomain === 'nuclear') {
+      nuclearDockBodyEl = domEl('div', { className: 'part-form', id: 'ws-nuc-dock-body' });
+      dockMountEl.appendChild(nuclearDockBodyEl);
+      if (nuclearLab?.isActive?.()) {
+        nuclearLab.renderDockInto(nuclearDockBodyEl);
+      } else {
+        nuclearDockBodyEl.appendChild(domEl('div', { className: 'note-muted' }, 'Initializing Nuclear Infrastructure WebGPU facility…'));
+      }
+      return;
+    }
+    nuclearDockBodyEl = null;
 
     const domSpec = DOMAIN_BY_ID.get(activeDomain);
     const modeWrap = domEl('div', { className: 'field-row' });
@@ -1821,14 +1888,15 @@ export function createWorkshopScaleLabController({
     const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
     return {
       active,
-      ready: active && !initializing && Boolean(getRenderScene()),
+      ready: active && !initializing && (activeDomain === 'nuclear' ? Boolean(nuclearLab?.getState?.()?.hasSession) : Boolean(getRenderScene())),
       domain: activeDomain,
       modeId: activeModeId,
       playing,
       autoByScale,
       regimeId: rec.regimeId,
       scaleM: getScaleM(),
-      hasRenderScene: Boolean(getRenderScene()),
+      hasRenderScene: activeDomain === 'nuclear' ? Boolean(nuclearLab?.getState?.()?.hasSession) : Boolean(getRenderScene()),
+      nuclear: activeDomain === 'nuclear' ? (nuclearLab?.getState?.() || null) : null,
       materials: activeDomain === 'materials' ? {
         Z: matZ, A: matA, orbN, orbL, orbM, fissionBeta2,
         mdAtomCount: mdSession?.atomCount || 0,
@@ -1873,8 +1941,16 @@ export function createWorkshopScaleLabController({
     activate,
     deactivate,
     isActive: () => active,
+    isNuclearActive: () => Boolean(active && activeDomain === 'nuclear' && nuclearLab?.isActive?.()),
+    getNuclearCameraPose: () => (nuclearLab ? nuclearLab.getCameraPose() : null),
+    renderNuclearFrame: (opts) => (active && activeDomain === 'nuclear' && nuclearLab ? nuclearLab.renderFrame(opts) : false),
+    triggerNuclearAction: (action) => (nuclearLab ? nuclearLab.triggerAction(action) : null),
     stepFrame,
     stepNow: async (dtSec = 1 / 60) => {
+      if (active && activeDomain === 'nuclear' && nuclearLab) {
+        await nuclearLab.stepNow(2);
+        return getState();
+      }
       const prevPlay = playing;
       playing = true;
       try { await stepFrame(dtSec); } finally { playing = prevPlay; }
@@ -1892,10 +1968,15 @@ export function createWorkshopScaleLabController({
     setParam,
     setAutoByScale,
     refreshForScaleAndPart: handleScaleOrPartChanged,
-    syncTheme: () => { if (active) updateTelemetryAndPlot(); },
+    syncTheme: () => {
+      if (!active) return;
+      if (activeDomain === 'nuclear') nuclearLab?.syncTheme?.();
+      else updateTelemetryAndPlot();
+    },
     dispose() {
       disposed = true;
       disposeDomainSessions();
+      nuclearLab?.dispose?.();
       try { fissionVol?.buffer?.destroy?.(); } catch {}
       try { orbCloud?.pointsBuffer?.destroy?.(); } catch {}
       try { bioVivSolidBuf?.destroy?.(); } catch {}

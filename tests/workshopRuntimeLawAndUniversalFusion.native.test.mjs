@@ -15,7 +15,7 @@ const CHROME = process.env.ULG_THERMAL_CHROME || '/usr/bin/google-chrome';
 
 test('ULG Workshop universal runtime law activation & all fusion ignition pathways (native Vulkan WebGPU)', {
   skip: RUN_NATIVE ? false : 'set ULG_RUN_NATIVE_WEBGPU=1 for native Vulkan universal fusion verification',
-  timeout: 420_000
+  timeout: 540_000
 }, async () => {
   const { chromium } = await import('@playwright/test');
   const browser = await chromium.launch({
@@ -50,10 +50,16 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
         let peakFusW = 0;
         let peakFissW = 0;
         let peakSolidT = 0;
+        let peakFvmP = 0;
+        let peakFvmWind = 0;
+        let peakLevels = 1;
+        let peakEmJ = 0;
+        let peakEmB = 0;
         let peakIcfComp = 1.0;
         let peakIcfFusW = 0;
         let lastTel = null;
         let initTel = sess.getTelemetry();
+        const initPosByIdx = (asm.parts || []).map((p) => [...(p.pos || [0, 0, 0])]);
         try {
           for (let i = 0; i < nSteps; i += 1) {
             if (onStep) onStep(sess, i, lastTel);
@@ -63,12 +69,26 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
               peakFusW = Math.max(peakFusW, Number(lastTel.fusionPowerW) || 0);
               peakFissW = Math.max(peakFissW, Number(lastTel.nucFissionPowerW) || 0);
               peakSolidT = Math.max(peakSolidT, Number(lastTel.maxSolidTempK) || 0);
+              peakFvmP = Math.max(peakFvmP, Number(lastTel.fvmPeakPressurePa) || 0);
+              peakFvmWind = Math.max(peakFvmWind, Number(lastTel.fvmPeakWindMS) || 0);
+              peakLevels = Math.max(peakLevels, Number(lastTel.schroederTree?.activeLevelCount) || 1);
+              peakEmJ = Math.max(peakEmJ, Number(lastTel.emPeakJ) || 0);
+              peakEmB = Math.max(peakEmB, Number(lastTel.emPeakBT) || 0);
               if (lastTel.icfHydro) {
                 peakIcfComp = Math.max(peakIcfComp, Number(lastTel.icfHydro.compressionRatio) || 1.0);
                 peakIcfFusW = Math.max(peakIcfFusW, Number(lastTel.icfHydro.fusionPowerW) || 0);
               }
             }
           }
+          const bodies = Array.isArray(lastTel?.bodies) ? lastTel.bodies : [];
+          const bodyTemps = bodies.map((b) => Number(b?.tempK) || 0);
+          const bodyVaporized = bodies.map((b) => Boolean(b?.vaporized));
+          const bodyMelted = bodies.map((b) => Boolean(b?.melted));
+          const bodyDisps = bodies.map((b, bi) => {
+            const p0 = initPosByIdx[bi] || [0, 0, 0];
+            const p1 = b?.pos || p0;
+            return Math.hypot((p1[0] || 0) - p0[0], (p1[1] || 0) - p0[1], (p1[2] || 0) - p0[2]);
+          });
           return {
             initEm: Boolean(initTel.activePhysics?.em),
             initEmLive: Boolean(initTel.emActiveLive),
@@ -82,8 +102,17 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
             totalFusJ: Number(lastTel?.totalFusionEnergyJ) || 0,
             peakFissW,
             peakSolidT,
+            peakFvmP,
+            peakFvmWind,
+            peakLevels,
+            peakEmJ,
+            peakEmB,
             peakIcfComp,
             peakIcfFusW,
+            bodyTemps,
+            bodyVaporized,
+            bodyMelted,
+            bodyDisps,
             emWakeReason: String(lastTel?.emWakeReason || ''),
             nanCount: Number(lastTel?.nanEvents) || 0
           };
@@ -219,6 +248,153 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
       const t6Stripped = await runAsm(strippedHot, 6, 1 / 120);
       const t6Shifted = await runAsm(shiftedHot, 6, 1 / 120);
 
+      // ---- Test 7: Multi-Channel Fusion Energy Release & First-Law Conservation ----
+      // 7A: Vacuum radiative flash, 1000 m inverse-square decay, massive opaque W occlusion & cold control
+      const vacFlashAsm = (id, dtTempK, shield = false, farDist = 1000.0) => ({
+        id, name: id, environment: 'space_vacuum',
+        parts: [
+          { id: 'core', name: 'Core', shape: 'Sphere', material: 'DT', pos: [0, 0.35, 0], scale: [0.06, 0.06, 0.06], tempK: dtTempK, isStatic: true },
+          { id: 'near', name: 'NearAl', shape: 'Box', material: 'Al', pos: [2.5, 0.35, 0], scale: [0.06, 0.08, 0.06], tempK: 300, isStatic: true },
+          { id: 'far', name: 'FarAl', shape: 'Box', material: 'Al', pos: [farDist, 0.35, 0], scale: [0.06, 0.08, 0.06], tempK: 300, isStatic: true },
+          ...(shield
+            ? [
+              { id: 'w-wall', name: 'WShield', shape: 'Box', material: 'W', pos: [-1.5, 0.35, 0], scale: [0.15, 0.45, 0.45], tempK: 300, isStatic: true },
+              { id: 'behind', name: 'BehindAl', shape: 'Box', material: 'Al', pos: [-2.5, 0.35, 0], scale: [0.06, 0.08, 0.06], tempK: 300, isStatic: true }
+            ]
+            : [])
+        ]
+      });
+      const t7aVacHot = await runAsm(vacFlashAsm('t7a-vac-hot', 1.0e8, true), 12, 1 / 60);
+      const t7aVacCold = await runAsm(vacFlashAsm('t7a-vac-cold', 300, true), 12, 1 / 60);
+
+      // 7B & 7E: Open-air earth_lab shockwave, Schroeder expansion, witness knockover & pure-fusion EMP
+      const airBlastAsm = (id, dtTempK, rScale = 0.16) => ({
+        id, name: id, environment: 'earth_lab',
+        parts: [
+          { id: 'core', name: 'Core', shape: 'Sphere', material: 'DT', pos: [0, 0.35, 0], scale: [rScale, rScale, rScale], tempK: dtTempK, isStatic: true },
+          { id: 'wit', name: 'Witness', shape: 'Box', material: 'Al', pos: [0.65, 0.12, 0], scale: [0.06, 0.12, 0.06], tempK: 300, isStatic: false }
+        ]
+      });
+      const t7bAirHot = await runAsm(airBlastAsm('t7b-air-hot', 1.0e8, 0.16), 18, 1 / 60);
+      const t7bAirCold = await runAsm(airBlastAsm('t7b-air-cold', 300, 0.16), 18, 1 / 60);
+      const t7fSmallHot = await runAsm(airBlastAsm('t7f-small-dt', 1.0e8, 0.06), 10, 1 / 60);
+
+      // 7C: Water boiling by fusion energy (hollow Tube so DT core sits inside water bore!)
+      const waterBoilAsm = (id, dtTempK) => ({
+        id, name: id, environment: 'earth_lab',
+        parts: [
+          { id: 'core', name: 'Core', shape: 'Sphere', material: 'DT', pos: [0, 0.35, 0], scale: [0.14, 0.14, 0.14], tempK: dtTempK, isStatic: true },
+          { id: 'tank', name: 'Tank', shape: 'Tube', innerRadiusRatio: 0.78, material: 'Fe', pos: [0, 0.35, 0], scale: [0.55, 0.55, 0.55], cavityFill: 'h2o', tempK: 300, isStatic: true }
+        ]
+      });
+      const t7cWaterHot = await runAsm(waterBoilAsm('t7c-water-hot', 1.0e8), 12, 1 / 60);
+
+      // 7D: 14.1 MeV fusion neutrons -> U-238 fast fission + Fe heating + cold & p-11B aneutronic controls
+      const nucCouplingAsm = (id, fuelMat, fuelTempK) => ({
+        id, name: id, environment: 'space_vacuum',
+        parts: [
+          { id: 'core', name: 'Core', shape: 'Sphere', material: fuelMat, pos: [0, 0.35, 0], scale: [0.15, 0.15, 0.15], tempK: fuelTempK, isStatic: true },
+          { id: 'u238', name: 'U238Blanket', shape: 'Box', material: 'U', isotope: 'U-238', pos: [0.34, 0.35, 0], scale: [0.11, 0.14, 0.14], tempK: 300, isStatic: true },
+          { id: 'fe', name: 'FeBlock', shape: 'Box', material: 'Fe', pos: [-0.34, 0.35, 0], scale: [0.11, 0.14, 0.14], tempK: 300, isStatic: true }
+        ]
+      });
+      const t7dDt = await runAsm(nucCouplingAsm('t7d-dt-u238', 'DT', 1.0e8), 12, 1 / 60);
+      const t7dCold = await runAsm(nucCouplingAsm('t7d-cold-u238', 'DT', 300), 12, 1 / 60);
+      const t7dPB11 = await runAsm(nucCouplingAsm('t7d-pb11-u238', 'BH3', 2.5e8), 12, 1 / 60);
+
+      // ---- Test 8: Realistic Workshop Fusion Wake Regressions (8A-8F) ----
+      // 8A: Dynamic DT inside 500 kA coil vs 0 A vs stationary 1.3 T magnet
+      const coilDtAsm = (id, coilA, magT = 0) => ({
+        id, name: id, environment: 'space_vacuum',
+        parts: [
+          { id: 'fuel', name: 'Fuel', shape: 'Sphere', material: 'DT', pos: [0, 0.35, 0], scale: [0.09, 0.09, 0.09], tempK: 300, isStatic: false },
+          {
+            id: 'coil', name: 'Coil', shape: 'Tube', innerRadiusRatio: 0.72,
+            material: magT > 0 ? 'Nd2Fe14B' : 'Cu',
+            pos: [0, 0.35, 0], scale: [0.22, 0.16, 0.22],
+            coilCurrentA: coilA,
+            magnetizationT: [0, magT, 0],
+            tempK: 300, isStatic: true
+          }
+        ]
+      });
+      const t8aCoilOn = await runAsm(coilDtAsm('t8a-coil-500ka', 5.0e5, 0), 18, 1 / 60);
+      const t8aCoilOff = await runAsm(coilDtAsm('t8a-coil-0a', 0, 0), 10, 1 / 60);
+      const t8aMagStat = await runAsm(coilDtAsm('t8a-mag-1p3t', 0, 1.3), 12, 1 / 60);
+
+      // 8B: Direct 1.5 MA Z-pinch fuel cylinder vs 0 A
+      const zPinchAsm = (id, coilA) => ({
+        id, name: id, environment: 'space_vacuum',
+        parts: [
+          { id: 'zf', name: 'ZFuel', shape: 'Cylinder', material: 'DT', pos: [0, 0.35, 0], scale: [0.12, 0.22, 0.12], coilCurrentA: coilA, tempK: 300, isStatic: true }
+        ]
+      });
+      const t8bZpinchOn = await runAsm(zPinchAsm('t8b-zpinch-1p5ma', 1.5e6), 16, 1 / 60);
+      const t8bZpinchOff = await runAsm(zPinchAsm('t8b-zpinch-0a', 0), 10, 1 / 60);
+
+      // 8C: Default R=0.14 m dynamic DT sphere in 22 MK Au hohlraum (unclamped high-Z radiation + vapor heating)
+      const t8cHohlraum = await runAsm({
+        id: 't8c-r014-hohl', name: 'R014 Hohl', environment: 'space_vacuum',
+        parts: [
+          { id: 'fuel', name: 'DT', shape: 'Sphere', material: 'DT', pos: [0, 0.35, 0], scale: [0.14, 0.14, 0.14], tempK: 20, isStatic: false },
+          { id: 'au', name: 'AuWall', shape: 'Tube', innerRadiusRatio: 0.72, material: 'Au', pos: [0, 0.35, 0], scale: [0.34, 0.38, 0.34], tempK: 2.2e7, isStatic: true }
+        ]
+      }, 18, 1 / 60);
+
+      // 8D: Vacuum & dt=0.5 ms Teller-Ulam U-235 + 6LiD vs U-238
+      const vacTuAsm = (fissIso) => ({
+        id: `t8d-vac-tu-${fissIso}`, name: 'Vac TU', environment: 'space_vacuum',
+        parts: [
+          { id: 'prim', name: 'Prim', shape: 'Sphere', material: 'U', isotope: fissIso, pos: [0, 0.35, 0], scale: [0.115, 0.115, 0.115], tempK: 300, isStatic: true },
+          { id: 'sec', name: 'Sec', shape: 'Box', material: 'Li6D', pos: [0.38, 0.35, 0], scale: [0.12, 0.12, 0.12], tempK: 300, isStatic: true }
+        ]
+      });
+      const t8dVacU235 = await runAsm(vacTuAsm('U-235'), 20, 0.5e-3);
+      const t8dVacU238 = await runAsm(vacTuAsm('U-238'), 20, 0.5e-3);
+
+      // 8E: Cross-part B@B-11 + H@H-1 @ 180 MK vs B@B-10 + H@H-1
+      const crossPb11Asm = (bIso) => ({
+        id: `t8e-${bIso}`, name: `Cross ${bIso}`, environment: 'space_vacuum',
+        parts: [
+          { id: 'b', name: 'B', shape: 'Box', material: 'B', isotope: bIso, pos: [-0.08, 0.35, 0], scale: [0.09, 0.09, 0.09], tempK: 1.8e8, isStatic: true },
+          { id: 'h', name: 'H', shape: 'Box', material: 'H', isotope: 'H-1', pos: [0.08, 0.35, 0], scale: [0.09, 0.09, 0.09], tempK: 1.8e8, isStatic: true }
+        ]
+      });
+      const t8eB11 = await runAsm(crossPb11Asm('B-11'), 8, 1 / 120);
+      const t8eB10 = await runAsm(crossPb11Asm('B-10'), 8, 1 / 120);
+
+      // 8F: H@H-3 ICF capsule T-T inside 22 MK Au hohlraum
+      const t8fTtIcf = await runAsm({
+        id: 't8f-tt-icf', name: 'T-T ICF', environment: 'space_vacuum', workingScaleM: 0.004,
+        parts: [
+          { id: 'cap', name: 'T', shape: 'Sphere', material: 'H', isotope: 'H-3', pos: [0, 0, 0], scale: [0.0012, 0.0012, 0.0012], tempK: 20, isStatic: false },
+          { id: 'hohl', name: 'Au', shape: 'Tube', innerRadiusRatio: 0.72, material: 'Au', pos: [0, 0, 0], scale: [0.0032, 0.0040, 0.0032], weldGroupId: 'hohl', tempK: 2.2e7, isStatic: true },
+          { id: 'ct', name: 'Top', shape: 'Cylinder', material: 'Au', pos: [0, 0.0040, 0], scale: [0.0032, 0.0005, 0.0032], weldGroupId: 'hohl', tempK: 2.2e7, isStatic: true },
+          { id: 'cb', name: 'Bot', shape: 'Cylinder', material: 'Au', pos: [0, -0.0040, 0], scale: [0.0032, 0.0005, 0.0032], weldGroupId: 'hohl', tempK: 2.2e7, isStatic: true }
+        ]
+      }, 60, 1.5e-10);
+
+      // 8G: scale=1.53e+4 (15.3 km non-identity chart) hypervelocity impact + Teller-Ulam
+      const t8gKmImpact = await runAsm({
+        id: 't8g-km-impact', name: '15.3 km DT Impact', environment: 'space_vacuum', workingScaleM: 1.53e4,
+        parts: [
+          { id: 'a', name: 'A', shape: 'Sphere', material: 'DT', pos: [-5500, 3000, 0], scale: [2142, 2142, 2142], tempK: 300, initVel: [2.5e5, 0, 0], isStatic: false },
+          { id: 'b', name: 'B', shape: 'Sphere', material: 'DT', pos: [5500, 3000, 0], scale: [2142, 2142, 2142], tempK: 300, initVel: [-2.5e5, 0, 0], isStatic: false }
+        ]
+      }, 10, 1 / 60);
+      const t8gKmTellerUlam = await runAsm({
+        id: 't8g-km-tu', name: '15.3 km Teller-Ulam', environment: 'space_vacuum', workingScaleM: 1.53e4,
+        parts: [
+          { id: 'prim', name: 'Prim', shape: 'Sphere', material: 'U', isotope: 'U-235', pos: [0, 3000, 0], scale: [2142, 2142, 2142], tempK: 300, isStatic: true },
+          { id: 'sec', name: 'Sec', shape: 'Sphere', material: 'Li6D', pos: [5500, 3000, 0], scale: [2142, 2142, 2142], tempK: 300, isStatic: true }
+        ]
+      }, 16, 1 / 60);
+
+      // Compute exact fuel masses from compiled assembly for First-Law mass-energy bound check
+      const { compileWorkshopAssembly } = await import('/src/runtime/unified/workshopAssemblyCompiler.js');
+      const mLargeFuelKg = Number(compileWorkshopAssembly(airBlastAsm('m-lg', 1.0e8, 0.16)).bodies[0]?.initMass) || 1;
+      const mSmallFuelKg = Number(compileWorkshopAssembly(airBlastAsm('m-sm', 1.0e8, 0.06)).bodies[0]?.initMass) || 1;
+
       device.destroy();
       return {
         status: 'ok',
@@ -228,7 +404,11 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
         t3Li6d, t3Li7d, t3NegU238, t3NegFe, t3NegFar,
         t4FastDt, t4NegSlowDt, t4NegFastFe, t4NegFastH1,
         t5IcfWake,
-        t6Stripped, t6Shifted
+        t6Stripped, t6Shifted,
+        t7aVacHot, t7aVacCold, t7bAirHot, t7bAirCold, t7cWaterHot,
+        t7dDt, t7dCold, t7dPB11, t7fSmallHot, mLargeFuelKg, mSmallFuelKg,
+        t8aCoilOn, t8aCoilOff, t8aMagStat, t8bZpinchOn, t8bZpinchOff,
+        t8cHohlraum, t8dVacU235, t8dVacU238, t8eB11, t8eB10, t8fTtIcf, t8gKmImpact, t8gKmTellerUlam
       };
     });
 
@@ -282,6 +462,98 @@ test('ULG Workshop universal runtime law activation & all fusion ignition pathwa
     assert.ok(res.t6Stripped.peakFusW > 1.0 && res.t6Shifted.peakFusW > 1.0, 'Test 6 stripped & shifted D-T must ignite');
     const relDiff = Math.abs(res.t6Shifted.peakFusW - res.t6Stripped.peakFusW) / Math.max(1.0, res.t6Stripped.peakFusW);
     assert.ok(relDiff < 0.05, `Test 6 translation invariance drift ${relDiff} >= 0.05`);
+
+    // Test 7A: Vacuum radiative flash + 1000 m inverse-square decay + W occlusion + cold control
+    const nearDeltaT = res.t7aVacHot.bodyTemps[1] - 300;
+    const farDeltaT = res.t7aVacHot.bodyTemps[2] - 300;
+    const behindDeltaT = res.t7aVacHot.bodyTemps[4] - 300;
+    assert.ok(
+      nearDeltaT > 200 || res.t7aVacHot.bodyVaporized[1] || res.t7aVacHot.bodyMelted[1],
+      `Test 7A near Al witness must heat > 200 K / melt / vaporize in vacuum, got dT=${nearDeltaT}`
+    );
+    assert.ok(
+      farDeltaT < 1.0 && farDeltaT < nearDeltaT * 1e-3,
+      `Test 7A 1000 m Al witness must stay ~300 K & < 1e-3 of near, got far dT=${farDeltaT} vs near dT=${nearDeltaT}`
+    );
+    assert.ok(
+      behindDeltaT < nearDeltaT * 0.5,
+      `Test 7A W-shielded Al (${behindDeltaT} K) must absorb < 50% of unshielded Al (${nearDeltaT} K)`
+    );
+    assert.equal(res.t7aVacCold.peakFusW, 0, 'Test 7A cold D-T control must stay 0 W');
+    assert.ok(Math.abs(res.t7aVacCold.bodyTemps[1] - 300) < 0.5, 'Test 7A cold Al witness must stay at 300 K');
+
+    // Test 7B & 7E: Open-air earth_lab shockwave, Schroeder expansion, witness knockover & pure-fusion EMP
+    assert.ok(res.t7bAirHot.peakFvmP > 5.0e5, `Test 7B peak FVM pressure must exceed 5 bar, got ${res.t7bAirHot.peakFvmP} Pa`);
+    assert.ok(res.t7bAirHot.peakFvmWind > 50.0, `Test 7B peak FVM wind must exceed 50 m/s, got ${res.t7bAirHot.peakFvmWind} m/s`);
+    assert.ok(res.t7bAirHot.peakLevels >= 2, `Test 7B Schroeder Tree must expand >= 2 levels, got ${res.t7bAirHot.peakLevels}`);
+    assert.ok(
+      res.t7bAirHot.bodyDisps[1] > 0.05 || res.t7bAirHot.bodyVaporized[1],
+      `Test 7B witness block must be displaced > 0.05 m or vaporized, got disp=${res.t7bAirHot.bodyDisps[1]}`
+    );
+    assert.equal(res.t7bAirCold.peakFusW, 0, 'Test 7B cold D-T control must stay 0 W');
+    assert.equal(res.t7bAirCold.peakLevels, 1, 'Test 7B cold D-T must not expand Schroeder Tree');
+    assert.ok(res.t7bAirHot.peakEmJ > 1000.0, `Test 7E pure-fusion EMP |J| must exceed 1000 A/m^2, got ${res.t7bAirHot.peakEmJ}`);
+    assert.ok(res.t7bAirHot.peakEmB > 1.0e-4, `Test 7E pure-fusion EMP |B| must exceed 1e-4 T, got ${res.t7bAirHot.peakEmB}`);
+    assert.equal(res.t7bAirCold.peakEmJ, 0, 'Test 7E cold D-T control must have 0 A/m^2');
+    assert.equal(res.t7bAirCold.peakEmB, 0, 'Test 7E cold D-T control must have 0 T');
+
+    // Test 7C: Water boiling by fusion
+    assert.ok(res.t7cWaterHot.peakFvmP > 2.0e5, `Test 7C H2O cavity must pressurize > 2 bar, got ${res.t7cWaterHot.peakFvmP} Pa`);
+
+    // Test 7D: 14.1 MeV fusion neutrons -> U-238 fast fission + Fe heating + cold & p-11B controls (allowing ~1 uW U-238 spontaneous fission bg)
+    assert.ok(res.t7dDt.peakFissW > 1.0, `Test 7D 14.1 MeV D-T neutrons must drive U-238 fast fission (> 1 W), got ${res.t7dDt.peakFissW}`);
+    assert.ok(
+      res.t7dDt.bodyTemps[2] - 300 > 10.0 || res.t7dDt.bodyVaporized[2] || res.t7dDt.bodyMelted[2],
+      `Test 7D Fe block must heat > 10 K from fusion neutrons/gamma, got ${res.t7dDt.bodyTemps[2]} K`
+    );
+    assert.ok(res.t7dCold.peakFissW < 1.0e-3, `Test 7D cold D-T must stay near U-238 spontaneous bg (< 1 mW), got ${res.t7dCold.peakFissW}`);
+    assert.ok(res.t7dPB11.peakFissW < 1.0e-3, `Test 7D aneutronic p-11B must stay near U-238 spontaneous bg (< 1 mW), got ${res.t7dPB11.peakFissW}`);
+    assert.ok(
+      res.t7dDt.peakFissW > Math.max(1e-9, res.t7dPB11.peakFissW) * 1.0e9,
+      `Test 7D D-T U-238 fission (${res.t7dDt.peakFissW} W) must exceed p-11B (${res.t7dPB11.peakFissW} W) by > 1e9x`
+    );
+
+    // Test 7F: First-Law mass-energy scaling bound
+    assert.ok(res.t7bAirHot.totalFusJ > 1.0e6, `Test 7F large D-T energy must exceed 1 MJ, got ${res.t7bAirHot.totalFusJ}`);
+    assert.ok(
+      res.t7bAirHot.totalFusJ <= res.mLargeFuelKg * 3.38e14 * 1.001,
+      `Test 7F large D-T yield (${res.t7bAirHot.totalFusJ} J) exceeded First-Law bound (${res.mLargeFuelKg * 3.38e14} J)`
+    );
+    assert.ok(
+      res.t7fSmallHot.totalFusJ <= res.mSmallFuelKg * 3.38e14 * 1.001,
+      `Test 7F small D-T yield (${res.t7fSmallHot.totalFusJ} J) exceeded First-Law bound (${res.mSmallFuelKg * 3.38e14} J)`
+    );
+    assert.ok(
+      res.t7bAirHot.totalFusJ > res.t7fSmallHot.totalFusJ,
+      `Test 7F larger D-T mass (${res.t7bAirHot.totalFusJ} J) must release more energy than smaller (${res.t7fSmallHot.totalFusJ} J)`
+    );
+
+    // Test 8: Realistic Workshop Fusion Wake Regressions (8A-8F)
+    assert.ok(res.t8aCoilOn.peakFusW > 1.0, `Test 8A 500 kA coil + dynamic DT must ignite (> 1 W), got ${res.t8aCoilOn.peakFusW}`);
+    assert.equal(res.t8aCoilOff.peakFusW, 0, 'Test 8A 0 A coil control must stay 0 W');
+    assert.equal(res.t8aMagStat.peakFusW, 0, 'Test 8A stationary 1.3 T magnet control must stay 0 W');
+
+    assert.ok(res.t8bZpinchOn.peakFusW > 1.0, `Test 8B direct 1.5 MA Z-pinch DT cylinder must ignite (> 1 W), got ${res.t8bZpinchOn.peakFusW}`);
+    assert.equal(res.t8bZpinchOff.peakFusW, 0, 'Test 8B 0 A DT cylinder control must stay 0 W');
+
+    assert.ok(res.t8cHohlraum.peakFusW > 1.0 && res.t8cHohlraum.bodyTemps[0] > 3500, `Test 8C R=0.14 m dynamic DT in 22 MK Au hohlraum must heat > 3500 K and ignite, got fus=${res.t8cHohlraum.peakFusW} W, T=${res.t8cHohlraum.bodyTemps[0]} K`);
+
+    assert.ok(res.t8dVacU235.peakFissW > 1e8, `Test 8D vacuum U-235 must go supercritical, got ${res.t8dVacU235.peakFissW} W`);
+    assert.ok(res.t8dVacU235.peakFusW > 1.0, `Test 8D vacuum dt=0.5 ms Teller-Ulam U-235+6LiD must ignite secondary fusion (> 1 W), got ${res.t8dVacU235.peakFusW}`);
+    assert.equal(res.t8dVacU238.peakFusW, 0, 'Test 8D vacuum U-238+6LiD control must stay 0 W');
+
+    assert.ok(res.t8eB11.peakFusW > 1.0, `Test 8E cross-part B-11 + H-1 @ 180 MK must ignite (> 1 W), got ${res.t8eB11.peakFusW}`);
+    assert.equal(res.t8eB10.peakFusW, 0, 'Test 8E cross-part B-10 + H-1 control must stay 0 W');
+
+    assert.equal(res.t8fTtIcf.initIcf, true, 'Test 8F H-3 ICF capsule must activate radiation-hydro-icf@1');
+    assert.ok(res.t8fTtIcf.peakIcfFusW > 1.0, `Test 8F H-3 ICF capsule T-T must ignite (> 1 W), got ${res.t8fTtIcf.peakIcfFusW}`);
+
+    // Test 8G: scale=1.53e+4 (15.3 km non-identity chart)
+    assert.ok(res.t8gKmImpact.peakFusW > 1.0e12, `Test 8G 15.3 km DT impact must ignite (> 1 TW), got ${res.t8gKmImpact.peakFusW}`);
+    assert.equal(res.t8gKmImpact.nanCount, 0, 'Test 8G 15.3 km DT impact had NaN events');
+    assert.ok(res.t8gKmTellerUlam.peakFissW > 1.0e15, `Test 8G 15.3 km U-235 must go supercritical (> 1 PW), got ${res.t8gKmTellerUlam.peakFissW}`);
+    assert.ok(res.t8gKmTellerUlam.peakFusW > 1.0e6, `Test 8G 15.3 km Teller-Ulam U-235+Li6D must ignite secondary fusion (> 1 MW), got ${res.t8gKmTellerUlam.peakFusW}`);
+    assert.equal(res.t8gKmTellerUlam.nanCount, 0, 'Test 8G 15.3 km Teller-Ulam had NaN events');
   } finally {
     await browser.close();
   }

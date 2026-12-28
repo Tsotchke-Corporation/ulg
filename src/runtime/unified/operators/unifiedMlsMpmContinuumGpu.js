@@ -24,6 +24,7 @@
 //
 // Strictly <= 7 storage buffers/stage (Apple Metal safe), `@workgroup_size(64)`, zero single-thread workgroups.
 
+import { WORKSHOP_MAT_ROW_WGSL } from '../workshopMaterialPhysics.js';
 import {
   UNIFIED_MAT_ROW_WGSL,
   UNIFIED_SOLID_ABI_WGSL,
@@ -485,7 +486,7 @@ struct MpmParams {
   origin_dt: vec4<f32>,    // xyz=mpm_min (m), w=dt_sub (s)
   spacing_g: vec4<f32>,    // xyz=dx,dy,dz (m), w=gravity_y (m/s^2)
   scale_fric: vec4<f32>,   // x=mass_ref_kg, y=floor_y_m, z=mu_friction, w=vel_drag_s1
-  fsi0: vec4<f32>,         // x=fluid_fsi_drag_cd (default 1.15), y=fluid_fsi_max_accel (m/s^2), zw=reserved
+  fsi0: vec4<f32>,         // x=fluid_fsi_drag_cd (default 1.15), y=fluid_fsi_max_accel (m/s^2), z=vel_scale_si (0 -> 1.0), w=reserved
   fsi1: vec4<f32>,         // xyz=reserved, w=ambient_temp_k
   heat0: vec4<f32>,        // x=ext_heat_flux_wm2, y=ext_heat_thick_m, z=cool_h_wm2k, w=cool_sink_temp_k
   heat1: vec4<f32>,        // x=nuc_heat_scale, y=ext_heat_area_m2 (>0 couples GPU plasma_exhaust.x / area), z=fluid_cool_h_wm3k, w=use_fluid_cooling_for_ext (0/1)
@@ -582,8 +583,9 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t_melt = max(250.0, mat.thermo.x);
   let t_boil_m = max(t_melt + 100.0, mat.thermo.y);
   let b_spd_init = select(0.0, length(b.lin_mom_drag.xyz) / max(1.0e-4, b.pos_m.w), b.pos_m.w > 0.01);
+  let vel_scale_si = select(1.0, mp.fsi0.z, mp.fsi0.z > 0.0);
   // Hypervelocity impact timescale (us) << thermal melt-flow timescale: let rigid swept shock collide first!
-  if (b_spd_init >= 2000.0 && b.thermo.x < 1.0e5) { return; }
+  if ((b_spd_init * vel_scale_si) >= 2000.0 && b.thermo.x < 1.0e5) { return; }
   // Trigger mass-conserving rigid -> MPM transition on EITHER:
   //   (1) full Gate 1-2 thermal melting/vaporization (ready_melt), OR
   //   (2) mechanical structural collapse under supercritical blast/stress (ready_fracture: b.thermo.y <= 0.15)!
@@ -713,11 +715,13 @@ fn mpm_spawn_melted_rigid(@builtin(global_invocation_id) gid: vec3<u32>) {
         let r_out_len = length(r_out_v);
         if (r_out_len > 1.0e-4) {
           let cp_m = max(120.0, mat.thermo.z);
-          let spd_exp = min(24.0, max(4.5, sqrt(max(0.0, 2.0 * cp_m * max(50.0, b.thermo.x - t_boil_m) * 0.14))));
+          let exp_cap = select(24.0, 120.0, b.thermo.x > 5.0e4);
+          let spd_exp = min(exp_cap, max(4.5, sqrt(max(0.0, 2.0 * cp_m * max(50.0, b.thermo.x - t_boil_m) * 0.14))));
           v_exp = (r_out_v / r_out_len) * spd_exp;
         }
       }
-      let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-28.0), vec3<f32>(28.0));
+      let v_lim = select(28.0, 140.0, b.thermo.x > 5.0e4);
+      let v_pt = clamp(v_cm + cross(w_b, p_world - b.pos_m.xyz) + v_exp, vec3<f32>(-v_lim), vec3<f32>(v_lim));
 
       var pt: UnifiedMpmParticle;
       pt.pos_m = vec4<f32>(p_world, m_p);
@@ -1010,7 +1014,7 @@ fn mpm_grid_update(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mcp_c = bitcast<f32>(atomicLoad(&grid[b + 5u]));
   if (mcp_c > 1.0e-12) {
     let eth_c = bitcast<f32>(atomicLoad(&grid[b + 4u]));
-    let t_node = clamp(300.0 + (eth_c / mcp_c), 1.9, 10000.0);
+    let t_node = clamp(300.0 + (eth_c / mcp_c), 1.9, 3.0e9);
     atomicStore(&grid[b + 4u], bitcast<u32>(t_node));
     atomicStore(&grid[b + 5u], 1u);
   } else {
@@ -1636,6 +1640,7 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dt_v = mp.origin_dt.w;
     var v_vap = p.vel_v0.xyz;
     v_vap.y += 12.0 * dt_v;
+    var t_vap_src = p.c2_t.w;
     if (mp.counts.z > 0u) {
       let vfx = i32(floor((p.pos_m.x - fgrid.origin_dt.x) / max(1.0e-4, fgrid.spacing_g.x)));
       let vfy = i32(floor((p.pos_m.y - fgrid.origin_dt.y) / max(1.0e-4, fgrid.spacing_g.y)));
@@ -1645,15 +1650,24 @@ fn mpm_g2p(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (fc_v.prim.w > 0.5) {
           let u_fl_v = fc_v.cons0.yzw / max(0.05, fc_v.cons0.x);
           v_vap = mix(v_vap, clamp(u_fl_v, vec3<f32>(-45.0), vec3<f32>(45.0)), clamp(dt_v * 6.0, 0.0, 0.45));
+          if (fc_v.prim.y > t_vap_src) {
+            t_vap_src = mix(t_vap_src, fc_v.prim.y, clamp(dt_v * 6.0, 0.0, 0.45));
+          }
         }
       }
     }
+    let torch_hit = (u32(round(mp.interact0.w)) == 2u) && (length(p.pos_m.xyz - mp.interact0.xyz) <= max(0.1, mp.interact1.y) * 1.45);
+    if (torch_hit && mp.interact1.x > 0.0) {
+      let cp_vap = max(120.0, mat.thermo.z);
+      t_vap_src = clamp(t_vap_src + (mp.interact1.x / max(0.05, mass * cp_vap)) * dt_v, 1.9, 3.0e9);
+    }
     let pos_v = p.pos_m.xyz + v_vap * dt_v;
-    let t_vap = max(300.0, p.c2_t.w * exp(-2.5 * dt_v));
+    let is_hot_plasma = (t_vap_src > 3500.0) || torch_hit;
+    let t_vap = select(max(300.0, t_vap_src * exp(-2.5 * dt_v)), clamp(t_vap_src * exp(-0.18 * dt_v), 3500.0, 3.0e9), is_hot_plasma);
     let m_init_est = rho0 * max(1.0e-7, p.vel_v0.w);
     let m_cut = max(0.015, 0.03 * m_init_est);
-    let m_next = mass * exp(-6.0 * dt_v);
-    let m_final = select(m_next, 0.0, m_next < m_cut || t_vap < 450.0);
+    let m_next = select(mass * exp(-6.0 * dt_v), mass * exp(-0.25 * dt_v), is_hot_plasma);
+    let m_final = select(m_next, 0.0, !is_hot_plasma && (m_next < m_cut || t_vap < 450.0));
     p.pos_m = vec4<f32>(pos_v, m_final);
     p.vel_v0 = vec4<f32>(v_vap, p.vel_v0.w);
     p.c2_t = vec4<f32>(0.0, 0.0, 0.0, t_vap);
@@ -2767,6 +2781,7 @@ fn mpm_reduce_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
 // Couples live Lorentz (J x B) pinch acceleration and Spitzer/conductor Ohmic (|J|^2 / sigma) Joule
 // heating directly from `em_cells` into conducting or thermally ionized MPM particles (0 dispatches when EM dormant!).
 const MPM_COUPLE_EM_MHD_WGSL = /* wgsl */ `
+${WORKSHOP_MAT_ROW_WGSL}
 ${UNIFIED_MAT_ROW_WGSL}
 ${UNIFIED_FLUID_ABI_WGSL}
 ${UNIFIED_SOLID_VOXEL_WGSL}
@@ -2781,6 +2796,7 @@ ${MPM_PARAMS_WGSL}
 @group(0) @binding(4) var<storage, read> mpm_meta: array<UnifiedMpmMeta>;
 @group(0) @binding(5) var<storage, read_write> em_cells: array<UnifiedEmCell>;
 @group(0) @binding(6) var<storage, read> vox: array<UnifiedSolidVoxel>;
+@group(0) @binding(7) var<storage, read> ws_mats: array<WorkshopMatRow>;
 
 @compute @workgroup_size(64)
 fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -2796,14 +2812,38 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let cidx = (u32(fz) * fgrid.dims.y + u32(fy)) * fgrid.dims.x + u32(fx);
   let ec = em_cells[cidx];
-  let t_p = max(1.9, p.c2_t.w);
-  if (t_p > 3500.0) {
+  let mt = mpm_meta[pi];
+  let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
+  var t_p = max(1.9, p.c2_t.w);
+  let t_pl_k = clamp(ec.te_ti.y * 11604.518, 1.9, 3.0e9);
+  if (ec.te_ti.z > 1.0e16 && t_pl_k > t_p) {
+    t_p = mix(t_p, t_pl_k, clamp(mp.origin_dt.w * 8.0, 0.0, 0.45));
+    p.c2_t.w = t_p;
+  }
+  let j_vec = ec.j_eta.xyz;
+  let j_mag = length(j_vec);
+  let b_vec = ec.b_psi.xyz;
+  if (t_p > 3500.0 || j_mag > 100.0 || length(b_vec) > 0.25) {
     let vc = vox[cidx];
-    let pb_p = vc.fus_ext.y * vc.fus_ext.z;
-    let has_fuel_v = (vc.fus_fuel.w > 0.0 && (vc.fus_fuel.x + vc.fus_fuel.y + vc.fus_fuel.z) > 1.0e-4) || (pb_p > 1.0e-4);
+    var fus_f = vc.fus_fuel;
+    var fus_e = vc.fus_ext;
+    if (mp.spawn_cfg.z > 0u) {
+      let ws_mid = min(mt.mat_id, max(1u, arrayLength(&ws_mats)) - 1u);
+      let wm = ws_mats[ws_mid];
+      if (wm.fus.w > 0.0) {
+        if (fus_f.w <= 0.0) {
+          fus_f = wm.fus;
+        } else {
+          fus_f = vec4<f32>(0.5 * (fus_f.xyz + wm.fus.xyz), max(fus_f.w, wm.fus.w));
+        }
+      }
+      fus_e = max(fus_e, wm.fus2);
+    }
+    let pb_p = fus_e.y * fus_e.z;
+    let has_fuel_v = (fus_f.w > 0.0 && (fus_f.x + fus_f.y + fus_f.z) > 1.0e-4) || (pb_p > 1.0e-4);
     if (has_fuel_v) {
-      let ti_ev_p = clamp(t_p / 11604.518, 5.0, 3.0e5);
-      let ne_ref_p = select(1.0e8, vc.fus_fuel.w, vc.fus_fuel.w > 0.0);
+      let ti_ev_p = clamp(max(5.0, t_p / 11604.518), 5.0, 3.0e5);
+      let ne_ref_p = select(1.0e8, fus_f.w, fus_f.w > 0.0);
       let hot_b_p = smoothstep(5.0e4, 2.0e6, t_p);
       let ne_p = mix(
         clamp(ne_ref_p * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20),
@@ -2813,9 +2853,9 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (ti_ev_p > ec.te_ti.y || ne_p > ec.te_ti.z) {
         var fcode_m = ec.te_ti.w;
         if (fcode_m < 0.5) {
-          let qd_m = u32(round(clamp(vc.fus_fuel.x, 0.0, 1.0) * 100.0));
-          let qt_m = u32(round(clamp(vc.fus_fuel.y, 0.0, 1.0) * 100.0));
-          let qh_m = u32(round(clamp(vc.fus_fuel.z, 0.0, 1.0) * 100.0));
+          let qd_m = u32(round(clamp(fus_f.x, 0.0, 1.0) * 100.0));
+          let qt_m = u32(round(clamp(fus_f.y, 0.0, 1.0) * 100.0));
+          let qh_m = u32(round(clamp(fus_f.z, 0.0, 1.0) * 100.0));
           let qpb_m = min(7u, u32(round(clamp(pb_p * 140.0, 0.0, 7.0))));
           fcode_m = f32(qd_m + qt_m * 128u + qh_m * 16384u + qpb_m * 2097152u);
         }
@@ -2828,12 +2868,11 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
   }
-  let j_vec = ec.j_eta.xyz;
-  let j_mag = length(j_vec);
-  if (j_mag <= 1.0 && ec.te_ti.z <= 1.0e16) { return; }
+  if (j_mag <= 1.0 && ec.te_ti.z <= 1.0e16) {
+    particles[pi] = p;
+    return;
+  }
 
-  let mt = mpm_meta[pi];
-  let mat_id = min(mt.mat_id, max(1u, arrayLength(&materials)) - 1u);
   let mat = materials[mat_id];
   let rho0 = max(50.0, mat.mech.x);
   var sig_eff = max(0.0, mat.em.x);
@@ -2844,11 +2883,13 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (ec.te_ti.z > 1.0e16 && ec.te_ti.x >= 1.0) {
     sig_eff = max(sig_eff, 1.0 / max(1.0e-10, ec.j_eta.w));
   }
-  if (sig_eff <= 1.0) { return; }
+  if (sig_eff <= 1.0) {
+    particles[pi] = p;
+    return;
+  }
 
   let dt = max(1.0e-6, mp.origin_dt.w);
   let is_pinned = ((mt.flags & 1u) != 0u) && (p.c0_mf.w < 0.55);
-  let b_vec = ec.b_psi.xyz;
   if (!is_pinned && j_mag > 1.0 && length(b_vec) > 1.0e-5) {
     let a_l = clamp(cross(j_vec, b_vec) / rho0, vec3<f32>(-5000.0), vec3<f32>(5000.0));
     p.vel_v0 = vec4<f32>(p.vel_v0.xyz + a_l * dt, p.vel_v0.w);
@@ -2872,6 +2913,8 @@ fn mpm_couple_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   particles[pi] = p;
 }
 `;
+
+const UNIFIED_MPM_PIPELINE_CACHE = new WeakMap();
 
 export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   // Opt-in ULG 2.0 Canonical Eshkol MLS-MPM Engine (default OFF — zero behavior change on main)
@@ -2919,27 +2962,15 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     interactRadiusM: 0.45,
     rigidBodyCount: Math.max(0, Math.trunc(Number(options.rigidBodyCount) || 0)),
     rigidSubCount: Math.max(0, Math.trunc(Number(options.rigidSubCount) || 0)),
-    emCouplingActive: Boolean(options.emCouplingActive)
+    emCouplingActive: Boolean(options.emCouplingActive),
+    velScaleMS: Number.isFinite(Number(options.velScaleMS)) && Number(options.velScaleMS) > 0 ? Number(options.velScaleMS) : 1.0
   };
 
-  const spawnMod = device.createShaderModule({ label: `${world.label}-mpm-spawn`, code: MPM_SPAWN_WGSL });
   const hasRigidMeltSpawn = Boolean(options.rigidBodiesBuf && options.rigidSubsBuf && state.rigidBodyCount > 0);
-  const spawnRigidMod = hasRigidMeltSpawn
-    ? device.createShaderModule({ label: `${world.label}-mpm-spawn-rigid`, code: MPM_SPAWN_RIGID_WGSL })
-    : null;
   const hasRigidVoxelCoupling = Boolean(
     world.hasSolidVoxels && world.solidVoxelBuf && world.wrenchBuf && options.rigidBodiesBuf && state.rigidBodyCount > 0
   );
-  const coupleRigidMod = hasRigidVoxelCoupling
-    ? device.createShaderModule({ label: `${world.label}-mpm-couple-rigid`, code: MPM_COUPLE_RIGID_VOXELS_WGSL })
-    : null;
   const hasEmCoupling = Boolean(world.hasEm && world.emBufA && world.hasSolidVoxels && world.solidVoxelBuf);
-  const gridMod = device.createShaderModule({ label: `${world.label}-mpm-grid`, code: MPM_GRID_WGSL });
-  const p2gMod = device.createShaderModule({ label: `${world.label}-mpm-p2g`, code: MPM_P2G_WGSL });
-  const g2pMod = device.createShaderModule({ label: `${world.label}-mpm-g2p`, code: MPM_G2P_WGSL });
-  const xpbdMod = device.createShaderModule({ label: `${world.label}-mpm-xpbd`, code: MPM_XPBD_WGSL });
-  const meltMod = device.createShaderModule({ label: `${world.label}-mpm-melt-field`, code: MPM_MELT_FIELD_WGSL });
-  const redMod = device.createShaderModule({ label: `${world.label}-mpm-reduce`, code: MPM_REDUCE_WGSL });
 
   const paramsBuf = device.createBuffer({
     label: `${world.label}-mpm-params`,
@@ -2957,134 +2988,159 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST
   });
 
-  // Explicit Bind Group Layouts (strictly <= 7 storage buffers per stage!)
-  const spawnBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const gridBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const p2gBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-    ]
-  });
-  const g2pBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }
-    ]
-  });
-  const redBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const xpbdBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
-  const meltBgl = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-    ]
-  });
+  // Explicit Bind Group Layouts & Pipelines cached per GPUDevice (strictly <= 7 storage buffers per stage!)
+  let mpmCache = UNIFIED_MPM_PIPELINE_CACHE.get(device);
+  if (!mpmCache) {
+    const spawnMod = device.createShaderModule({ label: 'ulg-mpm-spawn', code: MPM_SPAWN_WGSL });
+    const gridMod = device.createShaderModule({ label: 'ulg-mpm-grid', code: MPM_GRID_WGSL });
+    const p2gMod = device.createShaderModule({ label: 'ulg-mpm-p2g', code: MPM_P2G_WGSL });
+    const g2pMod = device.createShaderModule({ label: 'ulg-mpm-g2p', code: MPM_G2P_WGSL });
+    const xpbdMod = device.createShaderModule({ label: 'ulg-mpm-xpbd', code: MPM_XPBD_WGSL });
+    const meltMod = device.createShaderModule({ label: 'ulg-mpm-melt-field', code: MPM_MELT_FIELD_WGSL });
+    const redMod = device.createShaderModule({ label: 'ulg-mpm-reduce', code: MPM_REDUCE_WGSL });
 
-  const spawnPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-spawn-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [spawnBgl] }),
-    compute: { module: spawnMod, entryPoint: 'mpm_spawn_from_shells' }
-  });
-  const gridPl = device.createPipelineLayout({ bindGroupLayouts: [gridBgl] });
-  const clearGridPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-clear-grid`,
-    layout: gridPl,
-    compute: { module: gridMod, entryPoint: 'mpm_clear_grid' }
-  });
-  const updateGridPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-update-grid`,
-    layout: gridPl,
-    compute: { module: gridMod, entryPoint: 'mpm_grid_update' }
-  });
-  const p2gPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-p2g-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [p2gBgl] }),
-    compute: { module: p2gMod, entryPoint: 'mpm_p2g' }
-  });
-  const g2pPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-g2p-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [g2pBgl] }),
-    compute: { module: g2pMod, entryPoint: 'mpm_g2p' }
-  });
-  const redPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-reduce-pipe`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [redBgl] }),
-    compute: { module: redMod, entryPoint: 'mpm_reduce_metrics' }
-  });
-  const xpbdPl = device.createPipelineLayout({ bindGroupLayouts: [xpbdBgl] });
-  const xpbdClearPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-xpbd-clear`,
-    layout: xpbdPl,
-    compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_clear_dx' }
-  });
-  const xpbdBondsPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-xpbd-bonds`,
-    layout: xpbdPl,
-    compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_bonds' }
-  });
-  const xpbdApplyPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-xpbd-apply`,
-    layout: xpbdPl,
-    compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_apply' }
-  });
-  const meltPl = device.createPipelineLayout({ bindGroupLayouts: [meltBgl] });
-  const meltClearPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-melt-clear`,
-    layout: meltPl,
-    compute: { module: meltMod, entryPoint: 'mpm_clear_melt_field' }
-  });
-  const meltSplatPipe = device.createComputePipeline({
-    label: `${world.label}-mpm-melt-splat`,
-    layout: meltPl,
-    compute: { module: meltMod, entryPoint: 'mpm_splat_melt_field' }
-  });
+    const spawnBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const gridBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const p2gBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+      ]
+    });
+    const g2pBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }
+      ]
+    });
+    const redBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const xpbdBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+    const meltBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+      ]
+    });
+
+    const spawnPipe = device.createComputePipeline({
+      label: 'ulg-mpm-spawn-pipe',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [spawnBgl] }),
+      compute: { module: spawnMod, entryPoint: 'mpm_spawn_from_shells' }
+    });
+    const gridPl = device.createPipelineLayout({ bindGroupLayouts: [gridBgl] });
+    const clearGridPipe = device.createComputePipeline({
+      label: 'ulg-mpm-clear-grid',
+      layout: gridPl,
+      compute: { module: gridMod, entryPoint: 'mpm_clear_grid' }
+    });
+    const updateGridPipe = device.createComputePipeline({
+      label: 'ulg-mpm-update-grid',
+      layout: gridPl,
+      compute: { module: gridMod, entryPoint: 'mpm_grid_update' }
+    });
+    const p2gPipe = device.createComputePipeline({
+      label: 'ulg-mpm-p2g-pipe',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [p2gBgl] }),
+      compute: { module: p2gMod, entryPoint: 'mpm_p2g' }
+    });
+    const g2pPipe = device.createComputePipeline({
+      label: 'ulg-mpm-g2p-pipe',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [g2pBgl] }),
+      compute: { module: g2pMod, entryPoint: 'mpm_g2p' }
+    });
+    const redPipe = device.createComputePipeline({
+      label: 'ulg-mpm-reduce-pipe',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [redBgl] }),
+      compute: { module: redMod, entryPoint: 'mpm_reduce_metrics' }
+    });
+    const xpbdPl = device.createPipelineLayout({ bindGroupLayouts: [xpbdBgl] });
+    const xpbdClearPipe = device.createComputePipeline({
+      label: 'ulg-mpm-xpbd-clear',
+      layout: xpbdPl,
+      compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_clear_dx' }
+    });
+    const xpbdBondsPipe = device.createComputePipeline({
+      label: 'ulg-mpm-xpbd-bonds',
+      layout: xpbdPl,
+      compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_bonds' }
+    });
+    const xpbdApplyPipe = device.createComputePipeline({
+      label: 'ulg-mpm-xpbd-apply',
+      layout: xpbdPl,
+      compute: { module: xpbdMod, entryPoint: 'mpm_xpbd_apply' }
+    });
+    const meltPl = device.createPipelineLayout({ bindGroupLayouts: [meltBgl] });
+    const meltClearPipe = device.createComputePipeline({
+      label: 'ulg-mpm-melt-clear',
+      layout: meltPl,
+      compute: { module: meltMod, entryPoint: 'mpm_clear_melt_field' }
+    });
+    const meltSplatPipe = device.createComputePipeline({
+      label: 'ulg-mpm-melt-splat',
+      layout: meltPl,
+      compute: { module: meltMod, entryPoint: 'mpm_splat_melt_field' }
+    });
+
+    mpmCache = {
+      spawnBgl, gridBgl, p2gBgl, g2pBgl, redBgl, xpbdBgl, meltBgl,
+      spawnPipe, clearGridPipe, updateGridPipe, p2gPipe, g2pPipe, redPipe,
+      xpbdClearPipe, xpbdBondsPipe, xpbdApplyPipe, meltClearPipe, meltSplatPipe,
+      spawnRigidBgl: null, spawnRigidPipe: null, spawnSubPipe: null,
+      coupleRigidBgl: null, coupleRigidPipe: null
+    };
+    UNIFIED_MPM_PIPELINE_CACHE.set(device, mpmCache);
+  }
+  const {
+    spawnBgl, gridBgl, p2gBgl, g2pBgl, redBgl, xpbdBgl, meltBgl,
+    spawnPipe, clearGridPipe, updateGridPipe, p2gPipe, g2pPipe, redPipe,
+    xpbdClearPipe, xpbdBondsPipe, xpbdApplyPipe, meltClearPipe, meltSplatPipe
+  } = mpmCache;
 
   const spawnBg = device.createBindGroup({
     layout: spawnBgl,
@@ -3102,32 +3158,38 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
   let spawnRigidPipe = null;
   let spawnSubPipe = null;
   let spawnRigidBg = null;
-  if (hasRigidMeltSpawn && spawnRigidMod) {
-    const spawnRigidBgl = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-      ]
-    });
-    const spawnRigidPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [spawnRigidBgl] });
-    spawnRigidPipe = device.createComputePipeline({
-      label: `${world.label}-mpm-spawn-rigid-pipe`,
-      layout: spawnRigidPipeLayout,
-      compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_melted_rigid' }
-    });
-    spawnSubPipe = device.createComputePipeline({
-      label: `${world.label}-mpm-spawn-sub-pipe`,
-      layout: spawnRigidPipeLayout,
-      compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_fractured_subs' }
-    });
+  if (hasRigidMeltSpawn) {
+    if (!mpmCache.spawnRigidPipe) {
+      const spawnRigidMod = device.createShaderModule({ label: 'ulg-mpm-spawn-rigid', code: MPM_SPAWN_RIGID_WGSL });
+      const spawnRigidBgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+        ]
+      });
+      const spawnRigidPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [spawnRigidBgl] });
+      mpmCache.spawnRigidBgl = spawnRigidBgl;
+      mpmCache.spawnRigidPipe = device.createComputePipeline({
+        label: 'ulg-mpm-spawn-rigid-pipe',
+        layout: spawnRigidPipeLayout,
+        compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_melted_rigid' }
+      });
+      mpmCache.spawnSubPipe = device.createComputePipeline({
+        label: 'ulg-mpm-spawn-sub-pipe',
+        layout: spawnRigidPipeLayout,
+        compute: { module: spawnRigidMod, entryPoint: 'mpm_spawn_fractured_subs' }
+      });
+    }
+    spawnRigidPipe = mpmCache.spawnRigidPipe;
+    spawnSubPipe = mpmCache.spawnSubPipe;
     spawnRigidBg = device.createBindGroup({
-      layout: spawnRigidBgl,
+      layout: mpmCache.spawnRigidBgl,
       entries: [
         { binding: 0, resource: { buffer: paramsBuf } },
         { binding: 1, resource: { buffer: world.materialBuf } },
@@ -3163,24 +3225,39 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
     coupleRigidBgEpoch = ep;
     return coupleRigidBg;
   };
-  if (hasRigidVoxelCoupling && coupleRigidMod) {
-    coupleRigidBgl = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-      ]
-    });
-    coupleRigidPipe = device.createComputePipeline({
-      label: `${world.label}-mpm-couple-rigid-pipe`,
-      layout: device.createPipelineLayout({ bindGroupLayouts: [coupleRigidBgl] }),
-      compute: { module: coupleRigidMod, entryPoint: 'mpm_couple_rigid_voxels' }
-    });
+  if (hasRigidVoxelCoupling) {
+    if (!mpmCache.coupleRigidPipe) {
+      const coupleRigidMod = device.createShaderModule({ label: 'ulg-mpm-couple-rigid', code: MPM_COUPLE_RIGID_VOXELS_WGSL });
+      const bgl = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+        ]
+      });
+      mpmCache.coupleRigidBgl = bgl;
+      mpmCache.coupleRigidPipe = device.createComputePipeline({
+        label: 'ulg-mpm-couple-rigid-pipe',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+        compute: { module: coupleRigidMod, entryPoint: 'mpm_couple_rigid_voxels' }
+      });
+    }
+    coupleRigidBgl = mpmCache.coupleRigidBgl;
+    coupleRigidPipe = mpmCache.coupleRigidPipe;
     getCoupleRigidBg();
   }
+  const hasWsMatBuf = Boolean(options.workshopMatBuf);
+  const dummyWsMatBuf = (!hasWsMatBuf && hasEmCoupling)
+    ? device.createBuffer({
+      label: `${world.label}-mpm-dummy-ws-mat`,
+      size: 192,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+    })
+    : null;
+  const effWsMatBuf = options.workshopMatBuf || dummyWsMatBuf;
   const coupleEmPipeCache = (globalThis.__ulgMpmEmCouplePipeCache ||= new WeakMap());
   let coupleEmBgl = null;
   let coupleEmPipe = null;
@@ -3200,7 +3277,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
         { binding: 3, resource: { buffer: world.mpmParticlesBuf } },
         { binding: 4, resource: { buffer: world.mpmMetaBuf } },
         { binding: 5, resource: tree ? tree.getLevelEmBinding(0) : { buffer: world.emBufA } },
-        { binding: 6, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } }
+        { binding: 6, resource: tree ? tree.getLevelSolidVoxelBinding(0) : { buffer: world.solidVoxelBuf } },
+        { binding: 7, resource: { buffer: effWsMatBuf } }
       ]
     });
     coupleEmBgEpoch = ep;
@@ -3218,7 +3296,8 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
           { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
           { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
         ]
       });
       const pipe = device.createComputePipeline({
@@ -3356,7 +3435,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
 
     paramsF32[20] = state.fluidFsiDragCd;
     paramsF32[21] = state.fluidFsiMaxAccelMs2;
-    paramsF32[22] = 0.0;
+    paramsF32[22] = state.velScaleMS;
     paramsF32[23] = 0.0;
 
     paramsF32[24] = 0.0;
@@ -3376,7 +3455,7 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
 
     paramsU32[36] = state.spawnRoleMask >>> 0;
     paramsU32[37] = state.substeps >>> 0;
-    paramsU32[38] = 0;
+    paramsU32[38] = hasWsMatBuf ? 1 : 0;
     paramsU32[39] = 0;
 
     paramsF32[40] = state.obsCylCenterX;
@@ -3653,6 +3732,9 @@ export function createUnifiedMlsMpmContinuumOperator(world, options = {}) {
       g2pBgCache.clear();
       for (const b of [paramsBuf, metricsBuf, metricsReadBuf]) {
         try { b.destroy(); } catch {}
+      }
+      if (dummyWsMatBuf) {
+        try { dummyWsMatBuf.destroy(); } catch {}
       }
     }
   });

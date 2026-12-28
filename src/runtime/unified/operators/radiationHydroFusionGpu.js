@@ -697,6 +697,8 @@ fn icf_integrate(
         var r25_ddp = 0.0;
         var r25_dt = 0.0;
         var r25_dhe3 = 0.0;
+        var r25_tt = 0.0;
+        var r25_he3he3 = 0.0;
 
         if (f_d > 1.0e-6) {
           let sv_dd = eshkol_bosch_hale_dd_m3s(t_bh, eshkol_on, &rec);
@@ -713,12 +715,22 @@ fn icf_integrate(
           let sv_dhe3 = eshkol_bosch_hale_dhe3_m3s(t_bh, eshkol_on, &rec);
           r25_dhe3 = n25_d * (n25_he3 * max(0.0, sv_dhe3) * 1.0e25);
         }
+        if (f_t > 1.0e-6 && t_bh >= 0.50) {
+          let sv_tt = eshkol_bosch_hale_tt_m3s(clamp(t_kev, 0.50, 249.0), eshkol_on, &rec);
+          r25_tt = 0.5 * n25_t * (n25_t * max(0.0, sv_tt) * 1.0e25);
+        }
+        if (f_he3 > 1.0e-6 && t_kev >= 5.0) {
+          let sv_he3he3 = eshkol_bosch_hale_he3he3_m3s(clamp(t_kev, 5.0, 399.0), eshkol_on, &rec);
+          r25_he3he3 = 0.5 * n25_he3 * (n25_he3 * max(0.0, sv_he3he3) * 1.0e25);
+        }
 
         // Exact nucleon-conserving per-substep reaction clamping (in units of 10^25 reactions / m^3)
         var dn25_ddn = r25_ddn * dt_si;
         var dn25_ddp = r25_ddp * dt_si;
         var dn25_dt = r25_dt * dt_si;
         var dn25_dhe3 = r25_dhe3 * dt_si;
+        var dn25_tt = r25_tt * dt_si;
+        var dn25_he3he3 = r25_he3he3 * dt_si;
 
         let d_cons25 = 2.0 * (dn25_ddn + dn25_ddp) + dn25_dt + dn25_dhe3;
         if (d_cons25 > 0.35 * n25_d && d_cons25 > 0.0) {
@@ -728,11 +740,17 @@ fn icf_integrate(
           dn25_dt = dn25_dt * sc;
           dn25_dhe3 = dn25_dhe3 * sc;
         }
-        if (dn25_dt > 0.50 * n25_t && dn25_dt > 0.0) {
-          dn25_dt = 0.50 * n25_t;
+        let t_cons25 = dn25_dt + 2.0 * dn25_tt;
+        if (t_cons25 > 0.50 * n25_t && t_cons25 > 0.0) {
+          let sc_t = (0.50 * n25_t) / t_cons25;
+          dn25_dt = dn25_dt * sc_t;
+          dn25_tt = dn25_tt * sc_t;
         }
-        if (dn25_dhe3 > 0.50 * n25_he3 && dn25_dhe3 > 0.0) {
-          dn25_dhe3 = 0.50 * n25_he3;
+        let he3_cons25 = dn25_dhe3 + 2.0 * dn25_he3he3;
+        if (he3_cons25 > 0.50 * n25_he3 && he3_cons25 > 0.0) {
+          let sc_h = (0.50 * n25_he3) / he3_cons25;
+          dn25_dhe3 = dn25_dhe3 * sc_h;
+          dn25_he3he3 = dn25_he3he3 * sc_h;
         }
 
         // Exact nuclear Q-values * 1e25 (J per 10^25 reactions): 1 MeV * 1e25 = 1.6021766e12 J
@@ -740,11 +758,15 @@ fn icf_integrate(
         let e_tot_vol = dn25_ddn * (3.269 * q_mev_25)
           + dn25_ddp * (4.033 * q_mev_25)
           + dn25_dt * (17.589 * q_mev_25)
-          + dn25_dhe3 * (18.353 * q_mev_25);
+          + dn25_dhe3 * (18.353 * q_mev_25)
+          + dn25_tt * (11.332 * q_mev_25)
+          + dn25_he3he3 * (12.860 * q_mev_25);
         let e_chg_vol = dn25_ddn * (0.817 * q_mev_25)
           + dn25_ddp * (4.033 * q_mev_25)
           + dn25_dt * (3.518 * q_mev_25)
-          + dn25_dhe3 * (18.353 * q_mev_25);
+          + dn25_dhe3 * (18.353 * q_mev_25)
+          + dn25_tt * (1.203 * q_mev_25)
+          + dn25_he3he3 * (12.860 * q_mev_25);
         let e_neu_vol = max(0.0, e_tot_vol - e_chg_vol);
 
       // Local charged-particle stopping fraction f_dep = rhoR / (rhoR + rhoR_alpha)
@@ -763,13 +785,13 @@ fn icf_integrate(
 
         let part_mass_si = pm.w * rho0 * (l0_m * l0_m * l0_m);
         let part_vol_si = part_mass_si / max(1e-3, rho_si);
-        neutron_rate_part = ((dn25_ddn + dn25_dt) * (part_vol_si * 1.0e25)) / dt_si;
+        neutron_rate_part = ((dn25_ddn + dn25_dt + 2.0 * dn25_tt) * (part_vol_si * 1.0e25)) / dt_si;
 
         // Conserved fuel depletion & secondary tritium / He-3 breeding (exact f32-safe units!)
         let inv_rho_si = 1.0 / max(1e-3, rho_si);
         f_d = max(0.0, f_d - (2.0 * (dn25_ddn + dn25_ddp) + dn25_dt + dn25_dhe3) * md_25 * inv_rho_si);
-        f_t = clamp(f_t + (dn25_ddp - dn25_dt) * mt_25 * inv_rho_si, 0.0, 1.0);
-        f_he3 = clamp(f_he3 + (dn25_ddn - dn25_dhe3) * mhe3_25 * inv_rho_si, 0.0, 1.0);
+        f_t = clamp(f_t + (dn25_ddp - dn25_dt - 2.0 * dn25_tt) * mt_25 * inv_rho_si, 0.0, 1.0);
+        f_he3 = clamp(f_he3 + (dn25_ddn - dn25_dhe3 - 2.0 * dn25_he3he3) * mhe3_25 * inv_rho_si, 0.0, 1.0);
       }
 
       // 5. Kramers Self-Absorbed Free-Free Bremsstrahlung Cooling (overflow-safe 10^25 m^-3 scaling!):

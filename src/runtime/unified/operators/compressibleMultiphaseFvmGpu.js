@@ -1460,6 +1460,46 @@ struct VoxelFvmEmParams {
 @group(0) @binding(3) var<storage, read> em_cells: array<UnifiedEmCell>;
 @group(0) @binding(4) var<storage, read_write> fluid_cells: array<UnifiedFluidCell>;
 
+fn fvm_cell_fus_wm3(ec: UnifiedEmCell) -> f32 {
+  if (ec.te_ti.z <= 1.0e16 || ec.te_ti.w <= 0.5) { return 0.0; }
+  let fcode = u32(round(clamp(ec.te_ti.w, 0.0, 16777215.0)));
+  let xd = f32(fcode & 127u) * 0.01;
+  let xt = f32((fcode >> 7u) & 127u) * 0.01;
+  let xh3 = f32((fcode >> 14u) & 127u) * 0.01;
+  let xpb = f32((fcode >> 21u) & 7u) / 140.0;
+  var p_wm3 = 0.0;
+  if (ec.b_psi.w > 0.0 && ec.b_psi.w < 1.0e29) {
+    let j_per_n = select(
+      select(1.170e-12, 0.908e-12, xd < 1.0e-4 && xt > 1.0e-4),
+      2.818e-12,
+      xd > 1.0e-4 && xt > 1.0e-4
+    );
+    p_wm3 = p_wm3 + ec.b_psi.w * j_per_n;
+  } else if (ec.b_psi.w < 0.0 && ec.b_psi.w > -1.0e29) {
+    p_wm3 = p_wm3 + (-ec.b_psi.w);
+  }
+  let ti_ev = ec.te_ti.y;
+  if ((xh3 > 1.0e-4 || xpb > 1.0e-4) && ti_ev > 1000.0 && ec.te_ti.z < 1.0e25) {
+    let ti_kev = ti_ev * 1.0e-3;
+    let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.001, 1.0e3);
+    let nd20 = ne20 * xd;
+    let nh320 = ne20 * xh3;
+    if (nd20 > 1.0e-5 && nh320 > 1.0e-5) {
+      let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+      p_wm3 = p_wm3 + (nd20 * nh320) * sv22_h3 * 2.93999e6;
+    }
+    if (nh320 > 1.0e-5) {
+      let sv22_h3h3 = clamp(bosch_hale_he3he3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+      p_wm3 = p_wm3 + (0.5 * nh320 * nh320) * sv22_h3h3 * 2.06040e6;
+    }
+    if (xpb > 1.0e-5 && ti_kev >= 2.0) {
+      let sv22_pb = clamp(nevins_swain_pb11_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+      p_wm3 = p_wm3 + (ne20 * ne20 * xpb) * sv22_pb * 1.39069e6;
+    }
+  }
+  return clamp(p_wm3, 0.0, 1.0e18);
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nx = grid.dims.x; let ny = grid.dims.y; let nz = grid.dims.z;
@@ -1476,7 +1516,27 @@ fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let j_mag = length(j_vec);
   let has_plasma = ec.te_ti.z > 1.0e16;
   let t_c = fc.prim.y;
-  if (!has_plasma && (t_c < 3500.0 || j_mag <= 1.0)) { return; }
+
+  // Direct fusion energy coupling from local cell and 6 face-neighbor solid/vapor fusing cores
+  var p_fus_fvm = fvm_cell_fus_wm3(ec) * 0.50;
+  let nb_dirs = array<vec3<i32>, 6>(
+    vec3<i32>(1, 0, 0), vec3<i32>(-1, 0, 0),
+    vec3<i32>(0, 1, 0), vec3<i32>(0, -1, 0),
+    vec3<i32>(0, 0, 1), vec3<i32>(0, 0, -1)
+  );
+  for (var d = 0u; d < 6u; d = d + 1u) {
+    let sx = i32(gid.x) + nb_dirs[d].x;
+    let sy = i32(gid.y) + nb_dirs[d].y;
+    let sz = i32(gid.z) + nb_dirs[d].z;
+    if (sx >= 0 && sy >= 0 && sz >= 0 && sx < i32(nx) && sy < i32(ny) && sz < i32(nz)) {
+      let nidx = (u32(sz) * ny + u32(sy)) * nx + u32(sx);
+      let nec = em_cells[nidx];
+      if (nec.te_ti.z > 1.0e16 && nec.te_ti.w > 0.5 && (vox[nidx].occ_ids.x > 0.5 || nec.b_psi.w > 0.0 || nec.te_ti.y > 1000.0)) {
+        p_fus_fvm = p_fus_fvm + fvm_cell_fus_wm3(nec) * 0.15;
+      }
+    }
+  }
+  if (!has_plasma && p_fus_fvm <= 1.0 && (t_c < 3500.0 || j_mag <= 1.0)) { return; }
 
   let dt = max(1.0e-5, vf.p1.y);
   let v_cap = max(180.0, vf.p1.w);
@@ -1498,17 +1558,24 @@ fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ke_new = 0.5 * rho * dot(u_new, u_new);
   fc.cons0 = vec4<f32>(rho, u_new * rho);
 
-  // 2. Exact Spitzer Ohmic Joule heating + ionized plasma thermal equilibration
+  // 2. Exact Spitzer Ohmic Joule heating + direct fusion deposition + ionized plasma thermal equilibration
   let eta_eff = clamp(ec.j_eta.w, 1.0e-10, 1.0);
   var dq_vol = select(0.0, min(5.0e10, eta_eff * dot(j_vec, j_vec)) * dt, j_mag > 1.0);
+  if (p_fus_fvm > 1.0) {
+    dq_vol = dq_vol + clamp(p_fus_fvm * dt, 0.0, 1.0e13);
+  }
   let eos_mode = u32(round(grid.mode_p.x));
   let rho_h2o = max(0.0, rho - fc.cons1.z - fc.cons1.w);
   let cv_loc = select(287.0 / 0.34, 717.5, eos_mode == 0u);
-  if (has_plasma && ec.te_ti.y > 1.0 && eos_mode == 0u && rho_h2o <= 1.0e-4) {
-    let t_plasma_k = clamp(ec.te_ti.y * 11604.518, 300.0, 2.0e7);
+  if (has_plasma && ec.te_ti.y > 1.0) {
+    let is_dry_air = (eos_mode == 0u && rho_h2o <= 1.0e-4);
+    let is_h2o_mode = (eos_mode == 0u && rho_h2o > 1.0e-4);
+    let t_eq_cap = select(select(4000.0, 5000.0, is_h2o_mode), 2.0e7, is_dry_air);
+    let cv_eq = select(cv_loc, 4186.0, is_h2o_mode);
+    let t_plasma_k = clamp(ec.te_ti.y * 11604.518, 300.0, t_eq_cap);
     if (t_plasma_k > t_c) {
       let e_int_cur = max(0.0, fc.cons1.x - ke_old);
-      let e_int_target = rho * cv_loc * t_plasma_k;
+      let e_int_target = rho * cv_eq * t_plasma_k;
       dq_vol = dq_vol + max(0.0, e_int_target - e_int_cur) * clamp(dt * 12.0, 0.0, 0.35);
     }
   }
@@ -1520,10 +1587,11 @@ fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
     fc.prim = vec4<f32>(prim_em.x, prim_em.y, prim_em.z, 1.0);
     fc.aux.z = max(fc.aux.z, prim_em.x);
   } else {
+    let hi_em = (has_plasma && ec.te_ti.y > 10.0) || p_fus_fvm > 1.0;
     let e_int_spec = max(2.0e4, (fc.cons1.x - ke_new) / rho);
-    let t_max_em = select(4000.0, 50000.0, has_plasma && ec.te_ti.y > 10.0);
+    let t_max_em = select(4000.0, 50000.0, hi_em);
     let t_new = clamp(e_int_spec / cv_loc, 220.0, t_max_em);
-    let p_new = clamp(rho * 287.0 * t_new, 1.0e4, select(3.5e7, 2.5e8, has_plasma && ec.te_ti.y > 10.0));
+    let p_new = clamp(rho * 287.0 * t_new, 1.0e4, select(3.5e7, 2.5e8, hi_em));
     fc.prim = vec4<f32>(p_new, t_new, fc.prim.z, 1.0);
     fc.aux.z = max(fc.aux.z, p_new);
   }
@@ -1590,27 +1658,38 @@ function createSolidVoxelFvmOperator(world, {
 } = {}) {
   const { device, grid } = world;
   const ownsReceipt = !eshkolReceiptBuf;
-  const receiptBuf = eshkolReceiptBuf || device.createBuffer({
-    label: `${world.label}-vox-fvm-eshkol-receipt`,
-    size: UNIFIED_ESHKOL_RECEIPT_BYTES,
-    usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
-  });
-  const zeroReceipt = new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS);
-  if (ownsReceipt) device.queue.writeBuffer(receiptBuf, 0, zeroReceipt);
-
-  const cachedFvmPipes = getCachedVoxelFvmPipelines(device, Boolean(world.hasEm));
-  const { bgl, stepPipe, emCoupleBgl, emCouplePipe } = cachedFvmPipes;
   const MAX_LEVEL_SLOTS = 16;
   const PARAM_STRIDE = 256;
-  const paramsBuf = device.createBuffer({
-    label: `${world.label}-vox-fvm-params`,
-    size: MAX_LEVEL_SLOTS * PARAM_STRIDE,
-    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
-  });
   const dummyBodiesBuf = bodiesBuf || world.solidNodesBuf;
+  let receiptBuf = eshkolReceiptBuf || null;
+  let gpuInit = false;
+  let bgl = null; let stepPipe = null; let emCoupleBgl = null; let emCouplePipe = null;
+  let paramsBuf = null;
   let cachedTreeEpoch = -1;
   const bgCache = new Map();
   let emCoupleBgs = null;
+  const ensureGpuInit = () => {
+    if (gpuInit) return;
+    gpuInit = true;
+    if (!receiptBuf) {
+      receiptBuf = device.createBuffer({
+        label: `${world.label}-vox-fvm-eshkol-receipt`,
+        size: UNIFIED_ESHKOL_RECEIPT_BYTES,
+        usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST
+      });
+      device.queue.writeBuffer(receiptBuf, 0, new Uint32Array(UNIFIED_ESHKOL_RECEIPT_WORDS));
+    }
+    const cachedFvmPipes = getCachedVoxelFvmPipelines(device, Boolean(world.hasEm));
+    bgl = cachedFvmPipes.bgl;
+    stepPipe = cachedFvmPipes.stepPipe;
+    emCoupleBgl = cachedFvmPipes.emCoupleBgl;
+    emCouplePipe = cachedFvmPipes.emCouplePipe;
+    paramsBuf = device.createBuffer({
+      label: `${world.label}-vox-fvm-params`,
+      size: MAX_LEVEL_SLOTS * PARAM_STRIDE,
+      usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+    });
+  };
   function getSlotBgs(slotIdx) {
     const tree = world.schroederFieldTree;
     const ep = tree ? tree.epoch : 0;
@@ -1687,6 +1766,9 @@ function createSolidVoxelFvmOperator(world, {
     _syncSlices: 1,
     _levelPlan: []
   };
+  if (state.active) {
+    ensureGpuInit();
+  }
   const pArr = new Float32Array(28);
   let disposed = false;
 
@@ -1696,7 +1778,8 @@ function createSolidVoxelFvmOperator(world, {
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(state.active && w.hasFluid && w.hasSolidVoxels),
     prepareStep(w, dtS, opts = {}) {
-      if (disposed) return;
+      if (disposed || !state.active) return;
+      ensureGpuInit();
       const safeDt = Math.max(1e-5, Number(dtS) || (1 / 60));
       const tree = w.schroederFieldTree;
       const globalLiveWave = Math.max(0, Number(opts.liveMaxWaveSpeedMs ?? state.liveMaxWaveSpeedMs) || 0);
@@ -1807,6 +1890,7 @@ function createSolidVoxelFvmOperator(world, {
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasFluid || !w.hasSolidVoxels) return null;
+      ensureGpuInit();
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
@@ -1872,8 +1956,10 @@ function createSolidVoxelFvmOperator(world, {
     dispose() {
       if (disposed) return;
       disposed = true;
-      try { paramsBuf.destroy(); } catch {}
-      if (ownsReceipt) { try { receiptBuf.destroy(); } catch {} }
+      if (gpuInit) {
+        try { paramsBuf.destroy(); } catch {}
+        if (ownsReceipt && receiptBuf) { try { receiptBuf.destroy(); } catch {} }
+      }
     }
   });
 }

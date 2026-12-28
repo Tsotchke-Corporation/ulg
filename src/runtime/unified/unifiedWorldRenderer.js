@@ -465,6 +465,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  aspect_pad: vec4<f32>,
   em_sensor: vec4<f32>, // x=log10LambdaMin, y=log10LambdaMax, z=active(0|1), w=gain (default 0 => bit-exact visible)
 };
 
@@ -693,6 +694,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  aspect_pad: vec4<f32>,
   em_sensor: vec4<f32>,
 };
 
@@ -935,6 +937,7 @@ struct RenderUniforms {
   env1: vec4<f32>,
   env2: vec4<f32>,
   extra: vec4<f32>,
+  aspect_pad: vec4<f32>,
   em_sensor: vec4<f32>,
 };
 
@@ -1675,9 +1678,15 @@ function buildSpokedWheelZVertexData(nSpokes = 14) {
 /**
  * Create the canonical direct-buffer WebGPU PBR Renderer for ANY `SpatialWorld`.
  */
-export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances = 512 } = {}) {
-  const context = canvas.getContext('webgpu');
-  const { format } = configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: true });
+export function createUnifiedWorldRenderer(device, canvas, {
+  maxRigidInstances = 512,
+  existingContext = null,
+  existingFormat = null
+} = {}) {
+  const context = existingContext || canvas.getContext('webgpu');
+  const format = (existingContext && existingFormat)
+    ? existingFormat
+    : configureCompatibleWebGpuCanvas(context, device, { preferCopySrc: true }).format;
 
   const normMod = device.createShaderModule({ label: 'unified-shell-normals', code: UNIFIED_SHELL_NORMALS_WGSL });
   const shellMod = device.createShaderModule({ label: 'unified-shell-render', code: UNIFIED_SHELL_RENDER_WGSL });
@@ -2043,6 +2052,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     rigidCount = 0,
     lightMode = false,
     mainLights = true,
+    emSensor = null,
     timeS = 0
   } = {}) {
     if (!world || canvas.width < 2 || canvas.height < 2) return;
@@ -2051,7 +2061,7 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     const { view: dView, gen: dGen } = ensureDepth(w, h);
 
     const tgt = camera.target || [0, 0, 0];
-    const dist = Math.max(1.0, Number(camera.distance) || 12.0);
+    const dist = Math.max(0.5, Number(camera.distance) || 12.0);
     const pitch = Number(camera.pitch) || 0.3;
     const yaw = Number(camera.yaw) || 0.6;
     const eye = [
@@ -2075,6 +2085,16 @@ export function createUnifiedWorldRenderer(device, canvas, { maxRigidInstances =
     uniformF32.set([ground[0], ground[1], ground[2], beamVisualRingRadiusM], 48);
     uniformF32.set([cutawayCenter[0] || 0, cutawayCenter[1] || 0, volDensityGain, 0.0], 52);
     uniformF32.set([w / Math.max(1, h), 0.0, 0.0, 0.0], 56);
+    if (emSensor && emSensor.active) {
+      uniformF32.set([
+        Number(emSensor.log10LambdaMin) || -7.0,
+        Number(emSensor.log10LambdaMax) || -6.0,
+        1.0,
+        Math.max(0.1, Number(emSensor.gain) || 1.0)
+      ], 60);
+    } else {
+      uniformF32.set([0.0, 0.0, 0.0, 1.0], 60);
+    }
     for (let p = 0; p < rigidPassCount; p += 1) {
       uniformF32[55] = p;
       device.queue.writeBuffer(uniformPassBufs[p], 0, uniformF32);

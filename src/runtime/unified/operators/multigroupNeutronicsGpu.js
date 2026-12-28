@@ -1314,7 +1314,9 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
     }
   }
 
-  let phi1 = clamp(nc.phi_p.x * amp, 0.0, 5.0e21);
+  let has_fus_n = (n_prev[idx].prec0.z > 1.0e14) || (nc.phi_p.x > 5.0e21);
+  let phi1_cap = select(5.0e21, 5.0e26, has_fus_n);
+  let phi1 = clamp(nc.phi_p.x * amp, 0.0, phi1_cap);
   let phi2 = clamp(nc.phi_p.y * amp, 0.0, 5.0e21);
   let q_fiss = xs.efiss * (xs.sf1 * phi1 + xs.sf2 * phi2);
   let prod = xs.nusf1 * phi1 + xs.nusf2 * phi2;
@@ -1418,7 +1420,9 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
                + n_curr[vn_idx(gid.x, gid.y + 1u, gid.z)].phi_p.z
                + n_curr[vn_idx(gid.x, gid.y, gid.z - 1u)].phi_p.z
                + n_curr[vn_idx(gid.x, gid.y, gid.z + 1u)].phi_p.z;
-  let q_n_dep = xs.ss12 * 1.6e-13 * nc.phi_p.x + xs.sa2 * 8.0e-13 * nc.phi_p.y;
+  let has_fus_n_h = (nc.prec0.z > 1.0e14) || (nc.phi_p.x > 5.0e21);
+  let e_slow_j = select(1.6e-13, 1.4e-12, has_fus_n_h);
+  let q_n_dep = xs.ss12 * e_slow_j * nc.phi_p.x + xs.sa2 * 8.0e-13 * nc.phi_p.y;
   let q_gamma_adj = 0.15 * (q_fiss + nb_q_sum * (1.0 / 6.0));
   // First-principles NIST XCOM Compton prompt-gamma energy absorption (mu_en/rho ~ 0.0026 m^2/kg * rho_solid * fv)
   // driven by live 3D fast-group flux phi1 (~2.9 MeV prompt gamma per fast fission neutron = 4.6e-13 J)
@@ -1436,11 +1440,14 @@ fn voxel_neutronics_commit_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (q_rad_vol + q_vapor_fireball > 10.0) {
     if (vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
-      // Non-fissile adjacent solid absorbs gamma & neutron radiation heat directly
-      if (xs.sf1 + xs.sf2 <= 1.0e-4) {
-        let bi_s = u32(round(vc.occ_ids.y));
-        if (bi_s < bcnt) {
-          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol * time_scale_s, 0.0, 5.0e9 * max(1.0, time_scale_s)));
+      let bi_s = u32(round(vc.occ_ids.y));
+      if (bi_s < bcnt) {
+        if (xs.sf1 + xs.sf2 <= 1.0e-4) {
+          // Non-fissile solid absorbs fast-neutron recoil/capture & Compton gamma radiation heat directly
+          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_rad_vol * dvol * time_scale_s, 0.0, 5.0e11 * max(1.0, time_scale_s)));
+        } else if (has_fus_n_h && q_n_dep > 10.0) {
+          // Fissile solid also absorbs elastic slowing-down & capture heating from fusion/fast neutron bursts
+          vn_atomic_add_f32(&wrenches[bi_s * 8u + 6u], clamp(q_n_dep * dvol * time_scale_s, 0.0, 5.0e11 * max(1.0, time_scale_s)));
         }
       }
     } else if (fc.prim.w > 0.5) {
@@ -1529,13 +1536,25 @@ function createSolidVoxelNeutronicsOperator(world, {
   active = true
 } = {}) {
   const { device, grid } = world;
-  const { bgl, sorPipe, keffPipe, kineticsPipe, commitPipe } = getCachedVoxelNeutronicsPipelines(device);
   const MAX_LEVEL_SLOTS = 16;
   const PARAM_STRIDE = 256;
-  const pRedBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p0`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
-  const pBlkBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p1`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  let gpuInit = false;
+  let bgl = null; let sorPipe = null; let keffPipe = null; let kineticsPipe = null; let commitPipe = null;
+  let pRedBuf = null; let pBlkBuf = null;
   let cachedTreeEpoch = -1;
   const bgCache = new Map();
+  const ensureGpuInit = () => {
+    if (gpuInit) return;
+    gpuInit = true;
+    const pipes = getCachedVoxelNeutronicsPipelines(device);
+    bgl = pipes.bgl;
+    sorPipe = pipes.sorPipe;
+    keffPipe = pipes.keffPipe;
+    kineticsPipe = pipes.kineticsPipe;
+    commitPipe = pipes.commitPipe;
+    pRedBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p0`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+    pBlkBuf = device.createBuffer({ label: `${world.label}-vox-nuc-p1`, size: MAX_LEVEL_SLOTS * PARAM_STRIDE, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  };
   function getSlotBg(slotIdx, fPing, colorBit) {
     const tree = world.schroederFieldTree;
     const ep = tree ? tree.epoch : 0;
@@ -1580,6 +1599,9 @@ function createSolidVoxelNeutronicsOperator(world, {
     timeScaleS: safeInitTimeScaleS,
     active: Boolean(active)
   };
+  if (state.active) {
+    ensureGpuInit();
+  }
   const pRed = new Float32Array(16);
   const pBlk = new Float32Array(16);
   let disposed = false;
@@ -1590,7 +1612,8 @@ function createSolidVoxelNeutronicsOperator(world, {
     spatialAuthority: LAW_SPATIAL_AUTHORITIES.CANONICAL_SS_EPOCH,
     isActive: (w) => Boolean(state.active && w.hasNeutrons && w.hasSolidVoxels),
     prepareStep(w, dtS) {
-      if (disposed) return;
+      if (disposed || !state.active) return;
+      ensureGpuInit();
       const safeDt = Math.max(1e-4, Number(dtS) || 1e-3);
       const effChartScaleM = (Number.isFinite(Number(w?.chartScaleM)) && Number(w.chartScaleM) > 0)
         ? Number(w.chartScaleM)
@@ -1622,6 +1645,7 @@ function createSolidVoxelNeutronicsOperator(world, {
     },
     encodeStep(encoder, w) {
       if (disposed || !state.active || !w.hasNeutrons || !w.hasSolidVoxels) return null;
+      ensureGpuInit();
       const wgX = Math.ceil(grid.nx / 4);
       const wgY = Math.ceil(grid.ny / 4);
       const wgZ = Math.ceil(grid.nz / 4);
@@ -1712,7 +1736,9 @@ function createSolidVoxelNeutronicsOperator(world, {
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const b of [pRedBuf, pBlkBuf]) { try { b.destroy(); } catch {} }
+      if (gpuInit) {
+        for (const b of [pRedBuf, pBlkBuf]) { try { b.destroy(); } catch {} }
+      }
     }
   });
 }

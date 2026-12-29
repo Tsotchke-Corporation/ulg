@@ -74,6 +74,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     await page.evaluate(() => { window.__ulgWorkshop.setSimDt(0.002); });
     await page.click('#btn-save-tpl');
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop.getActiveTemplateId()), { timeout: 5_000 });
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
     const savedInfo = await page.evaluate(() => ({
       tplId: window.__ulgWorkshop.getActiveTemplateId(),
       dt: window.__ulgWorkshop.getSimDt(),
@@ -86,6 +87,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     // Reload bare workshop.html (no query params!) -> must auto-restore saved template!
     await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
     const reloadedTpl = await page.evaluate(() => ({
       tplId: window.__ulgWorkshop.getActiveTemplateId(),
       name: window.__ulgWorkshop.getAssembly().name,
@@ -98,6 +100,94 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     assert.equal(reloadedTpl.count, 4);
     assert.ok(Math.abs(reloadedTpl.dt - 0.002) < 0.0005, `Expected saved dt=0.002 restored, got ${reloadedTpl.dt}`);
     assert.equal(reloadedTpl.activeBadge, true);
+
+    // 2a. Update existing template while localStorage.setItem throws QuotaExceededError -> bare reload recovers UPDATED copy (incl. 5e8 K tempK)!
+    await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      asm.parts.push({ id: 'hot-plasma', name: 'Hot Core', shape: 'Sphere', material: 'H', isotope: 'H-2', pos: [0.8, 0.2, 0], scale: [0.08, 0.08, 0.08], tempK: 5e8 });
+      window.__ulgWorkshop.loadAssembly(asm, { activeTemplateId: window.__ulgWorkshop.getActiveTemplateId() });
+      window.__origLsSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItemBlocked(k, v) {
+        if (this === window.localStorage) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        return window.__origLsSetItem.call(this, k, v);
+      };
+    });
+    await page.fill('#inp-tpl-name', 'E2E Reload Rig');
+    await page.click('#btn-save-tpl');
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
+    const quotaToast = await page.evaluate(() => document.getElementById('toast-msg')?.textContent || '');
+    assert.ok(quotaToast.includes('IndexedDB'), `Expected IndexedDB fallback toast under quota block, got: ${quotaToast}`);
+
+    await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
+    await page.waitForFunction(() => window.__ulgWorkshop.getAssembly().parts.length === 5, { timeout: 10_000 });
+    const quotaReloaded = await page.evaluate(() => {
+      const asm = window.__ulgWorkshop.getAssembly();
+      return {
+        tplId: window.__ulgWorkshop.getActiveTemplateId(),
+        count: asm.parts.length,
+        hotTempK: asm.parts.find((p) => p.id === 'hot-plasma')?.tempK || 0
+      };
+    });
+    assert.equal(quotaReloaded.tplId, savedInfo.tplId);
+    assert.equal(quotaReloaded.count, 5);
+    assert.equal(quotaReloaded.hotTempK, 5e8, '500 MK plasma tempK must survive save + IDB reload without 180 MK cap');
+
+    // 2b. Delete saved template while localStorage is quota-blocked -> bare reload must NOT resurrect it!
+    await page.evaluate(() => {
+      const orig = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItemBlocked(k, v) {
+        if (this === window.localStorage) {
+          const err = new Error('QuotaExceededError');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        return orig.call(this, k, v);
+      };
+    });
+    await page.click(`#tpl-list [data-tpl-act="del"][data-tpl-id="${savedInfo.tplId}"]`);
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
+    await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
+    const afterDel = await page.evaluate((deletedId) => ({
+      activeId: window.__ulgWorkshop.getActiveTemplateId(),
+      stillPresent: (window.__ulgWorkshop.getSavedTemplates?.() || []).some((t) => t.id === deletedId)
+    }), savedInfo.tplId);
+    assert.equal(afterDel.stillPresent, false, 'Deleted template must never resurrect after quota-blocked reload');
+    assert.equal(afterDel.activeId, null);
+
+    // 2c. Large u235-critical-drop save while zoomed out to 15 km -> no workingScaleM pollution + instant reload survives!
+    await page.selectOption('#sel-preset', 'u235-critical-drop');
+    await page.click('#btn-load-preset');
+    await page.waitForFunction(() => window.__ulgWorkshop.getAssembly().id === 'u235-critical-drop', { timeout: 10_000 });
+    const critPartsBefore = await page.evaluate(() => {
+      window.__ulgWorkshop.setCamera({ distance: 15000 });
+      return window.__ulgWorkshop.getAssembly().parts.length;
+    });
+    await page.fill('#inp-tpl-name', 'E2E Crit Copy');
+    await page.click('#btn-save-tpl');
+    // Immediate reload right after click (before awaiting flushTemplateStorage!) to prove sync local commit
+    await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
+    const critReloaded = await page.evaluate(() => ({
+      name: window.__ulgWorkshop.getAssembly().name,
+      count: window.__ulgWorkshop.getAssembly().parts.length,
+      workingScaleM: window.__ulgWorkshop.getAssembly().workingScaleM ?? null,
+      tplId: window.__ulgWorkshop.getActiveTemplateId()
+    }));
+    assert.equal(critReloaded.name, 'E2E Crit Copy');
+    assert.equal(critReloaded.count, critPartsBefore);
+    assert.equal(critReloaded.workingScaleM, null, 'Zooming out on an L=0 assembly must not pollute saved workingScaleM');
+    // Clean up temporary template
+    await page.click(`#tpl-list [data-tpl-act="del"][data-tpl-id="${critReloaded.tplId}"]`);
+    await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
 
     // Switch back to standard preset -> bare reload must NOT snap back to old template
     await page.selectOption('#sel-preset', 'gear-bearing-bench');

@@ -47,6 +47,7 @@ import {
   ULG_WORKSHOP_CLIPBOARD_SCHEMA,
   ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY,
   ULG_WORKSHOP_TEMPLATE_STORAGE_KEY,
+  ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY,
   WORKSHOP_ENVIRONMENTS,
   WORKSHOP_MAX_HALF_EXTENT_M,
   WORKSHOP_MAX_POS_M,
@@ -54,9 +55,11 @@ import {
   WORKSHOP_SHAPE_LIST,
   buildWorkshopPresets,
   clearActiveWorkshopTemplateSelection,
+  clearActiveWorkshopTemplateSelectionDurable,
   compileWorkshopAssembly,
   computePartGasCloudJeansPhysics,
   deleteTemplateDurableWithStatus,
+  deleteTemplateFromStorageWithStatus,
   dropTemplateIntoAssembly,
   eulerDegToQuat,
   finiteNumOpt,
@@ -64,6 +67,7 @@ import {
   inspectWorkshopFullLawGraph,
   instantiateClipboardWorkshopParts,
   loadActiveWorkshopTemplateSelection,
+  loadActiveWorkshopTemplateSelectionFromIdb,
   loadSavedTemplates,
   loadSavedTemplatesDurable,
   normalizeWorkshopAssembly,
@@ -78,9 +82,12 @@ import {
   resolveBootWorkshopTemplate,
   resolveWorkshopEnvironmentSettings,
   saveActiveWorkshopTemplateSelection,
+  saveActiveWorkshopTemplateSelectionDurable,
   saveTemplateDurableWithStatus,
+  saveTemplateToStorageWithStatus,
   serializeWorkshopAssemblyJson,
-  serializeWorkshopPartsClipboard
+  serializeWorkshopPartsClipboard,
+  validateWorkshopAssemblyBounds
 } from '../runtime/unified/workshopAssemblyCompiler.js';
 import {
   WORKSHOP_CAMERA_ABS_MAX_DIST,
@@ -628,6 +635,18 @@ export async function mountUlgWorkshopDemo() {
     storedActiveTemplateId: loadActiveWorkshopTemplateSelection()
   });
   let activeTemplateId = bootTpl.templateId;
+  let pendingBootTemplateId = bootTpl.pendingIdbTemplateId;
+  let bootIdbHydrated = false;
+  const bootLoadedTemplateSnapshotJson = bootTpl.template
+    ? JSON.stringify(normalizeWorkshopAssembly(bootTpl.template))
+    : null;
+  const bootLoadedSavedAtMs = Number(bootTpl.template?.savedAtMs) || 0;
+  let tplOpChain = Promise.resolve();
+  function enqueueTemplateOp(fn) {
+    const next = tplOpChain.then(fn, fn);
+    tplOpChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
   const bootAssemblyEpoch = assemblyEpoch;
 
   function loadPartsClipboardFromStorage() {
@@ -1187,12 +1206,6 @@ export async function mountUlgWorkshopDemo() {
     syncClipboardButtonsUi();
   }
 
-  function syncClipboardButtonsUi() {
-    const hasSel = multiSelected.size > 0 || (selectedIdx >= 0 && selectedIdx < assembly.parts.length);
-    if (btnCopyPart) btnCopyPart.disabled = !hasSel;
-    if (btnPastePart) btnPastePart.disabled = !(partsClipboard && Array.isArray(partsClipboard.parts) && partsClipboard.parts.length > 0);
-  }
-
   function scheduleScaleUrlSync() {
     if (scaleUrlSyncTimer) clearTimeout(scaleUrlSyncTimer);
     scaleUrlSyncTimer = setTimeout(() => {
@@ -1255,10 +1268,13 @@ export async function mountUlgWorkshopDemo() {
 
   function syncBrowserUrl({ presetId = undefined, templateId = undefined, empty = undefined, sim = undefined } = {}) {
     if (suppressUrlSync) return;
-    const isEmpty = empty !== undefined ? Boolean(empty) : (assembly.parts.length === 0);
+    const preservedPendingTplId = (templateId === undefined && presetId === undefined && !activeTemplateId && pendingBootTemplateId && !bootIdbHydrated)
+      ? pendingBootTemplateId
+      : null;
     const resolvedTemplateId = templateId !== undefined
       ? templateId
-      : ((presetId === null || presetId === undefined) && !isEmpty ? activeTemplateId : null);
+      : (preservedPendingTplId || ((presetId === null || presetId === undefined) && (activeTemplateId || assembly.parts.length > 0) ? activeTemplateId : null));
+    const isEmpty = empty !== undefined ? Boolean(empty) : (!resolvedTemplateId && assembly.parts.length === 0);
     const activePresetId = resolvedTemplateId
       ? null
       : (presetId !== undefined
@@ -2634,19 +2650,35 @@ export async function mountUlgWorkshopDemo() {
       showToast(`Dropped "${tpl.name}" into scene (+${tpl.parts.length} parts)`);
     } else if (act === 'del') {
       const reqEpoch = ++tplMutationEpoch;
-      void deleteTemplateDurableWithStatus(tplId, undefined, tplStorageHealthy ? null : savedTemplates).then(({ templates, persisted }) => {
-        if (disposed || reqEpoch !== tplMutationEpoch) return;
-        savedTemplates = templates;
-        tplStorageHealthy = persisted;
+      try {
+        const syncDel = deleteTemplateFromStorageWithStatus(tplId, undefined, savedTemplates);
+        savedTemplates = syncDel.templates;
+        tplStorageHealthy = syncDel.persisted;
         if (activeTemplateId === tplId) {
           activeTemplateId = null;
+          pendingBootTemplateId = null;
           clearActiveWorkshopTemplateSelection();
           syncBrowserUrl({ templateId: null });
+          void enqueueTemplateOp(() => clearActiveWorkshopTemplateSelectionDurable());
         }
         renderTemplateList();
-        showToast(persisted
-          ? 'Deleted saved template'
-          : 'Deleted template in session only (browser storage unavailable or full)');
+      } catch (err) {
+        showToast(`Delete failed: ${err?.message || err}`, 4500);
+        return;
+      }
+      void enqueueTemplateOp(async () => {
+        try {
+          const { templates, persisted } = await deleteTemplateDurableWithStatus(tplId, undefined, tplStorageHealthy ? null : savedTemplates);
+          if (disposed || reqEpoch !== tplMutationEpoch) return;
+          savedTemplates = templates;
+          tplStorageHealthy = persisted;
+          renderTemplateList();
+          showToast(persisted
+            ? 'Deleted saved template'
+            : 'Deleted template in session only (browser storage unavailable or full)');
+        } catch (err) {
+          if (!disposed) showToast(`Delete failed: ${err?.message || err}`, 4500);
+        }
       });
     }
   }, { signal: sig });
@@ -2910,10 +2942,15 @@ export async function mountUlgWorkshopDemo() {
     const isKnownPreset = presets.some((p) => p.id === assembly.id);
     if (typeof nextTplId === 'string' && nextTplId.trim()) {
       activeTemplateId = nextTplId.trim();
+      pendingBootTemplateId = null;
       saveActiveWorkshopTemplateSelection(activeTemplateId);
+      const persistTplId = activeTemplateId;
+      void enqueueTemplateOp(() => saveActiveWorkshopTemplateSelectionDurable(persistTplId));
     } else if (nextTplId === null || isKnownPreset || candidate.parts.length === 0) {
       activeTemplateId = null;
+      pendingBootTemplateId = null;
       clearActiveWorkshopTemplateSelection();
+      void enqueueTemplateOp(() => clearActiveWorkshopTemplateSelectionDurable());
     }
     if (isKnownPreset) selPreset.value = assembly.id;
     selEnv.value = assembly.environment;
@@ -4665,11 +4702,15 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   btnCopyPresetLink?.addEventListener('click', async () => {
-    const targetPresetId = presets.some((p) => p.id === selPreset?.value)
-      ? selPreset.value
-      : (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id);
+    const useActiveTpl = Boolean(activeTemplateId && assembly.id === activeTemplateId);
+    const targetPresetId = useActiveTpl
+      ? null
+      : (presets.some((p) => p.id === selPreset?.value)
+        ? selPreset.value
+        : (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id));
     const shareUrl = buildWorkshopPresetUrl(window.location.href, {
       presetId: targetPresetId,
+      templateId: useActiveTpl ? activeTemplateId : null,
       empty: false,
       sim: mode === 'simulate',
       dtSec: simDtSec
@@ -4677,7 +4718,9 @@ export async function mountUlgWorkshopDemo() {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
-        showToast(`Copied link: ?preset=${targetPresetId}${mode === 'simulate' ? '&sim=true' : ''}`);
+        showToast(useActiveTpl
+          ? `Copied link: ?template=${activeTemplateId}${mode === 'simulate' ? '&sim=true' : ''}`
+          : `Copied link: ?preset=${targetPresetId}${mode === 'simulate' ? '&sim=true' : ''}`);
       } else {
         showToast(shareUrl, 4000);
       }
@@ -5215,41 +5258,106 @@ export async function mountUlgWorkshopDemo() {
     }, { signal: sig });
   }
 
-  btnSaveTpl.addEventListener('click', async () => {
-    flushActiveInspectorEdit();
-    const title = inpTplName.value.trim() || assembly.name || 'Saved Assembly';
-    const titleKey = title.toLowerCase();
-    const existingByName = savedTemplates.find((t) => String(t.name || '').trim().toLowerCase() === titleKey);
-    const tplId = existingByName
-      ? existingByName.id
-      : `tpl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${partSeq++}-${Date.now().toString(36).slice(-4)}`;
-    const snapshot = {
-      ...assembly,
-      id: tplId,
-      name: title,
-      ...(Math.abs(Math.log10(clampWorkshopScaleM(workingScaleM))) > 0.05 ? { workingScaleM: clampWorkshopScaleM(workingScaleM) } : {}),
-      ...(userPinnedDt && Number.isFinite(simDtSec) && simDtSec > 0 ? { simDtSec } : {})
-    };
-    const reqEpoch = ++tplMutationEpoch;
-    const { templates, persisted, localPersisted, idbPersisted } = await saveTemplateDurableWithStatus(
-      snapshot,
-      undefined,
-      tplStorageHealthy ? null : savedTemplates
-    );
-    if (disposed || reqEpoch !== tplMutationEpoch) return;
-    savedTemplates = templates;
-    tplStorageHealthy = persisted;
-    assembly.id = tplId;
-    assembly.name = title;
-    activeTemplateId = tplId;
-    saveActiveWorkshopTemplateSelection(tplId);
-    renderTemplateList();
-    syncBrowserUrl({ templateId: tplId });
-    const verb = existingByName ? 'Updated' : 'Saved';
-    const backendSuffix = (!localPersisted && idbPersisted) ? ' · IndexedDB' : '';
-    showToast(persisted
-      ? `${verb} template "${title}" (${assembly.parts.length} parts${backendSuffix})`
-      : `Saved "${title}" in session only (browser storage unavailable or full)`);
+  function buildCleanAssemblySnapshot(overrides = {}) {
+    const snapshot = { ...assembly, ...overrides };
+    delete snapshot.workingScaleM;
+    delete snapshot.simDtSec;
+    const hasExplicitScale = assembly.workingScaleM != null
+      || assembly.parts.length === 0
+      || compiledPreview?.scaleChart?.isIdentityChart === false;
+    const clampedScale = clampWorkshopScaleM(workingScaleM);
+    if (hasExplicitScale && Math.abs(Math.log10(clampedScale)) > 0.05) {
+      snapshot.workingScaleM = clampedScale;
+    }
+    if (userPinnedDt && Number.isFinite(simDtSec) && simDtSec > 0) {
+      snapshot.simDtSec = simDtSec;
+    }
+    return snapshot;
+  }
+
+  inpTplName?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      btnSaveTpl?.click();
+    }
+  }, { signal: sig });
+
+  btnSaveTpl.addEventListener('click', () => {
+    try {
+      flushActiveInspectorEdit();
+      const title = String(inpTplName.value || '').trim().slice(0, 80).trim()
+        || String(assembly.name || '').trim().slice(0, 80).trim()
+        || 'Saved Assembly';
+      const titleKey = title.toLowerCase();
+      const activeMatch = activeTemplateId
+        ? savedTemplates.find((t) => t.id === activeTemplateId && String(t.name || '').trim().slice(0, 80).trim().toLowerCase() === titleKey)
+        : null;
+      const existingByName = activeMatch
+        || savedTemplates.find((t) => String(t.name || '').trim().slice(0, 80).trim().toLowerCase() === titleKey)
+        || null;
+      const tplId = existingByName
+        ? existingByName.id
+        : `tpl-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${partSeq++}-${Date.now().toString(36).slice(-4)}`;
+      const maxExistingTs = savedTemplates.reduce((m, t) => Math.max(m, Number(t?.savedAtMs) || 0), 0);
+      const snapshot = buildCleanAssemblySnapshot({
+        id: tplId,
+        name: title,
+        savedAtMs: Math.max(Date.now(), maxExistingTs + 1)
+      });
+      const bounds = validateWorkshopAssemblyBounds(snapshot);
+      if (!bounds.ok) {
+        showToast(`Cannot save "${title}": ${bounds.error}`, 4500);
+        return;
+      }
+      // Synchronous local commit FIRST so an immediate page reload never loses the save
+      const syncRes = saveTemplateToStorageWithStatus(snapshot, undefined, savedTemplates);
+      if (!syncRes.ok) {
+        showToast(`Cannot save "${title}": ${syncRes.error}`, 4500);
+        return;
+      }
+      const reqEpoch = ++tplMutationEpoch;
+      savedTemplates = syncRes.templates;
+      tplStorageHealthy = syncRes.persisted;
+      assembly.id = tplId;
+      assembly.name = title;
+      if (snapshot.workingScaleM != null) assembly.workingScaleM = snapshot.workingScaleM;
+      else delete assembly.workingScaleM;
+      if (snapshot.simDtSec != null) assembly.simDtSec = snapshot.simDtSec;
+      else delete assembly.simDtSec;
+      inpTplName.value = title;
+      activeTemplateId = tplId;
+      pendingBootTemplateId = null;
+      saveActiveWorkshopTemplateSelection(tplId);
+      renderTemplateList();
+      syncBrowserUrl({ templateId: tplId });
+      const verb = existingByName ? 'Updated' : 'Saved';
+      const savedCopy = syncRes.savedTemplate;
+      const partCount = assembly.parts.length;
+      void enqueueTemplateOp(async () => {
+        try {
+          const durableRes = await saveTemplateDurableWithStatus(savedCopy, undefined, tplStorageHealthy ? null : savedTemplates);
+          await saveActiveWorkshopTemplateSelectionDurable(tplId);
+          if (disposed || reqEpoch !== tplMutationEpoch) return;
+          if (!durableRes.ok) {
+            showToast(`Cannot save "${title}": ${durableRes.error}`, 4500);
+            return;
+          }
+          savedTemplates = durableRes.templates;
+          tplStorageHealthy = durableRes.persisted;
+          renderTemplateList();
+          const backendSuffix = (!durableRes.localPersisted && durableRes.idbPersisted)
+            ? ' · IndexedDB'
+            : (durableRes.partialLocalPersisted ? ' · IndexedDB+Local' : '');
+          showToast(durableRes.persisted
+            ? `${verb} template "${title}" (${partCount} parts${backendSuffix})`
+            : `Saved "${title}" in session only (browser storage unavailable or full)`);
+        } catch (err) {
+          if (!disposed) showToast(`Save failed: ${err?.message || err}`, 4500);
+        }
+      });
+    } catch (err) {
+      showToast(`Save failed: ${err?.message || err}`, 4500);
+    }
   }, { signal: sig });
 
   // ---- Full 19-Family Universal Law Graph Window, In-Volume Scale Labs (Same Viewport!), & PeerCompute Multiplayer ----
@@ -5614,7 +5722,7 @@ export async function mountUlgWorkshopDemo() {
   btnExportJson.addEventListener('click', () => {
     flushActiveInspectorEdit();
     lastJsonTrigger = btnExportJson;
-    txtJsonIo.value = serializeWorkshopAssemblyJson(assembly);
+    txtJsonIo.value = serializeWorkshopAssemblyJson(buildCleanAssemblySnapshot());
     txtJsonIo.readOnly = true;
     btnApplyImport?.classList.add('hidden');
     jsonIoBox?.classList.remove('hidden');
@@ -6481,32 +6589,53 @@ export async function mountUlgWorkshopDemo() {
   renderPartsList();
   syncInspectorFromSelection();
   renderTemplateList();
-  // Hydrate durable IndexedDB template backup asynchronously (recovers templates even if origin localStorage was full)
+  // Hydrate durable IndexedDB template backup asynchronously (recovers templates & newer updates even if origin localStorage was full)
   const bootTplEpoch = tplMutationEpoch;
-  void loadSavedTemplatesDurable().then((durableTemplates) => {
-    if (disposed || bootTplEpoch !== tplMutationEpoch || !Array.isArray(durableTemplates)) return;
-    if (durableTemplates.length !== savedTemplates.length || durableTemplates.some((t, i) => t.id !== savedTemplates[i]?.id)) {
+  void enqueueTemplateOp(async () => {
+    const [durableTemplates, idbActiveId] = await Promise.all([
+      loadSavedTemplatesDurable(),
+      loadActiveWorkshopTemplateSelectionFromIdb()
+    ]);
+    const wasPendingId = pendingBootTemplateId;
+    bootIdbHydrated = true;
+    pendingBootTemplateId = null;
+    if (disposed || !Array.isArray(durableTemplates)) return;
+    if (bootTplEpoch === tplMutationEpoch && JSON.stringify(durableTemplates) !== JSON.stringify(savedTemplates)) {
       savedTemplates = durableTemplates;
       renderTemplateList();
     }
-    if (bootTpl.pendingIdbTemplateId && assemblyEpoch === bootAssemblyEpoch) {
-      const foundIdb = durableTemplates.find((t) => t.id === bootTpl.pendingIdbTemplateId);
+    if (bootTplEpoch === tplMutationEpoch && assemblyEpoch === bootAssemblyEpoch) {
+      const targetId = wasPendingId
+        || activeTemplateId
+        || ((!urlOpts.startEmpty && !urlOpts.hasExplicitPreset && !urlOpts.hasExplicitTemplate && idbActiveId) ? idbActiveId : null);
+      const foundIdb = targetId ? durableTemplates.find((t) => t.id === targetId) : null;
       if (foundIdb) {
-        try {
-          loadAssembly(foundIdb, { activeTemplateId: foundIdb.id, preserveSimParam: Boolean(urlOpts.autoStartSim) });
-          if (urlOpts.hasCustomScale) {
-            setWorkingScaleM(urlOpts.workingScaleM, { focusCamera: true, syncUrl: false });
+        const shouldUpgrade = Boolean(wasPendingId)
+          || !activeTemplateId
+          || (Number(foundIdb.savedAtMs) || 0) > bootLoadedSavedAtMs
+          || (bootLoadedTemplateSnapshotJson !== null && JSON.stringify(normalizeWorkshopAssembly(foundIdb)) !== bootLoadedTemplateSnapshotJson);
+        if (shouldUpgrade) {
+          try {
+            loadAssembly(foundIdb, { activeTemplateId: foundIdb.id, preserveSimParam: Boolean(urlOpts.autoStartSim) });
+            if (urlOpts.hasCustomScale) {
+              setWorkingScaleM(urlOpts.workingScaleM, { focusCamera: true, syncUrl: false });
+            }
+            if (urlOpts.hasCustomDt) {
+              setSimDt(urlOpts.simDtSec, { syncUrl: false, pin: true });
+            }
+            syncBrowserUrl({ templateId: foundIdb.id, sim: Boolean(urlOpts.autoStartSim && foundIdb.parts.length > 0) });
+            if (urlOpts.autoStartSim && foundIdb.parts.length > 0 && mode !== 'simulate') {
+              setMode('simulate');
+            }
+            showToast(`Restored template "${foundIdb.name}"`);
+          } catch (err) {
+            showToast(`Cannot restore template "${foundIdb.name}": ${err?.message || err}`);
           }
-          if (urlOpts.hasCustomDt) {
-            setSimDt(urlOpts.simDtSec, { syncUrl: false, pin: true });
-          }
-          syncBrowserUrl({ templateId: foundIdb.id, sim: Boolean(urlOpts.autoStartSim && foundIdb.parts.length > 0) });
-          if (urlOpts.autoStartSim && foundIdb.parts.length > 0 && mode !== 'simulate') {
-            setMode('simulate');
-          }
-          showToast(`Restored template "${foundIdb.name}"`);
-        } catch (err) {
-          showToast(`Cannot restore template "${foundIdb.name}": ${err?.message || err}`);
+        }
+      } else if (wasPendingId) {
+        syncBrowserUrl({});
+        if (urlOpts.autoStartSim && assembly.parts.length > 0 && mode !== 'simulate') {
+          setMode('simulate');
         }
       }
     }
@@ -6526,9 +6655,14 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
   window.addEventListener('storage', (ev) => {
     if (disposed) return;
-    if (ev.key === ULG_WORKSHOP_TEMPLATE_STORAGE_KEY || ev.key === null) {
-      savedTemplates = loadSavedTemplates();
-      renderTemplateList();
+    if (ev.key === ULG_WORKSHOP_TEMPLATE_STORAGE_KEY || ev.key === ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY || ev.key === null) {
+      const reqEpoch = tplMutationEpoch;
+      void enqueueTemplateOp(async () => {
+        const durableTemplates = await loadSavedTemplatesDurable();
+        if (disposed || reqEpoch !== tplMutationEpoch || !Array.isArray(durableTemplates)) return;
+        savedTemplates = durableTemplates;
+        renderTemplateList();
+      });
     }
     if (ev.key === ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY || ev.key === null) {
       partsClipboard = loadPartsClipboardFromStorage();
@@ -6577,7 +6711,7 @@ export async function mountUlgWorkshopDemo() {
       initialAssembly: assembly
     });
   }
-  if (urlOpts.autoStartSim && assembly.parts.length > 0) {
+  if (urlOpts.autoStartSim && assembly.parts.length > 0 && !pendingBootTemplateId) {
     setMode('simulate');
   } else {
     setTimeout(() => {
@@ -7064,6 +7198,8 @@ export async function mountUlgWorkshopDemo() {
     focusCameraOnWorkingScale,
     loadAssembly,
     getActiveTemplateId: () => activeTemplateId,
+    getSavedTemplates: () => savedTemplates.map((t) => normalizeWorkshopAssembly(t)),
+    flushTemplateStorage: () => tplOpChain,
     loadTemplate: (id) => {
       const t = savedTemplates.find((x) => x.id === id);
       if (!t) return false;

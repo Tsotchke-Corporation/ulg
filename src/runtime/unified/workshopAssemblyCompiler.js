@@ -49,6 +49,10 @@ export const ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY = 'ulg_workshop_parts_clipboard_
 export const ULG_WORKSHOP_TEMPLATE_IDB_NAME = 'ulg_workshop_templates_idb_v1';
 export const ULG_WORKSHOP_TEMPLATE_IDB_STORE = 'kv';
 export const ULG_WORKSHOP_TEMPLATE_IDB_KEY = 'templates';
+export const ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY = 'ulg_workshop_template_tombstones_v1';
+export const ULG_WORKSHOP_TEMPLATE_TOMBSTONES_IDB_KEY = 'tombstones';
+export const ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY = 'active_template_id';
+export const MAX_WORKSHOP_TEMPLATE_TOMBSTONES = 64;
 export const ULG_WORKSHOP_REBUILDABLE_CACHE_KEYS = Object.freeze([
   'peercompute.ulg.sph-static-table-cache.v1',
   'peercompute.ulg.sph-cold-start-cache.v1',
@@ -557,7 +561,7 @@ export function normalizeWorkshopPrimitive(rawIn = {}, index = 0) {
     teeth: Math.max(6, Math.min(24, Math.round(finiteNum(raw.teeth, 12)))),
     weldGroupId,
     isStatic: Boolean(raw.isStatic),
-    tempK: clamp(finiteNum(raw.tempK, 300), 1.8, 180000000),
+    tempK: clamp(finiteNum(raw.tempK, 300), 1.8, 3e9),
     initVel: [
       clamp(finiteNum(iv[0], 0), -WORKSHOP_MAX_INIT_VEL_MS, WORKSHOP_MAX_INIT_VEL_MS),
       clamp(finiteNum(iv[1], 0), -WORKSHOP_MAX_INIT_VEL_MS, WORKSHOP_MAX_INIT_VEL_MS),
@@ -754,6 +758,7 @@ export function normalizeWorkshopAssembly(rawIn = {}) {
   const workingScaleM = (rawScale !== null && rawScale > 0) ? clampWorkshopScaleM(rawScale) : null;
   const rawDt = finiteNumOpt(raw.simDtSec);
   const simDtSec = (rawDt !== null && rawDt > 0) ? clamp(rawDt, 1e-12, 1e16) : null;
+  const rawSavedAt = finiteNumOpt(raw.savedAtMs);
   const out = {
     schema: ULG_WORKSHOP_ASSEMBLY_SCHEMA,
     id: rawAsmId || 'custom-assembly',
@@ -765,6 +770,7 @@ export function normalizeWorkshopAssembly(rawIn = {}) {
   };
   if (workingScaleM !== null) out.workingScaleM = workingScaleM;
   if (simDtSec !== null) out.simDtSec = simDtSec;
+  if (rawSavedAt !== null && rawSavedAt > 0) out.savedAtMs = Math.trunc(rawSavedAt);
   if (typeof raw.floorEnabled === 'boolean') out.floorEnabled = raw.floorEnabled;
   if (typeof raw.gravityEnabled === 'boolean') out.gravityEnabled = raw.gravityEnabled;
   return out;
@@ -3621,6 +3627,114 @@ function getDefaultIndexedDb() {
   }
 }
 
+const FORBIDDEN_TOMBSTONE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function validateWorkshopAssemblyBounds(assembly) {
+  const rawParts = Array.isArray(assembly?.parts) ? assembly.parts : [];
+  const rawPartCount = rawParts.length;
+  const normalized = normalizeWorkshopAssembly(assembly);
+  const { groups, disconnectedWeldSplits } = partitionPhysicalWeldGroups(normalized.parts);
+  const bodyCount = groups.length;
+  const materialCount = countDistinctWorkshopMaterials(normalized.parts);
+  if (rawPartCount > MAX_WORKSHOP_SUB_PRIMS) {
+    return {
+      ok: false,
+      error: `Assembly exceeds ${MAX_WORKSHOP_SUB_PRIMS} primitive limit (got ${rawPartCount})`,
+      normalized,
+      partCount: rawPartCount,
+      bodyCount,
+      materialCount,
+      disconnectedWeldSplits
+    };
+  }
+  if (bodyCount > MAX_WORKSHOP_BODIES) {
+    const splitNote = disconnectedWeldSplits.length > 0
+      ? `; ${disconnectedWeldSplits.length} disconnected weld group${disconnectedWeldSplits.length === 1 ? '' : 's'} split into separate bodies`
+      : '';
+    return {
+      ok: false,
+      error: `Assembly exceeds ${MAX_WORKSHOP_BODIES} rigid body limit (got ${bodyCount}${splitNote})`,
+      normalized,
+      partCount: normalized.parts.length,
+      bodyCount,
+      materialCount,
+      disconnectedWeldSplits
+    };
+  }
+  if (materialCount > MAX_WORKSHOP_MATERIALS) {
+    return {
+      ok: false,
+      error: `Assembly exceeds ${MAX_WORKSHOP_MATERIALS} unique material limit (got ${materialCount})`,
+      normalized,
+      partCount: normalized.parts.length,
+      bodyCount,
+      materialCount,
+      disconnectedWeldSplits
+    };
+  }
+  return {
+    ok: true,
+    error: null,
+    normalized,
+    partCount: normalized.parts.length,
+    bodyCount,
+    materialCount,
+    disconnectedWeldSplits
+  };
+}
+
+function sanitizeTemplateTombstones(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const id = trimClamp(k, 64, '');
+    if (!id || FORBIDDEN_TOMBSTONE_KEYS.has(id)) continue;
+    const ts = finiteNumOpt(v);
+    if (ts === null || ts <= 0) continue;
+    entries.push([id, Math.trunc(ts)]);
+  }
+  entries.sort((a, b) => b[1] - a[1]);
+  const out = {};
+  for (let i = 0; i < entries.length && i < MAX_WORKSHOP_TEMPLATE_TOMBSTONES; i += 1) {
+    out[entries[i][0]] = entries[i][1];
+  }
+  return out;
+}
+
+function loadTemplateTombstones(storage = undefined) {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store || typeof store.getItem !== 'function') return {};
+  try {
+    const raw = store.getItem(ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizeTemplateTombstones(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function saveTemplateTombstones(tombstones, storage = undefined) {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store) return false;
+  const clean = sanitizeTemplateTombstones(tombstones);
+  const keys = Object.keys(clean);
+  if (keys.length === 0) {
+    try {
+      store.removeItem?.(ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof store.setItem !== 'function') return false;
+  try {
+    store.setItem(ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY, JSON.stringify(clean));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeSavedTemplateArray(parsed) {
   if (!Array.isArray(parsed)) return [];
   const valid = [];
@@ -3644,17 +3758,17 @@ function sanitizeSavedTemplateArray(parsed) {
 
 function tryPersistTemplateListToStorage(store, list) {
   if (!store || typeof store.setItem !== 'function') {
-    return { persisted: false, evictedCaches: false };
+    return { persisted: false, partialLocalPersisted: false, localCount: 0, evictedCaches: false };
   }
   const payload = JSON.stringify(list);
   try {
     store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, payload);
-    return { persisted: true, evictedCaches: false };
+    return { persisted: true, partialLocalPersisted: false, localCount: list.length, evictedCaches: false };
   } catch {
     // Shared 5 MB origin localStorage can be filled by rebuildable Studio SPH derived-artifact caches.
     // Evict only explicitly derived-artifact-cache-only Studio keys and retry once!
+    let evicted = false;
     if (typeof store.removeItem === 'function') {
-      let evicted = false;
       for (const cacheKey of ULG_WORKSHOP_REBUILDABLE_CACHE_KEYS) {
         try {
           if (typeof store.getItem !== 'function' || store.getItem(cacheKey) !== null) {
@@ -3668,13 +3782,55 @@ function tryPersistTemplateListToStorage(store, list) {
       if (evicted) {
         try {
           store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, payload);
-          return { persisted: true, evictedCaches: true };
+          return { persisted: true, partialLocalPersisted: false, localCount: list.length, evictedCaches: true };
         } catch {
-          // Fall through cleanly to IndexedDB durable store
+          // Continue to clipboard eviction and newest-prefix fallback
         }
       }
+      // Next reclaim rebuildable clipboard cache if it is blocking template persistence
+      try {
+        if (typeof store.getItem !== 'function' || store.getItem(ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY) !== null) {
+          store.removeItem(ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY);
+          evicted = true;
+          store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, payload);
+          return { persisted: true, partialLocalPersisted: false, localCount: list.length, evictedCaches: true };
+        }
+      } catch {
+        // Continue to newest-prefix fallback
+      }
     }
-    return { persisted: false, evictedCaches: false };
+    // If full catalog exceeds origin quota, binary-search the largest newest prefix that fits
+    // so the most recently saved/active template stays available for instant sync boot!
+    if (list.length > 1) {
+      let lo = 1;
+      let hi = list.length - 1;
+      let bestK = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        try {
+          store.setItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify(list.slice(0, mid)));
+          bestK = mid;
+          lo = mid + 1;
+        } catch {
+          hi = mid - 1;
+        }
+      }
+      if (bestK >= 1) {
+        return { persisted: true, partialLocalPersisted: true, localCount: bestK, evictedCaches: evicted };
+      }
+    }
+    // Even 1 template does not fit: remove stale multi-MB template blob so active_template_v1
+    // and tombstones are not starved (complete catalog lives durably in IndexedDB).
+    if (typeof store.removeItem === 'function') {
+      try {
+        if (typeof store.getItem !== 'function' || store.getItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY) !== null) {
+          store.removeItem(ULG_WORKSHOP_TEMPLATE_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore removal failure
+      }
+    }
+    return { persisted: false, partialLocalPersisted: false, localCount: 0, evictedCaches: evicted };
   }
 }
 
@@ -3711,34 +3867,33 @@ function openWorkshopTemplatesIdb(idbFactory = undefined, timeoutMs = 2500) {
   });
 }
 
-export async function loadSavedTemplatesFromIdb(idbFactory = undefined) {
+async function readWorkshopIdbKv(key, idbFactory = undefined) {
   const db = await openWorkshopTemplatesIdb(idbFactory);
-  if (!db) return null;
+  if (!db) return { ok: false, value: undefined };
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (val) => {
+    const finish = (res) => {
       if (settled) return;
       settled = true;
       try { db.close(); } catch { /* ignore */ }
-      resolve(val);
+      resolve(res);
     };
     try {
       const tx = db.transaction(ULG_WORKSHOP_TEMPLATE_IDB_STORE, 'readonly');
       const store = tx.objectStore(ULG_WORKSHOP_TEMPLATE_IDB_STORE);
-      const req = store.get(ULG_WORKSHOP_TEMPLATE_IDB_KEY);
-      req.onsuccess = () => finish(sanitizeSavedTemplateArray(req.result));
-      req.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
+      const req = store.get(key);
+      req.onsuccess = () => finish({ ok: true, value: req.result });
+      req.onerror = () => finish({ ok: false, value: undefined });
+      tx.onabort = () => finish({ ok: false, value: undefined });
     } catch {
-      finish(null);
+      finish({ ok: false, value: undefined });
     }
   });
 }
 
-export async function saveTemplatesToIdb(templates, idbFactory = undefined) {
+async function writeWorkshopIdbKvEntries(entries, idbFactory = undefined) {
   const db = await openWorkshopTemplatesIdb(idbFactory);
   if (!db) return false;
-  const clean = sanitizeSavedTemplateArray(templates);
   return new Promise((resolve) => {
     let settled = false;
     const finish = (ok) => {
@@ -3750,7 +3905,14 @@ export async function saveTemplatesToIdb(templates, idbFactory = undefined) {
     try {
       const tx = db.transaction(ULG_WORKSHOP_TEMPLATE_IDB_STORE, 'readwrite');
       const store = tx.objectStore(ULG_WORKSHOP_TEMPLATE_IDB_STORE);
-      store.put(clean, ULG_WORKSHOP_TEMPLATE_IDB_KEY);
+      for (const [key, val] of entries) {
+        if (val === undefined) {
+          if (typeof store.delete === 'function') store.delete(key);
+          else store.put('', key);
+        } else {
+          store.put(val, key);
+        }
+      }
       tx.oncomplete = () => finish(true);
       tx.onerror = () => finish(false);
       tx.onabort = () => finish(false);
@@ -3758,6 +3920,101 @@ export async function saveTemplatesToIdb(templates, idbFactory = undefined) {
       finish(false);
     }
   });
+}
+
+export async function loadSavedTemplatesFromIdb(idbFactory = undefined) {
+  const res = await readWorkshopIdbKv(ULG_WORKSHOP_TEMPLATE_IDB_KEY, idbFactory);
+  return res.ok ? sanitizeSavedTemplateArray(res.value) : null;
+}
+
+export async function loadTemplateTombstonesFromIdb(idbFactory = undefined) {
+  const res = await readWorkshopIdbKv(ULG_WORKSHOP_TEMPLATE_TOMBSTONES_IDB_KEY, idbFactory);
+  return res.ok ? sanitizeTemplateTombstones(res.value) : null;
+}
+
+export async function saveTemplatesToIdb(templates, idbFactory = undefined) {
+  const clean = sanitizeSavedTemplateArray(templates);
+  return writeWorkshopIdbKvEntries([[ULG_WORKSHOP_TEMPLATE_IDB_KEY, clean]], idbFactory);
+}
+
+export async function saveTemplatesAndTombstonesToIdb(templates, tombstones, idbFactory = undefined) {
+  const cleanTemplates = sanitizeSavedTemplateArray(templates);
+  const cleanTombstones = sanitizeTemplateTombstones(tombstones);
+  return writeWorkshopIdbKvEntries([
+    [ULG_WORKSHOP_TEMPLATE_IDB_KEY, cleanTemplates],
+    [ULG_WORKSHOP_TEMPLATE_TOMBSTONES_IDB_KEY, cleanTombstones]
+  ], idbFactory);
+}
+
+export async function loadActiveWorkshopTemplateSelectionFromIdb(idbFactory = undefined) {
+  const res = await readWorkshopIdbKv(ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY, idbFactory);
+  if (!res.ok || typeof res.value !== 'string') return null;
+  const cleanId = trimClamp(res.value, 64, '');
+  return cleanId || null;
+}
+
+export async function saveActiveWorkshopTemplateSelectionToIdb(templateId, idbFactory = undefined) {
+  const cleanId = trimClamp(templateId, 64, '');
+  if (!cleanId) {
+    return writeWorkshopIdbKvEntries([[ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY, undefined]], idbFactory);
+  }
+  return writeWorkshopIdbKvEntries([[ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY, cleanId]], idbFactory);
+}
+
+export function mergeWorkshopTemplateCatalogs(
+  fromLocal = [],
+  fromIdb = [],
+  localTombstones = {},
+  idbTombstones = {}
+) {
+  const cleanLocal = sanitizeSavedTemplateArray(fromLocal);
+  const cleanIdb = sanitizeSavedTemplateArray(fromIdb);
+  const mergedRawTombstones = {};
+  const tLoc = sanitizeTemplateTombstones(localTombstones);
+  const tIdb = sanitizeTemplateTombstones(idbTombstones);
+  for (const [id, ts] of Object.entries(tIdb)) {
+    mergedRawTombstones[id] = Math.max(mergedRawTombstones[id] || 0, ts);
+  }
+  for (const [id, ts] of Object.entries(tLoc)) {
+    mergedRawTombstones[id] = Math.max(mergedRawTombstones[id] || 0, ts);
+  }
+  const tombstones = sanitizeTemplateTombstones(mergedRawTombstones);
+
+  const byId = new Map();
+  let order = 0;
+  for (const item of cleanIdb) {
+    if (!byId.has(item.id)) {
+      byId.set(item.id, { item, order: order++ });
+    }
+  }
+  for (const item of cleanLocal) {
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, { item, order: order++ });
+    } else {
+      const localTs = Number(item.savedAtMs) || 0;
+      const existingTs = Number(existing.item.savedAtMs) || 0;
+      if (localTs > existingTs) {
+        existing.item = item;
+      }
+    }
+  }
+
+  const kept = [];
+  for (const entry of byId.values()) {
+    const delTs = Number(tombstones[entry.item.id]) || 0;
+    const itemTs = Number(entry.item.savedAtMs) || 0;
+    if (delTs > 0 && delTs >= itemTs) continue;
+    kept.push(entry);
+  }
+  kept.sort((a, b) => {
+    const diff = (Number(b.item.savedAtMs) || 0) - (Number(a.item.savedAtMs) || 0);
+    return diff !== 0 ? diff : (a.order - b.order);
+  });
+  return {
+    templates: kept.slice(0, MAX_SAVED_TEMPLATES).map((e) => e.item),
+    tombstones
+  };
 }
 
 export function loadSavedTemplates(storage = undefined) {
@@ -3776,61 +4033,172 @@ export function loadSavedTemplates(storage = undefined) {
 export async function loadSavedTemplatesDurable(storage = undefined, idbFactory = undefined) {
   const store = storage !== undefined ? storage : getDefaultStorage();
   const fromLocal = loadSavedTemplates(store);
-  const fromIdb = await loadSavedTemplatesFromIdb(idbFactory);
-  if (!Array.isArray(fromIdb)) return fromLocal;
-  // Merge localStorage + IndexedDB (deduplicated by id, preferring IndexedDB order when localStorage lost writes)
-  const merged = [];
-  const seen = new Set();
-  for (const item of fromIdb) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
-    merged.push(item);
+  const localTombstones = loadTemplateTombstones(store);
+  const [fromIdb, idbTombstones] = await Promise.all([
+    loadSavedTemplatesFromIdb(idbFactory),
+    loadTemplateTombstonesFromIdb(idbFactory)
+  ]);
+  if (!Array.isArray(fromIdb)) {
+    return fromLocal.filter((item) => {
+      const delTs = Number(localTombstones[item.id]) || 0;
+      return !(delTs > 0 && delTs >= (Number(item.savedAtMs) || 0));
+    });
   }
-  for (const item of fromLocal) {
-    if (seen.has(item.id) || merged.length >= MAX_SAVED_TEMPLATES) continue;
-    seen.add(item.id);
-    merged.push(item);
+  const safeIdbTombstones = idbTombstones || {};
+  const merged = mergeWorkshopTemplateCatalogs(fromLocal, fromIdb, localTombstones, safeIdbTombstones);
+  const mergedJson = JSON.stringify(merged.templates);
+  const mergedTombJson = JSON.stringify(merged.tombstones);
+  if (mergedJson !== JSON.stringify(fromIdb) || mergedTombJson !== JSON.stringify(safeIdbTombstones)) {
+    await saveTemplatesAndTombstonesToIdb(merged.templates, merged.tombstones, idbFactory);
   }
-  if (fromIdb.length === 0 && fromLocal.length > 0) {
-    await saveTemplatesToIdb(merged, idbFactory);
-  } else if (merged.length > fromLocal.length && store) {
-    tryPersistTemplateListToStorage(store, merged);
+  if (store) {
+    if (mergedJson !== JSON.stringify(fromLocal)) {
+      tryPersistTemplateListToStorage(store, merged.templates);
+    }
+    if (mergedTombJson !== JSON.stringify(localTombstones)) {
+      saveTemplateTombstones(merged.tombstones, store);
+    }
   }
-  return merged;
+  return merged.templates;
 }
 
 export function saveTemplateToStorageWithStatus(assembly, storage = undefined, fallbackList = null) {
   const store = storage !== undefined ? storage : getDefaultStorage();
-  const norm = normalizeWorkshopAssembly(assembly);
-  const base = [];
-  const seen = new Set();
   const seed = Array.isArray(fallbackList)
-    ? fallbackList.filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    ? sanitizeSavedTemplateArray(fallbackList)
     : (store ? loadSavedTemplates(store) : []);
+  const bounds = validateWorkshopAssemblyBounds(assembly);
+  if (!bounds.ok) {
+    return {
+      ok: false,
+      error: bounds.error,
+      savedTemplate: null,
+      templates: seed,
+      persisted: false,
+      localPersisted: false,
+      partialLocalPersisted: false,
+      localCount: 0,
+      evictedCaches: false
+    };
+  }
+  const tombstones = loadTemplateTombstones(store);
+  const maxSeedTs = seed.reduce((m, t) => Math.max(m, Number(t.savedAtMs) || 0), 0);
+  const prevTombTs = Number(tombstones[bounds.normalized.id]) || 0;
+  const savedAtMs = Math.max(
+    Date.now(),
+    maxSeedTs + 1,
+    prevTombTs + 1,
+    Number(bounds.normalized.savedAtMs) || 0
+  );
+  const norm = { ...bounds.normalized, savedAtMs };
+  if (prevTombTs > 0 && prevTombTs < savedAtMs) {
+    delete tombstones[norm.id];
+    saveTemplateTombstones(tombstones, store);
+  }
+  const base = [];
+  const seen = new Set([norm.id]);
   for (let i = 0; i < seed.length; i += 1) {
-    const item = normalizeWorkshopAssembly(seed[i]);
-    if (item.id === norm.id || seen.has(item.id)) continue;
+    const item = seed[i];
+    if (seen.has(item.id)) continue;
     seen.add(item.id);
     base.push(item);
   }
   base.unshift(norm);
   const trimmed = base.slice(0, MAX_SAVED_TEMPLATES);
-  const { persisted, evictedCaches } = tryPersistTemplateListToStorage(store, trimmed);
-  return { templates: trimmed, persisted, evictedCaches };
+  const status = tryPersistTemplateListToStorage(store, trimmed);
+  return {
+    ok: true,
+    error: null,
+    savedTemplate: norm,
+    templates: trimmed,
+    persisted: status.persisted,
+    localPersisted: Boolean(status.persisted && !status.partialLocalPersisted),
+    partialLocalPersisted: Boolean(status.partialLocalPersisted),
+    localCount: status.localCount,
+    evictedCaches: status.evictedCaches
+  };
 }
 
 export async function saveTemplateDurableWithStatus(assembly, storage = undefined, fallbackList = null, idbFactory = undefined) {
   const store = storage !== undefined ? storage : getDefaultStorage();
-  const seed = Array.isArray(fallbackList)
-    ? fallbackList
-    : await loadSavedTemplatesDurable(store, idbFactory);
-  const { templates, persisted: localPersisted, evictedCaches } = saveTemplateToStorageWithStatus(assembly, store, seed);
-  const idbPersisted = await saveTemplatesToIdb(templates, idbFactory);
+  const bounds = validateWorkshopAssemblyBounds(assembly);
+  if (!bounds.ok) {
+    const seed = Array.isArray(fallbackList)
+      ? sanitizeSavedTemplateArray(fallbackList)
+      : (store ? loadSavedTemplates(store) : []);
+    return {
+      ok: false,
+      error: bounds.error,
+      savedTemplate: null,
+      templates: seed,
+      persisted: false,
+      localPersisted: false,
+      partialLocalPersisted: false,
+      localCount: 0,
+      idbPersisted: false,
+      evictedCaches: false
+    };
+  }
+  // Synchronous local write first so an immediate reload never loses the save
+  const localRes = saveTemplateToStorageWithStatus(assembly, store, fallbackList);
+  if (!localRes.ok) {
+    return { ...localRes, idbPersisted: false };
+  }
+  let savedTemplate = localRes.savedTemplate;
+  let localPersisted = localRes.localPersisted;
+  let partialLocalPersisted = localRes.partialLocalPersisted;
+  let localCount = localRes.localCount;
+  let evictedCaches = localRes.evictedCaches;
+
+  const [fromIdb, idbTombstones] = await Promise.all([
+    loadSavedTemplatesFromIdb(idbFactory),
+    loadTemplateTombstonesFromIdb(idbFactory)
+  ]);
+  const localTombstones = loadTemplateTombstones(store);
+  const safeIdbTombstones = idbTombstones || {};
+  const maxIdbTs = Array.isArray(fromIdb) ? fromIdb.reduce((m, t) => Math.max(m, Number(t.savedAtMs) || 0), 0) : 0;
+  const minRequiredTs = Math.max(maxIdbTs + 1, (Number(safeIdbTombstones[savedTemplate.id]) || 0) + 1);
+  if (savedTemplate.savedAtMs < minRequiredTs) {
+    savedTemplate = { ...savedTemplate, savedAtMs: minRequiredTs };
+    localRes.templates[0] = savedTemplate;
+    const retryStatus = tryPersistTemplateListToStorage(store, localRes.templates);
+    localPersisted = Boolean(retryStatus.persisted && !retryStatus.partialLocalPersisted);
+    partialLocalPersisted = Boolean(retryStatus.partialLocalPersisted);
+    localCount = retryStatus.localCount;
+    evictedCaches = Boolean(evictedCaches || retryStatus.evictedCaches);
+  }
+
+  const merged = mergeWorkshopTemplateCatalogs(
+    localRes.templates,
+    Array.isArray(fromIdb) ? fromIdb : [],
+    localTombstones,
+    safeIdbTombstones
+  );
+  // Keep savedTemplate in IDB only if it survived bounds sanitization
+  const survivedSanitize = merged.templates.some((t) => t.id === savedTemplate.id);
+  const idbWriteOk = survivedSanitize
+    ? await saveTemplatesAndTombstonesToIdb(merged.templates, merged.tombstones, idbFactory)
+    : false;
+  if (store && JSON.stringify(merged.templates) !== JSON.stringify(localRes.templates)) {
+    const syncStatus = tryPersistTemplateListToStorage(store, merged.templates);
+    localPersisted = Boolean(syncStatus.persisted && !syncStatus.partialLocalPersisted);
+    partialLocalPersisted = Boolean(syncStatus.partialLocalPersisted);
+    localCount = syncStatus.localCount;
+    evictedCaches = Boolean(evictedCaches || syncStatus.evictedCaches);
+  }
+  if (store && JSON.stringify(merged.tombstones) !== JSON.stringify(localTombstones)) {
+    saveTemplateTombstones(merged.tombstones, store);
+  }
   return {
-    templates,
-    persisted: Boolean(localPersisted || idbPersisted),
+    ok: true,
+    error: null,
+    savedTemplate,
+    templates: merged.templates,
+    persisted: Boolean(localPersisted || partialLocalPersisted || idbWriteOk),
     localPersisted,
-    idbPersisted,
+    partialLocalPersisted,
+    localCount,
+    idbPersisted: idbWriteOk,
     evictedCaches
   };
 }
@@ -3843,24 +4211,70 @@ export function deleteTemplateFromStorageWithStatus(templateId, storage = undefi
   const store = storage !== undefined ? storage : getDefaultStorage();
   const normId = trimClamp(templateId, 64, '');
   const base = Array.isArray(fallbackList)
-    ? fallbackList.filter((item) => item && typeof item === 'object' && !Array.isArray(item)).map((item) => normalizeWorkshopAssembly(item))
+    ? sanitizeSavedTemplateArray(fallbackList)
     : (store ? loadSavedTemplates(store) : []);
+  const prevTarget = base.find((t) => t.id === normId || t.id === templateId);
+  const tombstones = loadTemplateTombstones(store);
+  const deletedAtMs = Math.max(
+    Date.now(),
+    (Number(prevTarget?.savedAtMs) || 0) + 1,
+    (Number(tombstones[normId]) || 0) + 1
+  );
+  if (normId && !FORBIDDEN_TOMBSTONE_KEYS.has(normId)) {
+    tombstones[normId] = deletedAtMs;
+    saveTemplateTombstones(tombstones, store);
+  }
   const list = base.filter((t) => t.id !== normId && t.id !== templateId);
-  const { persisted, evictedCaches } = tryPersistTemplateListToStorage(store, list);
-  return { templates: list, persisted, evictedCaches };
+  const status = tryPersistTemplateListToStorage(store, list);
+  return {
+    templates: list,
+    deletedAtMs,
+    persisted: status.persisted,
+    localPersisted: Boolean(status.persisted && !status.partialLocalPersisted),
+    partialLocalPersisted: Boolean(status.partialLocalPersisted),
+    evictedCaches: status.evictedCaches
+  };
 }
 
 export async function deleteTemplateDurableWithStatus(templateId, storage = undefined, fallbackList = null, idbFactory = undefined) {
   const store = storage !== undefined ? storage : getDefaultStorage();
-  const seed = Array.isArray(fallbackList)
-    ? fallbackList
-    : await loadSavedTemplatesDurable(store, idbFactory);
-  const { templates, persisted: localPersisted, evictedCaches } = deleteTemplateFromStorageWithStatus(templateId, store, seed);
-  const idbPersisted = await saveTemplatesToIdb(templates, idbFactory);
+  const normId = trimClamp(templateId, 64, '');
+  // Sync local delete + tombstone first so an immediate reload never resurrects the template
+  const localRes = deleteTemplateFromStorageWithStatus(templateId, store, fallbackList);
+  const [fromIdb, idbTombstones] = await Promise.all([
+    loadSavedTemplatesFromIdb(idbFactory),
+    loadTemplateTombstonesFromIdb(idbFactory)
+  ]);
+  const safeIdbList = Array.isArray(fromIdb) ? fromIdb : [];
+  const safeIdbTombstones = idbTombstones || {};
+  const prevIdbTarget = safeIdbList.find((t) => t.id === normId || t.id === templateId);
+  const nextTombstones = { ...loadTemplateTombstones(store) };
+  if (normId && !FORBIDDEN_TOMBSTONE_KEYS.has(normId)) {
+    nextTombstones[normId] = Math.max(
+      localRes.deletedAtMs,
+      (Number(prevIdbTarget?.savedAtMs) || 0) + 1,
+      (Number(safeIdbTombstones[normId]) || 0) + 1
+    );
+  }
+  const merged = mergeWorkshopTemplateCatalogs(localRes.templates, safeIdbList, nextTombstones, safeIdbTombstones);
+  const idbPersisted = await saveTemplatesAndTombstonesToIdb(merged.templates, merged.tombstones, idbFactory);
+  let localPersisted = localRes.localPersisted;
+  let partialLocalPersisted = localRes.partialLocalPersisted;
+  let evictedCaches = localRes.evictedCaches;
+  if (store) {
+    saveTemplateTombstones(merged.tombstones, store);
+    if (JSON.stringify(merged.templates) !== JSON.stringify(localRes.templates)) {
+      const syncStatus = tryPersistTemplateListToStorage(store, merged.templates);
+      localPersisted = Boolean(syncStatus.persisted && !syncStatus.partialLocalPersisted);
+      partialLocalPersisted = Boolean(syncStatus.partialLocalPersisted);
+      evictedCaches = Boolean(evictedCaches || syncStatus.evictedCaches);
+    }
+  }
   return {
-    templates,
-    persisted: Boolean(localPersisted || idbPersisted),
+    templates: merged.templates,
+    persisted: Boolean(localPersisted || partialLocalPersisted || idbPersisted),
     localPersisted,
+    partialLocalPersisted,
     idbPersisted,
     evictedCaches
   };
@@ -3870,7 +4284,7 @@ export function deleteTemplateFromStorage(templateId, storage = undefined, fallb
   return deleteTemplateFromStorageWithStatus(templateId, storage, fallbackList).templates;
 }
 
-// ---- Active Custom Template Reload Persistence (sessionStorage + localStorage) ----
+// ---- Active Custom Template Reload Persistence (sessionStorage + localStorage + IndexedDB) ----
 
 function getDefaultSessionStorage() {
   try {
@@ -3893,6 +4307,12 @@ export function saveActiveWorkshopTemplateSelection(templateId, stores = undefin
   return cleanId;
 }
 
+export async function saveActiveWorkshopTemplateSelectionDurable(templateId, stores = undefined, idbFactory = undefined) {
+  const cleanId = saveActiveWorkshopTemplateSelection(templateId, stores);
+  await saveActiveWorkshopTemplateSelectionToIdb(cleanId, idbFactory);
+  return cleanId;
+}
+
 export function loadActiveWorkshopTemplateSelection(stores = undefined) {
   const sess = stores?.sessionStorage !== undefined ? stores.sessionStorage : getDefaultSessionStorage();
   const loc = stores?.localStorage !== undefined ? stores.localStorage : getDefaultStorage();
@@ -3912,6 +4332,11 @@ export function clearActiveWorkshopTemplateSelection(stores = undefined) {
   const loc = stores?.localStorage !== undefined ? stores.localStorage : getDefaultStorage();
   try { sess?.removeItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY); } catch {}
   try { loc?.removeItem?.(ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY); } catch {}
+}
+
+export async function clearActiveWorkshopTemplateSelectionDurable(stores = undefined, idbFactory = undefined) {
+  clearActiveWorkshopTemplateSelection(stores);
+  await saveActiveWorkshopTemplateSelectionToIdb(null, idbFactory);
 }
 
 export function resolveBootWorkshopTemplate({
@@ -4186,14 +4611,10 @@ export function parseWorkshopAssemblyJson(jsonText) {
     throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_SUB_PRIMS} primitive limit (got ${parsed.parts.length})`);
   }
   const norm = normalizeWorkshopAssembly(parsed);
-  // Count distinct rigid weld bodies cleanly before accepting
-  const bodyKeys = new Set();
-  for (let i = 0; i < norm.parts.length; i += 1) {
-    const p = norm.parts[i];
-    bodyKeys.add(p.weldGroupId ? `w:${p.weldGroupId}` : `s:${i}`);
-  }
-  if (bodyKeys.size > MAX_WORKSHOP_BODIES) {
-    throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_BODIES} rigid body limit (got ${bodyKeys.size})`);
+  // Count distinct physical rigid weld bodies cleanly before accepting (matching loadAssembly & template persistence)
+  const bodyCount = partitionPhysicalWeldGroups(norm.parts).groups.length;
+  if (bodyCount > MAX_WORKSHOP_BODIES) {
+    throw new Error(`Workshop assembly exceeds ${MAX_WORKSHOP_BODIES} rigid body limit (got ${bodyCount})`);
   }
   const matCount = countDistinctWorkshopMaterials(norm.parts);
   if (matCount > MAX_WORKSHOP_MATERIALS) {

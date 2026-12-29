@@ -57,3 +57,27 @@
   - `fusion_em_lights.mp4` (`33` frames, `1.6M`): `u235-critical-drop` detonation (`50 kK -> 24.4 MK`, `meanRgb 34.92 -> 240.80`), `1,800 m` zoom-out + left/right/center orbit confirming unclipped source-anchored `B`/`J` EM field lines (`emBounds` `3.5 m -> 1,792 m`), and `2800 K` Tungsten close-up Darkroom/Blackbody A/B (`Room On 149.29`, `Darkroom+BB ON 129.14–131.71`, `Darkroom+BB OFF 35.81–35.85`, restored `129.19 / 143.96`; `bbLightCounts` `2 -> 0 -> 2`).
   - `workshop_nuclear_tools.mp4` (`35` frames, `491K`): welded copy/paste (`2 -> 4 -> 6` parts, distinct `weldGroupId`s `w1-bb8`, `paste2-w1-bb8`, `paste3-w1-bb8`), bare-URL reload auto-restore (`Video Reload Rig`, `activeBadge: true`), all 5 native nuclear facilities (`tokamak 99.8`, `stellarator 72.9`, `accelerator 67.6`, `rbmk 99.2`, `msr 90.5`, `iframes: 0`) animating live on `#ws-canvas`, and clean CAD return (`48.05`, `nucActive: false`).
 - **Governance:** Refreshed ICC stores (`reindex --full`) and completed all 5 required enforcement commands honestly before stamping and editing `.icc/architecture-model.yaml` (6 new incident invariants) and `plan/`.
+
+## 2026-12-28 — Fix assembly/template saving, updating, reloading, quota recovery, bounds validation & deletion
+
+### Prompt
+
+- "there still seems to be an issue with saving assemblies."
+
+### Root causes fixed
+
+1. **Silent revert of updated templates on reload (`ulgWorkshopDemo.js`):** Boot async IDB hydration previously checked only `length` and `t.id`, ignoring edited templates with identical ID and count when `localStorage` held a stale copy. Now compares full JSON snapshots and `savedAtMs`, upgrading both `savedTemplates` and the live workbench when IDB is newer (and recovers `active_template_id` from IDB when `sessionStorage`/`localStorage` are empty or blocked).
+2. **Async save/delete races & reload loss (`ulgWorkshopDemo.js`):** `btnSaveTpl` previously awaited `loadSavedTemplatesDurable()` before writing anything to `localStorage`/UI/URL and lacked `try/catch` or serialization. Now validates upfront, commits synchronously to `localStorage` + in-memory state + UI + URL first, and serializes durable IDB commits via `enqueueTemplateOp` (also adds Enter-to-save on `#inp-tpl-name`, `?template=` support in `btnCopyPresetLink`, deferred `autoStartSim`, URL preservation while pending IDB hydration, and durable cross-tab `storage` sync).
+3. **Missing timestamps & deletion tombstones (`workshopAssemblyCompiler.js`):** Added optional monotonic `savedAtMs`, `ulg_workshop_template_tombstones_v1` / IDB `tombstones`, atomic template+tombstone IDB writes, and `mergeWorkshopTemplateCatalogs` so newer `localStorage` edits beat stale IDB, deleted templates never resurrect, and re-saving supersedes older tombstones.
+4. **Silent drops on body/material limits (`workshopAssemblyCompiler.js`):** Added upfront `validateWorkshopAssemblyBounds` (matching `partitionPhysicalWeldGroups` inside `parseWorkshopAssemblyJson`) and explicit error toasts instead of silently discarding assemblies inside `sanitizeSavedTemplateArray`.
+5. **`localStorage` self-starvation (`workshopAssemblyCompiler.js`):** `tryPersistTemplateListToStorage` now evicts rebuildable Studio caches and clipboard storage, binary-searches the largest newest prefix that fits for instant sync boot, and removes stale oversized blobs when even one template cannot fit.
+6. **Sticky `workingScaleM`/`simDtSec`, `180 MK` `tempK` cap, and duplicate helper (`workshopAssemblyCompiler.js`, `ulgWorkshopDemo.js`):** `buildCleanAssemblySnapshot` explicitly clears stale `workingScaleM`/`simDtSec` (preventing zoomed-out `L=0` pollution; also reused in `btnExportJson`), raised `normalizeWorkshopPrimitive` `tempK` cap from `180 MK` to `3.0e9 K`, and removed the duplicate `syncClipboardButtonsUi` declaration.
+
+### Verification
+
+- **Unit & build:** `13/13 PASS` (`workshopTemplatesClipboardAndNuclear.test.mjs`, `workshopEmergentPhysics.test.mjs`), full host `npm test` (`6,377 pass / 0 fail / 282 skipped`), `npm run build` (`3.30 s`, `54M` `dist/`, `docs/` untouched).
+- **Native headless Vulkan Playwright E2E (`MemoryMax=4G`, `MemorySwapMax=0`, `CPUQuota=50%`, `--test-concurrency=1`):**
+  - `tests/workshopTemplatesClipboardAndNuclear.native.test.mjs` — PASS (`18.2 s`): covers quota-blocked update -> IndexedDB fallback toast -> bare reload restoring updated 5-part assembly + `5e8 K` `tempK`, quota-blocked delete zero-resurrection, instant reload right after saving 171-part `u235-critical-drop` zoomed to `15 km` with `workingScaleM === null`, and all 5 nuclear facilities in-Workshop.
+  - `tests/ulgMaterialPolytopeSelector.native.test.mjs` — PASS (`65.1 s` on re-run after transient `dynamics.html` `#btn-open-dyn-mat-selector` click timeout under `CPUQuota=50%` on `task-99839`; `WORKSHOP_TEMPLATE_RELOAD_PROOF` passed on both runs).
+- **Hygiene:** `KERNEL_CLEAN`, `ZERO_HEADLESS_CHROME`.
+- **Governance:** Added critical incident invariant `workshop-durable-assembly-template-persistence` to `.icc/architecture-model.yaml`.

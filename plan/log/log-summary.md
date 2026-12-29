@@ -8,6 +8,12 @@ with `--`).
 Add dated entries in reverse chronological order when there is something worth
 preserving.
 
+## 2026-12-28
+
+- Fixed **ULG Workshop assembly/template saving, updating, reloading, quota handling, validation, and deletion** (`src/runtime/unified/workshopAssemblyCompiler.js`, `src/demos/ulgWorkshopDemo.js`, `tests/workshopTemplatesClipboardAndNuclear.{test,native.test}.mjs`, `.icc/architecture-model.yaml` — local feature branch `feat/workshop-fusion-energy-release-and-coupling`, strict publication hold active):
+  - Eliminated silent update reverts on reload under stale/full `localStorage`, async save/delete races and double-click duplication, deleted-template resurrection across dual-store merges, silent drops inside `sanitizeSavedTemplateArray`, `localStorage` self-starvation, missing IDB backup for `activeTemplateId`, sticky `workingScaleM`/`simDtSec` fields, and `180 MK` `tempK` truncation (raised to `3.0e9 K`).
+  - Verified `13/13` focused unit tests, `6,377/0` host `npm test`, `npm run build` (`3.30 s`, `54M`), `2/2` native Vulkan Playwright E2E suites (`workshopTemplatesClipboardAndNuclear` `18.2 s`, `ulgMaterialPolytopeSelector` `65.1 s`), `KERNEL_CLEAN`, `ZERO_HEADLESS_CHROME`, and critical incident invariant `workshop-durable-assembly-template-persistence`. See [`plan/log/detail/feat--workshop-fusion-energy-release-and-coupling.md`](detail/feat--workshop-fusion-energy-release-and-coupling.md).
+
 ## 2026-12-27
 
 - Completed **Workshop Phase 2 fusion coupling / source-anchored EM field lines / Darkroom + Blackbody spectral point lights**, **custom template auto-reload**, **multi-part copy/paste**, and **all 5 Nuclear Infrastructure facilities native inside Workshop** (`nuclearInfrastructureShared.js`, `workshopNuclearFacilityLab.js`, `ulgNuclearInfrastructureDemo.js`, `ulgNuclearInfrastructureRenderer.js`, `nuclear-infrastructure.html`, `unifiedWorldRenderer.js`, `ulgEmSpectrumSensor.js`, `ulgWorkshopRenderer.js`, `workshopScaleLabController.js`, `workshopUrlState.js`, `workshopAssemblyCompiler.js`, `workshopMultiphysicsGpu.js`, `compressibleMultiphaseFvmGpu.js`, `gate2ChemistryOperatorGpu.js`, `multigroupNeutronicsGpu.js`, `radiationHydroFusionGpu.js`, `solidWorldRasterizerGpu.js`, `unifiedMhdPlasmaEmGpu.js`, `unifiedMlsMpmContinuumGpu.js`, `ulgWorkshopDemo.js`, `workshop.html`, `tests/workshopTemplatesClipboardAndNuclear.{test,native.test}.mjs`, `.icc/architecture-model.yaml` — local feature branch `feat/workshop-fusion-energy-release-and-coupling`, strict publication hold active):

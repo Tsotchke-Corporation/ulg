@@ -1794,3 +1794,12 @@ invariants:
       name: "aspect_pad"
     decision:
       path: "src/runtime/unified/unifiedWorldRenderer.js"
+
+  - id: workshop-durable-assembly-template-persistence
+    kind: authority
+    severity: critical
+    incident: "Workshop assembly saving previously suffered silent updates reverted on reload when localStorage was full/stale, async save races before IndexedDB hydration, resurrection of deleted templates across dual-store merges, silent drops inside sanitizeSavedTemplateArray when exceeding body/material limits, stale localStorage self-starvation, missing activeTemplateId IDB backup, sticky workingScaleM/simDtSec fields, and 180 MK tempK truncation. Must validate bounds upfront via validateWorkshopAssemblyBounds, write synchronously to localStorage first, merge localStorage and IndexedDB by monotonic savedAtMs + deletion tombstones via mergeWorkshopTemplateCatalogs, evict rebuildable caches/use newest-prefix fallback on quota errors, and serialize template ops."
+    config:
+      name: "mergeWorkshopTemplateCatalogs"
+    decision:
+      path: "src/runtime/unified/workshopAssemblyCompiler.js"

@@ -9,17 +9,36 @@ import {
 } from '../src/runtime/unified/workshopUrlState.js';
 import { MAX_WORKSHOP_MATERIALS } from '../src/runtime/unified/workshopMaterialPhysics.js';
 import {
+  MAX_WORKSHOP_BODIES,
   MAX_WORKSHOP_SUB_PRIMS,
+  ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY,
   ULG_WORKSHOP_ACTIVE_TEMPLATE_STORAGE_KEY,
   ULG_WORKSHOP_CLIPBOARD_SCHEMA,
+  ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY,
+  ULG_WORKSHOP_TEMPLATE_IDB_KEY,
+  ULG_WORKSHOP_TEMPLATE_STORAGE_KEY,
+  ULG_WORKSHOP_TEMPLATE_TOMBSTONES_IDB_KEY,
+  ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY,
   buildWorkshopPresets,
   clearActiveWorkshopTemplateSelection,
+  clearActiveWorkshopTemplateSelectionDurable,
+  deleteTemplateDurableWithStatus,
   instantiateClipboardWorkshopParts,
   loadActiveWorkshopTemplateSelection,
+  loadActiveWorkshopTemplateSelectionFromIdb,
+  loadSavedTemplates,
+  loadSavedTemplatesDurable,
+  mergeWorkshopTemplateCatalogs,
+  normalizeWorkshopAssembly,
+  parseWorkshopAssemblyJson,
   parseWorkshopPartsClipboard,
   resolveBootWorkshopTemplate,
   saveActiveWorkshopTemplateSelection,
-  serializeWorkshopPartsClipboard
+  saveActiveWorkshopTemplateSelectionDurable,
+  saveTemplateDurableWithStatus,
+  saveTemplateToStorageWithStatus,
+  serializeWorkshopPartsClipboard,
+  validateWorkshopAssemblyBounds
 } from '../src/runtime/unified/workshopAssemblyCompiler.js';
 import {
   NUCLEAR_FACILITIES,
@@ -246,4 +265,229 @@ test('Nuclear Infrastructure Shared Catalog & UnifiedWorldRenderer RenderUniform
 
   const nucHtml = fs.readFileSync(path.join(REPO_ROOT, 'nuclear-infrastructure.html'), 'utf8');
   assert.ok(nucHtml.includes('id="link-open-in-workshop"'), 'Standalone nuclear page must link directly into Workshop');
+});
+
+function makeMemIdbFactory(seedEntries = []) {
+  const kv = new Map(seedEntries.map(([k, v]) => [k, structuredClone(v)]));
+  const factory = {
+    _kv: kv,
+    open: () => {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          close: () => {},
+          transaction: () => {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let pending = 0;
+            let scheduled = false;
+            const scheduleComplete = () => {
+              if (scheduled) return;
+              scheduled = true;
+              queueMicrotask(() => {
+                if (pending === 0) tx.oncomplete?.();
+              });
+            };
+            tx.objectStore = () => ({
+              get: (k) => {
+                const gr = { result: undefined, onsuccess: null, onerror: null };
+                pending += 1;
+                queueMicrotask(() => {
+                  gr.result = kv.has(k) ? structuredClone(kv.get(k)) : undefined;
+                  gr.onsuccess?.();
+                  pending -= 1;
+                  scheduleComplete();
+                });
+                return gr;
+              },
+              put: (val, k) => {
+                kv.set(k, structuredClone(val));
+                scheduleComplete();
+              },
+              delete: (k) => {
+                kv.delete(k);
+                scheduleComplete();
+              }
+            });
+            return tx;
+          }
+        };
+        req.result = db;
+        req.onsuccess?.();
+      });
+      return req;
+    }
+  };
+  return factory;
+}
+
+function makeQuotaLocalStorage(maxChars = Infinity, initialEntries = []) {
+  const m = new Map(initialEntries.map(([k, v]) => [String(k), String(v)]));
+  let blockWrites = false;
+  const totalBytes = (extraKey, extraVal) => {
+    let sum = String(extraVal).length;
+    for (const [k, v] of m.entries()) {
+      if (k !== extraKey) sum += String(v).length;
+    }
+    return sum;
+  };
+  return {
+    _map: m,
+    setBlockWrites(flag) { blockWrites = Boolean(flag); },
+    getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null),
+    removeItem: (k) => { m.delete(String(k)); },
+    setItem: (k, v) => {
+      if (blockWrites || totalBytes(String(k), String(v)) > maxChars) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      m.set(String(k), String(v));
+    }
+  };
+}
+
+test('Workshop Durable Persistence: quota-full update, newer localStorage win, deletion tombstones, prefix fallback, IDB active ID, bounds & 3 GK tempK', async () => {
+  const basePart = (id, x = 0, tempK = 300) => ({
+    id,
+    name: `Part ${id}`,
+    shape: 'Box',
+    material: 'Fe',
+    pos: [x, 0.14, 0],
+    scale: [0.14, 0.14, 0.14],
+    tempK
+  });
+
+  // 1. Update existing template while localStorage is quota-blocked -> reload recovers UPDATED copy (not stale localStorage!)
+  const loc = makeQuotaLocalStorage(Infinity);
+  const idb = makeMemIdbFactory();
+  const v1 = await saveTemplateDurableWithStatus({
+    id: 'tpl-u',
+    name: 'Reactor Rig',
+    environment: 'earth_lab',
+    parts: [basePart('p1', 0, 300)]
+  }, loc, null, idb);
+  assert.equal(v1.ok, true);
+  assert.equal(v1.localPersisted, true);
+  assert.equal(v1.idbPersisted, true);
+  loc.setBlockWrites(true);
+  const v2 = await saveTemplateDurableWithStatus({
+    id: 'tpl-u',
+    name: 'Reactor Rig',
+    environment: 'earth_lab',
+    parts: [basePart('p1', 0, 5e8), basePart('p2', 0.5, 450)]
+  }, loc, null, idb);
+  assert.equal(v2.ok, true);
+  assert.equal(v2.localPersisted, false);
+  assert.equal(v2.idbPersisted, true);
+  assert.equal(v2.persisted, true);
+  const reloadedUpdated = await loadSavedTemplatesDurable(loc, idb);
+  assert.equal(reloadedUpdated.length, 1);
+  assert.equal(reloadedUpdated[0].parts.length, 2, 'Must recover UPDATED copy from IDB over stale localStorage');
+  assert.equal(reloadedUpdated[0].parts[0].tempK, 5e8, 'tempK > 180 MK up to 3 GK must survive normalization without truncation');
+  assert.equal(normalizeWorkshopAssembly({ id: 'gk', parts: [basePart('g', 0, 9e9)] }).parts[0].tempK, 3e9);
+
+  // 2. Newer localStorage edit vs stale IDB (simulates interrupted IDB write) -> localStorage wins by savedAtMs & repairs IDB
+  loc.setBlockWrites(false);
+  const newerLocal = saveTemplateToStorageWithStatus({
+    id: 'tpl-u',
+    name: 'Reactor Rig',
+    environment: 'earth_lab',
+    parts: [basePart('p1', 0, 600), basePart('p2', 0.5, 450), basePart('p3', 1.0, 320)]
+  }, loc);
+  assert.equal(newerLocal.ok, true);
+  const mergedNewer = await loadSavedTemplatesDurable(loc, idb);
+  assert.equal(mergedNewer[0].parts.length, 3, 'Newer localStorage revision must beat stale IDB');
+  assert.equal(idb._kv.get(ULG_WORKSHOP_TEMPLATE_IDB_KEY)[0].parts.length, 3, 'IDB must be repaired with newer localStorage revision');
+
+  // 3. Delete under quota-blocked localStorage -> deletion tombstone prevents resurrection on reload; re-save supersedes tombstone
+  loc.setBlockWrites(true);
+  const delRes = await deleteTemplateDurableWithStatus('tpl-u', loc, null, idb);
+  assert.equal(delRes.idbPersisted, true);
+  assert.equal(delRes.persisted, true);
+  assert.ok(idb._kv.get(ULG_WORKSHOP_TEMPLATE_TOMBSTONES_IDB_KEY)['tpl-u'] > 0);
+  const afterDelReload = await loadSavedTemplatesDurable(loc, idb);
+  assert.equal(afterDelReload.length, 0, 'Deleted template must NEVER resurrect from stale localStorage');
+  // Re-save with same id supersedes tombstone cleanly
+  const resaved = await saveTemplateDurableWithStatus({
+    id: 'tpl-u',
+    name: 'Reactor Rig',
+    environment: 'earth_lab',
+    parts: [basePart('p-new', 0, 350)]
+  }, loc, null, idb);
+  assert.equal(resaved.ok, true);
+  assert.equal((await loadSavedTemplatesDurable(loc, idb)).length, 1);
+  // Direct unit check on mergeWorkshopTemplateCatalogs with tombstones and IDB unavailable
+  const directMerge = mergeWorkshopTemplateCatalogs(
+    [{ id: 'del-me', name: 'Old', savedAtMs: 100, parts: [] }],
+    [{ id: 'keep-me', name: 'Keep', savedAtMs: 200, parts: [] }],
+    {},
+    { 'del-me': 150 }
+  );
+  assert.deepEqual(directMerge.templates.map((t) => t.id), ['keep-me']);
+  const locOnlyTomb = makeQuotaLocalStorage(Infinity, [
+    [ULG_WORKSHOP_TEMPLATE_STORAGE_KEY, JSON.stringify([{ id: 't-del', name: 'Gone', savedAtMs: 100, parts: [] }])],
+    [ULG_WORKSHOP_TEMPLATE_TOMBSTONES_STORAGE_KEY, JSON.stringify({ 't-del': 101 })]
+  ]);
+  assert.deepEqual(await loadSavedTemplatesDurable(locOnlyTomb, null), []);
+
+  // 4. Partial newest-prefix localStorage fallback + clipboard eviction for large assemblies
+  const bigDesc = 'D'.repeat(280);
+  const bigParts = Array.from({ length: 12 }, (_, i) => basePart(`bp-${i}`, i * 0.4, 300));
+  const bigOne = normalizeWorkshopAssembly({ id: 'big-1', name: 'Big 1', description: bigDesc, parts: bigParts });
+  const oneSize = JSON.stringify([bigOne]).length;
+  const tightCap = Math.floor(oneSize * 1.45);
+  const tightLoc = makeQuotaLocalStorage(tightCap, [[ULG_WORKSHOP_CLIPBOARD_STORAGE_KEY, 'C'.repeat(Math.floor(oneSize * 0.6))]]);
+  const tightIdb = makeMemIdbFactory();
+  const sA = await saveTemplateDurableWithStatus({ ...bigOne, id: 'big-a', name: 'Big A' }, tightLoc, null, tightIdb);
+  assert.equal(sA.localPersisted, true);
+  assert.equal(sA.evictedCaches, true, 'Rebuildable clipboard cache should be evicted when blocking save');
+  const sB = await saveTemplateDurableWithStatus({ ...bigOne, id: 'big-b', name: 'Big B' }, tightLoc, null, tightIdb);
+  assert.equal(sB.partialLocalPersisted, true, 'Must keep newest prefix in localStorage when full catalog exceeds quota');
+  assert.equal(sB.localCount, 1);
+  assert.equal(sB.idbPersisted, true);
+  assert.equal(sB.persisted, true);
+  assert.deepEqual(loadSavedTemplates(tightLoc).map((t) => t.id), ['big-b'], 'Newest template stays synchronously bootable');
+  assert.deepEqual((await loadSavedTemplatesDurable(tightLoc, tightIdb)).map((t) => t.id), ['big-b', 'big-a'], 'IDB retains full catalog');
+
+  // 5. Active template ID durable backup/clear in IDB when sessionStorage & localStorage are empty/blocked
+  const emptySess = makeQuotaLocalStorage(0);
+  const emptyLoc = makeQuotaLocalStorage(0);
+  emptySess.setBlockWrites(true);
+  emptyLoc.setBlockWrites(true);
+  const activeIdb = makeMemIdbFactory();
+  await saveActiveWorkshopTemplateSelectionDurable('tpl-idb-active', { sessionStorage: emptySess, localStorage: emptyLoc }, activeIdb);
+  assert.equal(loadActiveWorkshopTemplateSelection({ sessionStorage: emptySess, localStorage: emptyLoc }), null);
+  assert.equal(await loadActiveWorkshopTemplateSelectionFromIdb(activeIdb), 'tpl-idb-active');
+  assert.equal(activeIdb._kv.get(ULG_WORKSHOP_ACTIVE_TEMPLATE_IDB_KEY), 'tpl-idb-active');
+  await clearActiveWorkshopTemplateSelectionDurable({ sessionStorage: emptySess, localStorage: emptyLoc }, activeIdb);
+  assert.equal(await loadActiveWorkshopTemplateSelectionFromIdb(activeIdb), null);
+
+  // 6. Upfront validateWorkshopAssemblyBounds rejects > MAX_WORKSHOP_BODIES (including disconnected welds!) & > MAX_WORKSHOP_SUB_PRIMS
+  const disconnectedWeldParts = Array.from({ length: MAX_WORKSHOP_BODIES + 1 }, (_, i) => ({
+    id: `dw-${i}`,
+    name: `DW ${i}`,
+    shape: 'Box',
+    material: 'Fe',
+    weldGroupId: 'fake-air-gap-weld',
+    pos: [i * 2.0, 0.2, 0],
+    scale: [0.1, 0.1, 0.1]
+  }));
+  const boundsCheck = validateWorkshopAssemblyBounds({ id: 'over-bodies', parts: disconnectedWeldParts });
+  assert.equal(boundsCheck.ok, false);
+  assert.match(boundsCheck.error, /rigid body limit/);
+  assert.match(boundsCheck.error, /disconnected weld group/);
+  const rejectedSave = await saveTemplateDurableWithStatus({ id: 'over-bodies', parts: disconnectedWeldParts }, loc, null, idb);
+  assert.equal(rejectedSave.ok, false);
+  assert.equal(rejectedSave.persisted, false);
+  assert.equal(rejectedSave.idbPersisted, false);
+  assert.throws(() => parseWorkshopAssemblyJson(JSON.stringify({ id: 'over-bodies', parts: disconnectedWeldParts })), /rigid body limit/);
+
+  const tooManyPrims = {
+    id: 'over-prims',
+    parts: Array.from({ length: MAX_WORKSHOP_SUB_PRIMS + 1 }, (_, i) => basePart(`tp-${i}`, i * 0.5))
+  };
+  assert.equal(validateWorkshopAssemblyBounds(tooManyPrims).ok, false);
+  assert.match(validateWorkshopAssemblyBounds(tooManyPrims).error, /primitive limit/);
 });

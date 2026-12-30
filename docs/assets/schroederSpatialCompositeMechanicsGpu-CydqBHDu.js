@@ -1,0 +1,1 @@
+import{n as e}from"./schroederSpatialCompositeMechanicsGpu-JknlJsuE.js";export{e as acquireSchroederNativePublication};

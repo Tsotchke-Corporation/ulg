@@ -1830,3 +1830,12 @@ invariants:
       name: "createWorkshopLayoutController"
     decision:
       path: "src/demos/workshopLayoutController.js"
+
+  - id: workshop-task-navigation-and-template-reflow
+    kind: authority
+    severity: high
+    incident: "The Workshop displayed unrelated inactive tools simultaneously, desktop tabs jumped down one long scroll, and template names and sharing actions overflowed a narrow drawer. Route task selection, return from simulation, focus, split view and mobile sheets through the Workshop layout controller. Verify complete actions and long names in the actual scrolling containers at phone and desktop widths."
+    config:
+      name: "resolveWorkshopLayout"
+    decision:
+      path: "src/demos/workshopLayoutController.js"

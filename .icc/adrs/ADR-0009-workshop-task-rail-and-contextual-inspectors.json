@@ -1,0 +1,23 @@
+{
+  "consequences": "Old header and edge controls are consolidated into the rail. Tests navigate visible tasks before exercising the same controls and check actual container geometry as well as document bounds.",
+  "context": "A dense pair of scrolling control stacks hid modeling actions on phones and crowded project names and sharing controls. Assembly and physics have separate responsibilities but rarely need simultaneous attention.",
+  "created_at": "2026-12-30T20:24:55Z",
+  "decision": "Keep the authoring and observation domains in ADR-0008. Route each task through a common rail to one active inspector, with optional simultaneous inspection on desktop. Use a bottom sheet and persistent destinations on small screens. Route search and HUD jumps to those same controls.",
+  "id": "ADR-0009",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "workshop-workspace-20261230"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "ux",
+    "workshop"
+  ],
+  "title": "Workshop task rail and contextual inspectors",
+  "updated_at": "2026-12-30T20:24:55Z"
+}

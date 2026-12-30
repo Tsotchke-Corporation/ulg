@@ -1812,3 +1812,37 @@ oracles:
         severity: high
         label: "No unmarked stubbed or synthetic production paths across EM/MHD, Full Law Graph, and PeerCompute multiplayer modules"
         action: replace_stubbed_paths_with_real_gpu_operators
+
+  - name: ulg-workshop-workspace
+    target: workshop-workspace
+    tier: development
+    planes: [source, tests, runtime]
+    subject_model: "Task navigation, build and simulation inspectors, responsive Workshop controls and template exchange"
+    assumes: "The same assembly, browser storage, renderer and physical controls serve desktop and touch layouts."
+    authored: "2026-12-30"
+    review_by: "2027-03-30"
+    criteria:
+      - id: workspace-architecture
+        kind: model_verified
+        model_name: ulg-first-principles-architecture
+        severity: high
+        label: "Workshop layout and shared engine invariants hold"
+        action: repair_workspace_authorities
+      - id: workspace-behaviour
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-workspace-host]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Workshop host tests exercise layout transitions and preserve the existing domain contracts"
+        action: run_workshop_workspace_host
+      - id: workspace-browser
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_names: [workshop-workspace-vulkan]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: "Headless Vulkan exercises task switching, tools, split view, touch sheets, populated template and JSON workflows and viewport geometry from 320px to 4K"
+        action: run_workshop_workspace_vulkan

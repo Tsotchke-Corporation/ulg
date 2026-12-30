@@ -24,6 +24,8 @@ function sliceRegion(html, startMarker, endMarker) {
 
 test('Workshop control layout unites related controls across Authoring (left) and Physics/Observers (right)', () => {
   const html = readText('workshop.html');
+  const css = readText('src/styles/workshop.css');
+  assert.ok(html.includes('href="./src/styles/workshop.css"'));
   const header = sliceRegion(html, '<header>', '</header>');
   const leftDock = sliceRegion(html, 'id="panel-left"', '<!-- CENTER VIEWPORT:');
   const viewport = sliceRegion(html, '<main class="viewport">', '<!-- RIGHT DOCK:');
@@ -35,7 +37,7 @@ test('Workshop control layout unites related controls across Authoring (left) an
   assert.ok(/id="btn-workshop-xr"[^>]*class="[^"]*\bhidden\b/.test(header), '#btn-workshop-xr must start hidden until WebXR is detected');
   assert.ok(header.includes('class="dock-toggle-lbl">Build</span>'), 'Desktop left dock toggle must carry clear Build label');
   assert.ok(header.includes('class="dock-toggle-lbl">Physics</span>'), 'Desktop right dock toggle must carry clear Physics label');
-  assert.ok(/\.drawer-hdr\s*\{\s*display:\s*flex;/.test(html), '.drawer-hdr must be visible by default on desktop and mobile');
+  assert.ok(/\.drawer-hdr\s*\{\s*display:\s*flex;/.test(css), '.drawer-hdr must be visible by default on desktop and mobile');
 
   // 1. Parts list AND selected-part material inspector live together inside #panel-left!
   for (const id of [
@@ -129,14 +131,14 @@ test('Workshop control layout unites related controls across Authoring (left) an
   assert.ok(lawsFooterIdx > scaleIdx, '#btn-open-law-graph must sit underneath #card-scale-atlas in #panel-right');
 
   // 5. No CSS `order:` jumping on right-dock simulate mode!
-  assert.equal(/\.right-dock\[data-mode="simulate"\][^{]*\{[^}]*order\s*:/.test(html), false, 'Right dock must NOT teleport cards via CSS order: in simulate mode');
+  assert.equal(/\.right-dock\[data-mode="simulate"\][^{]*\{[^}]*order\s*:/.test(css), false, 'Right dock must NOT teleport cards via CSS order: in simulate mode');
 
   // 6. Safety & zero-regression invariants!
   assert.equal(/<iframe\b|ws-embedded-lab/i.test(html), false, 'Zero iframes allowed inside workshop.html');
   assert.equal(/id="chk-scale-auto-lab"[^>]*\bchecked\b/.test(html), false, '#chk-scale-auto-lab must default unchecked');
-  assert.ok(html.includes('container-name: left-dock;') && html.includes('container-name: right-dock;'), 'Missing container queries for large-format responsive docks');
-  assert.ok(html.includes('justify-content: safe center;'), 'Law Graph modal canvas pane must use safe center to prevent mobile left-clipping');
-  assert.ok(html.includes('font-size: 16px;') && html.includes('@media (pointer: coarse)'), 'Coarse-pointer mobile inputs must use 16px font to prevent iOS auto-zoom');
+  assert.ok(css.includes('container-name: left-dock;') && css.includes('container-name: right-dock;'), 'Missing container queries for large-format responsive docks');
+  assert.ok(css.includes('justify-content: safe center;'), 'Law Graph modal canvas pane must use safe center to prevent mobile left-clipping');
+  assert.ok(css.includes('font-size: 16px;') && css.includes('@media (pointer: coarse)'), 'Coarse-pointer mobile inputs must use 16px font to prevent iOS auto-zoom');
 });
 
 test('Workshop layout controller & demo JS satisfy strict DOM, zero-iframe, and single-breakpoint contracts', () => {
@@ -169,4 +171,33 @@ test('Workshop layout controller & demo JS satisfy strict DOM, zero-iframe, and 
   assert.ok(wingsSrc.includes('anchorBottom = false'), 'Upward context menu anchoring missing on bottom toolbar Actions button');
   assert.ok(retroCss.includes(':not([data-ulg-lab="workshop"])'), 'Paper Light blanket !important rules in ulgRetroTheme.css must exclude Workshop');
   assert.ok(slabSrc.includes('if (active) {\n      deactivate();'), 'Header Labs toggle button must cleanly deactivate when clicked while active');
+});
+
+test('Workshop task routing follows Build and Simulate but preserves explicit inspection and focus', async () => {
+  const { INITIAL_WORKSHOP_LAYOUT: start, resolveWorkshopLayout: next } = await import('../src/demos/workshopLayoutController.js');
+  const create = next(start, { type: 'visit', side: 'left', task: 'create' });
+  const run = next(create, { type: 'mode', mode: 'simulate' });
+  assert.equal(run.desktop, 'right');
+  assert.equal(run.rightTab, 'inspector');
+  assert.deepEqual(next(run, { type: 'mode', mode: 'build' }), create);
+  const em = next(run, { type: 'visit', side: 'right', task: 'em' });
+  assert.deepEqual(next(em, { type: 'mode', mode: 'build' }), em);
+  const split = next(em, { type: 'collapse', side: 'left', collapsed: false });
+  assert.equal(split.desktop, 'split');
+  assert.equal(next(split, { type: 'visit', side: 'left', task: 'library' }).desktop, 'split');
+  assert.equal(next(split, { type: 'mode', mode: 'simulate' }).desktop, 'split');
+  const left = next(split, { type: 'collapse', side: 'right', collapsed: true });
+  assert.equal(left.desktop, 'left');
+  const focus = next(left, { type: 'visit', side: 'left', task: 'create', toggle: true });
+  assert.equal(next(focus, { type: 'mode', mode: 'simulate' }).desktop, null);
+  const sheet = next(split, { type: 'visit', mobile: true, side: 'left', task: 'parts' });
+  const expanded = next(sheet, { type: 'expand' });
+  assert.equal(expanded.expanded, true);
+  const physics = next(expanded, { type: 'visit', mobile: true, side: 'right', task: 'scale' });
+  assert.equal(physics.mobileDrawer, 'right');
+  assert.equal(physics.desktop, 'split');
+  const dismissed = next(physics, { type: 'dismiss' });
+  assert.equal(dismissed.mobileDrawer, null);
+  assert.equal(dismissed.expanded, false);
+  assert.equal(dismissed.desktop, 'split');
 });

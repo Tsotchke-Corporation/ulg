@@ -11,6 +11,59 @@
 export const WORKSHOP_MOBILE_BREAKPOINT_PX = 980;
 export const WORKSHOP_LEFT_SECTIONS = Object.freeze(['parts', 'create', 'library']);
 
+// Dock visibility and task choice are independent. Keep the desktop arrangement
+// when a resize enters sheet mode and keep both inspectors mounted while hidden.
+export const INITIAL_WORKSHOP_LAYOUT = Object.freeze({
+  leftSection: 'parts', rightTab: 'inspector', desktop: 'left', mobileDrawer: null, expanded: false
+});
+
+export function resolveWorkshopLayout(state, action) {
+  const { side, mobile } = action;
+  const current = mobile ? state.mobileDrawer : state.desktop;
+  const visible = current === 'split' || current === side;
+  switch (action.type) {
+    case 'visit': {
+      const key = side === 'left' ? 'leftSection' : 'rightTab';
+      const task = action.task || state[key];
+      const close = action.toggle && visible && task === state[key];
+      if (mobile) {
+        return { ...state, [key]: task, mobileDrawer: close ? null : side, expanded: !close && state.expanded };
+      }
+      const other = side === 'left' ? 'right' : 'left';
+      const desktop = close ? (current === 'split' ? other : null) : (current === 'split' ? 'split' : side);
+      return { ...state, [key]: task, desktop };
+    }
+    case 'collapse': {
+      // The bracket shortcuts and public API still operate independently.
+      if (mobile) return { ...state, mobileDrawer: action.collapsed ? null : side, expanded: false };
+      const other = side === 'left' ? 'right' : 'left';
+      const keepOther = current === other || current === 'split';
+      const desktop = action.collapsed ? (keepOther ? other : null) : (keepOther ? 'split' : side);
+      return { ...state, desktop };
+    }
+    case 'split':
+      return { ...state, desktop: current === 'split' ? side : 'split' };
+    case 'mode': {
+      // Follow the main workflow without taking over a sensor, lab, split or full canvas.
+      let desktop = state.desktop;
+      let rightTab = state.rightTab;
+      if (action.mode === 'simulate' && desktop === 'left') {
+        desktop = 'right';
+        rightTab = 'inspector';
+      } else if (action.mode === 'build' && desktop === 'right' && rightTab === 'inspector') {
+        desktop = 'left';
+      }
+      return { ...state, desktop, rightTab, mobileDrawer: null, expanded: false };
+    }
+    case 'expand':
+      return { ...state, expanded: Boolean(state.mobileDrawer && !state.expanded) };
+    case 'dismiss':
+      return { ...state, mobileDrawer: null, expanded: false };
+    default:
+      return state;
+  }
+}
+
 function normalizeLeftSection(sectionId) {
   const raw = String(sectionId || '').toLowerCase();
   if (raw === 'create' || raw === 'add') return 'create';

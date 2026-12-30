@@ -1803,3 +1803,21 @@ invariants:
       name: "mergeWorkshopTemplateCatalogs"
     decision:
       path: "src/runtime/unified/workshopAssemblyCompiler.js"
+
+  - id: workshop-first-principles-flash-cap-and-blast-causality
+    kind: authority
+    severity: critical
+    incident: "Uncapped instantaneous rawFusW broadcast via liveFusFlash.powerW without atmospheric soft-X-ray attenuation vaporized all buildings out to 6.5 km in one frame, while coarse outer Schroeder upwind stencils pushed sub-voxel cars/buildings hundreds of meters ahead of the real shockwave. Must cap liveFusFlash.powerW strictly to drained 1st-Law reservoir energy (stepFusWEff), attenuate soft X-rays in air via atm_att_f while keeping vacuum transparent, and gate sub-voxel outer blast FSI strictly on local containing-cell arrival (bf_sample_cell_nearest)."
+    config:
+      name: "bf_sample_cell_nearest"
+    decision:
+      path: "src/runtime/unified/workshopMultiphysicsGpu.js"
+
+  - id: workshop-range-grounding-depth-bias-and-yield-hud
+    kind: authority
+    severity: high
+    incident: "Preset 19 previously floated its casing with interpenetrating fuel, car-450m/car-2km overlapped bridge piers, multi-km ground slabs collapsed SSE1 broadphase cellSizeM to 6,656 m, extreme far/near plus zero floor depthBias caused Z-fighting, and no top-bar yield readout was visible. Must keep Preset 19/9 grounded with zero overlaps and compact station pads (gnd-pad-*), apply hardware depthBias on floorPipe with tightened near plane, and expose live SI + TNT equivalent yield via fmtYieldTnt in #hud-yield."
+    config:
+      name: "fmtYieldTnt"
+    decision:
+      path: "src/demos/ulgWorkshopDemo.js"

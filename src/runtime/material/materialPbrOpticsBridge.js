@@ -26,7 +26,8 @@ import {
   computeConductionElectronCount,
   deriveMetallicTransportAndScClosure
 } from './electromagneticClosureWebGpu.js';
-import { describeIsotopologueFormula } from '../chemistry/formula.js';
+import { describeChemicalFormula, describeIsotopologueFormula } from '../chemistry/formula.js';
+import { mullikenElectronegativity } from '../electronicStructure/periodicTable.js';
 import { ICE9_BONDING_TOPOLOGIES } from './ice9CrystalCompendium.js';
 
 export const ULG_MATERIAL_PBR_OPTICS_SCHEMA = 'ulg.material-pbr-optics.v1';
@@ -287,6 +288,176 @@ function normalizePbrFormulaToken(raw) {
   return (!clean || PBR_NUMERIC_LITERAL_RE.test(clean)) ? '' : clean;
 }
 
+function kubelkaMunkReflectance(ks) {
+  const r = Math.max(0.0, ks);
+  return clamp(1.0 + r - Math.sqrt(r * r + 2.0 * r), 0.015, 0.94);
+}
+
+/**
+ * First-principles stoichiometric optical closure for uncataloged polyatomic compounds
+ * (zero hardcoded material-name or color tables!).
+ * Derives RGB complex index (n, k), optical gap E_g, Kubelka-Munk diffuse albedo, matte roughness,
+ * and polycrystalline birefringent opacity strictly from:
+ *   - C:H:O:Si stoichiometry, index of hydrogen deficiency (IHD), Huckel pi->pi* gap & lignin n->pi* tail
+ *   - Open-shell 3d transition-metal (Fe, Mn, Cr, Cu, Co, Ni) ligand-field / O2-->Fe3+ charge transfer
+ *   - Polycrystalline multi-cation grain-boundary scattering (vs #amorphous vitreous glasses)
+ */
+function deriveStoichiometricCompoundOptics(formulaRaw) {
+  const raw = typeof formulaRaw === 'string' ? formulaRaw.trim() : '';
+  if (!raw) return null;
+  const isAmorphousTag = /#amorphous/i.test(raw);
+  const cleanFormula = raw.split('#')[0].split('@')[0].trim();
+  if (!cleanFormula) return null;
+  let parsed = null;
+  try {
+    parsed = describeChemicalFormula(cleanFormula);
+  } catch {
+    return null;
+  }
+  if (!parsed || !Array.isArray(parsed.elements) || parsed.elementCount < 2) return null;
+
+  const ac = parsed.atomCounts || {};
+  const totalAtoms = parsed.elements.reduce((acc, el) => acc + (Number(el.count) || 0), 0);
+  if (totalAtoms < 2) return null;
+
+  const nC = Number(ac[6]) || 0;
+  const nH = Number(ac[1]) || 0;
+  const nO = Number(ac[8]) || 0;
+  const nN = Number(ac[7]) || 0;
+  const nSi = Number(ac[14]) || 0;
+  const hasHalogen = [9, 17, 35, 53].some((hz) => (Number(ac[hz]) || 0) > 0);
+
+  let zSum = 0;
+  let chiMin = Infinity;
+  let chiMax = -Infinity;
+  for (const el of parsed.elements) {
+    const cnt = Number(el.count) || 0;
+    zSum += el.Z * cnt;
+    const chi = Number(mullikenElectronegativity(el.Z));
+    if (Number.isFinite(chi) && chi > 0) {
+      if (chi < chiMin) chiMin = chi;
+      if (chi > chiMax) chiMax = chi;
+    }
+  }
+  const avgZ = zSum / totalAtoms;
+  const deltaChi = Number.isFinite(chiMin) && Number.isFinite(chiMax) ? Math.max(0, chiMax - chiMin) : 1.0;
+
+  // Branch 1: Organic C-H-(O-N-Si) macromolecular solids (conjugated bitumen/asphalt vs lignocellulose biopolymers)
+  const isOrganic = totalAtoms >= 6 && nC >= 4 && nH >= 4 && ((nC + nH) / totalAtoms) >= 0.50;
+  if (isOrganic) {
+    const ihd = Math.max(0, (2 * nC + 2 + nN - nH) * 0.5);
+    const unsatPerC = clamp(ihd / Math.max(1, nC), 0.0, 1.2);
+    // Discount oxygen bound stoichiometrically to SiO2 mineral aggregate so asphalt+aggregate keeps aromatic optics!
+    const nOOrg = Math.max(0, nO - 2 * nSi);
+    const oToC = nOOrg / Math.max(1, nC);
+    const siFrac = nSi / totalAtoms;
+    const gapEv = clamp(7.2 / (1.0 + 7.2 * unsatPerC * unsatPerC) + 0.85 * clamp(oToC, 0.0, 1.2), 0.75, 7.5);
+    const ior = clamp(1.46 + 0.16 * unsatPerC + 0.08 * siFrac, 1.44, 1.72);
+    let ksRgb;
+    if (oToC < 0.25) {
+      // Conjugated sp2 aromatic bitumen / hydrocarbon (broadband pi->pi* absorption across visible RGB -> neutral charcoal)
+      const piAbs = RGB_ENERGIES_EV.map((ev) => 1.85 + 2.4 * Math.exp((ev - gapEv) / 1.45) * clamp(unsatPerC, 0.2, 1.2));
+      const aggDilute = 1.0 / (1.0 + 3.2 * siFrac);
+      ksRgb = piAbs.map((v) => clamp(v * aggDilute, 0.25, 14.0));
+    } else {
+      // Oxygenated lignocellulose / phenolic biopolymer (blue-biased n->pi* chromophore Urbach tail)
+      const fLignin = clamp((unsatPerC - 0.22) * (1.2 - 0.65 * clamp(oToC, 0.0, 1.2)) * 3.8, 0.0, 1.4);
+      const cellBase = 0.24 + 0.18 * clamp(1.0 - oToC, 0.0, 0.6);
+      const tailW = [0.22, 0.88, 2.85];
+      ksRgb = tailW.map((w) => clamp(cellBase + fLignin * w, 0.12, 8.0));
+    }
+    const rLin = ksRgb.map(kubelkaMunkReflectance);
+    const kRgb = ksRgb.map((ks) => clamp(0.015 + 0.045 * Math.sqrt(ks), 0.0, 0.55));
+    return {
+      source: 'gate1-stoichiometric-compound-optics',
+      nRgb: [ior, ior, ior],
+      kRgb,
+      srgb: rLin.map(linearChannelToSrgb),
+      gapEv,
+      roughness: clamp(0.74 + 0.14 * unsatPerC + 0.06 * siFrac, 0.68, 0.92),
+      transmission: 0.0,
+      opticallyIsotropic: false
+    };
+  }
+
+  // Branch 2: Inorganic polyatomic silicate/carbonate minerals & ceramics (excludes cubic oxynitride spinels like AlON!)
+  const nC_inorg = Number(ac[6]) || 0;
+  const isPolyOxideCeramic = parsed.elementCount >= 3 && nO > 0 && (nSi > 0 || nC_inorg > 0) && !hasHalogen && !isAmorphousTag;
+  if (!isPolyOxideCeramic) return null;
+
+  const gapEv = clamp(1.5 + 2.4 * deltaChi, 2.2, 9.0);
+  const ior = clamp(Math.sqrt(1.0 + Math.pow(13.6 / (gapEv + 3.47), 2)), 1.42, 2.45);
+  const fFe = (Number(ac[26]) || 0) / totalAtoms;
+  const fMn = (Number(ac[25]) || 0) / totalAtoms;
+  const fCr = (Number(ac[24]) || 0) / totalAtoms;
+  const fCu = (Number(ac[29]) || 0) / totalAtoms;
+  const fCo = (Number(ac[27]) || 0) / totalAtoms;
+  const fNi = (Number(ac[28]) || 0) / totalAtoms;
+  const fMg = (Number(ac[12]) || 0) / totalAtoms;
+  const fCa = (Number(ac[20]) || 0) / totalAtoms;
+  const fAl = (Number(ac[13]) || 0) / totalAtoms;
+  const fK = (Number(ac[19]) || 0) / totalAtoms;
+
+  // Baseline polycrystalline grain-boundary defect absorption (cool limestone/concrete vs warm feldspar granite)
+  const ksBase = 0.24 + 0.34 * clamp((avgZ - 9.0) / 14.0, 0.0, 1.0) + 0.22 * fCa - 0.14 * clamp(fK * 4.0, 0.0, 1.0);
+  const ksRgb = [
+    ksBase + (fK > 0.03 ? -0.04 : 0.0),
+    ksBase + (fK > 0.03 ? 0.01 : 0.0),
+    ksBase + (fK > 0.03 ? 0.06 : 0.02)
+  ];
+
+  // Open-shell 3d ligand-field & O2- -> M charge-transfer absorption scaled continuously by atomic fraction!
+  if (fFe > 0.0) {
+    if (fMg > 0.04) {
+      // Mafic octahedral Fe2+ crystal-field t2g->eg broadband absorption (basalt / olivine / pyroxene)
+      const w = fFe * 28.0;
+      ksRgb[0] += w * 1.02;
+      ksRgb[1] += w * 1.08;
+      ksRgb[2] += w * 1.16;
+    } else {
+      // Oxidized Fe3+ O2- -> Fe3+ charge-transfer edge absorbing blue/green strongly (fired clay brick / iron silicate)
+      const w = fFe * 46.0;
+      ksRgb[0] += w * 0.08;
+      ksRgb[1] += w * 0.98;
+      ksRgb[2] += w * 1.85;
+    }
+  }
+  if (fMn > 0.0) {
+    const w = fMn * 20.0;
+    ksRgb[0] += w * 0.55; ksRgb[1] += w * 0.90; ksRgb[2] += w * 0.85;
+  }
+  if (fCr > 0.0) {
+    const w = fCr * 22.0;
+    ksRgb[0] += w * 0.85; ksRgb[1] += w * 0.20; ksRgb[2] += w * 0.95;
+  }
+  if (fCu > 0.0) {
+    const w = fCu * 20.0;
+    ksRgb[0] += w * 1.10; ksRgb[1] += w * 0.35; ksRgb[2] += w * 0.15;
+  }
+  if (fCo > 0.0) {
+    const w = fCo * 22.0;
+    ksRgb[0] += w * 1.15; ksRgb[1] += w * 0.85; ksRgb[2] += w * 0.12;
+  }
+  if (fNi > 0.0) {
+    const w = fNi * 18.0;
+    ksRgb[0] += w * 0.65; ksRgb[1] += w * 0.30; ksRgb[2] += w * 0.55;
+  }
+
+  const rLin = ksRgb.map((v) => kubelkaMunkReflectance(clamp(v, 0.04, 14.0)));
+  const kRgb = ksRgb.map((ks) => clamp(0.004 + 0.018 * Math.sqrt(Math.max(0, ks)), 0.0, 0.25));
+  const roughCeramic = clamp(0.76 + 0.08 * clamp(fFe * 6.0 + fCa * 0.8 + fAl * 0.6, 0.0, 1.2), 0.74, 0.88);
+  return {
+    source: 'gate1-stoichiometric-compound-optics',
+    nRgb: [ior, ior, ior],
+    kRgb,
+    srgb: rLin.map(linearChannelToSrgb),
+    gapEv,
+    roughness: roughCeramic,
+    transmission: 0.0,
+    opticallyIsotropic: false
+  };
+}
+
 export function derivePbrOpticsFromMaterialBundle(bundle, {
   phase = 'solid',
   surfaceFinish = null,
@@ -518,6 +689,7 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   );
   let reconciledNonmetalSrgb = null;
   let reconciledNonmetalGapEv = null;
+  let stoichOpt = null;
 
   if (liveEm && !reconciledAmbientMetal && !reconciledAmbientNonMetal) {
     tryExtractSpectralEm(liveEm, 'gate1-electromagnetic-spectral-nk');
@@ -534,6 +706,16 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
 
   if (!nRgb && atlasRec?.electromagnetic && !reconciledAmbientMetal && !reconciledStaleNonMetalElement) {
     tryExtractSpectralEm(atlasRec.electromagnetic, 'foundation-polytope-atlas-spectral-nk');
+  }
+  if (!nRgb && isExplicitCompound && !em && cleanRawFormula) {
+    stoichOpt = deriveStoichiometricCompoundOptics(rawFormula);
+    if (stoichOpt) {
+      nRgb = stoichOpt.nRgb;
+      kRgb = stoichOpt.kRgb;
+      reconciledNonmetalSrgb = stoichOpt.srgb;
+      reconciledNonmetalGapEv = stoichOpt.gapEv;
+      source = stoichOpt.source;
+    }
   }
   if (!nRgb && reconciledAmbientMetal) {
     // Derive Drude plasma energy hbar*omega_p & scattering damping hbar/tau directly from atomic density,
@@ -713,9 +895,11 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
   let roughness = clamp(
     isAmorphousMatte
       ? 0.84
-      : (surfaceFinish
-        ? defaultRoughnessFor({ phase, metallic, surfaceFinish })
-        : (Number.isFinite(baseRough) ? baseRough : defaultRoughnessFor({ phase, metallic }))),
+      : (stoichOpt && (!surfaceFinish || surfaceFinish === 'crystal')
+        ? stoichOpt.roughness
+        : (surfaceFinish
+          ? defaultRoughnessFor({ phase, metallic, surfaceFinish })
+          : (Number.isFinite(baseRough) ? baseRough : defaultRoughnessFor({ phase, metallic })))),
     0.04,
     0.96
   );
@@ -726,11 +910,15 @@ export function derivePbrOpticsFromMaterialBundle(bundle, {
 
   // First-principles dielectric crystal transparency (transmission in [0, 1]) & optical dispersion
   // derived strictly from bandGapEv, extinction k(550 nm), optical isotropy, and crystallinity!
-  const opticallyIsotropic = (!bundleConflictsWithTarget && bundle?.mechanical?.opticallyIsotropic === false) ? false : true;
+  const opticallyIsotropic = stoichOpt
+    ? stoichOpt.opticallyIsotropic
+    : ((!bundleConflictsWithTarget && bundle?.mechanical?.opticallyIsotropic === false) ? false : true);
   const thinFilmOptics = (!bundleConflictsWithTarget ? em?.thinFilmOptics : null) || null;
   const gapForTrans = Number.isFinite(bandGapEv) ? bandGapEv : 0;
   let transmission = 0.0;
-  if (metallic < 0.08 && !isAmorphousMatte && gapForTrans > 2.95 && kMid < 0.025) {
+  if (stoichOpt) {
+    transmission = clamp(stoichOpt.transmission, 0.0, 0.96);
+  } else if (metallic < 0.08 && !isAmorphousMatte && gapForTrans > 2.95 && kMid < 0.025) {
     // Wide-gap crystalline dielectrics (Diamond 5.5 eV, AlON 6.2 eV, Al2O3 8.8 eV, SiO2 8.9 eV, H2O Ice ~8 eV)
     // transmit visible light with clarity modulated by isotropic grain-boundary scattering (AlON = cubic isotropic!)
     const gapClarity = clamp01((gapForTrans - 2.95) / 1.85);

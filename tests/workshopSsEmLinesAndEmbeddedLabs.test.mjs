@@ -153,7 +153,7 @@ test('ULG Workshop Multi-Level SS EM & Same-Viewport-Volume Labs: strict zero-if
   const storageCount = (flWgsl.match(/var<storage/g) || []).length;
   assert.ok(storageCount <= 2, `em_trace_field_lines must stay <= 2 storage buffers (found ${storageCount})`);
   assert.equal(/@workgroup_size\(\s*1\s*(,\s*1\s*(,\s*1\s*)?)?\)/.test(flWgsl), false, 'Zero @workgroup_size(1) in em_trace_field_lines');
-  assert.ok(rendSrc.includes('1.0 - smoothstep(0.68, 0.99, r_ellip)'), 'Missing Metal-safe ellipsoidal outer volumetric fade');
+  assert.ok(rendSrc.includes('1.0 - smoothstep(0.58, 0.95, r_ellip)'), 'Missing Metal-safe ellipsoidal outer volumetric fade');
   assert.ok(rendSrc.includes('inVolumeRenderer.drawInPass('), 'Workshop renderer must invoke inVolumeRenderer inside pass3');
 
   // Source-anchored whole-field EM field lines (zero camera/view confinement!)

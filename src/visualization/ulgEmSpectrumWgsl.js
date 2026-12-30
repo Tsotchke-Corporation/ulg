@@ -262,7 +262,7 @@ fn em_channel_at(
   let w_vis = em_band_weight(log_lam, -6.26, 0.28);
   let w_uv  = em_band_weight(log_lam, -7.25, 0.72);
   let w_xr  = em_band_weight(log_lam, -9.45, 1.25);
-  let w_gam = em_band_weight(log_lam, -12.1, 1.05);
+  let w_gam = clamp((1.0 - smoothstep(-13.1, -10.8, log_lam)) * 0.65 + em_band_weight(log_lam, -13.35, 0.52) * 0.85, 0.0, 1.65);
   let w_rad = smoothstep(-2.4, -0.6, log_lam);
   let thermal = em_planck_response(log_lam, temp_k);
   return vis_lum * w_vis * 1.15

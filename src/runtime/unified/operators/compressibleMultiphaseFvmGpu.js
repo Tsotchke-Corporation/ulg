@@ -927,12 +927,13 @@ fn step_voxel_fvm_fsi(
       // True physical H2O presence (>= 10 g/m^3 covers both liquid water and low-pressure BWR steam;
       // dry ambient air has rho_h2o === 0 < 1e-3).
       let cell_is_wet_h2o = cell_is_h2o && (rho_h2o_c > 0.01);
+      let dry_gas_open = (eos_mode == 0u) && (rho_h2o_c < 1.0e-3);
       let c_s_raw = select(
         sqrt(1.34 * 287.0 * clamp(t_c, 220.0, 2.0e6)),
         eval_h2o_dalton_sound_speed_fast(rho_h2o_c, cin.cons1.z, cin.cons1.w, t_c, z_c),
         cell_is_h2o
       );
-      let c_s = min(c_s_raw, c_cap);
+      let c_s = select(min(c_s_raw, c_cap), c_s_raw, dry_gas_open);
 
       var dc0 = vec4<f32>(0.0);
       var dc1 = vec4<f32>(0.0);
@@ -1147,15 +1148,16 @@ fn step_voxel_fvm_fsi(
           let un_l = dot(u_c, n_out);
           let un_r = dot(u_n, n_out);
           let nb_is_h2o = (eos_mode == 0u && cnb.cons1.y < 1.0e-4);
-          let c_sn = min(c_cap, select(
-            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 2.0e6)),
-            eval_h2o_dalton_sound_speed_fast(max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w), cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
-            nb_is_h2o
-          ));
           let rho_h2o_n = max(0.0, rho_n - cnb.cons1.z - cnb.cons1.w);
           let aer_n_face = max(0.0, cnb.aux.y);
           let dry_gas_face = (eos_mode == 0u) && (rho_h2o_c < 1.0e-3) && (rho_h2o_n < 1.0e-3)
             && (t_c > 330.0 || t_n > 330.0 || aer_c > 1.0e-4 || aer_n_face > 1.0e-4);
+          let c_sn_raw = select(
+            sqrt(1.34 * 287.0 * clamp(t_n, 220.0, 2.0e6)),
+            eval_h2o_dalton_sound_speed_fast(rho_h2o_n, cnb.cons1.z, cnb.cons1.w, t_n, cnb.prim.z),
+            nb_is_h2o
+          );
+          let c_sn = select(min(c_sn_raw, c_cap), c_sn_raw, dry_gas_face);
           let fl0 = vec4<f32>(rho_c * un_l, cin.cons0.yzw * un_l + n_out * p_c);
           let fr0 = vec4<f32>(rho_n * un_r, cnb.cons0.yzw * un_r + n_out * p_n);
           let fl1 = vec4<f32>((cin.cons1.x + p_c) * un_l, cin.cons1.yzw * un_l);
@@ -1185,22 +1187,25 @@ fn step_voxel_fvm_fsi(
               let p_avg = 0.5 * (p_c + p_n);
               let p_star_std = p_avg + 0.5 * (dl_m * (s_star - un_l) + dr_m * (s_star - un_r));
               let p_star = max(1.0, mix(p_avg, p_star_std, phi_lm));
+              let dp_lm = p_star - p_star_std;
               if (s_star >= 0.0) {
-                let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.05, 20.0);
+                let fac_l = clamp((s_l - un_l) / min(-1.0e-6, s_l - s_star), 0.15, 6.0);
                 let rho_sl = rho_c * fac_l;
                 let u_sl = u_c + n_out * (s_star - un_l);
-                let f_mass = rho_sl * s_star;
-                let e_sl = fac_l * (cin.cons1.x + (p_star * s_star - p_c * un_l) / min(-1.0e-6, s_l - un_l));
-                flux0 = vec4<f32>(f_mass, u_sl * f_mass + n_out * p_star);
-                flux1 = vec4<f32>(s_star * (e_sl + p_star), cin.cons1.yzw * (fac_l * s_star));
+                let e_sl = fac_l * (cin.cons1.x + rho_c * (s_star - un_l) * (s_star + p_c / min(-1.0e-6, dl_m)));
+                let us0 = vec4<f32>(rho_sl, u_sl * rho_sl);
+                let us1 = vec4<f32>(e_sl, cin.cons1.yzw * fac_l);
+                flux0 = fl0 + s_l * (us0 - cin.cons0) + vec4<f32>(0.0, n_out * dp_lm);
+                flux1 = fl1 + s_l * (us1 - cin.cons1) + vec4<f32>(s_star * dp_lm, 0.0, 0.0, 0.0);
               } else {
-                let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.05, 20.0);
+                let fac_r = clamp((s_r - un_r) / max(1.0e-6, s_r - s_star), 0.15, 6.0);
                 let rho_sr = rho_n * fac_r;
                 let u_sr = u_n + n_out * (s_star - un_r);
-                let f_mass = rho_sr * s_star;
-                let e_sr = fac_r * (cnb.cons1.x + (p_star * s_star - p_n * un_r) / max(1.0e-6, s_r - un_r));
-                flux0 = vec4<f32>(f_mass, u_sr * f_mass + n_out * p_star);
-                flux1 = vec4<f32>(s_star * (e_sr + p_star), cnb.cons1.yzw * (fac_r * s_star));
+                let e_sr = fac_r * (cnb.cons1.x + rho_n * (s_star - un_r) * (s_star + p_n / max(1.0e-6, dr_m)));
+                let us0 = vec4<f32>(rho_sr, u_sr * rho_sr);
+                let us1 = vec4<f32>(e_sr, cnb.cons1.yzw * fac_r);
+                flux0 = fr0 + s_r * (us0 - cnb.cons0) + vec4<f32>(0.0, n_out * dp_lm);
+                flux1 = fr1 + s_r * (us1 - cnb.cons1) + vec4<f32>(s_star * dp_lm, 0.0, 0.0, 0.0);
               }
             } else {
               // Exact Toro (1994) HLLC 3-wave Riemann solver for two-phase liquid/steam H2O & IC combustion gases:
@@ -1283,8 +1288,12 @@ fn step_voxel_fvm_fsi(
         let e_ke_r = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
         let e_int_r = max(0.0, cin.cons1.x - e_ke_r);
         let cv_r = select(287.0 / 0.34, 717.5, eos_mode == 0u);
-        // Physical optically-thick fireball photosphere cooling floor (~1.6 s e-folding above 1,400 K, NOT per-substep quench!)
-        let q_rad_max = max(0.0, (e_int_r - rho_c * cv_r * 1400.0) * 0.65);
+        // Two-stage Stefan-Boltzmann photosphere cooling: above 7,500 K ionized plasma radiates rapidly (4.8/s)
+        // down to the luminous orange-gold photosphere; from 7,500 K -> 1,400 K optically-thick cooling holds at 0.65/s.
+        let e_1400 = rho_c * cv_r * 1400.0;
+        let e_7500 = rho_c * cv_r * 7500.0;
+        let q_rad_max = max(0.0, (min(e_int_r, e_7500) - e_1400) * 0.65)
+                      + max(0.0, e_int_r - e_7500) * 4.8;
         q_rad_cool = min(q_rad_raw, q_rad_max);
       }
       dc1.x = dc1.x + (drho_buoy / rho_c) * cin.cons0.z * g_hydro + q_wall_sum - q_rad_cool;
@@ -1307,19 +1316,16 @@ fn step_voxel_fvm_fsi(
         let d_rad_v = p_cell_c - vf.rad0.xyz;
         let r_rad_s = max(1.0, vf.rad0.w);
         let r2_norm = dot(d_rad_v, d_rad_v) / (r_rad_s * r_rad_s);
-        if (r2_norm < 7.5) {
+        if (r2_norm < 4.0) {
           let w_rad = exp(-r2_norm);
           let e_ke_rf = 0.5 * dot(cin.cons0.yzw, cin.cons0.yzw) / rho_c;
           let e_int_rf = max(0.0, cin.cons1.x - e_ke_rf);
           let cv_rf = select(287.0 / 0.34, 717.5, eos_mode == 0u);
-          let e_cap_rf = rho_c * cv_rf * 46000.0;
+          let e_cap_rf = rho_c * cv_rf * 32000.0;
           let q_rad_in = min(vf.rad1.x * w_rad, max(0.0, e_cap_rf - e_int_rf) / max(1.0e-4, dt));
           dc1.x = dc1.x + q_rad_in;
-          // Condense vaporized oxide/dust primarily in the outer radiative cooling mantle (r2_norm > 0.35)
-          // so the 15,000-45,000 K incandescent fireball core glows brilliantly inside its billowing cloud shell!
-          let mantle_w = smoothstep(0.25, 1.10, r2_norm) * exp(-max(0.0, r2_norm - 0.55) * 0.65);
-          if (aer_c < rho_c * 0.45 && mantle_w > 0.01) {
-            d_aer = d_aer + vf.rad1.y * mantle_w;
+          if (aer_c < rho_c * 0.55 && vf.rad1.y > 0.0) {
+            d_aer = d_aer + vf.rad1.y * w_rad;
           }
         }
       }
@@ -1344,8 +1350,8 @@ fn step_voxel_fvm_fsi(
             warm_afterwind
           );
           let scour_boost = 1.0 + clamp(u_xz * 0.04, 0.0, 2.2);
-          let dy_ent = select(max(0.05, dy), max(0.5, min(dy, 4.0)), is_coarse_outer);
-          d_aer = d_aer + clamp((therm_drive * 1.4 * scour_boost + wind_drive) / dy_ent, 0.0, 6.0);
+          let dy_ent = select(max(0.05, dy), max(0.5, dy), is_coarse_outer);
+          d_aer = d_aer + clamp((therm_drive * 0.95 * scour_boost + wind_drive * 0.75) / dy_ent, 0.0, select(4.5, 0.45, is_coarse_outer));
         }
       }
 
@@ -1468,36 +1474,37 @@ fn fvm_cell_fus_wm3(ec: UnifiedEmCell) -> f32 {
   let xh3 = f32((fcode >> 14u) & 127u) * 0.01;
   let xpb = f32((fcode >> 21u) & 7u) / 140.0;
   var p_wm3 = 0.0;
-  if (ec.b_psi.w > 0.0 && ec.b_psi.w < 1.0e29) {
+  if (ec.b_psi.w > 0.0 && ec.b_psi.w < 1.0e36) {
     let j_per_n = select(
       select(1.170e-12, 0.908e-12, xd < 1.0e-4 && xt > 1.0e-4),
       2.818e-12,
       xd > 1.0e-4 && xt > 1.0e-4
     );
     p_wm3 = p_wm3 + ec.b_psi.w * j_per_n;
-  } else if (ec.b_psi.w < 0.0 && ec.b_psi.w > -1.0e29) {
+  } else if (ec.b_psi.w < 0.0 && ec.b_psi.w > -1.0e36) {
     p_wm3 = p_wm3 + (-ec.b_psi.w);
+  } else {
+    let ti_ev = ec.te_ti.y;
+    if ((xh3 > 1.0e-4 || xpb > 1.0e-4) && ti_ev > 1000.0 && ec.te_ti.z < 1.0e31) {
+      let ti_kev = ti_ev * 1.0e-3;
+      let n25_e = max(1.0e-8, ec.te_ti.z * 1.0e-25);
+      let n25_d = n25_e * xd;
+      let n25_h = n25_e * xh3;
+      if (n25_d > 1.0e-10 && n25_h > 1.0e-10) {
+        let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+        p_wm3 = p_wm3 + (n25_d * n25_h) * sv22_h3 * 2.93999e16;
+      }
+      if (n25_h > 1.0e-10) {
+        let sv22_h3h3 = clamp(bosch_hale_he3he3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+        p_wm3 = p_wm3 + (0.5 * n25_h * n25_h) * sv22_h3h3 * 2.06040e16;
+      }
+      if (xpb > 1.0e-5 && ti_kev >= 2.0) {
+        let sv22_pb = clamp(nevins_swain_pb11_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
+        p_wm3 = p_wm3 + (n25_e * n25_e * xpb) * sv22_pb * 1.39069e16;
+      }
+    }
   }
-  let ti_ev = ec.te_ti.y;
-  if ((xh3 > 1.0e-4 || xpb > 1.0e-4) && ti_ev > 1000.0 && ec.te_ti.z < 1.0e25) {
-    let ti_kev = ti_ev * 1.0e-3;
-    let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.001, 1.0e3);
-    let nd20 = ne20 * xd;
-    let nh320 = ne20 * xh3;
-    if (nd20 > 1.0e-5 && nh320 > 1.0e-5) {
-      let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
-      p_wm3 = p_wm3 + (nd20 * nh320) * sv22_h3 * 2.93999e6;
-    }
-    if (nh320 > 1.0e-5) {
-      let sv22_h3h3 = clamp(bosch_hale_he3he3_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
-      p_wm3 = p_wm3 + (0.5 * nh320 * nh320) * sv22_h3h3 * 2.06040e6;
-    }
-    if (xpb > 1.0e-5 && ti_kev >= 2.0) {
-      let sv22_pb = clamp(nevins_swain_pb11_m3s(ti_kev) * 1.0e22, 0.0, 1.0e5);
-      p_wm3 = p_wm3 + (ne20 * ne20 * xpb) * sv22_pb * 1.39069e6;
-    }
-  }
-  return clamp(p_wm3, 0.0, 1.0e18);
+  return clamp(p_wm3, 0.0, 1.0e24);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -1562,7 +1569,7 @@ fn couple_voxel_fvm_em_mhd(@builtin(global_invocation_id) gid: vec3<u32>) {
   let eta_eff = clamp(ec.j_eta.w, 1.0e-10, 1.0);
   var dq_vol = select(0.0, min(5.0e10, eta_eff * dot(j_vec, j_vec)) * dt, j_mag > 1.0);
   if (p_fus_fvm > 1.0) {
-    dq_vol = dq_vol + clamp(p_fus_fvm * dt, 0.0, 1.0e13);
+    dq_vol = dq_vol + clamp(p_fus_fvm * dt, 0.0, 1.0e17);
   }
   let eos_mode = u32(round(grid.mode_p.x));
   let rho_h2o = max(0.0, rho - fc.cons1.z - fc.cons1.w);
@@ -1793,7 +1800,7 @@ function createSolidVoxelFvmOperator(world, {
         const lv0Wave = Math.max(lv0.liveMaxWaveSpeedMs || 0, globalLiveWave);
         const lv0Wind = Math.max(lv0.liveMaxWindSpeedMs || 0, globalLiveWind);
         const cCap0 = (anySupersonic || lv0Wave > 600)
-          ? Math.min(3600.0, Math.max(state.cflAcousticCap, lv0Wave * 1.15))
+          ? Math.min(4500.0, Math.max(state.cflAcousticCap, lv0Wave * 1.15))
           : state.cflAcousticCap;
         const vCap0 = (anySupersonic || lv0Wind > 120)
           ? Math.min(1800.0, Math.max(180.0, lv0Wind * 1.35 + 150.0))
@@ -1808,7 +1815,7 @@ function createSolidVoxelFvmOperator(world, {
           const lvWave = Math.max(lv.liveMaxWaveSpeedMs || 0, i <= 1 ? globalLiveWave : (globalLiveWave * 0.75));
           const lvWind = Math.max(lv.liveMaxWindSpeedMs || 0, i <= 1 ? globalLiveWind : (globalLiveWind * 0.65));
           const cCap = (anySupersonic || lvWave > 600)
-            ? Math.min(3600.0, Math.max(state.cflAcousticCap, lvWave * 1.15))
+            ? Math.min(4500.0, Math.max(state.cflAcousticCap, lvWave * 1.15))
             : state.cflAcousticCap;
           const vCap = (anySupersonic || lvWind > 120)
             ? Math.min(1800.0, Math.max(180.0, lvWind * 1.35 + 150.0))
@@ -1855,7 +1862,7 @@ function createSolidVoxelFvmOperator(world, {
       }
 
       const minDx = Math.min(grid.dx, grid.dy, grid.dz);
-      const cCap = globalLiveWave > 0 ? Math.min(3600.0, Math.max(state.cflAcousticCap, globalLiveWave * 1.15)) : state.cflAcousticCap;
+      const cCap = globalLiveWave > 0 ? Math.min(4500.0, Math.max(state.cflAcousticCap, globalLiveWave * 1.15)) : state.cflAcousticCap;
       const vCap = globalLiveWind > 0 ? Math.min(1800.0, Math.max(180.0, globalLiveWind * 1.35 + 150.0)) : 180.0;
       const maxStableDt = (0.24 * minDx) / (cCap + vCap);
       const minSub = safeDt < 0.004 ? 2 : 8;

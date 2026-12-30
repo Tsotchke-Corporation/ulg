@@ -164,8 +164,8 @@ export function buildCameraViewProj(camera, aspect) {
     -dot3(r, eye), -dot3(u, eye), dot3(f, eye), 1
   ]);
   const fovRad = 0.72;
-  const near = Math.max(1e-4, distRender * 0.0025);
-  const far = Math.max(400.0, isFloatingOrigin ? distRender * 4000.0 : Math.max(6000.0, distRender * 4000.0));
+  const near = Math.max(1e-4, distRender * 0.02);
+  const far = Math.max(400.0, isFloatingOrigin ? distRender * 2000.0 : Math.max(8500.0, distRender * 2000.0));
   const t = 1.0 / Math.tan(fovRad * 0.5);
   const nf = 1.0 / (near - far);
   const proj = new Float32Array([
@@ -1351,9 +1351,12 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
     let l_max_v = max(l_min_v + 0.12, max(fr.em_sensor.x, fr.em_sensor.y));
     let l_mid_v = 0.5 * (l_min_v + l_max_v);
     let is_xray_band_v = l_max_v < -7.8;
+    let is_gamma_band_v = l_max_v < -10.5;
     let wall_atten = select(1.0, 0.55, behind_wall);
     let t_amb_v = max(200.0, ss_tree.ambient.y);
-    let vol_scale_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 0.12);
+    let dx_v = max(0.05, ld.domain_max.w);
+    let vol_scale_v = 1.0 / (1.0 + max(0.0, dx_v - 1.0) * 0.65);
+    let rad_col_scale = 1.0 / (1.0 + max(0.0, dx_v - 0.15) * 2.4);
 
     var vis_v = vec3<f32>(0.0);
     var uv_v = 0.0;
@@ -1371,12 +1374,12 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
           let jf_v = clamp(log(1.0 + j_mag * 0.004) * 0.58, 0.0, 1.5);
           rad_v += jf_v;
           vis_v += vec3<f32>(0.06, 0.72, 1.35) * jf_v * 0.5;
-          sigma_v += jf_v * 0.42 * em_vol_scale_v;
+          sigma_v += jf_v * 0.42 * em_vol_scale_v * select(1.0, 0.0, is_xray_band_v);
         }
         if (b_mag > 0.015) {
           let bf_v = clamp(b_mag * 0.82, 0.0, 1.35);
           rad_v += bf_v;
-          sigma_v += bf_v * 0.28 * em_vol_scale_v;
+          sigma_v += bf_v * 0.28 * em_vol_scale_v * select(1.0, 0.0, is_xray_band_v);
         }
       }
       // 2. Live 3D Fluid Temperature (even invisible warm air/steam plumes > T_amb + 14 K glow in Thermal/JWST IR!)
@@ -1385,7 +1388,9 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
         if (dt_fl > 14.0) {
           t_emit_v = max(t_emit_v, t_fl);
           let hot_w = clamp(dt_fl / 240.0, 0.06, 1.85);
-          sigma_v += hot_w * 0.55 * w_fl * vol_scale_v;
+          if (!is_xray_band_v || (t_fl > 9500.0 && !is_gamma_band_v)) {
+            sigma_v += hot_w * 0.55 * w_fl * vol_scale_v * select(1.0, rad_col_scale * 0.35, is_xray_band_v);
+          }
           if (t_fl > 680.0) {
             vis_v += blackbody_plasma_lin(t_fl) * clamp((t_fl - 650.0) / 2000.0, 0.0, 2.0);
           }
@@ -1399,7 +1404,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
         // Mie smoke/dust veil: optically thick in Visible, pierces smoothly in JWST IR / Thermal IR / Radio / X-Ray!
         if (rho_aer > 0.0006) {
           let mie_vis_atten = clamp(1.0 - smoothstep(-6.0, -4.4, l_mid_v) * 0.80 - smoothstep(-4.4, -2.0, l_mid_v) * 0.18, 0.03, 1.0)
-            * select(1.0, 0.03, is_xray_band_v);
+            * select(1.0, 0.0, is_xray_band_v);
           let aer_n_v = smoothstep(0.0006, 0.006, rho_aer);
           let s_sm_v = clamp(aer_n_v * 0.48 + rho_aer * 16.0, 0.0, 2.6) * w_fl * vol_scale_v * mie_vis_atten;
           t_emit_v = max(t_emit_v, max(t_amb_v, t_fl));
@@ -1407,8 +1412,8 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
           sigma_v += s_sm_v;
         }
         // Compressible blast shockwave front compression heating & synchrotron ionization
-        if (eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
-          let vol_scale_sh_v = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 1.0) * 1.80);
+        if (!is_xray_band_v && eos_mode == 0u && rho_h2o < 10.0 && p_fl > p_amb * 1.25) {
+          let vol_scale_sh_v = 1.0 / (1.0 + max(0.0, dx_v - 1.0) * 1.80);
           let p_ov_v = clamp(log(p_fl / p_amb) * 0.45, 0.0, 1.5);
           t_emit_v = max(t_emit_v, max(t_fl, 420.0));
           rad_v += p_ov_v * 0.35;
@@ -1423,14 +1428,14 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
       t_emit_v = max(t_emit_v, max(20000.0, p_ti * 11604.0));
       uv_v += pf_v * 1.15;
       xr_v += pf_v * 1.85;
-      gam_v += pf_v * 1.35;
+      gam_v += pf_v * 1.35 * smoothstep(500.0, 8000.0, p_ti);
       if (!behind_wall) { rad_v += pf_v * 0.65; }
-      sigma_v += pf_v * 0.85 * wall_atten;
+      sigma_v += pf_v * 0.85 * rad_col_scale * wall_atten;
     }
     if (behind_wall && (mode == 0u || mode == 2u) && w_fl > 0.08 && t_fl > 8000.0) {
       let xhot = clamp((t_fl - 8000.0) / 18000.0, 0.0, 1.6);
       xr_v += xhot * 1.4;
-      sigma_v += xhot * 0.45 * vol_scale_v * wall_atten;
+      sigma_v += xhot * 0.45 * rad_col_scale * wall_atten;
     }
     if (mode == 0u || mode == 3u) {
       let phi_tot = phi1 + phi2;
@@ -1439,8 +1444,8 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
       // phi > 4e15 or prompt open-air core phi > 1e18) with steep power-law HDR falloff so ambient room air stays crystal-clear!
       let phi_thresh = select(1.0e18, 4.0e15, in_water_v || behind_wall);
       if (phi_tot > phi_thresh) {
-        let log_n = clamp(log(phi_tot / phi_thresh) / 9.5, 0.0, 1.0);
-        let nf_g = pow(log_n, 2.2) * 1.95;
+        let log_n = clamp(log(phi_tot / phi_thresh) / 14.5, 0.0, 1.0);
+        let nf_g = select(0.0, pow(log_n, 2.6), log_n > 0.0) * 1.95;
         gam_v += nf_g * 1.75;
         xr_v += nf_g * 1.20;
         if (!behind_wall) {
@@ -1450,7 +1455,7 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
             uv_v += pow(clamp((phi_tot - 2.0e17) / 4.0e20, 0.0, 1.0), 0.55) * 1.8;
           }
         }
-        sigma_v += nf_g * 0.62 * wall_atten;
+        sigma_v += nf_g * 0.62 * rad_col_scale * wall_atten;
       }
     }
 
@@ -1467,8 +1472,9 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
     if (lum_v < 0.008) {
       return VolSample(vec3<f32>(0.0), 0.0);
     }
-    let eff_sigma = sigma_v * clamp(lum_v * 1.15, 0.04, 1.45);
-    return VolSample(mapped_v * eff_sigma, eff_sigma);
+    let eff_sigma = sigma_v * clamp(lum_v * 1.15, 0.04, 1.45) * select(1.0, 0.65, is_xray_band_v && dx_v > 1.0);
+    let emit_boost = select(1.0, 1.55, is_xray_band_v && dx_v > 1.0);
+    return VolSample(mapped_v * eff_sigma * emit_boost, eff_sigma);
   }
 
   // 1. EM Current |J|, Magnetic |B|, & D-T Plasma Glow (linear radiance, m^-1 Beer-Lambert extinction)
@@ -1507,14 +1513,18 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
   //    and giant rising mushroom clouds remain richly sculpted, luminous, and self-shadowed instead of flat fog!
   let t_amb = max(200.0, ss_tree.ambient.y);
   let dx_excess = max(0.0, ld.domain_max.w - 1.0);
-  let vol_scale = 1.0 / (1.0 + dx_excess * 0.42);
-  let vol_scale_sm = 1.0 / (1.0 + dx_excess * 0.55);
+  let vol_scale = 1.0 / (1.0 + dx_excess * 0.62);
+  let vol_scale_sm = 1.0 / (1.0 + dx_excess * 0.38);
   let vol_scale_sh = 1.0 / (1.0 + dx_excess * 1.80);
+  // Metal/oxide vapor condenses physically into optically opaque particulate fume/ash as T drops below ~4,200 K.
+  let cond_f = 1.0 - smoothstep(3200.0, 5200.0, t_fl);
+  let aer_vis = rho_aer * cond_f;
   if ((mode == 0u || mode == 2u) && w_fl > 0.08) {
     if (t_fl > 680.0) {
-      // Incandescent blackbody fireball / hot rising plasma torus
+      // Incandescent blackbody fireball / hot rising plasma torus (physically attenuated inside opaque ash shroud!)
       let tf = clamp((t_fl - 650.0) / 2000.0, 0.0, 2.4);
-      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl * vol_scale;
+      let dust_shroud = exp(-aer_vis * 2.2);
+      let s_fb = clamp(tf * 1.10, 0.04, 2.35) * w_fl * vol_scale * dust_shroud;
       emit += blackbody_plasma_lin(t_fl) * (0.95 + 0.70 * tf) * s_fb;
       sigma_t += s_fb;
     } else if (q_comb > 5.0e3 || (t_fl > 620.0 && eos_mode == 1u)) {
@@ -1526,15 +1536,15 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
 
     // Conserved smoke / vaporized-oxide / ground-scour dust plume (fc.aux.y) with physical sub-micron Mie
     // scattering (real cumulus / oxide fume onset at 0.6 g/m^3 = 0.0006 kg/m^3), real 3-tap cross-level
-    // Beer-Lambert sun self-shadowing (bright sunlit cream-white mushroom cap tops, sculpted 3D grey folds,
-    // deep dark charcoal shadowed undersides & stem), and incandescent fireball core glow!
-    let has_media_scatter = (rho_aer > 0.0006)
+    // Beer-Lambert sun self-shadowing (bright sunlit cream-white cap tops, 3D grey folds, dark undersides),
+    // and incandescent fireball core glow!
+    let has_media_scatter = (aer_vis > 0.0006)
       || (rho_h2o > 0.15 && z_fl > 0.08 && t_fl > 365.0)
       || ((eos_mode == 0u) && (rho_h2o < 10.0) && (p_amb > 5.0e4) && (p_fl < p_amb * 0.82) && (t_fl < t_amb - 12.0));
     let bb_vol_irr = select(vec3<f32>(0.0), ws_eval_bb_vol_scatter(p), has_media_scatter);
-    if (rho_aer > 0.0006) {
-      let aer_n = smoothstep(0.0006, 0.006, rho_aer);
-      let s_sm = clamp(aer_n * sqrt(aer_n) * 0.36 + rho_aer * 14.0, 0.0, 2.6) * w_fl * vol_scale_sm;
+    if (aer_vis > 0.0006) {
+      let aer_n = smoothstep(0.0006, 0.006, aer_vis);
+      let s_sm = clamp(aer_n * sqrt(aer_n) * 0.36 + aer_vis * 14.0, 0.0, 2.6) * w_fl * vol_scale_sm;
       let is_light_bg = fr.light_dir.w > 0.5;
       let sun_dir = normalize(fr.light_dir.xyz);
       let step_b = max(0.22, ld.domain_max.w);
@@ -1555,7 +1565,8 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
           let sidx = sslot * stride + (u32(si.z) * ny + u32(si.y)) * nx + u32(si.x);
           let sfc = fluid_cells[sidx];
           if (sfc.prim.w > 0.5) {
-            let ra_s = max(0.0, sfc.aux.y);
+            let cond_s = 1.0 - smoothstep(3200.0, 5200.0, sfc.prim.y);
+            let ra_s = max(0.0, sfc.aux.y) * cond_s;
             let s_vol = 1.0 / (1.0 + max(0.0, sld.domain_max.w - 1.0) * 0.18);
             let ra_n = smoothstep(0.0006, 0.006, ra_s);
             tau_sun += (ra_n * sqrt(ra_n) * 0.62 + ra_s * 22.0) * s_vol * tap_ds[st];
@@ -1627,9 +1638,10 @@ fn schroeder_sample_level(p: vec3<f32>, lv_idx: u32, mode: u32, behind_wall: boo
       // (blinding blue core at prompt peak, fading seamlessly to transparent sky with ZERO box edge!)
       let phi_air = phi1 + 0.5 * phi2;
       if (phi_air > 2.0e17) {
+        let rad_col_scale_vis = 1.0 / (1.0 + max(0.0, ld.domain_max.w - 0.5) * 2.4);
         let norm_p = clamp((phi_air - 2.0e17) / 4.0e20, 0.0, 1.0);
         let nf_a = pow(norm_p, 0.55) * 1.9;
-        let s_ca = nf_a * 0.24;
+        let s_ca = nf_a * 0.24 * rad_col_scale_vis;
         emit += vec3<f32>(0.12, 0.52, 2.35) * nf_a * s_ca;
         sigma_t += s_ca;
       }
@@ -1710,21 +1722,23 @@ fn fs_vol(in: VolOut) -> @location(0) vec4<f32> {
     let d_y = (ld.domain_max.y - p.y) / max(1.0e-4, ld.spacing.y);
     let d_edge = min(min(d_x, d_z), d_y);
 
-    if (lv + 1u < active_levels && d_edge < 2.0) {
-      // Seamless 2-cell cross-fade into parent Schroeder level (ZERO visible level seams!)
+    let c_lv = 0.5 * (ld.domain_min.xyz + ld.domain_max.xyz);
+    let h_lv = max(vec3<f32>(1.0e-4), 0.5 * (ld.domain_max.xyz - ld.domain_min.xyz));
+    let rel_xz_l = vec2<f32>((p.x - c_lv.x) / h_lv.x, (p.z - c_lv.z) / h_lv.z);
+    let rel_y_l = max(0.0, (p.y - ld.domain_min.y) / max(1.0e-4, ld.domain_max.y - ld.domain_min.y));
+    let r_ellip = length(vec3<f32>(rel_xz_l.x, max(0.0, rel_y_l - 0.04) * 1.14, rel_xz_l.y));
+
+    if (lv + 1u < active_levels && (d_edge < 3.2 || r_ellip > 0.72)) {
+      // Seamless ellipsoidal + 3.2-cell cross-fade into parent Schroeder level (ZERO visible nested cube seams!)
       let parent_smp = schroeder_sample_level(p, lv + 1u, mode, behind_wall);
-      let w_fine = smoothstep(0.0, 2.0, d_edge);
+      let w_fine = smoothstep(0.0, 3.2, d_edge) * (1.0 - smoothstep(0.72, 0.96, r_ellip));
       smp.emit = mix(parent_smp.emit, smp.emit, w_fine);
       smp.sigma_t = mix(parent_smp.sigma_t, smp.sigma_t, w_fine);
     } else if (lv + 1u == active_levels) {
-      // Gentle ellipsoidal + edge outer-shell fade so late-time multi-km clouds never clip into a sharp rectangular box!
-      let c_out = 0.5 * (ld.domain_min.xyz + ld.domain_max.xyz);
-      let h_out = max(vec3<f32>(1.0e-4), 0.5 * (ld.domain_max.xyz - ld.domain_min.xyz));
-      let rel_xz = vec2<f32>((p.x - c_out.x) / h_out.x, (p.z - c_out.z) / h_out.z);
-      let rel_y = max(0.0, (p.y - ld.domain_min.y) / max(1.0e-4, ld.domain_max.y - ld.domain_min.y));
-      let r_ellip = length(vec3<f32>(rel_xz.x, max(0.0, rel_y - 0.15) * 1.15, rel_xz.y));
-      let w_radial = select(1.0, 1.0 - smoothstep(0.68, 0.99, r_ellip), active_levels >= 2u);
-      let w_edge = select(1.0, smoothstep(0.0, 1.8, d_edge), d_edge < 1.8);
+      // Gentle ellipsoidal + edge outer-shell fade so late-time multi-km clouds never clip into a flat roof or box!
+      let w_radial = select(1.0, 1.0 - smoothstep(0.58, 0.95, r_ellip), active_levels >= 2u);
+      let s_e = smoothstep(0.0, 2.8, d_edge);
+      let w_edge = select(1.0, s_e * sqrt(max(0.0, s_e)), d_edge < 2.8);
       let w_out = w_radial * w_edge;
       smp.emit = smp.emit * w_out;
       smp.sigma_t = smp.sigma_t * w_out;
@@ -2676,7 +2690,7 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     vertex: { module: bgMod, entryPoint: 'vs_floor' },
     fragment: { module: bgMod, entryPoint: 'fs_floor', targets: [{ format }] },
     primitive: { topology: 'triangle-list' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less', depthBias: 6, depthBiasSlopeScale: 2.5 }
   });
 
   // Pass 1: Opaque solids (writes depth cleanly, no alpha blend!)

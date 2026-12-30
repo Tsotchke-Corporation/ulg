@@ -179,9 +179,9 @@ test('Gate 1-2 Workshop material bank derives Mulliken E°, electrolytes, ferrom
   assert.ok(Math.abs(deriveCombustionEnthalpyJKg('C6H6') - lhvMethane) < 1e3, 'Aromatic C6H6 must not enter saturated alkane homologous series');
 });
 
-test('Workshop compiler: all 18 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
+test('Workshop compiler: all 19 presets pass Strip-All-Labels invariance, EM dormant gating, Tokamak coil alignment & extrinsic-XYZ Euler round-trip', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 18);
+  assert.equal(presets.length, 19);
 
   for (let pi = 0; pi < presets.length; pi += 1) {
     const preset = presets[pi];
@@ -935,9 +935,9 @@ test('Workshop Gate 1 isotope selector: first-principles mass/density, fission v
   assert.deepEqual(Array.from(compiled.materialBank.packed), Array.from(roundTrip.materialBank.packed), 'JSON round-trip must preserve isotope GPU material bank');
 });
 
-test('Workshop direct preset URL linking across all 18 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
+test('Workshop direct preset URL linking across all 19 presets, ?sim=true auto-start, extended camera zoom bounds, & blast-range geometry hygiene', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 18);
+  assert.equal(presets.length, 19);
 
   // 1. Every single Workshop preset resolves via exact ID, uppercase ID, 1-based number, and hash
   for (let i = 0; i < presets.length; i += 1) {
@@ -1014,8 +1014,8 @@ test('Workshop direct preset URL linking across all 18 presets, ?sim=true auto-s
   }));
   assert.equal(builtDefaultDt.searchParams.get('dt'), null, 'Default 1/60s dt should omit ?dt from clean URLs');
 
-  // 4. u235-critical-drop blast arena: 28 core inner/outer blast-ring parts PLUS realistic buildings & cars at
-  //    100 m, 250 m, 500 m, 1 km & 2 km, zero initial overlaps between independent rigid bodies, tight initial
+  // 4. u235-critical-drop blast arena: 28 core inner/outer blast-ring parts PLUS realistic buildings, bridges & cars at
+  //    150 m, 450 m, 1 km, 2 km, 3.5 km, 5 km & 6.5 km, zero initial overlaps between independent rigid bodies, tight initial
   //    3.5x2.5m core voxel domain around energetic U-235 core + wide full assemblyBounds!
   const crit = presets.find((p) => p.id === 'u235-critical-drop');
   const nearCritParts = (crit?.parts || []).filter((p) => Math.hypot(p.pos[0], p.pos[2]) <= 5.0);
@@ -1027,21 +1027,52 @@ test('Workshop direct preset URL linking across all 18 presets, ?sim=true auto-s
     `Initial t=0 neutronics domain must stay tightly focused 3.5x2.5m around U-235 core (got ${(compiledCrit.domainMaxM[0] - compiledCrit.domainMinM[0]).toFixed(2)}x${(compiledCrit.domainMaxM[2] - compiledCrit.domainMinM[2]).toFixed(2)})`
   );
   assert.ok(
-    (compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]) >= 2000.0
+    (compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]) >= 6500.0
       && (compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]) >= 40.0,
-    `Full assemblyBounds must span 100m..2km test range, got ${(compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]).toFixed(2)}x${(compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]).toFixed(2)}`
+    `Full assemblyBounds must span 150m..6.5km test range, got ${(compiledCrit.assemblyBoundsMaxM[0] - compiledCrit.assemblyBoundsMinM[0]).toFixed(2)}x${(compiledCrit.assemblyBoundsMaxM[2] - compiledCrit.assemblyBoundsMinM[2]).toFixed(2)}`
   );
-  // Check no two independent dynamic rigid bodies deeply overlap at t=0 (intra-weld sub-parts & touching vertical stacks allowed!)
-  const dynParts = crit.parts.filter((p) => !p.isStatic);
-  for (let i = 0; i < dynParts.length; i += 1) {
-    for (let j = i + 1; j < dynParts.length; j += 1) {
-      const a = dynParts[i];
-      const b = dynParts[j];
-      if (a.weldGroupId && a.weldGroupId === b.weldGroupId) continue;
-      const ox = Math.min(a.pos[0] + a.scale[0], b.pos[0] + b.scale[0]) - Math.max(a.pos[0] - a.scale[0], b.pos[0] - b.scale[0]);
-      const oy = Math.min(a.pos[1] + a.scale[1], b.pos[1] + b.scale[1]) - Math.max(a.pos[1] - a.scale[1], b.pos[1] - b.scale[1]);
-      const oz = Math.min(a.pos[2] + a.scale[2], b.pos[2] + b.scale[2]) - Math.max(a.pos[2] - a.scale[2], b.pos[2] - b.scale[2]);
-      assert.ok(!(ox > 0.002 && oy > 0.002 && oz > 0.002), `Initial overlap between ${a.id} and ${b.id}: [${ox.toFixed(4)}, ${oy.toFixed(4)}, ${oz.toFixed(4)}]`);
+  // Check no two independent body pairs (dynamic-dynamic OR dynamic-static, using rotated AABB corners!)
+  // deeply overlap at t=0 across BOTH u235-critical-drop and thermonuclear-two-stage-drop!
+  const worldBoundsOf = (part) => {
+    const q = eulerDegToQuat(part.rotDeg || [0, 0, 0]);
+    const [sx, sy, sz] = part.scale;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (const ex of [-sx, sx]) {
+      for (const ey of [-sy, sy]) {
+        for (const ez of [-sz, sz]) {
+          const w = quatRotateVec(q, [ex, ey, ez]);
+          for (let k = 0; k < 3; k += 1) {
+            const c = part.pos[k] + w[k];
+            if (c < lo[k]) lo[k] = c;
+            if (c > hi[k]) hi[k] = c;
+          }
+        }
+      }
+    }
+    return { lo, hi };
+  };
+  const hbPreset = presets.find((p) => p.id === 'thermonuclear-two-stage-drop');
+  for (const [presetName, asm] of [['u235-critical-drop', crit], ['thermonuclear-two-stage-drop', hbPreset]]) {
+    assert.ok(asm, `Missing preset ${presetName}`);
+    const cAsm = compileWorkshopAssembly(asm);
+    const bodyIdxByPartId = new Map(cAsm.subPrims.map((s) => [s.partId, s.bodyIdx]));
+    const boundsById = new Map(asm.parts.map((p) => [p.id, worldBoundsOf(p)]));
+    for (let i = 0; i < asm.parts.length; i += 1) {
+      for (let j = i + 1; j < asm.parts.length; j += 1) {
+        const a = asm.parts[i];
+        const b = asm.parts[j];
+        if (a.isStatic && b.isStatic) continue;
+        if (bodyIdxByPartId.get(a.id) === bodyIdxByPartId.get(b.id)) continue;
+        // Hollow static Tube enclosures legitimately contain smaller inner parts (bore / radiation channel)
+        if ((a.isStatic && a.shape === 'Tube') || (b.isStatic && b.shape === 'Tube')) continue;
+        const ba = boundsById.get(a.id);
+        const bb = boundsById.get(b.id);
+        const ox = Math.min(ba.hi[0], bb.hi[0]) - Math.max(ba.lo[0], bb.lo[0]);
+        const oy = Math.min(ba.hi[1], bb.hi[1]) - Math.max(ba.lo[1], bb.lo[1]);
+        const oz = Math.min(ba.hi[2], bb.hi[2]) - Math.max(ba.lo[2], bb.lo[2]);
+        assert.ok(!(ox > 0.002 && oy > 0.002 && oz > 0.002), `${presetName}: initial overlap between ${a.id} and ${b.id}: [${ox.toFixed(4)}, ${oy.toFixed(4)}, ${oz.toFixed(4)}]`);
+      }
     }
   }
 

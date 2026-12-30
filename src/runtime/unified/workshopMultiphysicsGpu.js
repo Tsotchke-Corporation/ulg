@@ -665,12 +665,15 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let r_i = abs(p_i_r.w);
   if (r_i < 1.0e-4) { return; }
   let p_i = p_i_r.xyz;
-  let a_proj_i = WS_PI * r_i * r_i * 0.48;
   let f0_mean_i = (m_i.pbr1.x + m_i.pbr1.y + m_i.pbr1.z) * 0.3333333;
   let alpha_vis_i = clamp(1.0 - f0_mean_i, 0.18, 0.95);
   let cryoshield_i = select(1.0, 0.002, b.thermo.x < 50.0);
 
   var q_rad_in = 0.0;
+  let vol_i_rad = max(1.0e-5, max(b.pos_m.w, b.thermo.z) / max(100.0, m_i.mech.x));
+  let r_vol_i = pow(0.2387324 * vol_i_rad, 0.3333333);
+  let r_rad_i = min(r_i, max(r_vol_i * 2.0, min(r_i, 8.0)));
+  let a_proj_i = WS_PI * r_rad_i * r_rad_i * 0.48;
   for (var bj = 0u; bj < bcnt; bj = bj + 1u) {
     if (bj == bi) { continue; }
     let q_emit_j = prev_bodies[bj * 4u + 2u].w;
@@ -683,7 +686,7 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let seg = p_i - p_j_r.xyz;
     let d2 = dot(seg, seg);
-    let d_min = 0.55 * (r_i + r_j);
+    let d_min = 0.55 * (r_rad_i + r_j);
     let f_ji_raw = min(0.45, a_proj_i / (4.0 * WS_PI * max(d2, d_min * d_min)));
 
     var vis = 1.0;
@@ -692,7 +695,7 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (bk == bi || bk == bj) { continue; }
         let pk_r = prev_bodies[bk * 4u + 0u];
         if (pk_r.w <= 0.0) { continue; }
-        let r_occ = pk_r.w * 0.72;
+        let r_occ = min(pk_r.w, 12.0) * 0.72;
         let r_occ2 = r_occ * r_occ;
         let rel_k = pk_r.xyz - p_j_r.xyz;
         let rel_i = pk_r.xyz - p_i;
@@ -712,7 +715,7 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var bk = 0u; bk < bcnt; bk = bk + 1u) {
       if (bk == bj) { continue; }
       let pk_r = prev_bodies[bk * 4u + 0u];
-      let rk = abs(pk_r.w);
+      let rk = min(abs(pk_r.w), 12.0);
       if (rk < 1.0e-4) { continue; }
       // Only include cooler bodies that actually receive net flux from bj in the 1st-Law view-factor sum
       if (prev_bodies[bk * 4u + 3u].w >= t_j - 10.0) { continue; }
@@ -729,12 +732,13 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
     q_rad_in = q_rad_in + q_emit_j * (f_ji_raw * vis * norm_j) * alpha_eff * cryoshield_ij;
   }
 
-  // 1st-Law inverse-square occluded fusion plasma radiative flash (works identically in vacuum and air!)
+  // 1st-Law inverse-square occluded fusion plasma radiative flash (vacuum transparent; air soft-X-ray attenuated!)
   if (u.fus_flash.w > 1.0e4) {
     let seg_f = p_i - u.fus_flash.xyz;
     let d2_f = dot(seg_f, seg_f);
+    let d_f = sqrt(max(0.0, d2_f));
     let r_emit_eff = 0.08;
-    let d_min_f = 0.55 * (r_i + r_emit_eff);
+    let d_min_f = 0.55 * (r_rad_i + r_emit_eff);
     let f_fi_raw = min(0.45, a_proj_i / (4.0 * WS_PI * max(d2_f, d_min_f * d_min_f)));
 
     var vis_f = 1.0;
@@ -743,7 +747,7 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (bk == bi) { continue; }
         let pk_r = prev_bodies[bk * 4u + 0u];
         if (pk_r.w <= 0.0) { continue; }
-        let r_occ = pk_r.w * 0.72;
+        let r_occ = min(pk_r.w, 12.0) * 0.72;
         let r_occ2 = r_occ * r_occ;
         let rel_k = pk_r.xyz - u.fus_flash.xyz;
         let rel_i = pk_r.xyz - p_i;
@@ -761,7 +765,7 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
     var f_sum_f = 0.0;
     for (var bk = 0u; bk < bcnt; bk = bk + 1u) {
       let pk_r = prev_bodies[bk * 4u + 0u];
-      let rk = abs(pk_r.w);
+      let rk = min(abs(pk_r.w), 12.0);
       if (rk < 1.0e-4) { continue; }
       let dv_k = pk_r.xyz - u.fus_flash.xyz;
       let d2_k = dot(dv_k, dv_k);
@@ -770,7 +774,9 @@ fn exchange_radiative_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
       f_sum_f = f_sum_f + min(0.45, ak / (4.0 * WS_PI * max(d2_k, dm_k * dm_k)));
     }
     let norm_f = min(1.0, 0.95 / max(1.0e-6, f_sum_f));
-    q_rad_in = q_rad_in + u.fus_flash.w * (f_fi_raw * vis_f * norm_f) * 0.85;
+    let lambda_xray = max(8.0, 18.0 * (101325.0 / max(1000.0, u.env_p.x)));
+    let atm_att_f = select(1.0, exp(-d_f / lambda_xray), u.env_p.x >= 1000.0);
+    q_rad_in = q_rad_in + u.fus_flash.w * (f_fi_raw * vis_f * norm_f) * 0.85 * atm_att_f;
   }
 
   if (q_rad_in > 1.0) {
@@ -1530,46 +1536,46 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
         em_maxz = max(em_maxz, p_w.z + pad.z);
       }
       var p_fus_cell = 0.0;
-      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.z < 1.0e25 && ec.te_ti.y > 100.0 && ec.te_ti.y < 4.0e5 && ec.te_ti.w > 0.5) {
+      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.z < 1.0e31 && ec.te_ti.y > 100.0 && ec.te_ti.y < 4.0e5 && ec.te_ti.w > 0.5) {
         let fcode = u32(round(clamp(ec.te_ti.w, 0.0, 16777215.0)));
         let xd = f32(fcode & 127u) * 0.01;
         let xt = f32((fcode >> 7u) & 127u) * 0.01;
         let xh3 = f32((fcode >> 14u) & 127u) * 0.01;
         let x_pb_r = f32((fcode >> 21u) & 7u) / 140.0;
-        let ne20 = clamp(ec.te_ti.z * 1.0e-20, 0.001, 1.0e3);
-        let nd20 = ne20 * xd;
-        let nt20 = ne20 * xt;
-        let nh320 = ne20 * xh3;
+        let n25_e = max(1.0e-8, ec.te_ti.z * 1.0e-25);
+        let nd25 = n25_e * xd;
+        let nt25 = n25_e * xt;
+        let nh325 = n25_e * xh3;
         let ti_kev_r = ec.te_ti.y * 1.0e-3;
-        if (nd20 > 1.0e-5 && nt20 > 1.0e-5) {
+        if (nd25 > 1.0e-10 && nt25 > 1.0e-10) {
           let sv22_dt = clamp(bosch_hale_dt_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += (nd20 * nt20) * sv22_dt * 2.81983e6;
+          p_fus_cell += (nd25 * nt25) * sv22_dt * 2.81983e16;
         }
-        if (nd20 > 1.0e-5) {
+        if (nd25 > 1.0e-10) {
           let sv_dd = bosch_hale_dd_m3s(ti_kev_r);
           let sv22_ddp = clamp(sv_dd.x * 1.0e22, 0.0, 1.0e5);
           let sv22_ddn = clamp(sv_dd.y * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += 0.5 * (nd20 * nd20) * (sv22_ddp * 6.45677e5 + sv22_ddn * 5.23911e5);
+          p_fus_cell += 0.5 * (nd25 * nd25) * (sv22_ddp * 6.45677e15 + sv22_ddn * 5.23911e15);
         }
-        if (nd20 > 1.0e-5 && nh320 > 1.0e-5) {
+        if (nd25 > 1.0e-10 && nh325 > 1.0e-10) {
           let sv22_h3 = clamp(bosch_hale_dhe3_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += (nd20 * nh320) * sv22_h3 * 2.93999e6;
+          p_fus_cell += (nd25 * nh325) * sv22_h3 * 2.93999e16;
         }
-        if (nt20 > 1.0e-5) {
+        if (nt25 > 1.0e-10) {
           let sv22_tt = clamp(bosch_hale_tt_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += 0.5 * (nt20 * nt20) * sv22_tt * 1.81046e6;
+          p_fus_cell += 0.5 * (nt25 * nt25) * sv22_tt * 1.81046e16;
         }
-        if (nh320 > 1.0e-5) {
+        if (nh325 > 1.0e-10) {
           let sv22_h3h3 = clamp(bosch_hale_he3he3_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += 0.5 * (nh320 * nh320) * sv22_h3h3 * 2.06040e6;
+          p_fus_cell += 0.5 * (nh325 * nh325) * sv22_h3h3 * 2.06040e16;
         }
         if (x_pb_r > 1.0e-5 && ti_kev_r >= 2.0) {
           let sv22_pb = clamp(nevins_swain_pb11_m3s(ti_kev_r) * 1.0e22, 0.0, 1.0e5);
-          p_fus_cell += (ne20 * ne20 * x_pb_r) * sv22_pb * 1.39069e6;
+          p_fus_cell += (n25_e * n25_e * x_pb_r) * sv22_pb * 1.39069e16;
         }
       }
       var p_fus_substep = 0.0;
-      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.w > 0.5 && abs(ec.b_psi.w) > 0.0 && abs(ec.b_psi.w) < 1.0e29) {
+      if (!in_child && ec.te_ti.z > 1.0e16 && ec.te_ti.w > 0.5 && abs(ec.b_psi.w) > 0.0 && abs(ec.b_psi.w) < 1.0e36) {
         if (ec.b_psi.w > 0.0) {
           let fcode_s = u32(round(clamp(ec.te_ti.w, 0.0, 16777215.0)));
           let xd_s = f32(fcode_s & 127u) * 0.01;
@@ -1584,7 +1590,7 @@ fn reduce_workshop_metrics(@builtin(local_invocation_id) lid: vec3<u32>) {
           p_fus_substep = -ec.b_psi.w;
         }
       }
-      let pf_w = max(p_fus_cell, p_fus_substep) * dvol;
+      let pf_w = select(p_fus_cell, p_fus_substep, abs(ec.b_psi.w) > 0.0) * dvol;
       sum_fus += pf_w;
       if (pf_w > 1.0) {
         fus_wx += p_w.x * pf_w;
@@ -1859,6 +1865,34 @@ fn bf_sample_level(pos_w: vec3<f32>, lv_order: u32) -> BfFluidSample {
   return out_s;
 }
 
+fn bf_sample_cell_nearest(pos_w: vec3<f32>, lv_order: u32) -> BfFluidSample {
+  let lv = stree.levels[lv_order];
+  let slot = u32(round(lv.inv_span.w));
+  let nx = stree.dims.x;
+  let ny = stree.dims.y;
+  let nz = stree.dims.z;
+  let stride = stree.dims.w;
+  let fpos = (pos_w - lv.domain_min.xyz) * lv.inv_span.xyz * vec3<f32>(f32(nx), f32(ny), f32(nz)) - vec3<f32>(0.5);
+  let clamped = clamp(round(fpos), vec3<f32>(0.0), vec3<f32>(f32(nx - 1u), f32(ny - 1u), f32(nz - 1u)));
+  let ic = vec3<u32>(clamped);
+  let idx = slot * stride + (ic.z * ny + ic.y) * nx + ic.x;
+  let fc = fluid_atlas[idx];
+  var out_s: BfFluidSample;
+  if (fc.prim.w > 0.5) {
+    let rho_c = max(0.05, fc.cons0.x);
+    out_s.p = fc.prim.x;
+    out_s.t = fc.prim.y;
+    out_s.rho = rho_c;
+    out_s.u = fc.cons0.yzw / rho_c;
+  } else {
+    out_s.p = bf.env_p.x;
+    out_s.t = bf.env_p.y;
+    out_s.rho = max(0.05, bf.env_p.x / (287.0 * max(200.0, bf.env_p.y)));
+    out_s.u = vec3<f32>(0.0);
+  }
+  return out_s;
+}
+
 @compute @workgroup_size(64)
 fn schroeder_body_blast_fsi(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bi = gid.x;
@@ -1935,33 +1969,63 @@ fn schroeder_body_blast_fsi(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (best_oi < active_levels) {
     let lv = stree.levels[best_oi];
     max_dx_lv = max(lv.spacing.x, max(lv.spacing.y, lv.spacing.z));
-    let px_d = max(0.55 * lv.spacing.x, b.inertia_r.w);
-    let py_d = max(0.55 * lv.spacing.y, b.inertia_r.w);
-    let pz_d = max(0.55 * lv.spacing.z, b.inertia_r.w);
-    let c0 = bf_sample_level(p_b, best_oi);
-    let cxm = bf_sample_level(p_b - vec3<f32>(px_d, 0.0, 0.0), best_oi);
-    let cxp = bf_sample_level(p_b + vec3<f32>(px_d, 0.0, 0.0), best_oi);
-    let cym = bf_sample_level(vec3<f32>(p_b.x, max(lv.domain_min.y + 0.1 * lv.spacing.y, p_b.y - py_d), p_b.z), best_oi);
-    let cyp = bf_sample_level(p_b + vec3<f32>(0.0, py_d, 0.0), best_oi);
-    let czm = bf_sample_level(p_b - vec3<f32>(0.0, 0.0, pz_d), best_oi);
-    let czp = bf_sample_level(p_b + vec3<f32>(0.0, 0.0, pz_d), best_oi);
+    let is_sub_vox = b.inertia_r.w < 0.35 * max_dx_lv;
+    if (is_sub_vox) {
+      let c_cell = bf_sample_cell_nearest(p_b, best_oi);
+      let cell_arrived = (c_cell.p > p_amb + 1.5e3) || (length(c_cell.u) > 8.0) || (c_cell.t > t_amb + 80.0);
+      if (cell_arrived) {
+        let c0 = bf_sample_level(p_b, best_oi);
+        p_loc = max(c_cell.p, c0.p);
+        t_loc = max(c_cell.t, c0.t);
+        rho_loc = max(c_cell.rho, c0.rho);
+        u_loc = select(c0.u, c_cell.u, dot(c_cell.u, c_cell.u) > dot(c0.u, c0.u));
+        dp_inc = max(0.0, p_loc - p_amb);
+        if (dp_inc > 1.5e3 || length(u_loc) > 8.0) {
+          let px_d = max(b.inertia_r.w, 0.5 * lv.spacing.x);
+          let py_d = max(b.inertia_r.w, 0.5 * lv.spacing.y);
+          let pz_d = max(b.inertia_r.w, 0.5 * lv.spacing.z);
+          let cxm = bf_sample_level(p_b - vec3<f32>(px_d, 0.0, 0.0), best_oi);
+          let cxp = bf_sample_level(p_b + vec3<f32>(px_d, 0.0, 0.0), best_oi);
+          let cym = bf_sample_level(vec3<f32>(p_b.x, max(lv.domain_min.y + 0.1 * lv.spacing.y, p_b.y - py_d), p_b.z), best_oi);
+          let cyp = bf_sample_level(p_b + vec3<f32>(0.0, py_d, 0.0), best_oi);
+          let czm = bf_sample_level(p_b - vec3<f32>(0.0, 0.0, pz_d), best_oi);
+          let czp = bf_sample_level(p_b + vec3<f32>(0.0, 0.0, pz_d), best_oi);
+          grad_p = vec3<f32>(
+            (cxp.p - cxm.p) / max(1.0e-3, 2.0 * px_d),
+            (cyp.p - cym.p) / max(1.0e-3, 2.0 * py_d),
+            (czp.p - czm.p) / max(1.0e-3, 2.0 * pz_d)
+          );
+        }
+      }
+    } else {
+      let px_d = max(0.55 * lv.spacing.x, b.inertia_r.w);
+      let py_d = max(0.55 * lv.spacing.y, b.inertia_r.w);
+      let pz_d = max(0.55 * lv.spacing.z, b.inertia_r.w);
+      let c0 = bf_sample_level(p_b, best_oi);
+      let cxm = bf_sample_level(p_b - vec3<f32>(px_d, 0.0, 0.0), best_oi);
+      let cxp = bf_sample_level(p_b + vec3<f32>(px_d, 0.0, 0.0), best_oi);
+      let cym = bf_sample_level(vec3<f32>(p_b.x, max(lv.domain_min.y + 0.1 * lv.spacing.y, p_b.y - py_d), p_b.z), best_oi);
+      let cyp = bf_sample_level(p_b + vec3<f32>(0.0, py_d, 0.0), best_oi);
+      let czm = bf_sample_level(p_b - vec3<f32>(0.0, 0.0, pz_d), best_oi);
+      let czp = bf_sample_level(p_b + vec3<f32>(0.0, 0.0, pz_d), best_oi);
 
-    p_loc = max(c0.p, max(max(cxm.p, cxp.p), max(czm.p, czp.p)));
-    t_loc = max(c0.t, max(max(cxm.t, cxp.t), max(czm.t, czp.t)));
-    rho_loc = max(c0.rho, 0.5 * (cxm.rho + cxp.rho));
-    dp_inc = max(0.0, p_loc - p_amb);
-    grad_p = vec3<f32>(
-      (cxp.p - cxm.p) / max(1.0e-3, 2.0 * px_d),
-      (cyp.p - cym.p) / max(1.0e-3, 2.0 * py_d),
-      (czp.p - czm.p) / max(1.0e-3, 2.0 * pz_d)
-    );
-    // Use peak incident shock wind across center & upwind/downwind faces so coarse solid cells never mask the blast wave
-    u_loc = c0.u;
-    var u2_best = dot(u_loc, u_loc);
-    if (dot(cxm.u, cxm.u) > u2_best) { u_loc = cxm.u; u2_best = dot(u_loc, u_loc); }
-    if (dot(cxp.u, cxp.u) > u2_best) { u_loc = cxp.u; u2_best = dot(u_loc, u_loc); }
-    if (dot(czm.u, czm.u) > u2_best) { u_loc = czm.u; u2_best = dot(u_loc, u_loc); }
-    if (dot(czp.u, czp.u) > u2_best) { u_loc = czp.u; }
+      p_loc = max(c0.p, max(max(cxm.p, cxp.p), max(czm.p, czp.p)));
+      t_loc = max(c0.t, max(max(cxm.t, cxp.t), max(czm.t, czp.t)));
+      rho_loc = max(c0.rho, 0.5 * (cxm.rho + cxp.rho));
+      dp_inc = max(0.0, p_loc - p_amb);
+      grad_p = vec3<f32>(
+        (cxp.p - cxm.p) / max(1.0e-3, 2.0 * px_d),
+        (cyp.p - cym.p) / max(1.0e-3, 2.0 * py_d),
+        (czp.p - czm.p) / max(1.0e-3, 2.0 * pz_d)
+      );
+      // Use peak incident shock wind across center & upwind/downwind faces so coarse solid cells never mask the blast wave
+      u_loc = c0.u;
+      var u2_best = dot(u_loc, u_loc);
+      if (dot(cxm.u, cxm.u) > u2_best) { u_loc = cxm.u; u2_best = dot(u_loc, u_loc); }
+      if (dot(cxp.u, cxp.u) > u2_best) { u_loc = cxp.u; u2_best = dot(u_loc, u_loc); }
+      if (dot(czm.u, czm.u) > u2_best) { u_loc = czm.u; u2_best = dot(u_loc, u_loc); }
+      if (dot(czp.u, czp.u) > u2_best) { u_loc = czp.u; }
+    }
   }
 
   let v_b = b.lin_mom_drag.xyz / max(1.0e-4, b.pos_m.w);
@@ -1988,7 +2052,7 @@ fn schroeder_body_blast_fsi(@builtin(global_invocation_id) gid: vec3<u32>) {
   let is_far_outer = (best_oi < active_levels) && (best_oi >= 4u);
   if (!is_far_outer) { return; }
   let r_raw_fb = length(p_b - bf.rad0.xyz);
-  if (bf.rad1.w > 0.5 && bf.rad1.x > 1.0e8 && r_raw_fb > max(16.0, bf.rad0.w)) {
+  if (bf.rad1.w > 0.5 && bf.rad1.x > 1.0e8) {
     let r_fb = max(max(16.0, bf.rad0.w), r_raw_fb);
     i_flash = (0.35 * bf.rad1.x / (4.0 * WS_PI * r_fb * r_fb)) * exp(-r_fb / 3200.0);
     q_flash_w = min(0.35 * bf.rad1.x * 0.04, alpha_vis_b * i_flash * a_proj);
@@ -3281,6 +3345,40 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     );
     return { ...f, fuelMassFrac };
   });
+  let totalSceneFusionEnergyCapJ = 0;
+  let totalSceneFusionMassKg = 0;
+  {
+    let sceneHasD = false;
+    let sceneHasT = false;
+    let sceneHasHe3 = false;
+    let sceneHasLi6 = false;
+    for (let bi = 0; bi < compiled.bodies.length; bi += 1) {
+      const bDesc = compiled.bodies[bi];
+      if (!bDesc || bDesc.outsideActiveChart) continue;
+      const fi = fusMatInfoCache[bDesc.primaryMatIdx];
+      if (!fi) continue;
+      if (fi.fD > 1.0e-5) sceneHasD = true;
+      if (fi.fT > 1.0e-5) sceneHasT = true;
+      if (fi.fHe3 > 1.0e-5) sceneHasHe3 = true;
+      if (fi.fLi6 > 1.0e-5) sceneHasLi6 = true;
+    }
+    for (let bi = 0; bi < compiled.bodies.length; bi += 1) {
+      const bDesc = compiled.bodies[bi];
+      if (!bDesc || bDesc.outsideActiveChart) continue;
+      const fi = fusMatInfoCache[bDesc.primaryMatIdx];
+      if (!fi || !fi.isFusionFuel || fi.fuelMassFrac <= 1.0e-6) continue;
+      const mKg = Math.max(0, Number(bDesc.initMass) || Number(bDesc.mass) || 0) * (isIdentityChart ? 1.0 : (scaleChart.massScaleKg || 1.0));
+      const mFuelKg = mKg * fi.fuelMassFrac;
+      let eSpec = 8.78e13;
+      if ((fi.fD > 1.0e-5 && (fi.fT > 1.0e-5 || fi.fLi6 > 1.0e-5)) || (sceneHasD && (sceneHasT || sceneHasLi6))) eSpec = 3.38e14;
+      else if ((fi.fD > 1.0e-5 && fi.fHe3 > 1.0e-5) || (sceneHasD && sceneHasHe3)) eSpec = 3.53e14;
+      else if (fi.fT > 1.0e-5) eSpec = 1.81e14;
+      else if (fi.fHe3 > 1.0e-5) eSpec = 2.06e14;
+      else if (fi.fB11 > 1.0e-5 && fi.fH1 > 1.0e-5) eSpec = 6.97e13;
+      totalSceneFusionMassKg += mFuelKg;
+      totalSceneFusionEnergyCapJ += mFuelKg * eSpec;
+    }
+  }
   const radFireballState = {
     active: false,
     triggered: false,
@@ -3292,8 +3390,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     rRadM: 0,
     lastStepPowerW: 0,
     lastTRel: 0,
-    countedBodies: new Set(),
-    countedFusionBodies: new Set()
+    fusionMassAdded: false,
+    countedBodies: new Set()
   };
   let disposed = false;
   let readingTelemetry = false;
@@ -4237,18 +4335,20 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
       } else {
         liveEmFieldBounds.valid = false;
       }
-      totalFissionEnergyJ += stepFissW * (safeDtFrame * timeScaleS);
-      totalFusionEnergyJ += rawFusW * (safeDtFrame * timeScaleS);
-      totalFusionEnergyJ = Math.max(totalFusionEnergyJ, lastIcfTelemetry?.totalFusionEnergyJ || 0);
-      if (stepFissW > peakFissionPowerSeenW) peakFissionPowerSeenW = stepFissW;
-      if (stepFusW > peakFusionPowerSeenW) peakFusionPowerSeenW = stepFusW;
-      if (Number.isFinite(mArr[14]) && mArr[14] > peakKeffSeen) peakKeffSeen = mArr[14];
-
-      // Conserved prompt-supercritical fission flash reservoir (works identically in vacuum & air for Teller-Ulam!)
       const hasContainedMachinePre = Boolean(
         compiled.activePhysics.h2o || compiled.activePhysics.fuelAir || compiled.activePhysics.plasma
       );
       const dtPhysStep = Math.max(1e-4, safeDtFrame * timeScaleS);
+      const stepFusE_J = (totalSceneFusionEnergyCapJ > 0 && !hasContainedMachinePre)
+        ? Math.min(rawFusW * dtPhysStep, Math.max(0, totalSceneFusionEnergyCapJ - totalFusionEnergyJ))
+        : rawFusW * dtPhysStep;
+      const stepFusWEff = Math.max(stepFusE_J / dtPhysStep, lastIcfTelemetry?.fusionPowerW || 0);
+      totalFissionEnergyJ += stepFissW * dtPhysStep;
+      totalFusionEnergyJ += stepFusE_J;
+      totalFusionEnergyJ = Math.max(totalFusionEnergyJ, lastIcfTelemetry?.totalFusionEnergyJ || 0);
+      if (stepFissW > peakFissionPowerSeenW) peakFissionPowerSeenW = stepFissW;
+      if (stepFusW > peakFusionPowerSeenW) peakFusionPowerSeenW = stepFusW;
+      if (Number.isFinite(mArr[14]) && mArr[14] > peakKeffSeen) peakKeffSeen = mArr[14];
       if (!hasContainedMachinePre && peakFissionPowerSeenW > 1.0e9 && peakKeffSeen > 1.0065) {
         const matListP = compiled.materialBank?.materials || [];
         let addMassP = 0;
@@ -4359,10 +4459,20 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
             radFireballState.rRadM = radFireballState.totalYieldJ >= 1.0e13 ? 16.0 : 0.65;
           }
         }
-        if (rawFusW > 1.0e7) {
-          const addFusJ = rawFusW * dtPhysStep;
-          radFireballState.totalYieldJ += addFusJ;
-          radFireballState.remainingJ += addFusJ;
+      }
+
+      // Direct GPU Bosch-Hale fusion energy release -> radiative flash reservoir & open-air fireball
+      // (strictly First-Law bounded by totalSceneFusionEnergyCapJ; zero JS yield fabrication!)
+      if (!hasContainedMachinePre && stepFusE_J > 0) {
+        liveFusFlash.reservoirJ += stepFusE_J;
+        liveFusFlash.origin = [...fusOriginChart];
+        if (dynEnv.ambientPressurePa > 1000.0 && rawFusW > 1.0e7) {
+          if (!radFireballState.fusionMassAdded && totalSceneFusionMassKg > 0) {
+            radFireballState.vaporizedMassKg += totalSceneFusionMassKg;
+            radFireballState.fusionMassAdded = true;
+          }
+          radFireballState.totalYieldJ += stepFusE_J;
+          radFireballState.remainingJ += stepFusE_J;
           if (!radFireballState.triggered) {
             radFireballState.origin = [...fusOriginChart];
             radFireballState.triggered = true;
@@ -4373,132 +4483,50 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
         }
       }
 
-      // Condensed-fuel inertial burnup (strictly Gate-1 derived, First-Law bounded <= m_fuel * eSpecFusJKg,
-      // feeds vacuum/air radiative flash reservoir AND open-air Taylor-Sedov fireball when p_amb > 1000 Pa!)
-      if (!hasContainedMachinePre && stepFusW > 1.0e4) {
-        const matList = compiled.materialBank?.materials || [];
-        let pairHasD = false;
-        let pairHasT = false;
-        let pairHasHe3 = false;
-        let pairHasLi6 = false;
-        for (let bi = 0; bi < bodyStates.length; bi += 1) {
-          const st = bodyStates[bi];
-          const bDesc = compiled.bodies[bi];
-          if (!bDesc || bDesc.outsideActiveChart) continue;
-          const fInfo = fusMatInfoCache[bDesc.primaryMatIdx];
-          if (!fInfo || (!fInfo.isFusionFuel && !fInfo.isTritiumBreeder)) continue;
-          const pC = st.posChart || st.pos;
-          const rB = Number(bDesc.boundR) || 0.15;
-          const dOrig = Math.hypot(pC[0] - fusOriginChart[0], pC[1] - fusOriginChart[1], pC[2] - fusOriginChart[2]);
-          if (dOrig <= Math.max(0.85, rB * 4.5)) {
-            if (fInfo.fD > 1.0e-5) pairHasD = true;
-            if (fInfo.fT > 1.0e-5) pairHasT = true;
-            if (fInfo.fHe3 > 1.0e-5) pairHasHe3 = true;
-            if (fInfo.fLi6 > 1.0e-5) pairHasLi6 = true;
-          }
-        }
-        let addFusYieldTotalJ = 0;
-        let addFusMassKg = 0;
-        for (let bi = 0; bi < bodyStates.length; bi += 1) {
-          if (radFireballState.countedFusionBodies.has(bi)) continue;
-          const st = bodyStates[bi];
-          const bDesc = compiled.bodies[bi];
-          if (!bDesc || bDesc.outsideActiveChart) continue;
-          const fInfo = fusMatInfoCache[bDesc.primaryMatIdx];
-          if (!fInfo || !fInfo.isFusionFuel || fInfo.fuelMassFrac <= 1.0e-6) continue;
-          const pC = st.posChart || st.pos;
-          const rB = Number(bDesc.boundR) || 0.15;
-          const dOrig = Math.hypot(pC[0] - fusOriginChart[0], pC[1] - fusOriginChart[1], pC[2] - fusOriginChart[2]);
-          if (dOrig > Math.max(0.85, rB * 4.5)) continue;
-          if (!(st.vaporized || st.intactFrac < 0.95 || st.tempK > 3500.0 || stepFusW > 1.0e5)) continue;
-
-          radFireballState.countedFusionBodies.add(bi);
-          const mRow = matList[bDesc.primaryMatIdx];
-          const mKg = Math.max(0, Number(bDesc.initMass) || Number(bDesc.mass) || 0) * (isIdentityChart ? 1.0 : (scaleChart.massScaleKg || 1.0));
-          const mFuelKg = mKg * fInfo.fuelMassFrac;
-          let eSpecFusJKg = 8.78e13;
-          let hB = 500.0;
-          if ((fInfo.fD > 1.0e-5 && fInfo.fT > 1.0e-5) || (fInfo.fD > 1.0e-5 && fInfo.fLi6 > 1.0e-5) || (pairHasD && (pairHasT || pairHasLi6))) {
-            eSpecFusJKg = 3.38e14;
-            hB = 70.0;
-          } else if ((fInfo.fD > 1.0e-5 && fInfo.fHe3 > 1.0e-5) || (pairHasD && pairHasHe3)) {
-            eSpecFusJKg = 3.53e14;
-            hB = 260.0;
-          } else if (fInfo.fT > 1.0e-5) {
-            eSpecFusJKg = 1.81e14;
-            hB = 350.0;
-          } else if (fInfo.fD > 1.0e-5) {
-            eSpecFusJKg = 8.78e13;
-            hB = 500.0;
-          } else if (fInfo.fHe3 > 1.0e-5) {
-            eSpecFusJKg = 2.06e14;
-            hB = 1200.0;
-          } else if (fInfo.fB11 > 1.0e-5 && fInfo.fH1 > 1.0e-5) {
-            eSpecFusJKg = 6.97e13;
-            hB = 1400.0;
-          }
-          const rhoR = Math.max(1.0, Number(mRow?.rhoSolid) || 200.0) * Math.max(0.01, rB * chartScaleM);
-          const rScale = Math.max(0.02, Math.min(1.0, Math.log10(Math.max(10.0, stepFusW)) / 10.0));
-          const etaBurn = Math.max(1.0e-5, Math.min(0.25, (rhoR / (rhoR + hB)) * rScale * 0.22));
-          const addYield = mFuelKg * eSpecFusJKg * etaBurn;
-          addFusYieldTotalJ += addYield;
-          addFusMassKg += mFuelKg;
-        }
-        if (addFusYieldTotalJ > 0) {
-          totalFusionEnergyJ += addFusYieldTotalJ;
-          liveFusFlash.reservoirJ += addFusYieldTotalJ;
-          liveFusFlash.origin = [...fusOriginChart];
-          if (dynEnv.ambientPressurePa > 1000.0) {
-            radFireballState.vaporizedMassKg += addFusMassKg;
-            radFireballState.totalYieldJ += addFusYieldTotalJ;
-            radFireballState.remainingJ += addFusYieldTotalJ;
-            if (!radFireballState.triggered) {
-              radFireballState.origin = [...fusOriginChart];
-              radFireballState.triggered = true;
-              radFireballState.active = true;
-              radFireballState.detTimeS = simTimeS;
-              radFireballState.rRadM = radFireballState.totalYieldJ >= 1.0e13 ? 16.0 : 0.65;
-            }
-          }
-        }
-      }
-
       if (liveFusFlash.reservoirJ > 1.0e4) {
-        const tauFlash = 0.28;
+        const tauFlash = Math.max(0.28, Math.min(2.8, 0.28 * Math.pow(Math.max(1.0, totalFusionEnergyJ / 1.0e14), 0.28)));
         const stepFlashJ = liveFusFlash.reservoirJ * (1.0 - Math.exp(-dtPhysStep / tauFlash));
         liveFusFlash.reservoirJ = Math.max(0, liveFusFlash.reservoirJ - stepFlashJ);
-        liveFusFlash.powerW = Math.max(stepFusW, stepFlashJ / dtPhysStep);
+        liveFusFlash.powerW = stepFlashJ / dtPhysStep;
       } else {
-        liveFusFlash.powerW = stepFusW > 1.0e4 ? stepFusW : 0;
-        if (stepFusW > 1.0e4) {
+        liveFusFlash.powerW = stepFusWEff > 1.0e4 ? stepFusWEff : 0;
+        if (stepFusWEff > 1.0e4) {
           liveFusFlash.origin = [...fusOriginChart];
         }
       }
 
       let liveRadFireballParams = null;
       if (radFireballState.active && radFireballState.remainingJ > 1.0e6) {
-        const tauRad = 0.56;
-        const tRel = Math.max(0.015, simTimeS - radFireballState.detTimeS);
+        // Prompt X-ray / thermal radiative energy deposition strictly at the STATIONARY detonation origin:
+        // ZERO kinematic upward translation, ZERO synthetic smoke shell! All shock expansion, buoyant lift-off,
+        // baroclinic vortex roll-up, and ground-dust stem entrainment emerge 100% from 3D GPU HLLC-LM FVM PDEs.
+        const tauRad = Math.max(0.45, Math.min(3.5, 0.45 * Math.pow(Math.max(1.0, radFireballState.totalYieldJ / 1.0e14), 0.28)));
+        const tRel = Math.max(0.012, simTimeS - radFireballState.detTimeS);
         const dtPhys = dtPhysStep;
         const stepFrac = 1.0 - Math.exp(-dtPhys / tauRad);
         const stepEnergyJ = radFireballState.remainingJ * stepFrac;
         radFireballState.remainingJ = Math.max(0, radFireballState.remainingJ - stepEnergyJ);
         const stepPowerW = stepEnergyJ / dtPhys;
         const rhoAmbRad = Math.max(0.05, dynEnv.ambientPressurePa / (287.0 * Math.max(200.0, dynEnv.ambientTempK)));
-        // Compact incandescent radiative photosphere (grows via Taylor-Sedov scaling inside the blast wave so
-        // internal air plasma reaches 15,000-45,000 K & 30-180 bar, launching a real Mach 3+ shockwave!)
-        const rTaylor = 0.30 * Math.pow(radFireballState.totalYieldJ / rhoAmbRad, 0.2) * Math.pow(tRel, 0.4);
+        // Physical prompt X-ray / Marshak radiative deposition sphere (frozen once hydrodynamic shock breaks away)
+        const rPrompt = 0.24 * Math.pow(radFireballState.totalYieldJ / rhoAmbRad, 0.2) * Math.pow(Math.min(tRel, 0.45), 0.4);
         const rRadMin = radFireballState.totalYieldJ >= 1.0e13 ? 16.0 : 0.65;
-        const rRadM = Math.max(rRadMin, Math.min(540.0, rTaylor));
+        const rRadCap = Math.max(180.0, Math.min(1200.0, 180.0 * Math.pow(Math.max(1.0, radFireballState.totalYieldJ / 1.0e14), 0.30)));
+        const rRadM = Math.max(rRadMin, Math.min(rRadCap, rPrompt));
         radFireballState.rRadM = rRadM;
         radFireballState.lastStepPowerW = stepPowerW;
         radFireballState.lastTRel = tRel;
         const volEff = Math.PI * 1.15 * rRadM * rRadM * rRadM;
         const qRadWm3 = stepPowerW / Math.max(1.0, volEff);
-        const aerRate = Math.min(0.45, 0.17 * Math.exp(-tRel / 1.45) + (radFireballState.vaporizedMassKg * 0.5) / Math.max(1.0, volEff * tauRad));
+        // Conserved vaporized device + surface-crater silicate/soil mass (1.5% yield / 12 MJ/kg strictly when fireball contacts y = 0!)
+        const craterVaporMassKg = (dynEnv.floorEnabled && radFireballState.origin[1] < rRadM)
+          ? Math.min(5.0e7, (radFireballState.totalYieldJ * 0.015) / 1.2e7)
+          : 0.0;
+        const totalVaporMassKg = radFireballState.vaporizedMassKg + craterVaporMassKg;
+        const aerRate = Math.min(0.18, (totalVaporMassKg * stepFrac) / Math.max(1.0, volEff * dtPhys));
         liveRadFireballParams = {
           cx: radFireballState.origin[0],
-          cy: radFireballState.origin[1] + 0.38 * rRadM + 68.0 * tRel,
+          cy: radFireballState.origin[1],
           cz: radFireballState.origin[2],
           rRadM,
           qRadWm3,
@@ -5059,8 +5087,8 @@ export function createWorkshopMultiphysicsSessionWebGpu(device, assemblyIn, {
     radFireballState.rRadM = 0;
     radFireballState.lastStepPowerW = 0;
     radFireballState.lastTRel = 0;
+    radFireballState.fusionMassAdded = false;
     radFireballState.countedBodies.clear();
-    radFireballState.countedFusionBodies.clear();
     liveFusFlash.origin = [0, 0.25, 0];
     liveFusFlash.powerW = 0;
     liveFusFlash.reservoirJ = 0;

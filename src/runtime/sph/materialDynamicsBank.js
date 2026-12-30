@@ -283,6 +283,8 @@ export function resolveDynamicsMaterial(keyOrZ) {
   let formulaBoilFallback = null;
   let formulaCpFallback = 650;
   let formulaKThermFallback = null;
+  let formulaBulkPaFallback = null;
+  let formulaShearPaFallback = null;
   if (parsedFormula && parsedFormula.elements?.length) {
     let totalMass = 0;
     let totalVol = 0;
@@ -297,6 +299,17 @@ export function resolveDynamicsMaterial(keyOrZ) {
       totalVol += el.count * (mAtom / Math.max(400, rhoEl));
       totalAtoms += el.count;
     }
+    const nC = Number(parsedFormula.atomCounts?.[6]) || 0;
+    const nH = Number(parsedFormula.atomCounts?.[1]) || 0;
+    const nO = Number(parsedFormula.atomCounts?.[8]) || 0;
+    const nN = Number(parsedFormula.atomCounts?.[7]) || 0;
+    const nSi = Number(parsedFormula.atomCounts?.[14]) || 0;
+    const nAl = Number(parsedFormula.atomCounts?.[13]) || 0;
+    const nFe = Number(parsedFormula.atomCounts?.[26]) || 0;
+    const nMg = Number(parsedFormula.atomCounts?.[12]) || 0;
+    const nCa = Number(parsedFormula.atomCounts?.[20]) || 0;
+    const isOrganicMacromolecule = totalAtoms >= 6 && nC >= 4 && nH >= 4 && ((nC + nH) / totalAtoms) >= 0.50;
+    const isPolyMineralCeramic = !isOrganicMacromolecule && !isSmallCovalentGas && hasOxygen && (nSi > 0 || nC > 0) && !hasHalogen && parsedFormula.elementCount >= 3;
     if (isSmallCovalentGas && totalMass > 0) {
       // Ideal-gas equipartition Cp = ((f+2)/2) * R / M (linear diatomic f=5 -> 3.5R, bent triatomic f=6 -> 4.0R)
       const dof = totalAtoms === 2 ? 5.0 : (totalAtoms === 3 ? 6.0 : 7.0);
@@ -325,6 +338,53 @@ export function resolveDynamicsMaterial(keyOrZ) {
         formulaDensityFallback = clamp(450.0 + mU * 14.0, 80, 1600);
         formulaKThermFallback = clamp(0.018 + (totalAtoms === 2 && hasH ? 0.14 : 0.012), 0.015, 0.25);
       }
+    } else if (isOrganicMacromolecule && totalMass > 0) {
+      const ihd = Math.max(0, (2 * nC + 2 + nN - nH) * 0.5);
+      const unsatPerC = clamp(ihd / Math.max(1, nC), 0.0, 1.2);
+      const nOOrg = Math.max(0, nO - 2 * nSi);
+      const oToC = nOOrg / Math.max(1, nC);
+      const mSil = formulaMolarMassKgPerMol({ 14: nSi, 8: Math.min(nO, 2 * nSi) });
+      const wSil = clamp(mSil / Math.max(1e-6, totalMass), 0.0, 0.90);
+      if (oToC >= 0.25 && nSi === 0) {
+        // Oxygenated lignocellulose biopolymer (cellular H-bond packing, low k, pyrolysis/charring threshold)
+        formulaDensityFallback = clamp(580.0 + 220.0 * clamp(oToC, 0.0, 1.0), 540, 880);
+        formulaBulkPaFallback = 8.5e9;
+        formulaShearPaFallback = 3.8e9;
+        formulaMeltFallback = 570;
+        formulaBoilFallback = 860;
+        formulaCpFallback = 1650;
+        formulaKThermFallback = 0.16;
+      } else if (oToC < 0.25 && unsatPerC >= 0.45) {
+        // Conjugated aromatic bitumen / optional silicate mineral aggregate composite
+        formulaDensityFallback = clamp(1180.0 * (1.0 - wSil) + 2650.0 * wSil * 1.15, 1080, 2450);
+        formulaBulkPaFallback = 4.5e9 + 2.8e10 * wSil;
+        formulaShearPaFallback = 1.8e9 + 1.2e10 * wSil;
+        formulaMeltFallback = clamp(410.0 + 110.0 * wSil, 390, 520);
+        formulaBoilFallback = 780;
+        formulaCpFallback = clamp(1280.0 - 380.0 * wSil, 850, 1500);
+        formulaKThermFallback = clamp(0.45 + 0.65 * wSil, 0.35, 1.4);
+      } else {
+        // Saturated hydrocarbon polymer
+        formulaDensityFallback = 960;
+        formulaBulkPaFallback = 3.5e9;
+        formulaShearPaFallback = 1.2e9;
+        formulaMeltFallback = 420;
+        formulaBoilFallback = 700;
+        formulaCpFallback = 1850;
+        formulaKThermFallback = 0.32;
+      }
+    } else if (isPolyMineralCeramic && totalMass > 0 && totalVol > 0) {
+      // Polycrystalline silicate/carbonate mineral with ionic lattice electrostriction (kiln-porosity clay vs mafic orthosilicate)
+      let packScale = 1.68;
+      if (nAl > 0 && nFe > 0 && nSi > 0) packScale = 1.28;
+      else if (nMg > 0 && nFe > 0) packScale = 1.54;
+      formulaDensityFallback = clamp((totalMass / totalVol) * packScale, 1800, 4800);
+      const bridgeFrac = clamp((nSi + nAl) / Math.max(1, totalAtoms - nO), 0.0, 1.0);
+      formulaBulkPaFallback = 3.4e10 + 3.4e10 * bridgeFrac;
+      formulaShearPaFallback = formulaBulkPaFallback * 0.58;
+      formulaCpFallback = clamp((3 * 8.31446 * totalAtoms) / totalMass, 620, 1250);
+      formulaKThermFallback = clamp(0.9 + 1.4 * ((nSi + nMg) / totalAtoms) + 0.6 * (nCa / totalAtoms), 0.75, 2.8);
+      formulaMeltFallback = (nC > 0 && nSi === 0) ? 1180 : Math.round(1480 + 270 * bridgeFrac);
     } else {
       if (totalMass > 0 && totalVol > 0) {
         formulaDensityFallback = clamp((totalMass / totalVol) * (hasHydroxide ? 1.25 : 1.35), 900, 9500);
@@ -416,11 +476,11 @@ export function resolveDynamicsMaterial(keyOrZ) {
       rawBulkPa = atlasK * bulkModulusFactor;
     }
   } else {
-    rawBulkPa = positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, hasHydroxide ? 1.8e10 : 2.8e10);
+    rawBulkPa = positiveNum(mech?.bulkModulusPa, solidPhase?.bulkModulusPa, formulaBulkPaFallback, hasHydroxide ? 1.8e10 : 2.8e10);
     // Born-Lande ionic/covalent crystals have directional/Coulomb shear stiffness G/K ~ 0.64 (nu ~ 0.23, brittle);
     // metallic alloys have isotropic metallic bonding G/K ~ 0.42 (nu ~ 0.315, ductile).
     const defaultGOverK = (hasHalogen || hasOxygen || hasHydroxide || !isElement) ? 0.64 : 0.42;
-    rawShearPa = positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, rawBulkPa * defaultGOverK);
+    rawShearPa = positiveNum(mech?.shearModulusPa, solidPhase?.shearModulusPa, formulaShearPaFallback, rawBulkPa * defaultGOverK);
   }
   // Clamp K first, then compute G = K * shearRatio so G/K and Poisson ratio stay exact even when K hits ceiling!
   const bulkModulusPa = clamp(rawBulkPa, 1e8, 6e11);
@@ -545,10 +605,13 @@ export function resolveDynamicsMaterial(keyOrZ) {
   const roughness = isMetal
     ? clamp(0.32 - 0.18 * clamp(homologousRef, 0.05, 1.0), 0.10, 0.34)
     : pbr.roughness;
-  // Wide-bandgap crystals/glasses/ice transmit light cleanly (scaled inversely with extinction k & refractive scatter)
-  const transmission = isWideGapDielectric
-    ? clamp(0.86 - 0.14 * Math.max(0, ior - 1.33) - kMid * 12.0, 0.25, 0.90)
-    : 0.0;
+  const respectStoichOptics = pbr.source === 'gate1-stoichiometric-compound-optics' || pbr.opticallyIsotropic === false;
+  // Wide-bandgap crystals/glasses/ice transmit light cleanly; opaque polycrystalline minerals & organic solids keep pbr.transmission = 0.0!
+  const transmission = respectStoichOptics
+    ? clamp(Number(pbr.transmission) || 0.0, 0.0, 0.90)
+    : (isWideGapDielectric
+      ? clamp(0.86 - 0.14 * Math.max(0, ior - 1.33) - kMid * 12.0, 0.25, 0.90)
+      : 0.0);
 
   // Derived effective contact stiffness scale (normalized smoothly in [0.45 .. 2.4] around ~40 GPa
   // so 100 GPa+ refractory metals are visibly stiffer than 3-10 GPa alkali metals/ice without blowing explicit dt)
@@ -583,7 +646,7 @@ export function resolveDynamicsMaterial(keyOrZ) {
   // Conversely, narrow-gap/semimetallic nonmetals (E_g < 1.8 eV, e.g. sp2 graphite rho=2260) absorb across the visible
   // spectrum so reflectance is bounded by Fresnel surface reflection R_0 = ((n-1)/(n+1))^2 rather than white diamond albedo!
   let albedoLinear = [...pbr.albedoLinear];
-  if (isWideGapDielectric && albedoLinear[0] > 0.88 && albedoLinear[1] > 0.84 && albedoLinear[2] > 0.80) {
+  if (!respectStoichOptics && isWideGapDielectric && albedoLinear[0] > 0.88 && albedoLinear[1] > 0.84 && albedoLinear[2] > 0.80) {
     // O-H / Si-O / ionic lattice absorption shifts transmitted tint mildly by IOR (H2O n=1.33 -> cool cyan-blue, SiO2 n=1.55 -> crystal quartz, Al2O3 n=1.77 -> pale sapphire)
     const iorT = clamp((ior - 1.30) / 1.1, 0, 1);
     albedoLinear = [

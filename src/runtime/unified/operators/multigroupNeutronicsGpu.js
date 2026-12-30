@@ -1143,7 +1143,7 @@ fn voxel_neutronics_sor_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let lam_d = 0.08;
   let chi_eff = (1.0 - beta_eff) + beta_eff * (lam_d * dt) / (1.0 + lam_d * dt);
   let s_prec = (lam_d / (1.0 + lam_d * dt)) * np_c.prec0.x;
-  let s_fus_n = clamp(np_c.prec0.z, 0.0, 1.0e28);
+  let s_fus_n = clamp(np_c.prec0.z, 0.0, 1.0e35);
   // Physical spontaneous-fission / background seed strictly inside fissile mass (zero flash when subcritical!)
   let s_spont = select(0.0, 5.0e7 * xs.fv, (xs.sf1 + xs.sf2) > 1.0e-4);
 
@@ -1315,7 +1315,7 @@ fn voxel_neutronics_apply_kinetics(@builtin(global_invocation_id) gid: vec3<u32>
   }
 
   let has_fus_n = (n_prev[idx].prec0.z > 1.0e14) || (nc.phi_p.x > 5.0e21);
-  let phi1_cap = select(5.0e21, 5.0e26, has_fus_n);
+  let phi1_cap = select(5.0e21, 5.0e30, has_fus_n);
   let phi1 = clamp(nc.phi_p.x * amp, 0.0, phi1_cap);
   let phi2 = clamp(nc.phi_p.y * amp, 0.0, 5.0e21);
   let q_fiss = xs.efiss * (xs.sf1 * phi1 + xs.sf2 * phi2);

@@ -28,7 +28,7 @@ const EXPECTED_SCALE_LADDER_IDS = [
 
 test('Scale-ladder Workshop presets (10..17): span 6 nm -> 200 Mpc (>33 OOM) with zero role tags, zero weld splits, and bit-exact Strip-All-Labels invariance', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 18, 'Workshop must ship 9 lab presets + 8 scale-ladder presets + 1 ICF deuterium X-ray fusion preset');
+  assert.equal(presets.length, 19, 'Workshop must ship 9 lab presets + 8 scale-ladder presets + ICF deuterium X-ray fusion + two-stage thermonuclear drop');
 
   // Preserve original 9 lab presets at exact indices 0..8 and 8 scale-ladder presets at 9..16
   const legacyIds = [
@@ -178,7 +178,7 @@ test('Anti-shortcut source audit: Workshop multiphysics & FVM solvers contain ZE
   }
 });
 
-test('u235-critical-drop periodic test-range buildings & cars (100m, 250m, 500m, 1km, 2km): realistic materials, L=0 identity chart, zero weld splits & exact y=0 grounding', () => {
+test('u235-critical-drop periodic test-range buildings, bridges & cars (150m..6.5km): first-principles materials, L=0 identity chart, zero weld splits & exact y=0 grounding', () => {
   const presets = buildWorkshopPresets();
   const crit = presets.find((p) => p.id === 'u235-critical-drop');
   assert.ok(crit);
@@ -190,24 +190,30 @@ test('u235-critical-drop periodic test-range buildings & cars (100m, 250m, 500m,
   assert.equal(zoomedOutCrit.scaleChart.isIdentityChart, true, 'Camera zoom-out (workingScaleM=122 m) must NEVER shift u235-critical-drop off L=0 identity chart!');
   assert.deepEqual(Array.from(compiled.bodiesPacked), Array.from(zoomedOutCrit.bodiesPacked), 'u235-critical-drop must be bit-exact invariant to camera zoom workingScaleM');
   assert.equal(compiled.scaleChart.chartScaleM, 1.0);
-  assert.equal(compiled.disconnectedWeldSplits.length, 0, 'Every downrange building & car must compile with 0 disconnected weld splits');
-  assert.deepEqual(Array.from(compiled.bodiesPacked), Array.from(stripped.bodiesPacked), 'u235-critical-drop with buildings & cars must be bit-exact under Strip-All-Labels');
+  assert.equal(compiled.disconnectedWeldSplits.length, 0, 'Every downrange building, bridge & car must compile with 0 disconnected weld splits');
+  assert.deepEqual(Array.from(compiled.bodiesPacked), Array.from(stripped.bodiesPacked), 'u235-critical-drop with buildings, bridges & cars must be bit-exact under Strip-All-Labels');
 
-  // Verify realistic Gate 1-2 materials (U-235 fissile core, concrete CaCO3, steel Fe, glass SiO2, aluminum Al, rubber-carbon C, copper Cu)
+  // Verify first-principles Gate 1-2 stoichiometric materials
   assert.ok(crit.parts.some((p) => p.material === 'U' && p.isotope === 'U-235'), 'u235-critical-drop must preserve U-235 core');
   const mats = new Set(crit.parts.map((p) => p.material));
-  for (const reqMat of ['U', 'CaCO3', 'Fe', 'SiO2', 'Al', 'C', 'Cu']) {
-    assert.ok(mats.has(reqMat), `u235-critical-drop must include realistic Gate 1-2 material ${reqMat}`);
+  for (const reqMat of ['Al2FeSi4O13', 'C10H14O5', 'Ca3SiO5', 'KAlSi3O8', 'FeMgSiO4', 'C14H10Si2O4', 'CaCO3', 'SiO2', 'Fe', 'Al', 'C', 'Cu', 'U']) {
+    assert.ok(mats.has(reqMat), `u235-critical-drop must include first-principles Gate 1-2 material ${reqMat}`);
   }
   assert.ok(compiled.materialBank.count <= 16, `Material count must stay <= 16 (got ${compiled.materialBank.count})`);
   assert.ok(compiled.bodyCount <= 96 && compiled.subCount <= 384);
 
-  // Verify periodic range stations at 100 m, 250 m, 500 m, 1,000 m, and 2,000 m each contain both buildings & cars
-  for (const distM of [100, 250, 500, 1000, 2000]) {
+  // Verify spread-out range stations across 150 m .. 6.5 km
+  for (const distM of [150, 450, 1000, 2000, 3500, 5000, 6500]) {
     const atStation = crit.parts.filter((p) => Math.abs(p.pos[0] - distM) <= 6.0);
-    const hasBuilding = atStation.some((p) => p.material === 'CaCO3');
-    const hasCar = atStation.some((p) => p.material === 'C' && p.shape === 'Cylinder');
-    assert.ok(hasBuilding, `Missing realistic concrete/steel building at ${distM} m`);
-    assert.ok(hasCar, `Missing realistic multi-part car at ${distM} m`);
+    const hasStructure = atStation.some((p) => ['Al2FeSi4O13', 'C10H14O5', 'Ca3SiO5', 'KAlSi3O8', 'FeMgSiO4', 'CaCO3'].includes(p.material));
+    assert.ok(hasStructure, `Missing first-principles building/structure at ${distM} m`);
+  }
+  for (const bridgeDistM of [450, 2000, 5000]) {
+    const atBridge = crit.parts.filter((p) => Math.abs(p.pos[0] - bridgeDistM) <= 6.0 && p.weldGroupId && p.weldGroupId.includes('bridge'));
+    assert.ok(atBridge.length >= 6, `Missing structural bridge at ${bridgeDistM} m`);
+  }
+  for (const carDistM of [150, 450, 1000, 2000, 3500]) {
+    const atCar = crit.parts.filter((p) => Math.abs(p.pos[0] - carDistM) <= 6.0 && p.material === 'C' && p.shape === 'Cylinder');
+    assert.ok(atCar.length >= 4, `Missing realistic multi-part car at ${carDistM} m`);
   }
 });

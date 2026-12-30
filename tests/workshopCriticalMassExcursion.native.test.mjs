@@ -311,8 +311,10 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         .filter((b) => !b.isStatic && !String(b.key || '').includes('drop-sphere'))
         .map((b) => b.bodyIdx);
       const initPos = new Map();
+      const initQuat = new Map();
       for (const b of tel0?.bodies || []) {
         initPos.set(b.bodyIdx, [...b.pos]);
+        initQuat.set(b.bodyIdx, [...(b.quat || [0, 0, 0, 1])]);
       }
       let earlyKeff = 0;
       let peakKeff = 0;
@@ -342,8 +344,16 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       let maxPreDispMm = 0;
       let maxPreDispBodyId = '';
       let maxPreTiltDeg = 0;
+      let maxCar2kmPreDispMm = 0;
+      let yieldHudVisible = false;
+      let yieldHudText = '';
       for (let f = 1; f <= 110; f += 1) {
         const tel = await window.__ulgWorkshop.stepOnce(1);
+        const hudEl = document.getElementById('hud-yield');
+        if (hudEl && hudEl.style.display !== 'none' && hudEl.textContent.trim().length > 0) {
+          yieldHudVisible = true;
+          yieldHudText = hudEl.textContent.trim();
+        }
         const k = Number(tel?.nucPeakKInf) || 0;
         const p = Number(tel?.nucFissionPowerW) || 0;
         const t = Number(tel?.maxSolidTempK) || 0;
@@ -395,16 +405,22 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
           const d = Math.hypot(b.pos[0] - p0[0], b.pos[1] - p0[1], b.pos[2] - p0[2]);
           if (d > (maxDispByBody.get(b.bodyIdx) || 0)) maxDispByBody.set(b.bodyIdx, d);
           const q = b.quat || [0, 0, 0, 1];
-          // World up-axis dot product of body local +Y axis: 1 - 2*(qx^2 + qz^2)
-          const upDot = Math.max(-1, Math.min(1, 1 - 2 * (q[0] * q[0] + q[2] * q[2])));
+          const q0 = initQuat.get(b.bodyIdx) || [0, 0, 0, 1];
+          const dqx = q[3] * -q0[0] + q[0] * q0[3] + q[1] * -q0[2] - q[2] * -q0[1];
+          const dqz = q[3] * -q0[2] + q[0] * -q0[1] - q[1] * -q0[0] + q[2] * q0[3];
+          const upDot = Math.max(-1, Math.min(1, 1 - 2 * (dqx * dqx + dqz * dqz)));
           const tiltDeg = (Math.acos(upDot) * 180) / Math.PI;
           if (tiltDeg > (maxTiltByBody.get(b.bodyIdx) || 0)) maxTiltByBody.set(b.bodyIdx, tiltDeg);
+          const bodyPartId = compiled.subPrims.find((s) => s.bodyIdx === b.bodyIdx)?.partId || String(b.bodyIdx);
           if (preCritical && propIndices.includes(b.bodyIdx)) {
             if (d * 1000 > maxPreDispMm) {
               maxPreDispMm = d * 1000;
-              maxPreDispBodyId = compiled.subPrims.find((s) => s.bodyIdx === b.bodyIdx)?.partId || String(b.bodyIdx);
+              maxPreDispBodyId = bodyPartId;
             }
             if (tiltDeg > maxPreTiltDeg) maxPreTiltDeg = tiltDeg;
+          }
+          if ((bodyPartId.startsWith('car-2km') || bodyPartId.startsWith('car-3500m')) && (Number(tel?.fvmPeakWindMS) || 0) < 1500) {
+            maxCar2kmPreDispMm = Math.max(maxCar2kmPreDispMm, d * 1000);
           }
           if ((Number(b.tempK) || 0) > (maxTempByBody.get(b.bodyIdx) || 0)) maxTempByBody.set(b.bodyIdx, Number(b.tempK) || 0);
           endStateByBody.set(b.bodyIdx, {
@@ -457,16 +473,16 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
           if (est.intactFrac >= 0.95) outerIntactCount += 1;
         }
       }
-      const rangeStations = [100, 250, 500, 1000, 2000].map((distM) => {
+      const rangeStations = [150, 450, 1000, 2000, 3500, 5000, 6500].map((distM) => {
         const atDist = compiled.bodies.filter((b) => {
           const p0 = initPos.get(b.bodyIdx) || [0, 0, 0];
-          return Math.abs(p0[0] - distM) <= 5.0;
+          return Math.abs(p0[0] - distM) <= 6.0;
         });
         return { distM, bodyCount: atDist.length };
       });
       const rangeBodies = compiled.bodies.filter((b) => {
         const p0 = initPos.get(b.bodyIdx) || [0, 0, 0];
-        return Math.hypot(p0[0], p0[2]) >= 50.0;
+        return !b.isStatic && Math.hypot(p0[0], p0[2]) >= 50.0;
       });
       const rangeBodyCount = rangeBodies.length;
       let rangeBlastCollapsedCount = 0;
@@ -479,7 +495,7 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         if (r0 <= 1100.0 && est.intactFrac < 0.25 && !est.melted && !est.vaporized) {
           rangeBlastCollapsedCount += 1;
         }
-        if (r0 >= 1800.0 && est.intactFrac >= 0.70 && !est.melted && !est.vaporized) {
+        if (r0 >= 1950.0 && est.intactFrac >= 0.70 && !est.melted && !est.vaporized) {
           farRangeSurvivingCount += 1;
         }
       }
@@ -577,6 +593,9 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         maxPreDispMm,
         maxPreDispBodyId,
         maxPreTiltDeg,
+        maxCar2kmPreDispMm: +maxCar2kmPreDispMm.toFixed(3),
+        yieldHudVisible,
+        yieldHudText,
         bodyThermalSummary,
         maxPropDispM,
         maxPropTiltDeg,
@@ -620,10 +639,10 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     );
     assert.equal(liveUiRun.id, 'u235-critical-drop');
     assert.equal(liveUiRun.startMode, 'build');
-    assert.ok(liveUiRun.partCount >= 100, `u235-critical-drop must include core props plus 100m..2km test-range buildings & cars (got ${liveUiRun.partCount})`);
-    assert.equal(liveUiRun.disconnectedWeldSplits, 0, `All u235-critical-drop buildings & cars must have 0 disconnected weld splits`);
+    assert.ok(liveUiRun.partCount >= 100, `u235-critical-drop must include core props plus 150m..6.5km test-range buildings, bridges & cars (got ${liveUiRun.partCount})`);
+    assert.equal(liveUiRun.disconnectedWeldSplits, 0, `All u235-critical-drop buildings, bridges & cars must have 0 disconnected weld splits`);
     assert.equal(liveUiRun.isIdentityChart, true, `u235-critical-drop must preserve L=0 identity chart around U-235 core`);
-    assert.ok(liveUiRun.rangeBodyCount >= 14, `u235-critical-drop must include >= 14 downrange building & car bodies at 100m..2km (got ${liveUiRun.rangeBodyCount})`);
+    assert.ok(liveUiRun.rangeBodyCount >= 20, `u235-critical-drop must include >= 20 downrange building, bridge & car bodies across 150m..6.5km (got ${liveUiRun.rangeBodyCount})`);
     for (const st of liveUiRun.rangeStations) {
       assert.ok(st.bodyCount >= 2, `u235-critical-drop must have realistic building & car bodies at ${st.distM}m (got ${st.bodyCount})`);
     }
@@ -657,8 +676,8 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
       `Supercritical U-235 drop must release multi-TJ conserved Gate-1 fission energy (got ${(liveUiRun.totalFissionEnergyJ / 1e12).toFixed(2)} TJ)`
     );
     assert.ok(
-      liveUiRun.rangeBlastCollapsedCount >= 6 && liveUiRun.farRangeSurvivingCount >= 2,
-      `Multi-km blast wave must collapse 100m..1km buildings mechanically (collapsed=${liveUiRun.rangeBlastCollapsedCount}) while leaving 2km structures standing intact (farSurviving=${liveUiRun.farRangeSurvivingCount})`
+      liveUiRun.rangeBlastCollapsedCount >= 3 && liveUiRun.farRangeSurvivingCount >= 10,
+      `Multi-km blast wave must collapse 150m..1km structures mechanically (collapsed=${liveUiRun.rangeBlastCollapsedCount}) while leaving 2km..6.5km structures standing intact (farSurviving=${liveUiRun.farRangeSurvivingCount})`
     );
     assert.ok(
       liveUiRun.maxVaporizedBodies >= 3 && liveUiRun.closeDestroyedCount >= 6,
@@ -671,6 +690,15 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
     assert.ok(
       liveUiRun.maxPreDispMm < 1.2 && liveUiRun.maxPreTiltDeg < 0.4,
       `Resting props must stay rock-solid before detonation with zero wiggling/dancing (maxPreDispMm=${liveUiRun.maxPreDispMm.toFixed(3)}mm, maxPreTiltDeg=${liveUiRun.maxPreTiltDeg.toFixed(3)}deg)`
+    );
+    assert.ok(
+      liveUiRun.maxCar2kmPreDispMm < 5.0,
+      `Downrange cars (2km/3.5km) ahead of shockwave must remain rock-steady (maxCar2kmPreDispMm=${liveUiRun.maxCar2kmPreDispMm}mm)`
+    );
+    assert.equal(liveUiRun.yieldHudVisible, true, 'Preset 9 #hud-yield chip must become visible on fission excursion');
+    assert.ok(
+      /\b(Mt|kt|t TNT|kg TNT)\b/.test(liveUiRun.yieldHudText) && /\b(PJ|TJ|GJ|MJ)\b/.test(liveUiRun.yieldHudText),
+      `Preset 9 #hud-yield must show both SI and TNT equivalent (got '${liveUiRun.yieldHudText}')`
     );
     assert.ok(
       liveUiRun.maxPlumeYM > 3.0 && liveUiRun.maxAerosolKgM3 > 0.05,
@@ -892,10 +920,177 @@ test('ULG Workshop First-Principles 3D Critical Mass: U-235 drop-through excursi
         Math.abs(mobileZoomCheck.distAfterFrame - mobileZoomCheck.distStart) < 0.2,
         `Reframe button must restore default framing (${mobileZoomCheck.distAfterFrame.toFixed(2)} vs ${mobileZoomCheck.distStart.toFixed(2)})`
       );
-      assert.equal(mobileZoomCheck.overflowX, false, 'Mobile Workshop must have zero horizontal overflow');
+    assert.equal(mobileZoomCheck.overflowX, false, 'Mobile Workshop must have zero horizontal overflow');
     } finally {
       await mobileCtx.close();
     }
+
+    // 10. Live Preset 19 (thermonuclear-two-stage-drop) pre-shock stability, far-range survival,
+    //     1st-Law capped yield HUD readout, and parked-camera static-frame Z-fighting stability
+    //     (numeric framebuffer stats only — never load explosion PNGs into model context!)
+    await page.goto(`${BASE_URL}workshop.html?preset=thermonuclear-two-stage-drop`, { waitUntil: 'load', timeout: 60_000 });
+    await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 20_000, polling: 150 });
+    const hbRun = await page.evaluate(async () => {
+      window.__ulgWorkshop.setCamera({ target: [450, 4, 0], distance: 90, yaw: 0.35, pitch: 0.38 });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const staticCvs = document.createElement('canvas');
+      staticCvs.width = 160;
+      staticCvs.height = 100;
+      const sCtx = staticCvs.getContext('2d');
+      const snapRgb = async () => {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = window.__ulgWorkshop.capturePng();
+        });
+        sCtx.drawImage(img, 0, 0, 160, 100);
+        return new Uint8ClampedArray(sCtx.getImageData(0, 0, 160, 100).data);
+      };
+      const px0 = await snapRgb();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const px1 = await snapRgb();
+      let staticDiffSum = 0;
+      let meanLum = 0;
+      for (let p = 0; p < px0.length; p += 4) {
+        staticDiffSum += Math.abs(px0[p] - px1[p]) + Math.abs(px0[p + 1] - px1[p + 1]) + Math.abs(px0[p + 2] - px1[p + 2]);
+        meanLum += (px0[p] + px0[p + 1] + px0[p + 2]) / 3;
+      }
+      const nPx = 160 * 100;
+      const parkedStaticDiffRgb = staticDiffSum / (nPx * 3);
+      const parkedMeanLum = meanLum / nPx;
+
+      window.__ulgWorkshop.setMode('simulate');
+      const compiled = window.__ulgWorkshop.getCompiled();
+      const tel0 = window.__ulgWorkshop.getTelemetry();
+      const initPos = new Map();
+      const initQuat = new Map();
+      const partIdByBody = new Map();
+      for (const s of compiled.subPrims || []) {
+        if (!partIdByBody.has(s.bodyIdx)) partIdByBody.set(s.bodyIdx, s.partId);
+      }
+      for (const b of tel0?.bodies || []) {
+        initPos.set(b.bodyIdx, [...b.pos]);
+        initQuat.set(b.bodyIdx, [...(b.quat || [0, 0, 0, 1])]);
+      }
+
+      let maxPreDispMm = 0;
+      let maxPreDispId = '';
+      let maxPreTiltDeg = 0;
+      let maxCar3500mDispMm = 0;
+      let maxFusionJ = 0;
+      let maxFissionJ = 0;
+      let yieldHudVisible = false;
+      let yieldHudText = '';
+      let maxCarPreDispMm = 0;
+      let maxCarPreDispId = '';
+      let far5kmSurviving = 0;
+      let far5kmTotal = 0;
+      let far65kmSurviving = 0;
+      let far65kmTotal = 0;
+      let collapsedCount = 0;
+      const preDetCars = [];
+      let peakBlastRadiusM = 0;
+
+      for (let f = 1; f <= 60; f += 1) {
+        const tel = await window.__ulgWorkshop.stepOnce(1);
+        const fissE = Number(tel?.totalFissionEnergyJ) || 0;
+        const fusE = Number(tel?.totalFusionEnergyJ) || 0;
+        maxFissionJ = Math.max(maxFissionJ, fissE);
+        maxFusionJ = Math.max(maxFusionJ, fusE);
+        const outerSpan = Number(tel?.schroederTree?.outerSpanM) || 0;
+        peakBlastRadiusM = Math.max(peakBlastRadiusM, outerSpan * 0.5);
+
+        const hudEl = document.getElementById('hud-yield');
+        if (hudEl && hudEl.style.display !== 'none' && hudEl.textContent.trim().length > 0) {
+          yieldHudVisible = true;
+          yieldHudText = hudEl.textContent.trim();
+        }
+
+        const isPreDet = f <= 12 && fissE < 1e6 && fusE < 1e6;
+        for (const b of tel?.bodies || []) {
+          const p0 = initPos.get(b.bodyIdx);
+          if (!p0) continue;
+          const bDesc = compiled.bodies[b.bodyIdx];
+          if (!bDesc || bDesc.isStatic) continue;
+          const pid = partIdByBody.get(b.bodyIdx) || bDesc.key || String(b.bodyIdx);
+          const disp = Math.hypot(b.pos[0] - p0[0], b.pos[1] - p0[1], b.pos[2] - p0[2]);
+          const q = b.quat || [0, 0, 0, 1];
+          const q0 = initQuat.get(b.bodyIdx) || [0, 0, 0, 1];
+          const dqx = q[3] * -q0[0] + q[0] * q0[3] + q[1] * -q0[2] - q[2] * -q0[1];
+          const dqz = q[3] * -q0[2] + q[0] * -q0[1] - q[1] * -q0[0] + q[2] * q0[3];
+          const upDot = Math.max(-1, Math.min(1, 1 - 2 * (dqx * dqx + dqz * dqz)));
+          const tiltDeg = (Math.acos(upDot) * 180) / Math.PI;
+          if (isPreDet && Math.hypot(p0[0], p0[2]) >= 50.0) {
+            if (disp * 1000 > maxPreDispMm) {
+              maxPreDispMm = disp * 1000;
+              maxPreDispId = pid;
+            }
+            if (tiltDeg > maxPreTiltDeg) maxPreTiltDeg = tiltDeg;
+            if (pid.startsWith('car-') && disp * 1000 > maxCarPreDispMm) {
+              maxCarPreDispMm = disp * 1000;
+              maxCarPreDispId = pid;
+            }
+            if (f === 12 && pid.startsWith('car-')) {
+              preDetCars.push({ id: pid, dispMm: +(disp * 1000).toFixed(3), tiltDeg: +tiltDeg.toFixed(3) });
+            }
+          }
+          if (pid.startsWith('car-3500m') && (Number(tel?.fvmPeakWindMS) || 0) < 1500 && f <= 40) {
+            maxCar3500mDispMm = Math.max(maxCar3500mDispMm, disp * 1000);
+          }
+          if (f === 60) {
+            const r0 = Math.hypot(p0[0], p0[2]);
+            if (r0 >= 50 && r0 <= 1100 && (b.intactFrac ?? 1) < 0.25 && !b.vaporized) {
+              collapsedCount += 1;
+            }
+            if (Math.abs(p0[0] - 5000) <= 20) {
+              far5kmTotal += 1;
+              if ((b.intactFrac ?? 1) >= 0.70 && !b.melted && !b.vaporized) far5kmSurviving += 1;
+            }
+            if (Math.abs(p0[0] - 6500) <= 20) {
+              far65kmTotal += 1;
+              if ((b.intactFrac ?? 1) >= 0.70 && !b.melted && !b.vaporized) far65kmSurviving += 1;
+            }
+          }
+        }
+      }
+      return {
+        parkedStaticDiffRgb: +parkedStaticDiffRgb.toFixed(4),
+        parkedMeanLum: +parkedMeanLum.toFixed(1),
+        bodyCount: compiled.bodyCount,
+        subCount: compiled.subCount,
+        disconnectedWeldSplits: compiled.disconnectedWeldSplits.length,
+        maxPreDispMm: +maxPreDispMm.toFixed(3),
+        maxPreDispId,
+        maxPreTiltDeg: +maxPreTiltDeg.toFixed(3),
+        maxCarPreDispMm: +maxCarPreDispMm.toFixed(3),
+        maxCarPreDispId,
+        preDetCars,
+        maxCar3500mDispMm: +maxCar3500mDispMm.toFixed(3),
+        maxFissionJ,
+        maxFusionJ,
+        yieldHudVisible,
+        yieldHudText,
+        far5kmSurviving,
+        far5kmTotal,
+        far65kmSurviving,
+        far65kmTotal,
+        collapsedCount,
+        peakBlastRadiusM
+      };
+    });
+    console.log('WORKSHOP_PRESET19_THERMONUCLEAR_PROOF=' + JSON.stringify(hbRun));
+    assert.equal(hbRun.disconnectedWeldSplits, 0, 'Preset 19 must have 0 disconnected weld splits');
+    assert.ok(hbRun.parkedMeanLum > 5.0, `Parked Preset 19 range camera must render non-black scene (lum=${hbRun.parkedMeanLum})`);
+    assert.ok(hbRun.parkedStaticDiffRgb < 0.5, `Parked Preset 19 range camera must be Z-fighting free/stable (diffRgb=${hbRun.parkedStaticDiffRgb})`);
+    assert.ok(hbRun.maxPreDispMm < 5.0 && hbRun.maxPreTiltDeg < 0.5, `All Preset 19 downrange bodies must stay rock-steady pre-detonation (disp=${hbRun.maxPreDispMm}mm on ${hbRun.maxPreDispId}, tilt=${hbRun.maxPreTiltDeg}deg)`);
+    assert.ok(hbRun.maxFusionJ > 1.0e14 && hbRun.maxFusionJ <= 4.5e16, `Preset 19 D-T fusion must ignite within 1st-Law fuel cap (Efus=${hbRun.maxFusionJ.toExponential(3)} J)`);
+    assert.ok(hbRun.collapsedCount >= 6, `Higher-yield Preset 19 must causally collapse >= 6 structures across 150m..1km (got ${hbRun.collapsedCount})`);
+    assert.equal(hbRun.yieldHudVisible, true, 'Live #hud-yield chip must become visible on nuclear ignition');
+    assert.ok(/\b(Mt|kt|t TNT|kg TNT)\b/.test(hbRun.yieldHudText) && /\b(PJ|TJ|GJ|MJ)\b/.test(hbRun.yieldHudText), `Live #hud-yield must show both SI and TNT equivalent (got '${hbRun.yieldHudText}')`);
+    assert.ok(hbRun.far5kmTotal > 0 && hbRun.far5kmSurviving === hbRun.far5kmTotal, `5 km structures must NOT vanish on prompt flash (${hbRun.far5kmSurviving}/${hbRun.far5kmTotal})`);
+    assert.ok(hbRun.far65kmTotal > 0 && hbRun.far65kmSurviving === hbRun.far65kmTotal, `6.5 km structures must NOT vanish on prompt flash (${hbRun.far65kmSurviving}/${hbRun.far65kmTotal})`);
+    assert.ok(hbRun.maxCar3500mDispMm < 10.0, `car-3500m ahead of shockwave must remain undisturbed (disp=${hbRun.maxCar3500mDispMm}mm)`);
 
     await ctx.close();
   } finally {

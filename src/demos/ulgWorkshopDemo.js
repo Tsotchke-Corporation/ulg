@@ -267,6 +267,20 @@ function fmtSi(v, unit) {
   return `${num.toFixed(a < 10 ? 2 : 1)} ${unit}`;
 }
 
+function fmtEnergySi(j) {
+  return fmtSi(j, 'J');
+}
+
+function fmtYieldTnt(j) {
+  const num = Number(j);
+  if (!Number.isFinite(num) || num <= 0) return '0 g TNT';
+  if (num >= 4.184e15) return `${(num / 4.184e15).toFixed(num >= 4.184e16 ? 1 : 2)} Mt TNT`;
+  if (num >= 4.184e12) return `${(num / 4.184e12).toFixed(num >= 4.184e14 ? 0 : (num >= 4.184e13 ? 1 : 2))} kt TNT`;
+  if (num >= 4.184e9) return `${(num / 4.184e9).toFixed(num >= 4.184e10 ? 1 : 2)} t TNT`;
+  if (num >= 4.184e6) return `${(num / 4.184e6).toFixed(num >= 4.184e7 ? 1 : 2)} kg TNT`;
+  return `${(num / 4184).toFixed(num >= 4.184e4 ? 0 : 1)} g TNT`;
+}
+
 function countDistinctBodies(parts) {
   return partitionPhysicalWeldGroups(parts).groups.length;
 }
@@ -432,6 +446,7 @@ export async function mountUlgWorkshopDemo() {
   const hudBodies = $('hud-bodies');
   const hudScale = $('hud-scale');
   const hudPhysics = $('hud-physics');
+  const elHudYield = $('hud-yield');
   const hudEm = $('hud-em');
   const hudFps = $('hud-fps');
   const hudTrack = $('hud-track');
@@ -2700,6 +2715,10 @@ export async function mountUlgWorkshopDemo() {
     telTau.textContent = '0.00 N·m';
     telFvm.textContent = `${fmtNum(ambientBar, 2)} bar · 0 W`;
     telNuc.textContent = '0 W';
+    if (elHudYield) {
+      elHudYield.style.display = 'none';
+      elHudYield.textContent = 'Yield: 0 J';
+    }
   }
 
   function updateTelemetryDom(tel) {
@@ -2816,12 +2835,25 @@ export async function mountUlgWorkshopDemo() {
       telFvm.textContent = `${fmtNum(fvmPBar, 2)} bar · ${fmtSi(tel.fvmCombustionPowerW, 'W')}`;
     }
     const nucW = (tel.nucFissionPowerW || 0) + (tel.fusionPowerW || 0);
-    const fissE = Number(tel.totalFissionEnergyJ) || 0;
-    const fusE = Number(tel.totalFusionEnergyJ) || 0;
+    const fissE = Math.max(0, Number(tel.totalFissionEnergyJ) || 0);
+    const fusE = Math.max(0, Number(tel.totalFusionEnergyJ) || 0);
+    const totE = fissE + fusE;
+    if (elHudYield) {
+      if (mode === 'simulate' && totE >= 1e3) {
+        const splitTxt = (fissE >= 1e3 && fusE >= 1e3)
+          ? ` · Fiss ${fmtEnergySi(fissE)} · Fus ${fmtEnergySi(fusE)}`
+          : '';
+        elHudYield.textContent = `Yield: ${fmtEnergySi(totE)} (${fmtYieldTnt(totE)})${splitTxt}`;
+        elHudYield.style.display = '';
+      } else {
+        elHudYield.style.display = 'none';
+      }
+    }
     const eParts = [];
-    if (fissE >= 1e6) eParts.push(`E=${fmtSi(fissE, 'J')}`);
-    if (fusE >= 1e3) eParts.push(`Efus=${fmtSi(fusE, 'J')}`);
-    const eTag = eParts.length > 0 ? ` · ${eParts.join(' ')}` : '';
+    if (fissE >= 1e6) eParts.push(`E=${fmtEnergySi(fissE)}`);
+    if (fusE >= 1e3) eParts.push(`Efus=${fmtEnergySi(fusE)}`);
+    const tntTag = totE >= 1e3 ? ` (${fmtYieldTnt(totE)})` : '';
+    const eTag = eParts.length > 0 ? ` · ${eParts.join(' ')}${tntTag}` : '';
     telNuc.textContent = (tel.nucPeakKInf || 0) > 0.01
       ? `${fmtSi(nucW, 'W')} · k=${fmtNum(tel.nucPeakKInf, 3)}${eTag}`
       : `${fmtSi(nucW, 'W')}${eTag}`;
@@ -5320,6 +5352,7 @@ export async function mountUlgWorkshopDemo() {
       tplStorageHealthy = syncRes.persisted;
       assembly.id = tplId;
       assembly.name = title;
+      assembly.savedAtMs = syncRes.savedTemplate.savedAtMs;
       if (snapshot.workingScaleM != null) assembly.workingScaleM = snapshot.workingScaleM;
       else delete assembly.workingScaleM;
       if (snapshot.simDtSec != null) assembly.simDtSec = snapshot.simDtSec;

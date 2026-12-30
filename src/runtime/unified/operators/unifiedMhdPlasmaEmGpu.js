@@ -2267,7 +2267,7 @@ fn em_solve_split_a_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = ve2_idx(gid.x, gid.y, gid.z);
   if (gid.x == 0u || gid.y == 0u || gid.z == 0u || gid.x + 1u == nx || gid.y + 1u == ny || gid.z + 1u == nz) {
     a_split[idx] = vec4<f32>(0.0, 0.0, 0.0, em_cells[idx].te_ti.w);
-    a_split[n_cells + idx] = vec4<f32>(0.0);
+    a_split[n_cells + idx] = vec4<f32>(0.0, 0.0, 0.0, a_split[n_cells + idx].w);
     return;
   }
   let dx = grid.spacing_g.x; let dy = grid.spacing_g.y; let dz = grid.spacing_g.z;
@@ -2300,7 +2300,17 @@ fn em_solve_split_a_rb(@builtin(global_invocation_id) gid: vec3<u32>) {
             + (a_split[n_cells + iym].xyz + a_split[n_cells + iyp].xyz) * iy2
             + (a_split[n_cells + izm].xyz + a_split[n_cells + izp].xyz) * iz2;
   let am_new = (1.0 - omega) * a_split[n_cells + idx].xyz + omega * ((am_nb + curl_m) / denom);
-  a_split[n_cells + idx] = vec4<f32>(clamp(am_new, vec3<f32>(-500.0), vec3<f32>(500.0)), 0.0);
+  a_split[n_cells + idx] = vec4<f32>(clamp(am_new, vec3<f32>(-500.0), vec3<f32>(500.0)), a_split[n_cells + idx].w);
+}
+
+fn decode_em_fuel_fv(occ_x: f32) -> f32 {
+  if (occ_x > 0.5) {
+    return clamp(occ_x - 1.0, 0.02, 1.0);
+  }
+  if (occ_x > 0.001) {
+    return 1.0;
+  }
+  return 0.35;
 }
 
 fn encode_plasma_fuel_code(xd: f32, xt: f32, xhe3: f32, x_pb_prod: f32) -> f32 {
@@ -2467,26 +2477,32 @@ fn em_lorentz_kelvin_and_fusion(
 
     // Paschen / Townsend inductive or galvanic dielectric breakdown + Saha thermal ionization of Gate-1 fuels
     let t_solid_k = vc.vel_t.w;
+    var burn_state = clamp(a_split[n_cells + idx].w, 0.0, 1.0);
+    let rem_fuel_seed = max(0.0, 1.0 - burn_state);
+    let fv_cell = decode_em_fuel_fv(vc.occ_ids.x);
     let breakdown_drive = (e_ind_mag > 1.2) || (e_mot_mag > 1.2) || (e_galv_bd > 1.0) || (t_solid_k > 3500.0) || has_fuel_zpinch || (j_galv_mag > 500.0 && !is_coil_wire);
     let ne_ref_e20 = select(1.0e8, vc.fus_fuel.w, vc.fus_fuel.w > 0.0);
+    let n_cond_cell = clamp(ne_ref_e20 * 1.0e20 * fv_cell, 1.0e20, 1.0e30);
     let ne_gas_seed = clamp(ne_ref_e20 * 1.0e20 * 2.5e-9, 5.0e19, 4.0e20);
-    let ne_dense_seed = clamp(ne_ref_e20 * 1.0e20 * 1.0e-5, 1.0e20, 5.0e22);
+    let ne_dense_seed = clamp(n_cond_cell * rem_fuel_seed, 1.0e20, 1.0e30);
     let hot_blend = smoothstep(5.0e4, 2.0e6, t_solid_k);
     if (te_ti.z < 1.0e16 && has_gate1_fuel && !is_coil_wire && breakdown_drive) {
-      let ne_seed = mix(ne_gas_seed, ne_dense_seed, hot_blend);
+      let ne_seed = select(ne_gas_seed, mix(ne_gas_seed, ne_dense_seed, hot_blend), rem_fuel_seed > 0.02 && burn_state < 0.02);
       let ti_seed = clamp(max(5.0, t_solid_k / 11604.518), 5.0, 3.0e5);
       let fcode = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z, fuel_fracs.w);
       te_ti = vec4<f32>(ti_seed, ti_seed, ne_seed, fcode);
       a_split[3u * n_cells + idx].w = ne_seed * 1.0e-20;
     }
 
+    let f_sum_pre = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w;
+    let is_fuel_plasma = is_dt_cav || has_gate1_fuel || (f_sum_pre > 1.0e-4);
     var s_fus_n_avg = 0.0;
     var p_chg_avg = 0.0;
-    if ((is_dt_cav || te_ti.z > 1.0e16) && !is_coil_wire) {
-      var ne = clamp(te_ti.z, 1.0e17, 1.0e23);
+    if ((is_dt_cav || (te_ti.z > 1.0e16 && is_fuel_plasma)) && !is_coil_wire) {
+      var ne = clamp(te_ti.z, 1.0e17, 2.0e30);
       var ne_base_e20 = a_split[3u * n_cells + idx].w;
       if (!(ne_base_e20 > 1.0e-4) || ne > ne_base_e20 * 6.0e20) {
-        ne_base_e20 = clamp(ne * 1.0e-20, 0.01, 1.0e3);
+        ne_base_e20 = clamp(ne * 1.0e-20, 0.01, 2.0e10);
       }
       var ti_ev = clamp(max(te_ti.x, te_ti.y), 2.0, 3.5e5);
       if (has_gate1_fuel && t_solid_k > 3500.0) {
@@ -2494,13 +2510,18 @@ fn em_lorentz_kelvin_and_fusion(
         if (t_solid_ev > ti_ev) {
           ti_ev = t_solid_ev;
         }
-        if (t_solid_k > 5.0e4) {
+        if (t_solid_k > 5.0e4 && rem_fuel_seed > 0.02 && burn_state < 0.02) {
           let ne_hot = mix(ne_gas_seed, ne_dense_seed, hot_blend);
           if (ne_hot > ne) {
             ne = ne_hot;
             ne_base_e20 = max(ne_base_e20, ne_hot * 1.0e-20);
           }
         }
+      }
+      if (has_gate1_fuel && burn_state > 0.01) {
+        let ne_rem_cap = max(1.0e17, n_cond_cell * rem_fuel_seed);
+        ne = min(ne, ne_rem_cap);
+        ne_base_e20 = min(ne_base_e20, ne_rem_cap * 1.0e-20);
       }
 
       // Exact race-free Jacobi neighbor diffusive isotope mixing ONLY between adjacent ionized fusion fuel plasmas
@@ -2558,14 +2579,15 @@ fn em_lorentz_kelvin_and_fusion(
       let z_eff_p = select(1.0, clamp(1.0 / max(0.25, f_tot_frac), 1.0, 4.0), f_tot_frac > 1.0e-4);
       let tau_conf_base = select(0.008, 0.04, ne > 5.0e20 && ti_ev > 500.0);
       let tau_conf = tau_conf_base + 0.42 * (b_mag_tot * b_mag_tot);
-      var p_neut_avg = 0.0;
-      p_chg_avg = 0.0;
+      var e_chg_tot = 0.0;
+      var e_neut_tot = 0.0;
+      var dn25_n_tot = 0.0;
       var eta_last = 1.0e-4;
       var j_tot_last = j_vec + j_ind;
 
       for (var sub_i = 0u; sub_i < n_sub_em; sub_i = sub_i + 1u) {
-        let ne20 = clamp(ne * 1.0e-20, 0.001, 1.0e3);
-        let cap_pre = max(1.0e-3, 3.0 * ne20 * 16.02176634);
+        let n25_pre = max(1.0e-8, ne * 1.0e-25);
+        let cap_pre = max(1.0e-3, 3.0 * n25_pre * 1.602176634e6);
 
         // Classical Spitzer resistivity + ion-acoustic drift anomalous resistivity (v_d > c_s)
         let ln_lam = clamp(6.0 + 0.5 * log(max(1.0, ti_ev)), 5.0, 16.0);
@@ -2590,81 +2612,151 @@ fn em_lorentz_kelvin_and_fusion(
         let e_ohm_sub = e_ohm_ind + e_ohm_galv;
         ti_ev = clamp(ti_ev + clamp(e_ohm_sub / cap_pre, 0.0, 4.0e4), 2.0, 3.5e5);
 
-        // 2. Reversible Lorentz magnetic pinch compression
+        // 2. Reversible Lorentz magnetic pinch compression + magnetic vs thermal confinement check
         let p_b_cap = (0.5 * dot(b_tot, b_tot)) / VE_MU0;
         let p_pinch = min(p_b_cap, length(cross(j_tot, b_tot)) * l_char);
-        let p_th = max(1.0e2, 2.0 * ne * 1.602176634e-19 * ti_ev);
-        let c_target = clamp(pow((p_th + p_pinch) / max(1.0e3, p_th), 0.6), 1.0, 6.0);
-        let rho_p = max(1.0e-8, ne * 2.5 * 1.6605391e-27);
-        let v_alfven = b_mag_tot / sqrt(VE_MU0 * rho_p);
-        let pinch_alpha = clamp((v_alfven / max(0.02, l_char)) * sub_dt, 0.0, 0.35);
-        let ne_target = clamp(ne_base_e20 * 1.0e20 * c_target, 1.0e17, 1.0e23);
-        let ne_next = clamp(mix(ne, ne_target, pinch_alpha), 1.0e17, 1.0e23);
-        ti_ev = clamp(ti_ev * pow(ne_next / max(1.0e16, ne), 0.6666667), 2.0, 3.5e5);
-        ne = ne_next;
+        let p_th = max(1.0e2, 2.0 * n25_pre * 1.602176634e6 * ti_ev);
+        let unconf_frac = select(0.0, clamp((p_th - p_b_cap) / max(1.0, p_th), 0.0, 1.0), ne > 1.0e23);
+        let tau_exp = l_char / max(1.0e3, c_sound);
+        let dt_burn = mix(sub_dt, min(sub_dt, max(1.0e-8, tau_exp)), unconf_frac);
+        if (p_pinch > 0.01 * p_th && unconf_frac < 0.5) {
+          let c_target = clamp(pow((p_th + p_pinch) / max(1.0e3, p_th), 0.6), 1.0, 6.0);
+          let rho_p = max(1.0e-8, ne * 2.5 * 1.6605391e-27);
+          let v_alfven = b_mag_tot / sqrt(VE_MU0 * rho_p);
+          let pinch_alpha = clamp((v_alfven / max(0.02, l_char)) * sub_dt, 0.0, 0.35);
+          let ne_target = clamp(ne_base_e20 * 1.0e20 * c_target, 1.0e17, 2.0e30);
+          let ne_next = clamp(mix(ne, ne_target, pinch_alpha), 1.0e17, 2.0e30);
+          ti_ev = clamp(ti_ev * pow(ne_next / max(1.0e16, ne), 0.6666667), 2.0, 3.5e5);
+          ne = ne_next;
+        }
 
-        // 3. Multi-fuel Eshkol Chebyshev fusion (D-T, D-D both branches, D-He3, T-T, He3-He3, p-11B)
-        let ne20_now = clamp(ne * 1.0e-20, 0.001, 1.0e3);
+        // 3. Multi-fuel Eshkol Chebyshev fusion in overflow-safe 10^25 m^-3 units with exact nucleon depletion
+        let n25_e = max(1.0e-8, ne * 1.0e-25);
         let ti_kev = ti_ev * 1.0e-3;
-        var p_chg = 0.0;
-        var p_neut = 0.0;
-        var s_fus_n_sub = 0.0;
-        if (f_tot_frac > 1.0e-4 && ti_kev >= 0.15) {
-          let nd20 = ne20_now * fuel_fracs.x;
-          let nt20 = ne20_now * fuel_fracs.y;
-          let nhe320 = ne20_now * fuel_fracs.z;
-          if (nd20 > 1.0e-5 && nt20 > 1.0e-5) {
+        let f_sum_now = fuel_fracs.x + fuel_fracs.y + fuel_fracs.z + fuel_fracs.w;
+        var e_chg_sub = 0.0;
+        var e_neut_sub = 0.0;
+        var dn25_n_sub = 0.0;
+        var dn25_d_raw = 0.0;
+        var dn25_t_raw = 0.0;
+        var dn25_he3_raw = 0.0;
+        var dn25_pb_raw = 0.0;
+        let n25_d = n25_e * fuel_fracs.x;
+        let n25_t = n25_e * fuel_fracs.y;
+        let n25_h = n25_e * fuel_fracs.z;
+        if (f_sum_now > 1.0e-4 && ti_kev >= 0.15) {
+          if (n25_d > 1.0e-10 && n25_t > 1.0e-10) {
             let sv_dt = eshkol_bosch_hale_dt_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_dt = clamp(sv_dt * 1.0e22, 0.0, 1.0e5);
-            let rate_dt = nd20 * nt20 * sv22_dt;
-            p_chg = p_chg + rate_dt * 5.63966e5;
-            p_neut = p_neut + rate_dt * 2.25586e6;
-            s_fus_n_sub = s_fus_n_sub + rate_dt * 1.0e18;
+            let r25_dt = n25_d * n25_t * sv22_dt * 1.0e3 * dt_burn;
+            e_chg_sub = e_chg_sub + r25_dt * 5.63966e12;
+            e_neut_sub = e_neut_sub + r25_dt * 2.25586e13;
+            dn25_n_sub = dn25_n_sub + r25_dt;
+            dn25_d_raw = dn25_d_raw + r25_dt;
+            dn25_t_raw = dn25_t_raw + r25_dt;
           }
-          if (nd20 > 1.0e-5) {
+          if (n25_d > 1.0e-10) {
             let sv_dd = eshkol_bosch_hale_dd_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_ddp = clamp(sv_dd.x * 1.0e22, 0.0, 1.0e5);
             let sv22_ddn = clamp(sv_dd.y * 1.0e22, 0.0, 1.0e5);
-            let half_nd2 = 0.5 * nd20 * nd20;
-            p_chg = p_chg + half_nd2 * (sv22_ddp * 6.45677e5 + sv22_ddn * 1.31378e5);
-            p_neut = p_neut + half_nd2 * (sv22_ddn * 3.92533e5);
-            s_fus_n_sub = s_fus_n_sub + half_nd2 * sv22_ddn * 1.0e18;
+            let half_nd2 = 0.5 * n25_d * n25_d * 1.0e3 * dt_burn;
+            let r25_ddp = half_nd2 * sv22_ddp;
+            let r25_ddn = half_nd2 * sv22_ddn;
+            e_chg_sub = e_chg_sub + r25_ddp * 6.45677e12 + r25_ddn * 1.31378e12;
+            e_neut_sub = e_neut_sub + r25_ddn * 3.92533e12;
+            dn25_n_sub = dn25_n_sub + r25_ddn;
+            dn25_d_raw = dn25_d_raw + 2.0 * (r25_ddp + r25_ddn);
           }
-          if (nd20 > 1.0e-5 && nhe320 > 1.0e-5) {
+          if (n25_d > 1.0e-10 && n25_h > 1.0e-10) {
             let sv_dhe3 = eshkol_bosch_hale_dhe3_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_h3 = clamp(sv_dhe3 * 1.0e22, 0.0, 1.0e5);
-            p_chg = p_chg + (nd20 * nhe320) * sv22_h3 * 2.93999e6;
+            let r25_h3 = (n25_d * n25_h) * sv22_h3 * 1.0e3 * dt_burn;
+            e_chg_sub = e_chg_sub + r25_h3 * 2.93999e13;
+            dn25_d_raw = dn25_d_raw + r25_h3;
+            dn25_he3_raw = dn25_he3_raw + r25_h3;
           }
-          if (nt20 > 1.0e-5) {
+          if (n25_t > 1.0e-10) {
             let sv_tt = eshkol_bosch_hale_tt_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_tt = clamp(sv_tt * 1.0e22, 0.0, 1.0e5);
-            let half_nt2 = 0.5 * nt20 * nt20;
-            p_chg = p_chg + half_nt2 * sv22_tt * 1.92261e5;
-            p_neut = p_neut + half_nt2 * sv22_tt * 1.61820e6;
-            s_fus_n_sub = s_fus_n_sub + half_nt2 * sv22_tt * 2.0e18;
+            let r25_tt = (0.5 * n25_t * n25_t) * sv22_tt * 1.0e3 * dt_burn;
+            e_chg_sub = e_chg_sub + r25_tt * 1.92261e12;
+            e_neut_sub = e_neut_sub + r25_tt * 1.61820e13;
+            dn25_n_sub = dn25_n_sub + 2.0 * r25_tt;
+            dn25_t_raw = dn25_t_raw + 2.0 * r25_tt;
           }
-          if (nhe320 > 1.0e-5) {
+          if (n25_h > 1.0e-10) {
             let sv_h3h3 = eshkol_bosch_hale_he3he3_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_h3h3 = clamp(sv_h3h3 * 1.0e22, 0.0, 1.0e5);
-            p_chg = p_chg + (0.5 * nhe320 * nhe320) * sv22_h3h3 * 2.06040e6;
+            let r25_h3h3 = (0.5 * n25_h * n25_h) * sv22_h3h3 * 1.0e3 * dt_burn;
+            e_chg_sub = e_chg_sub + r25_h3h3 * 2.06040e13;
+            dn25_he3_raw = dn25_he3_raw + 2.0 * r25_h3h3;
           }
           if (fuel_fracs.w > 1.0e-5 && ti_kev >= 2.0) {
             let sv_pb = eshkol_nevins_swain_pb11_m3s(ti_kev, eshkol_on, &eshkol_rec);
             let sv22_pb = clamp(sv_pb * 1.0e22, 0.0, 1.0e5);
-            p_chg = p_chg + (ne20_now * ne20_now * fuel_fracs.w) * sv22_pb * 1.39069e6;
+            let r25_pb = (n25_e * n25_e * fuel_fracs.w) * sv22_pb * 1.0e3 * dt_burn;
+            e_chg_sub = e_chg_sub + r25_pb * 1.39069e13;
+            dn25_pb_raw = r25_pb;
           }
         }
-        p_neut_avg = p_neut_avg + p_neut / f32(n_sub_em);
-        p_chg_avg = p_chg_avg + p_chg / f32(n_sub_em);
-        s_fus_n_avg = s_fus_n_avg + s_fus_n_sub / f32(n_sub_em);
+        let sc_d = select(1.0, n25_d / (n25_d + dn25_d_raw), dn25_d_raw > 0.0);
+        let sc_t = select(1.0, n25_t / (n25_t + dn25_t_raw), dn25_t_raw > 0.0);
+        let sc_h = select(1.0, n25_h / (n25_h + dn25_he3_raw), dn25_he3_raw > 0.0);
+        let sc_pb = select(1.0, (n25_e * fuel_fracs.w) / (n25_e * fuel_fracs.w + dn25_pb_raw), dn25_pb_raw > 0.0);
+        let sc_burn = min(min(sc_d, sc_t), min(sc_h, sc_pb));
 
-        let p_brem = 5.35e3 * z_eff_p * ne20_now * ne20_now * sqrt(max(0.05, ti_kev));
-        let cap_now = max(1.0e-3, 3.0 * ne20_now * 16.02176634);
+        let e_chg_step = e_chg_sub * sc_burn;
+        e_chg_tot = e_chg_tot + e_chg_step;
+        e_neut_tot = e_neut_tot + e_neut_sub * sc_burn;
+        dn25_n_tot = dn25_n_tot + dn25_n_sub * sc_burn;
+
+        let d_burned = dn25_d_raw * sc_burn;
+        let t_burned = dn25_t_raw * sc_burn;
+        let h_burned = dn25_he3_raw * sc_burn;
+        let tot_orig_n25 = n25_d + n25_t + n25_h;
+        let tot_burn_n25 = d_burned + t_burned + h_burned;
+        if (tot_orig_n25 > 1.0e-12 && tot_burn_n25 > 0.0) {
+          let nd_rem = max(0.0, n25_d - d_burned);
+          let nt_rem = max(0.0, n25_t - t_burned);
+          let nh_rem = max(0.0, n25_h - h_burned);
+          let rem_frac_step = clamp(1.0 - tot_burn_n25 / tot_orig_n25, 0.0, 1.0);
+          burn_state = clamp(1.0 - (1.0 - burn_state) * rem_frac_step, 0.0, 1.0);
+          let non_fuel_n25 = max(0.0, n25_e - tot_orig_n25);
+          let next_n25_e = max(1.0e-8, non_fuel_n25 + nd_rem + nt_rem + nh_rem);
+          fuel_fracs.x = clamp(nd_rem / next_n25_e, 0.0, 1.0);
+          fuel_fracs.y = clamp(nt_rem / next_n25_e, 0.0, 1.0);
+          fuel_fracs.z = clamp(nh_rem / next_n25_e, 0.0, 1.0);
+          ne = clamp(next_n25_e * 1.0e25, 1.0e17, 2.0e30);
+        } else if (dn25_pb_raw > 0.0 && n25_e * fuel_fracs.w > 1.0e-12) {
+          let pb_rem_frac = clamp(1.0 - (dn25_pb_raw * sc_burn) / (n25_e * fuel_fracs.w), 0.0, 1.0);
+          burn_state = clamp(1.0 - (1.0 - burn_state) * pb_rem_frac, 0.0, 1.0);
+          fuel_fracs.w = clamp(fuel_fracs.w * pb_rem_frac, 0.0, 1.0);
+        }
+
+        let p_brem_thin = 5.35e13 * z_eff_p * n25_e * n25_e * sqrt(max(0.05, ti_kev));
+        let t_k_rad = min(ti_ev * 11604.518, 1.0e9);
+        let t_rad2 = t_k_rad * t_k_rad;
+        let p_bb_surf = min(1.0e32, (4.0 * 5.670374419e-8 * t_rad2 * t_rad2) / max(0.02, l_char));
+        let p_brem = select(p_brem_thin, min(p_brem_thin, p_bb_surf), ne > 1.0e23);
+        let cap_now = max(1.0e-3, 3.0 * n25_e * 1.602176634e6);
         let p_loss = (cap_now * max(0.0, ti_ev - 50.0)) / tau_conf;
-        let d_ev = clamp(((p_chg - p_brem - p_loss) * sub_dt) / cap_now, -0.45 * ti_ev, 4.0e4);
+        let d_ev = clamp((e_chg_step - p_brem * dt_burn - p_loss * sub_dt) / cap_now, -0.45 * ti_ev, 4.0e4);
         ti_ev = clamp(ti_ev + d_ev, 10.0, 3.5e5);
+
+        if (unconf_frac > 0.0 && ne > 1.0e23 && (tot_burn_n25 > 0.0 || dn25_pb_raw > 0.0 || ti_ev >= 1000.0)) {
+          let exp_fac = exp(-unconf_frac * min(12.0, sub_dt / max(1.0e-7, tau_exp)));
+          ne = clamp(ne * exp_fac, 1.0e17, 2.0e30);
+          ne_base_e20 = min(ne_base_e20, ne * 1.0e-20);
+          ti_ev = clamp(ti_ev * pow(max(1.0e-6, exp_fac), 0.4), 10.0, 3.5e5);
+          burn_state = clamp(1.0 - (1.0 - burn_state) * exp_fac, 0.0, 1.0);
+        }
       }
 
+      p_chg_avg = e_chg_tot / dt;
+      let p_neut_avg = e_neut_tot / dt;
+      s_fus_n_avg = (dn25_n_tot * 1.0e25) / dt;
+
+      a_split[n_cells + idx].w = burn_state;
       a_split[3u * n_cells + idx] = vec4<f32>(j_ind, ne_base_e20);
       let fcode_out = encode_plasma_fuel_code(fuel_fracs.x, fuel_fracs.y, fuel_fracs.z, fuel_fracs.w);
       em_cells[idx].te_ti = vec4<f32>(ti_ev, ti_ev, ne, fcode_out);
@@ -2674,7 +2766,7 @@ fn em_lorentz_kelvin_and_fusion(
       if (p_chg_avg > 1.0 && vc.occ_ids.x > 0.5 && vc.occ_ids.y >= 0.0) {
         let bi_self = u32(round(vc.occ_ids.y));
         if (bi_self < bcnt) {
-          let q_self = clamp(0.50 * p_chg_avg * dvol, 0.0, 5.0e11);
+          let q_self = clamp(0.50 * p_chg_avg * dvol, 0.0, 5.0e16);
           ve2_atomic_add_f32(&wrenches[bi_self * 8u + 6u], q_self);
         }
       }
@@ -2698,7 +2790,7 @@ fn em_lorentz_kelvin_and_fusion(
           }
         }
         if (solid_hits > 0u) {
-          let q_each = clamp((p_wall_src * dvol * 0.45) / f32(solid_hits), 0.0, 5.0e11);
+          let q_each = clamp((p_wall_src * dvol * 0.45) / f32(solid_hits), 0.0, 5.0e16);
           for (var d = 0u; d < 6u; d = d + 1u) {
             let sx = i32(gid.x) + nb_dirs[d].x;
             let sy = i32(gid.y) + nb_dirs[d].y;
@@ -2715,10 +2807,15 @@ fn em_lorentz_kelvin_and_fusion(
           }
         }
       }
+    } else if (te_ti.z > 1.0e16 && !is_fuel_plasma && !is_coil_wire) {
+      let air_cool = exp(-dt / 0.05);
+      let next_t_air = te_ti.y * air_cool;
+      let next_ne_air = select(0.0, te_ti.z * air_cool, next_t_air > 0.35);
+      em_cells[idx].te_ti = vec4<f32>(next_t_air, next_t_air, next_ne_air, 0.0);
     }
     // b_psi.w is 100% free after reading e_galv_bd above; pass live fusion neutron rate (>0) or
     // direct aneutronic charged fusion power density (<0) to neutronics/FVM/telemetry!
-    em_cells[idx].b_psi.w = select(-clamp(p_chg_avg, 0.0, 1.0e28), clamp(s_fus_n_avg, 0.0, 1.0e28), s_fus_n_avg > 0.0);
+    em_cells[idx].b_psi.w = select(-clamp(p_chg_avg, 0.0, 1.0e35), clamp(s_fus_n_avg, 0.0, 1.0e35), s_fus_n_avg > 0.0);
     eshkol_wg_receipt_accum(eshkol_rec);
   }
   workgroupBarrier();
@@ -2936,7 +3033,8 @@ fn em_couple_plasma_compton_emp(@builtin(global_invocation_id) gid: vec3<u32>) {
       let t_rad_ev = pow(f_xray / 5.670374419e-8, 0.25) / EMP_EV_TO_K;
       let c_abl = clamp(pow(f_xray / 5.0e13, 0.42), 1.0, 40.0);
       let ti_abl = clamp(t_rad_ev * pow(c_abl, 0.666667), 5.0, 8.0e4);
-      let ne_abl = clamp(max(1.0e20, vc.fus_fuel.w * 1.0e20 * 1.0e-5 * c_abl), 1.0e20, 4.0e21);
+      let fv_tu = select(select(0.35, 1.0, vc.occ_ids.x > 0.001), clamp(vc.occ_ids.x - 1.0, 0.02, 1.0), vc.occ_ids.x > 0.5);
+      let ne_abl = clamp(max(1.0e20, vc.fus_fuel.w * 1.0e20 * fv_tu * c_abl), 1.0e20, 2.0e30);
       if (ti_abl > cur_tu.y || ne_abl > cur_tu.z) {
         cur_tu.x = max(cur_tu.x, ti_abl);
         cur_tu.y = max(cur_tu.y, ti_abl);
@@ -2972,7 +3070,7 @@ fn em_sync_fusion_neutrons(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = (gid.z * ny + gid.y) * nx + gid.x;
   let s_n = em_cells[idx].b_psi.w;
   if (s_n > 0.0) {
-    n_curr[idx].prec0.z = max(n_curr[idx].prec0.z, clamp(s_n, 0.0, 1.0e28));
+    n_curr[idx].prec0.z = max(n_curr[idx].prec0.z, clamp(s_n, 0.0, 1.0e35));
   }
 }
 `;

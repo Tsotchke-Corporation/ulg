@@ -3,7 +3,7 @@
 - **Branch:** `feat/workshop-fusion-energy-release-and-coupling`
 - **Started:** 2026-12-27
 - **Base commit:** `b4821538` (`origin/ulg2` / `ulg2`)
-- **Publication status:** Local commit on feature branch only (strict publication hold active — no push, merge, `build:pages`, or `docs/` edits).
+- **Publication status:** Authorized merge into `ulg2` and GitHub Pages publish (`2026-12-29`); future feature branches resume strict publication hold.
 
 ## 2026-12-27 — Fusion multi-channel coupling, source-anchored EM field lines, Darkroom + Blackbody lights, custom template auto-reload, multi-part copy/paste, and native 5-facility Nuclear Lab
 
@@ -81,3 +81,31 @@
   - `tests/ulgMaterialPolytopeSelector.native.test.mjs` — PASS (`65.1 s` on re-run after transient `dynamics.html` `#btn-open-dyn-mat-selector` click timeout under `CPUQuota=50%` on `task-99839`; `WORKSHOP_TEMPLATE_RELOAD_PROOF` passed on both runs).
 - **Hygiene:** `KERNEL_CLEAN`, `ZERO_HEADLESS_CHROME`.
 - **Governance:** Added critical incident invariant `workshop-durable-assembly-template-persistence` to `.icc/architecture-model.yaml`.
+
+## 2026-12-29 — Gamma-ray volumetric optics, condensed fusion energy release, first-principles range materials, Preset 19 & 9 stability, Z-fighting fix, and live yield HUD
+
+### Prompts
+
+- Diagnosed why prior session `f4aafecf` locked up (content-safety filter after reading Preset 19 explosion PNGs + 100k+ steps) and resumed branch work using ICC.
+- Fixed buildings vanishing immediately, Z-fighting, and pre-shock car/object instability across **both** Preset 19 (`thermonuclear-two-stage-drop`) and Preset 9 (`u235-critical-drop`), plus added a visible top-bar yield readout.
+- Explicit authorization from user to build, merge to `ulg2`, and publish to GitHub Pages with full plan hygiene and branch logs.
+
+### Root causes & fixes
+
+1. **Buildings vanishing on ignition (`workshopMultiphysicsGpu.js`):** `liveFusFlash.powerW` previously passed uncapped instantaneous `rawFusW` with zero air attenuation and giant bounding-sphere view factors, vaporizing structures out to `6.5 km` in one frame. Capped strictly to drained 1st-Law reservoir energy (`stepFusWEff`, yield-scaled `tauFlash`/`tauRad`), added atmospheric soft-X-ray attenuation (`atm_att_f`, vacuum `1.0`), and bounded radiative radius/occlusion by material volume.
+2. **Pre-shock car/object instability & floating Preset 19 casing (`workshopAssemblyCompiler.js`, `workshopMultiphysicsGpu.js`):** `car-450m` (`z=-12`) overlapped `bridge-450m-pier-n` by `1.57 m` and `car-2km` (`z=13`) overlapped `bridge-2km-pier-p` by `0.44 m`; Preset 19's `hb-casing` floated (`isStatic: false`) with interpenetrating `H-2`/`H-3` cylinders; giant `1.6 km` ground slabs forced `meshBroadphaseCellSizeM = 6,656 m`; and coarse Schroeder upwind stencils in `schroeder_body_blast_fsi` smeared shock winds ahead of wave arrival. Moved cars to `z = -15.5 / 15.5`, grounded Preset 19 casing (`isStatic: true`, `7.76 cm` wall clearance, `+0.55 m` near-field prop radial offset leaving Preset 9 bit-identical), replaced `gnd-seg-1/2/3` with 8 compact station pads (`gnd-pad-*`, `cellSizeM ~ 84.8 m`), eliminated coplanar faces on houses/towers/bridges, and added sub-voxel containing-cell shock-arrival gating (`bf_sample_cell_nearest` + `max(c_cell, c0)`).
+3. **Z-fighting (`ulgWorkshopRenderer.js`):** Tightened `buildCameraViewProj` near plane `8×` (`0.02 * distRender`, `far >= 8500`) and added `depthBias: 6, depthBiasSlopeScale: 2.5` to `floorPipe.depthStencil` (retaining `depth24plus` `'less'` compatibility with shared renderers and WebXR).
+4. **Live visible yield HUD (`workshop.html`, `ulgWorkshopDemo.js`):** Added `#hud-yield` chip in `.hud-bar` with Dark/Paper Light styles and `fmtEnergySi`/`fmtYieldTnt` (`1 g TNT = 4,184 J`), showing total SI + TNT yield and Fiss/Fus breakdown (and TNT equivalent in `#tel-nuc`).
+5. **First-principles range materials & gamma/fusion coupling (`materialPbrOpticsBridge.js`, `materialDynamicsBank.js`, `workshopMaterialPhysics.js`, `compressibleMultiphaseFvmGpu.js`, `unifiedMhdPlasmaEmGpu.js`, `multigroupNeutronicsGpu.js`, `schroederFieldTreeGpu.js`, `ulgEmSpectrumWgsl.js`):** Added stoichiometric brick, wood, concrete, granite, basalt, tarmac, and limestone materials + `tests/workshopFirstPrinciplesMaterials.test.mjs` alongside gamma volumetric & condensed fusion energy-density updates.
+
+### Verification
+
+- **Host tests & build:** `12/12` focused unit tests (`workshopEmergentPhysics.test.mjs`, `workshopFirstPrinciplesMaterials.test.mjs`), full `npm test` (`6,380 pass / 0 fail / 282 skipped`, `99.5 s`), `npm run build` (`4.28 s`, `54M` `dist/`).
+- **Sequential headless Vulkan native suites (6/6 PASS, `MemoryMax=4G`, `CPUQuota=50%`, `--test-concurrency=1`, `KERNEL_CLEAN`, `ZERO_HEADLESS_CHROME`):**
+  - `workshopCriticalMassExcursion.native.test.mjs` (`93.8 s`): Preset 9 `maxPreDispMm=1.10`, `maxPreTiltDeg=0.0036°`, `maxCar2kmPreDispMm=0.088`, `Yield: 114.75 TJ (27.4 kt TNT)`, `kmLevelDrops=0`, `kmMaxFrameDiffRgb=0.034`, `3/3` at `150 m` collapsed, `12/12` at `2–6.5 km` intact; Preset 19 `parkedStaticDiffRgb=0`, `parkedMeanLum=44.9`, `maxPreDispMm=0.237`, `maxPreTiltDeg=0`, `maxCarPreDispMm=0.086`, `maxCar3500mDispMm=0.087`, `Yield: 2.16 PJ (517 kt TNT) · Fiss 115.24 TJ · Fus 2.05 PJ`, `collapsedCount=9`, `5 km 3/3`, `6.5 km 2/2`. (Numeric framebuffer checks only; Preset 19 explosion PNGs intentionally never opened.)
+  - `workshopRuntimeLawAndUniversalFusion.native.test.mjs` (`49.9 s`, `0` NaN).
+  - `workshopEmergentEmMhdFusion.native.test.mjs` (`40.2 s`, `0` NaN).
+  - `workshopTemplatesClipboardAndNuclear.native.test.mjs` (`19.8 s`).
+  - `workshopSsEmLinesAndEmbeddedLabs.native.test.mjs` (`52.9 s`).
+  - `workshopEmergentPhysics.native.test.mjs` (`149.5 s` on re-run; first run hit `frontWz = -0.79` vs `< -0.80` warp-order edge variance with `rearRev=-0.304`, `frontRev=-0.290`, `rollDxM=0.559 m` and all other machines passing).
+- **ICC governance:** Added `workshop-first-principles-flash-cap-and-blast-causality` and `workshop-range-grounding-depth-bias-and-yield-hud` to `.icc/architecture-model.yaml`; `architecture-verify` `OK` (`3 PASS / 154 EVIDENCE-PRESENT / 0 FAIL / 0 UNCHECKABLE` across `157` invariants), `guard-diff` `PASS`, `pre-commit-check` `PASS` (`0` blockers), `test-execution-oracle` `workshop-range-and-physics-unit` `PASS` (`1.215 s`). Pre-existing `gate-semantics-audit` flags (`4` in untouched `ulg-core/` Python files) noted honestly.

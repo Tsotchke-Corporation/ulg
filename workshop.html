@@ -640,6 +640,12 @@
       .hud-chip.hud-track:hover {
         background: rgba(12, 34, 54, 0.92);
       }
+      .hud-chip.hud-yield {
+        border-color: rgba(245, 158, 11, 0.65);
+        color: #fcd34d;
+        background: rgba(45, 24, 6, 0.84);
+        font-weight: 700;
+      }
       .cam-zoom-pad {
         position: absolute; right: 10px; bottom: 62px;
         display: flex; flex-direction: column; gap: 4px; z-index: 12;
@@ -672,6 +678,13 @@
       html[data-ulg-theme-mode="light"] .hud-chip.hud-track {
         border-color: #0e6f8c;
         color: #0e6f8c;
+      }
+      html[data-ulg-theme="paper-light"] .hud-chip.hud-yield,
+      html[data-ulg-theme="paper"] .hud-chip.hud-yield,
+      html[data-ulg-theme-mode="light"] .hud-chip.hud-yield {
+        border-color: #b45309;
+        color: #92400e;
+        background: rgba(254, 243, 199, 0.94);
       }
       .toast-msg {
         position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -1211,6 +1224,7 @@
               <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
               <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
               <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
+              <span id="hud-yield" class="hud-chip hud-yield" style="display:none" title="Cumulative first-principles nuclear reaction yield (fission + fusion, SI Joules &amp; TNT equivalent)">Yield: 0 J</span>
               <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
               <div id="hud-fps" class="hud-chip">READY</div>
               <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>

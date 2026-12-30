@@ -525,7 +525,14 @@ export const WORKSHOP_PRESET_ALIASES = Object.freeze({
   'deuterium-fusion': 'deuterium-xray-fusion',
   'xray-fusion': 'deuterium-xray-fusion',
   'x-ray-fusion': 'deuterium-xray-fusion',
-  hohlraum: 'deuterium-xray-fusion'
+  hohlraum: 'deuterium-xray-fusion',
+  '19': 'thermonuclear-two-stage-drop',
+  hb: 'thermonuclear-two-stage-drop',
+  thermonuclear: 'thermonuclear-two-stage-drop',
+  'two-stage': 'thermonuclear-two-stage-drop',
+  'h-bomb': 'thermonuclear-two-stage-drop',
+  hbomb: 'thermonuclear-two-stage-drop',
+  'thermonuclear-drop': 'thermonuclear-two-stage-drop'
 });
 
 export function parseWorkshopBooleanParam(raw) {

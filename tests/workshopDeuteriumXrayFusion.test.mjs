@@ -68,7 +68,7 @@ test('Gate 1 fusion fuel derivation (deriveMaterialFusionFuelFractions): H@H-2/H
 
 test('Preset 18 (deuterium-xray-fusion): label-free ICF compilation, Strip-All-Labels bit-exactness, JSON round-trip, aliases & nanosecond dt', () => {
   const presets = buildWorkshopPresets();
-  assert.equal(presets.length, 18);
+  assert.equal(presets.length, 19);
   const icfPreset = presets[17];
   assert.equal(icfPreset.id, 'deuterium-xray-fusion');
   assert.equal(icfPreset.environment, 'deep_space');

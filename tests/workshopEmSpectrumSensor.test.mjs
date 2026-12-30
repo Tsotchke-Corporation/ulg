@@ -145,4 +145,10 @@ test('Strict ULG Dogfooding: single canonical EM sensor WGSL shared across Unive
 
   const uniRendSrc = readFileSync(new URL('../src/runtime/unified/unifiedWorldRenderer.js', import.meta.url), 'utf8');
   assert.match(uniRendSrc, /buildEmSensorWgsl\s*\(\s*['"]ru\.em_sensor['"]\s*\)/, 'unifiedWorldRenderer.js must dogfood shared buildEmSensorWgsl');
+
+  // Gamma volumetric optics invariants: downward-sloping gamma weight, column-depth scaling, and ellipsoidal fade
+  assert.match(wgslFr, /let\s+w_gam\s*=.*smoothstep\(/, 'Gamma band mapping must use downward-sloping w_gam');
+  assert.match(wsRendSrc, /let\s+is_gamma_band_v\s*=/, 'ulgWorkshopRenderer.js must guard gamma volumetric emission via is_gamma_band_v');
+  assert.match(wsRendSrc, /let\s+rad_col_scale\s*=/, 'ulgWorkshopRenderer.js must scale radiative volumetric optical depth by coarse cell size');
+  assert.match(wsRendSrc, /let\s+r_ellip\s*=/, 'ulgWorkshopRenderer.js must apply ellipsoidal outer fade to eliminate cube/roof cutoffs');
 });

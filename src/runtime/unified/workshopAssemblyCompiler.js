@@ -1211,10 +1211,11 @@ export function resolveWorkshopScaleChart(assembly) {
     if (maxExt < 0.005 || maxExt > 6.0) allLabExtent = false;
     const maxPos = Math.max(Math.abs(p.pos?.[0] || 0), Math.abs(p.pos?.[1] || 0), Math.abs(p.pos?.[2] || 0));
     if (maxPos > 24.0 || (p.pos?.[1] || 0) < -0.5) allNearOrigin = false;
-    if (maxExt < 0.005 || maxExt > 64.0 || maxPos > 5000.0 || (p.pos?.[1] || 0) < -0.5) allMeterRange = false;
+    const meterMaxExt = p.isStatic ? 2000.0 : 96.0;
+    if (maxExt < 0.005 || maxExt > meterMaxExt || maxPos > 12000.0 || (p.pos?.[1] || 0) < -0.5) allMeterRange = false;
     const lv = partDyadicScaleLevel(p);
     partLevels[i] = lv;
-    if (lv >= -2 && lv <= 2 && maxPos <= 24.0) hasLabCorePart = true;
+    if (lv >= -2 && lv <= 2 && maxPos <= 12000.0) hasLabCorePart = true;
     if (lv < minPartLevel) minPartLevel = lv;
     if (lv > maxPartLevel) maxPartLevel = lv;
   }
@@ -1704,7 +1705,7 @@ export function compileWorkshopAssembly(assemblyIn, {
   let minX = Infinity, minY = 0, minZ = Infinity;
   let partMinY = Infinity;
   let maxX = -Infinity, maxY = 1.6, maxZ = -Infinity;
-  let srcMinX = Infinity, srcMinZ = Infinity;
+  let srcMinX = Infinity, srcMinY = Infinity, srcMinZ = Infinity;
   let srcMaxX = -Infinity, srcMaxY = 1.6, srcMaxZ = -Infinity;
 
   for (let i = 0; i < continuumParts.length; i += 1) {
@@ -1890,6 +1891,7 @@ export function compileWorkshopAssembly(assemblyIn, {
       if (isFieldSource) {
         srcMinX = Math.min(srcMinX, m.part.pos[0] - m.geom.boundR);
         srcMaxX = Math.max(srcMaxX, m.part.pos[0] + m.geom.boundR);
+        srcMinY = Math.min(srcMinY, m.part.pos[1] - m.geom.boundR);
         srcMaxY = Math.max(srcMaxY, m.part.pos[1] + m.geom.boundR);
         srcMinZ = Math.min(srcMinZ, m.part.pos[2] - m.geom.boundR);
         srcMaxZ = Math.max(srcMaxZ, m.part.pos[2] + m.geom.boundR);
@@ -2075,25 +2077,38 @@ export function compileWorkshopAssembly(assemblyIn, {
   const assemblyBoundsMinM = [fullMidX - 0.5 * fullSpanX - 0.25, domainMinY, fullMidZ - 0.5 * fullSpanZ];
   const assemblyBoundsMaxM = [fullMidX + 0.5 * fullSpanX + 0.75, domainMinY + fullSpanY, fullMidZ + 0.5 * fullSpanZ];
 
+  const srcSpanX = Number.isFinite(srcMinX) ? ((srcMaxX - srcMinX) + 2 * domainPaddingM) : Infinity;
+  const srcSpanY = Number.isFinite(srcMinY) ? ((srcMaxY - srcMinY) + 2 * domainPaddingM) : Infinity;
+  const srcSpanZ = Number.isFinite(srcMinZ) ? ((srcMaxZ - srcMinZ) + 2 * domainPaddingM) : Infinity;
   const hasCompactSourceInWideArena = Boolean(
     Number.isFinite(srcMinX)
-    && (fullSpanX > 4.0 || fullSpanZ > 4.0)
-    && ((srcMaxX - srcMinX) + 2 * domainPaddingM) < fullSpanX - 0.5
+    && (
+      (fullSpanX > 4.0 && srcSpanX < fullSpanX - 0.5)
+      || (fullSpanY > 4.0 && srcSpanY < fullSpanY - 0.5)
+      || (fullSpanZ > 4.0 && srcSpanZ < fullSpanZ - 0.5)
+    )
   );
   const initMinX = hasCompactSourceInWideArena ? (srcMinX - 0.52) : minX;
   const initMaxX = hasCompactSourceInWideArena ? (srcMaxX + 0.52) : maxX;
   const initMinZ = hasCompactSourceInWideArena ? (srcMinZ - 0.52) : minZ;
   const initMaxZ = hasCompactSourceInWideArena ? (srcMaxZ + 0.52) : maxZ;
-  const initMaxY = hasCompactSourceInWideArena ? Math.max(1.6, srcMaxY + 0.25) : maxY;
+  // Float L0 vertically around elevated/airburst energetic cores (preserves exact domainMinY = 0.0 for ground cores!)
+  const coreElevatedY = Number.isFinite(srcMinY) && (srcMinY - 0.55) > domainMinY + 0.5;
+  const initMinY = (hasCompactSourceInWideArena || coreElevatedY)
+    ? (allowBelowFloorY ? Math.floor((srcMinY - 0.55) * 2.0) * 0.5 : Math.max(domainMinY, Math.floor((srcMinY - 0.55) * 2.0) * 0.5))
+    : domainMinY;
+  const initMaxY = (hasCompactSourceInWideArena || coreElevatedY)
+    ? Math.max(initMinY + 1.6, srcMaxY + 0.25)
+    : maxY;
   // Quantize domain spans to 0.5 m increments (translation-invariant, prevents grid-aliasing jumps when moving rods/parts!)
   const spanX = Math.ceil(Math.max(2.2, (initMaxX - initMinX) + 2 * domainPaddingM) * 2.0) * 0.5;
-  const spanY = Math.ceil(Math.max(1.8, (initMaxY - domainMinY) + domainPaddingM) * 2.0) * 0.5;
+  const spanY = Math.ceil(Math.max(1.8, (initMaxY - initMinY) + domainPaddingM) * 2.0) * 0.5;
   const spanZ = Math.ceil(Math.max(2.2, (initMaxZ - initMinZ) + 2 * domainPaddingM) * 2.0) * 0.5;
   const midX = 0.5 * (initMinX + initMaxX);
   const midZ = 0.5 * (initMinZ + initMaxZ);
   // Extra +X runway when assembly is an unanchored vehicle/mechanism
-  const domainMinM = [midX - 0.5 * spanX - 0.25, domainMinY, midZ - 0.5 * spanZ];
-  const domainMaxM = [midX + 0.5 * spanX + 0.75, domainMinY + spanY, midZ + 0.5 * spanZ];
+  const domainMinM = [midX - 0.5 * spanX - 0.25, initMinY, midZ - 0.5 * spanZ];
+  const domainMaxM = [midX + 0.5 * spanX + 0.75, initMinY + spanY, midZ + 0.5 * spanZ];
 
   const eosMode = hasH2o ? 0 : (hasFuelAir ? 1 : 0);
 
@@ -2840,17 +2855,10 @@ export function buildWorkshopPresets() {
     })
   };
 
-  // 9. Critical Mass Drop (Subcritical U-235 sphere falling through a subcritical U-235 hollow cylinder!)
-  const criticalMassDrop = {
-    id: 'u235-critical-drop',
-    name: '9. Critical Mass Drop (U-235 Sphere + Cylinder)',
-    description: 'First-principles 3D critical mass excursion! Alone, the U-235 sphere and hollow cylinder stay cold (k_eff < 1). Dropping the sphere through the bore triggers a multi-GW flash, molten MPM debris, and an FVM blast knocking over surrounding towers, dominoes, drums & glass panels. Swap either to U-238 to stay inert!',
-    environment: 'earth_lab',
-    parts: [
-      { id: 'hollow-cyl', name: 'U-235 Hollow Cylinder', shape: 'Tube', material: 'U@U-235', pos: [0, 0.22, 0], scale: [0.122, 0.105, 0.122], innerRadiusRatio: 0.630, isStatic: true },
-      { id: 'stand-leg-r', name: 'Al Support Leg (+X)', shape: 'Box', material: 'Al', pos: [0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
-      { id: 'stand-leg-l', name: 'Al Support Leg (-X)', shape: 'Box', material: 'Al', pos: [-0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
-      { id: 'drop-sphere', name: 'U-235 Falling Sphere', shape: 'Sphere', material: 'U@U-235', pos: [0, 0.50, 0], scale: [0.066, 0.066, 0.066], isStatic: false },
+  // Shared near-field blast witness props (24 parts) + spread-out 150 m .. 6.5 km first-principles test range
+  // consumed by both Preset 9 (u235-critical-drop) and Preset 19 (thermonuclear-two-stage-drop).
+  const buildCriticalNearFieldProps = (radialOffsetM = 0) => {
+    const baseProps = [
       { id: 'witness-al', name: 'Al Witness Block (+X)', shape: 'Box', material: 'Al', pos: [0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false },
       { id: 'witness-al-l', name: 'Al Witness Block (-X)', shape: 'Box', material: 'Al', pos: [-0.34, 0.10, 0], scale: [0.05, 0.10, 0.05], isStatic: false },
       // Outer X-axis domino slabs behind the Al witness blocks (shockwave + rigid-body chain knockdown)
@@ -2881,13 +2889,90 @@ export function buildWorkshopPresets() {
       { id: 'far-window-sio2-b', name: 'Far SiO2 Blast Wall (-Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.18, -1.75], scale: [0.22, 0.18, 0.025], isStatic: false },
       { id: 'far-window-sio2-f', name: 'Far SiO2 Blast Wall (+Z)', shape: 'Box', material: 'SiO2', pos: [0.0, 0.14, 1.85], scale: [0.22, 0.14, 0.025], isStatic: false },
       { id: 'far-pillar-ti-pn', name: 'Far Ti Tower (+X,-Z)', shape: 'Box', material: 'Ti', pos: [1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false },
-      { id: 'far-pillar-ti-nn', name: 'Far Ti Tower (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false },
-      // Periodic real-scale test-range buildings & cars at 100 m, 250 m, 500 m, 1 km & 2 km (pure Gate 1-2
-      // CaCO3 concrete, Fe structural steel, SiO2 glass windows/windshields, Al roofing/cabins, C rubber-carbon
-      // tires & Cu engines/masts — ZERO role tags, 0 weld splits, exact y=0 grounding!).
-      ...(() => {
+      { id: 'far-pillar-ti-nn', name: 'Far Ti Tower (-X,-Z)', shape: 'Box', material: 'Ti', pos: [-1.30, 0.24, -1.30], scale: [0.05, 0.24, 0.05], isStatic: false }
+    ];
+    if (!(radialOffsetM > 0)) return baseProps;
+    return baseProps.map((p) => {
+      const r = Math.hypot(p.pos[0], p.pos[2]);
+      if (r < 1e-6 || r >= 1.0) return p;
+      const s = (r + radialOffsetM) / r;
+      return {
+        ...p,
+        pos: [
+          Number((p.pos[0] * s).toFixed(4)),
+          p.pos[1],
+          Number((p.pos[2] * s).toFixed(4))
+        ]
+      };
+    });
+  };
+
+  // Spread-out real-scale test range (150 m .. 6.5 km) built strictly from first-principles Gate 1-2
+  // stoichiometric materials: fired clay brick (Al2FeSi4O13), timber wood (C10H14O5), clear silica glass (SiO2),
+  // granite (KAlSi3O8), basalt (FeMgSiO4), limestone (CaCO3), concrete (Ca3SiO5), asphalt tarmac (C14H10Si2O4),
+  // and structural steel (Fe) — ZERO role tags, 0 disconnected weld splits, exact y=0 grounding!
+  const buildCriticalRangeEnvironmentParts = () => {
         const rangeParts = [];
-        const addTestBuilding = ({
+
+        // 1. Static realistic tarmac highway & concrete curb/apron pads along z = 0 (compact station pads keep SSE1 broadphase tight!)
+        const addGroundSegment = ({ prefix, label, x0, x1, includeAprons = false }) => {
+          const wg = `${prefix}-gnd`;
+          const cx = 0.5 * (x0 + x1);
+          const hx = 0.5 * (x1 - x0);
+          rangeParts.push(
+            { id: `${prefix}-tarmac`, name: `${label} Asphalt Tarmac Road`, shape: 'Box', material: 'C14H10Si2O4', pos: [cx, 0.08, 0], scale: [hx, 0.08, 4.5], weldGroupId: wg, isStatic: true },
+            { id: `${prefix}-curb-p`, name: `${label} Concrete Curb (+Z)`, shape: 'Box', material: 'Ca3SiO5', pos: [cx, 0.12, 5.05], scale: [hx, 0.12, 0.55], weldGroupId: wg, isStatic: true },
+            { id: `${prefix}-curb-n`, name: `${label} Concrete Curb (-Z)`, shape: 'Box', material: 'Ca3SiO5', pos: [cx, 0.12, -5.05], scale: [hx, 0.12, 0.55], weldGroupId: wg, isStatic: true }
+          );
+          if (includeAprons) {
+            rangeParts.push(
+              { id: `${prefix}-apron-p`, name: `${label} Concrete Test Apron (+Z)`, shape: 'Box', material: 'Ca3SiO5', pos: [51, 0.08, 10.1], scale: [29, 0.08, 4.5], weldGroupId: wg, isStatic: true },
+              { id: `${prefix}-apron-n`, name: `${label} Concrete Test Apron (-Z)`, shape: 'Box', material: 'Ca3SiO5', pos: [51, 0.08, -10.1], scale: [29, 0.08, 4.5], weldGroupId: wg, isStatic: true }
+            );
+          }
+        };
+
+        // 2. Realistic gabled house (concrete foundation + brick/timber/stone walls + pitched wood roof + glass + chimney)
+        const addBrickWoodHouse = ({
+          prefix,
+          label,
+          x,
+          z,
+          hx,
+          hz,
+          wallH,
+          wallMat = 'Al2FeSi4O13',
+          roofMat = 'C10H14O5',
+          chimneyMat = 'Al2FeSi4O13'
+        }) => {
+          const wg = `${prefix}-house`;
+          const slabHy = 0.18;
+          const wallHy = 0.5 * (wallH - slabHy * 2);
+          const wallY = slabHy * 2 + wallHy - 0.04;
+          const coreHx = hx * 0.94;
+          const coreHz = hz * 0.94;
+          const winT = Math.max(0.14, hx * 0.04);
+          const eaveY = wallY + wallHy;
+          const slopeDeg = 22;
+          const slopeRad = (slopeDeg * Math.PI) / 180;
+          const roofHalfZ = (hz * 1.10) / Math.cos(slopeRad) * 0.5;
+          const roofRise = (hz * 0.50) * Math.tan(slopeRad);
+          rangeParts.push(
+            { id: `${prefix}-slab`, name: `${label} Concrete Foundation`, shape: 'Box', material: 'Ca3SiO5', pos: [x, slabHy, z], scale: [hx, slabHy, hz], densityKgM3: 240, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-walls`, name: `${label} ${wallMat} Walls`, shape: 'Box', material: wallMat, pos: [x, wallY, z], scale: [coreHx, wallHy + 0.04, coreHz], densityKgM3: 130, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-win-w`, name: `${label} SiO₂ Window (-X)`, shape: 'Box', material: 'SiO2', pos: [x - coreHx - winT * 0.55, wallY, z], scale: [winT, wallHy * 0.58, coreHz * 0.62], densityKgM3: 140, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-win-e`, name: `${label} SiO₂ Window (+X)`, shape: 'Box', material: 'SiO2', pos: [x + coreHx + winT * 0.55, wallY, z], scale: [winT, wallHy * 0.58, coreHz * 0.62], densityKgM3: 140, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-trim`, name: `${label} Wood Eave Fascia`, shape: 'Box', material: roofMat, pos: [x, eaveY + 0.08, z], scale: [hx * 1.03, 0.16, hz * 1.03], densityKgM3: 160, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-roof-p`, name: `${label} Wood Roof (+Z)`, shape: 'Box', material: roofMat, pos: [x, eaveY + 0.18 + roofRise, z + hz * 0.50], rotDeg: [slopeDeg, 0, 0], scale: [hx * 1.06, 0.14, roofHalfZ], densityKgM3: 180, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-roof-n`, name: `${label} Wood Roof (-Z)`, shape: 'Box', material: roofMat, pos: [x, eaveY + 0.18 + roofRise, z - hz * 0.50], rotDeg: [-slopeDeg, 0, 0], scale: [hx * 1.06, 0.14, roofHalfZ], densityKgM3: 180, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-ridge`, name: `${label} Wood Ridge Beam`, shape: 'Box', material: roofMat, pos: [x, eaveY + 0.22 + roofRise * 1.92, z], scale: [hx * 1.07, 0.16, 0.28], densityKgM3: 200, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-gable-core`, name: `${label} Timber Attic Fill`, shape: 'Box', material: wallMat, pos: [x, eaveY + 0.12 + roofRise * 0.8, z], scale: [coreHx * 0.90, Math.max(0.28, roofRise * 0.9), coreHz * 0.48], densityKgM3: 90, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-chimney`, name: `${label} ${chimneyMat} Chimney`, shape: 'Box', material: chimneyMat, pos: [x + hx * 0.52, eaveY + roofRise * 1.5 + 0.55, z - hz * 0.30], scale: [0.38, Math.max(0.85, roofRise + 0.70), 0.38], densityKgM3: 260, weldGroupId: wg, isStatic: false }
+          );
+        };
+
+        // 3. Stone / concrete / brick multi-story civic building & high-rise tower with steel frame & glass curtain
+        const addStoneCivicTower = ({
           prefix,
           label,
           x,
@@ -2896,6 +2981,9 @@ export function buildWorkshopPresets() {
           hz,
           baseH,
           upperH = 0,
+          wallMat = 'KAlSi3O8',
+          upperMat = 'Ca3SiO5',
+          roofMat = 'Al',
           spire = false
         }) => {
           const wgBase = `${prefix}-base`;
@@ -2905,21 +2993,17 @@ export function buildWorkshopPresets() {
           const coreHx = hx * 0.94;
           const coreHz = hz * 0.94;
           const winT = Math.max(0.14, hx * 0.04);
-          // Ground story: realistic hollow architectural building bulk densities (~100-320 kg/m^3 overall, matching real
-          // modern framed buildings' ~150-250 kg/m^3 enclosed-volume density) flush on y = 0.000 (zero air-drop settling!)
           rangeParts.push(
-            { id: `${prefix}-slab`, name: `${label} Concrete Slab`, shape: 'Box', material: 'CaCO3', pos: [x, slabHy, z], scale: [hx, slabHy, hz], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
-            { id: `${prefix}-core`, name: `${label} Concrete Core`, shape: 'Box', material: 'CaCO3', pos: [x, wallY, z], scale: [coreHx, wallHy + 0.04, coreHz], densityKgM3: 100, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-slab`, name: `${label} Concrete Slab`, shape: 'Box', material: 'Ca3SiO5', pos: [x, slabHy, z], scale: [hx, slabHy, hz], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-core`, name: `${label} ${wallMat} Core`, shape: 'Box', material: wallMat, pos: [x, wallY, z], scale: [coreHx, wallHy + 0.04, coreHz], densityKgM3: 110, weldGroupId: wgBase, isStatic: false },
             { id: `${prefix}-col-pp`, name: `${label} Steel Column (+X,+Z)`, shape: 'Box', material: 'Fe', pos: [x + hx * 0.92, wallY, z + hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
             { id: `${prefix}-col-np`, name: `${label} Steel Column (-X,+Z)`, shape: 'Box', material: 'Fe', pos: [x - hx * 0.92, wallY, z + hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
             { id: `${prefix}-col-pn`, name: `${label} Steel Column (+X,-Z)`, shape: 'Box', material: 'Fe', pos: [x + hx * 0.92, wallY, z - hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
             { id: `${prefix}-col-nn`, name: `${label} Steel Column (-X,-Z)`, shape: 'Box', material: 'Fe', pos: [x - hx * 0.92, wallY, z - hz * 0.92], scale: [Math.max(0.28, hx * 0.08), wallHy + 0.04, Math.max(0.28, hz * 0.08)], densityKgM3: 320, weldGroupId: wgBase, isStatic: false },
-            { id: `${prefix}-win-w`, name: `${label} SiO₂ Glass Facade (-X)`, shape: 'Box', material: 'SiO2', pos: [x - coreHx - winT * 0.45, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
-            { id: `${prefix}-win-e`, name: `${label} SiO₂ Glass Facade (+X)`, shape: 'Box', material: 'SiO2', pos: [x + coreHx + winT * 0.45, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false }
+            { id: `${prefix}-win-w`, name: `${label} SiO₂ Glass Facade (-X)`, shape: 'Box', material: 'SiO2', pos: [x - coreHx - winT * 0.55, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
+            { id: `${prefix}-win-e`, name: `${label} SiO₂ Glass Facade (+X)`, shape: 'Box', material: 'SiO2', pos: [x + coreHx + winT * 0.55, wallY, z], scale: [winT, wallHy * 0.72, coreHz * 0.76], densityKgM3: 140, weldGroupId: wgBase, isStatic: false }
           );
           if (upperH > 0) {
-            // Monolithic welded steel-concrete upper story + aluminum roof parapet (structurally tied into the
-            // lower frame with 4 cm slab/column overlap -> 0 disconnected weld splits, zero loose unbolted story sag!)
             const upFloorHy = 0.24;
             const upWallHy = Math.max(0.8, 0.5 * (upperH - upFloorHy * 2 - 0.36));
             const upFloorY = baseH + upFloorHy - 0.04;
@@ -2927,10 +3011,10 @@ export function buildWorkshopPresets() {
             const roofHy = 0.22;
             const roofY = upWallY + upWallHy + roofHy - 0.04;
             rangeParts.push(
-              { id: `${prefix}-up-slab`, name: `${label} Upper Concrete Deck`, shape: 'Box', material: 'CaCO3', pos: [x, upFloorY, z], scale: [hx * 0.96, upFloorHy, hz * 0.96], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
-              { id: `${prefix}-up-core`, name: `${label} Upper Steel-Concrete Story`, shape: 'Box', material: 'Fe', pos: [x, upWallY, z], scale: [hx * 0.88, upWallHy + 0.04, hz * 0.88], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
-              { id: `${prefix}-up-win`, name: `${label} Upper SiO₂ Glass Curtain`, shape: 'Box', material: 'SiO2', pos: [x, upWallY, z], scale: [hx * 0.93, upWallHy * 0.76, hz * 0.93], densityKgM3: 110, weldGroupId: wgBase, isStatic: false },
-              { id: `${prefix}-roof`, name: `${label} Al Roof Parapet`, shape: 'Box', material: 'Al', pos: [x, roofY, z], scale: [hx * 1.0, roofHy, hz * 1.0], densityKgM3: 240, weldGroupId: wgBase, isStatic: false }
+              { id: `${prefix}-up-slab`, name: `${label} Upper Concrete Deck`, shape: 'Box', material: 'Ca3SiO5', pos: [x, upFloorY, z], scale: [hx * 0.96, upFloorHy, hz * 0.96], densityKgM3: 240, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-up-core`, name: `${label} Upper ${upperMat} Story`, shape: 'Box', material: upperMat, pos: [x, upWallY, z], scale: [hx * 0.86, upWallHy + 0.04, hz * 0.86], densityKgM3: 140, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-up-win`, name: `${label} Upper SiO₂ Glass Curtain`, shape: 'Box', material: 'SiO2', pos: [x, upWallY, z], scale: [hx * 0.92, upWallHy * 0.76, hz * 0.92], densityKgM3: 110, weldGroupId: wgBase, isStatic: false },
+              { id: `${prefix}-roof`, name: `${label} ${roofMat} Roof Parapet`, shape: 'Box', material: roofMat, pos: [x, roofY, z], scale: [hx * 1.0, roofHy, hz * 1.0], densityKgM3: 240, weldGroupId: wgBase, isStatic: false }
             );
             if (spire) {
               const mastHy = Math.max(2.0, upperH * 0.35);
@@ -2950,9 +3034,9 @@ export function buildWorkshopPresets() {
             const roofHy = 0.22;
             rangeParts.push({
               id: `${prefix}-roof`,
-              name: `${label} Al Roof Deck`,
+              name: `${label} ${roofMat} Roof Deck`,
               shape: 'Box',
-              material: 'Al',
+              material: roofMat,
               pos: [x, baseH + roofHy - 0.04, z],
               scale: [hx * 1.02, roofHy, hz * 1.02],
               densityKgM3: 240,
@@ -2960,6 +3044,39 @@ export function buildWorkshopPresets() {
               isStatic: false
             });
           }
+        };
+
+        // 4. Structural highway overpass / steel truss bridge straddling the tarmac corridor (piers at z = ±10.5 m)
+        const addStructuralBridge = ({
+          prefix,
+          label,
+          x,
+          clearH = 6.5,
+          deckHx = 3.2,
+          pierMat = 'Ca3SiO5',
+          trussMat = 'Fe'
+        }) => {
+          const wg = `${prefix}-bridge`;
+          const pierHy = clearH * 0.5;
+          const deckY = clearH + 0.32;
+          const railX = deckHx * 0.90;
+          const railY = clearH + 1.15;
+          const postY = clearH + 2.15;
+          const chordY = clearH + 3.20;
+          rangeParts.push(
+            { id: `${prefix}-pier-p`, name: `${label} ${pierMat} Pier (+Z)`, shape: 'Box', material: pierMat, pos: [x, pierHy, 10.5], scale: [deckHx * 0.82, pierHy, 1.6], densityKgM3: 360, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-pier-n`, name: `${label} ${pierMat} Pier (-Z)`, shape: 'Box', material: pierMat, pos: [x, pierHy, -10.5], scale: [deckHx * 0.82, pierHy, 1.6], densityKgM3: 360, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-deck`, name: `${label} Concrete Deck Slab`, shape: 'Box', material: 'Ca3SiO5', pos: [x, deckY, 0], scale: [deckHx, 0.38, 12.8], densityKgM3: 260, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-road`, name: `${label} Tarmac Roadway Deck`, shape: 'Box', material: 'C14H10Si2O4', pos: [x, deckY + 0.46, 0], scale: [deckHx * 0.82, 0.08, 12.4], densityKgM3: 240, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-rail-w`, name: `${label} ${trussMat} Girder (-X)`, shape: 'Box', material: trussMat, pos: [x - railX, railY, 0], scale: [0.24, 0.48, 12.6], densityKgM3: 340, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-rail-e`, name: `${label} ${trussMat} Girder (+X)`, shape: 'Box', material: trussMat, pos: [x + railX, railY, 0], scale: [0.24, 0.48, 12.6], densityKgM3: 340, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-chord-w`, name: `${label} ${trussMat} Top Chord (-X)`, shape: 'Box', material: trussMat, pos: [x - railX, chordY, 0], scale: [0.26, 0.26, 12.0], densityKgM3: 300, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-chord-e`, name: `${label} ${trussMat} Top Chord (+X)`, shape: 'Box', material: trussMat, pos: [x + railX, chordY, 0], scale: [0.26, 0.26, 12.0], densityKgM3: 300, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-post-wp`, name: `${label} ${trussMat} Post (-X,+Z)`, shape: 'Box', material: trussMat, pos: [x - railX, postY, 10.6], scale: [0.20, 1.15, 0.35], densityKgM3: 300, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-post-wn`, name: `${label} ${trussMat} Post (-X,-Z)`, shape: 'Box', material: trussMat, pos: [x - railX, postY, -10.6], scale: [0.20, 1.15, 0.35], densityKgM3: 300, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-post-ep`, name: `${label} ${trussMat} Post (+X,+Z)`, shape: 'Box', material: trussMat, pos: [x + railX, postY, 10.6], scale: [0.20, 1.15, 0.35], densityKgM3: 300, weldGroupId: wg, isStatic: false },
+            { id: `${prefix}-post-en`, name: `${label} ${trussMat} Post (+X,-Z)`, shape: 'Box', material: trussMat, pos: [x + railX, postY, -10.6], scale: [0.20, 1.15, 0.35], densityKgM3: 300, weldGroupId: wg, isStatic: false }
+          );
         };
 
         const addTestCar = ({ prefix, label, x, z, yawDeg = 0, bodyMat = 'Fe', cabinMat = 'Al' }) => {
@@ -2974,8 +3091,6 @@ export function buildWorkshopPresets() {
           ];
           const tireR = 0.34;
           const tireHalfW = 0.14;
-          // Exact 50.0% / 50.0% longitudinally balanced ~1,900 kg sedan with both front windshield & rear glass
-          // (sum(m*x) ≈ 0 and sum(m*x*y) ≈ 0 -> vertical principal Y axis, < 0.2 mm settling & < 0.08 deg tilt!)
           rangeParts.push(
             { id: `${prefix}-chassis`, name: `${label} ${bodyMat} Chassis`, shape: 'Box', material: bodyMat, pos: pt(0, 0.62, 0), rotDeg: [0, yawDeg, 0], scale: [2.20, 0.28, 0.90], densityKgM3: 320, weldGroupId: wg, isStatic: false },
             { id: `${prefix}-cabin`, name: `${label} ${cabinMat} Cabin`, shape: 'Box', material: cabinMat, pos: pt(-0.04, 1.08, 0), rotDeg: [0, yawDeg, 0], scale: [1.10, 0.24, 0.80], densityKgM3: 160, weldGroupId: wg, isStatic: false },
@@ -2989,32 +3104,68 @@ export function buildWorkshopPresets() {
           );
         };
 
-        // 100 m station: 2-story concrete & steel test house + roadside bungalow + parked sedan
-        addTestBuilding({ prefix: 'bldg-100m', label: '100m Concrete House', x: 100, z: -11, hx: 4.5, hz: 3.8, baseH: 3.4, upperH: 3.2 });
-        addTestBuilding({ prefix: 'bldg-100m-shed', label: '100m Instrument Bunker', x: 100, z: 16.5, hx: 3.4, hz: 2.8, baseH: 3.0, upperH: 0 });
-        addTestCar({ prefix: 'car-100m', label: '100m Sedan', x: 100, z: 7.5, yawDeg: 14, bodyMat: 'Fe', cabinMat: 'Al' });
+        // Ground corridor: 8 compact welded station tarmac + concrete pads (hx <= 40 m keeps SSE1 broadphase cellSizeM ~170 m!)
+        addGroundSegment({ prefix: 'gnd-pad-0', label: 'Near Apron', x0: 22, x1: 80, includeAprons: true });
+        addGroundSegment({ prefix: 'gnd-pad-150m', label: '150m Station', x0: 115, x1: 185 });
+        addGroundSegment({ prefix: 'gnd-pad-450m', label: '450m Station', x0: 415, x1: 485 });
+        addGroundSegment({ prefix: 'gnd-pad-1km', label: '1km Station', x0: 960, x1: 1040 });
+        addGroundSegment({ prefix: 'gnd-pad-2km', label: '2km Station', x0: 1960, x1: 2040 });
+        addGroundSegment({ prefix: 'gnd-pad-3500m', label: '3.5km Station', x0: 3460, x1: 3540 });
+        addGroundSegment({ prefix: 'gnd-pad-5km', label: '5km Station', x0: 4960, x1: 5040 });
+        addGroundSegment({ prefix: 'gnd-pad-6500m', label: '6.5km Station', x0: 6460, x1: 6540 });
 
-        // 250 m station: 2-story steel-frame commercial depot + garage + utility sedan
-        addTestBuilding({ prefix: 'bldg-250m', label: '250m Steel Building', x: 250, z: 14, hx: 6.2, hz: 5.0, baseH: 4.6, upperH: 4.4 });
-        addTestBuilding({ prefix: 'bldg-250m-house', label: '250m Concrete Bungalow', x: 250, z: -18, hx: 4.4, hz: 3.6, baseH: 3.6, upperH: 0 });
-        addTestCar({ prefix: 'car-250m', label: '250m Sedan', x: 250, z: -8.5, yawDeg: -16, bodyMat: 'Ti', cabinMat: 'Al' });
+        // 150 m station: Red Brick & Wood House + Timber Cabin + Sedan
+        addBrickWoodHouse({ prefix: 'house-150m-brick', label: '150m Brick House', x: 150, z: -16, hx: 4.5, hz: 3.8, wallH: 3.4, wallMat: 'Al2FeSi4O13', roofMat: 'C10H14O5' });
+        addBrickWoodHouse({ prefix: 'house-150m-wood', label: '150m Timber Cabin', x: 150, z: 16, hx: 3.8, hz: 3.2, wallH: 3.0, wallMat: 'C10H14O5', roofMat: 'C10H14O5' });
+        addTestCar({ prefix: 'car-150m', label: '150m Sedan', x: 150, z: 8.5, yawDeg: 14, bodyMat: 'Fe', cabinMat: 'Al' });
 
-        // 500 m station: 3-story reinforced concrete & glass office mid-rise + substation + parked sedan
-        addTestBuilding({ prefix: 'bldg-500m', label: '500m Office Mid-Rise', x: 500, z: -19, hx: 7.8, hz: 6.4, baseH: 7.6, upperH: 7.4, spire: false });
-        addTestBuilding({ prefix: 'bldg-500m-house', label: '500m Field House', x: 500, z: 21, hx: 4.8, hz: 4.0, baseH: 3.8, upperH: 0 });
-        addTestCar({ prefix: 'car-500m', label: '500m Sedan', x: 500, z: 10.5, yawDeg: 8, bodyMat: 'Fe', cabinMat: 'Al' });
+        // 450 m station: Granite & Brick Overpass Bridge + Brick Colonial House + Basalt Field House + Sedan
+        addStructuralBridge({ prefix: 'bridge-450m', label: '450m Granite Overpass', x: 450, clearH: 6.2, deckHx: 3.2, pierMat: 'KAlSi3O8', trussMat: 'Al2FeSi4O13' });
+        addBrickWoodHouse({ prefix: 'house-450m-brick', label: '450m Brick Colonial', x: 450, z: -24, hx: 5.0, hz: 4.2, wallH: 4.2, wallMat: 'Al2FeSi4O13', roofMat: 'C10H14O5' });
+        addBrickWoodHouse({ prefix: 'house-450m-basalt', label: '450m Basalt House', x: 450, z: 24, hx: 4.4, hz: 3.6, wallH: 3.6, wallMat: 'FeMgSiO4', roofMat: 'C10H14O5', chimneyMat: 'FeMgSiO4' });
+        addTestCar({ prefix: 'car-450m', label: '450m Sedan', x: 450, z: -15.5, yawDeg: -16, bodyMat: 'Ti', cabinMat: 'Al' });
 
-        // 1 km (1,000 m) station: Civic concrete/steel/glass tower + residential bungalow + parked sedan
-        addTestBuilding({ prefix: 'bldg-1km-tower', label: '1km Civic Tower', x: 1000, z: 22, hx: 9.5, hz: 8.2, baseH: 13.0, upperH: 13.0, spire: true });
-        addTestBuilding({ prefix: 'bldg-1km-house', label: '1km Concrete House', x: 1000, z: -20, hx: 5.2, hz: 4.2, baseH: 4.0, upperH: 0 });
-        addTestCar({ prefix: 'car-1km', label: '1km Sedan', x: 1000, z: -6.5, yawDeg: -12, bodyMat: 'Fe', cabinMat: 'Al' });
+        // 1,000 m station: Granite & Concrete Civic Mid-Rise + Brick Family House + Sedan
+        addStoneCivicTower({ prefix: 'bldg-1km-civic', label: '1km Granite Mid-Rise', x: 1000, z: 24, hx: 7.2, hz: 6.0, baseH: 7.8, upperH: 7.2, wallMat: 'KAlSi3O8', upperMat: 'Ca3SiO5', roofMat: 'Al' });
+        addBrickWoodHouse({ prefix: 'house-1km-brick', label: '1km Brick Family House', x: 1000, z: -22, hx: 4.8, hz: 4.0, wallH: 3.8, wallMat: 'Al2FeSi4O13', roofMat: 'C10H14O5' });
+        addTestCar({ prefix: 'car-1km', label: '1km Sedan', x: 1000, z: -11, yawDeg: 8, bodyMat: 'Fe', cabinMat: 'Al' });
 
-        // 2 km (2,000 m) station: Horizon high-rise observation tower + parked sedan
-        addTestBuilding({ prefix: 'bldg-2km-tower', label: '2km Observation High-Rise', x: 2000, z: -24, hx: 11.5, hz: 9.5, baseH: 18.0, upperH: 18.0, spire: true });
-        addTestCar({ prefix: 'car-2km', label: '2km Sedan', x: 2000, z: 12.0, yawDeg: 20, bodyMat: 'Ti', cabinMat: 'Al' });
+        // 2,000 m station: Steel Truss Highway Bridge + Timber & Brick Farmhouse + Granite Office Building + Sedan
+        addStructuralBridge({ prefix: 'bridge-2km', label: '2km Steel Truss Bridge', x: 2000, clearH: 7.4, deckHx: 3.6, pierMat: 'Ca3SiO5', trussMat: 'Fe' });
+        addBrickWoodHouse({ prefix: 'house-2km-timber', label: '2km Timber Farmhouse', x: 2000, z: -26, hx: 5.2, hz: 4.2, wallH: 4.0, wallMat: 'C10H14O5', roofMat: 'C10H14O5', chimneyMat: 'Al2FeSi4O13' });
+        addStoneCivicTower({ prefix: 'bldg-2km-office', label: '2km Granite Office', x: 2000, z: 26, hx: 8.4, hz: 7.0, baseH: 10.5, upperH: 10.0, wallMat: 'KAlSi3O8', upperMat: 'Ca3SiO5', roofMat: 'Fe', spire: true });
+        addTestCar({ prefix: 'car-2km', label: '2km Sedan', x: 2000, z: 15.5, yawDeg: -12, bodyMat: 'Fe', cabinMat: 'Al' });
+
+        // 3,500 m station: Brick, Concrete & Steel Tower + Basalt Lodge + Sedan
+        addStoneCivicTower({ prefix: 'bldg-3500m-tower', label: '3.5km Brick-Steel Tower', x: 3500, z: -28, hx: 9.5, hz: 8.2, baseH: 13.5, upperH: 13.0, wallMat: 'Al2FeSi4O13', upperMat: 'Ca3SiO5', roofMat: 'Al', spire: true });
+        addBrickWoodHouse({ prefix: 'house-3500m-basalt', label: '3.5km Basalt Lodge', x: 3500, z: 24, hx: 5.4, hz: 4.4, wallH: 4.2, wallMat: 'FeMgSiO4', roofMat: 'C10H14O5', chimneyMat: 'KAlSi3O8' });
+        addTestCar({ prefix: 'car-3500m', label: '3.5km Sedan', x: 3500, z: -11, yawDeg: 20, bodyMat: 'Ti', cabinMat: 'Al' });
+
+        // 5,000 m station: Concrete & Steel Viaduct Bridge + Granite High-Rise + Brick Cottage
+        addStructuralBridge({ prefix: 'bridge-5km', label: '5km Concrete-Steel Viaduct', x: 5000, clearH: 8.8, deckHx: 4.0, pierMat: 'Ca3SiO5', trussMat: 'Fe' });
+        addStoneCivicTower({ prefix: 'bldg-5km-highrise', label: '5km Granite High-Rise', x: 5000, z: 30, hx: 11.2, hz: 9.2, baseH: 17.5, upperH: 17.0, wallMat: 'KAlSi3O8', upperMat: 'Ca3SiO5', roofMat: 'Al', spire: true });
+        addBrickWoodHouse({ prefix: 'house-5km-cottage', label: '5km Brick Cottage', x: 5000, z: -26, hx: 5.0, hz: 4.2, wallH: 3.8, wallMat: 'Al2FeSi4O13', roofMat: 'C10H14O5' });
+
+        // 6,500 m station: Limestone Horizon Observatory + Timber & Stone Homestead
+        addStoneCivicTower({ prefix: 'bldg-6500m-obs', label: '6.5km Limestone Observatory', x: 6500, z: -30, hx: 12.0, hz: 9.8, baseH: 19.0, upperH: 18.0, wallMat: 'CaCO3', upperMat: 'KAlSi3O8', roofMat: 'Al', spire: true });
+        addBrickWoodHouse({ prefix: 'house-6500m-homestead', label: '6.5km Timber Homestead', x: 6500, z: 26, hx: 5.6, hz: 4.6, wallH: 4.2, wallMat: 'C10H14O5', roofMat: 'C10H14O5', chimneyMat: 'KAlSi3O8' });
 
         return rangeParts;
-      })()
+  };
+
+  // 9. Critical Mass Drop (Subcritical U-235 sphere falling through a subcritical U-235 hollow cylinder!)
+  const criticalMassDrop = {
+    id: 'u235-critical-drop',
+    name: '9. Critical Mass Drop (U-235 Sphere + Cylinder)',
+    description: 'First-principles 3D critical mass excursion! Alone, the U-235 sphere and hollow cylinder stay cold (k_eff < 1). Dropping the sphere through the bore triggers a multi-TJ flash, molten MPM debris, and an FVM blast across a 150m–6.5km test range built from first-principles brick, wood, glass, granite, basalt, limestone, concrete, tarmac & steel bridges. Swap either to U-238 to stay inert!',
+    environment: 'earth_lab',
+    parts: [
+      { id: 'hollow-cyl', name: 'U-235 Hollow Cylinder', shape: 'Tube', material: 'U@U-235', pos: [0, 0.22, 0], scale: [0.122, 0.105, 0.122], innerRadiusRatio: 0.630, isStatic: true },
+      { id: 'stand-leg-r', name: 'Al Support Leg (+X)', shape: 'Box', material: 'Al', pos: [0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
+      { id: 'stand-leg-l', name: 'Al Support Leg (-X)', shape: 'Box', material: 'Al', pos: [-0.128, 0.062, 0], scale: [0.014, 0.062, 0.025], isStatic: true },
+      { id: 'drop-sphere', name: 'U-235 Falling Sphere', shape: 'Sphere', material: 'U@U-235', pos: [0, 0.50, 0], scale: [0.066, 0.066, 0.066], isStatic: false },
+      ...buildCriticalNearFieldProps(),
+      ...buildCriticalRangeEnvironmentParts()
     ]
   };
 
@@ -3587,6 +3738,27 @@ export function buildWorkshopPresets() {
     ]
   };
 
+  // 19. Two-Stage Thermonuclear Drop (Pu/U-235 primary + welded Fe radiation casing + H-2/H-3 secondary + 150m–6.5km range)
+  const thermonuclearTwoStageDrop = {
+    id: 'thermonuclear-two-stage-drop',
+    name: '19. Two-Stage Thermonuclear Drop (Pu/U-235 + D-T)',
+    description: 'First-principles two-stage thermonuclear excursion! A Pu sphere falls through a U-235 hollow cylinder inside a welded Fe radiation casing housing H-2 (deuterium) and H-3 (tritium) cylinders; prompt fission radiation and heat ignite a multi-PJ Bosch-Hale D-T fusion burn across the 150m–6.5km first-principles brick, wood, glass, stone, tarmac & bridge test range.',
+    environment: 'earth_lab',
+    parts: [
+      { id: 'hb-casing-bot', name: 'Fe Casing Base Plate', shape: 'Box', material: 'Fe', pos: [0, 0.061, 0], scale: [0.646, 0.061, 0.74], weldGroupId: 'hb-casing', isStatic: true },
+      { id: 'hb-casing-wall', name: 'Fe Radiation Casing Tube', shape: 'Tube', material: 'Fe', pos: [0, 0.905, 0], scale: [0.58, 0.784, 0.58], innerRadiusRatio: 0.72, weldGroupId: 'hb-casing', isStatic: true },
+      { id: 'hb-casing-top', name: 'Fe Casing Top Plate', shape: 'Box', material: 'Fe', pos: [0, 1.749, 0], scale: [0.646, 0.061, 0.74], weldGroupId: 'hb-casing', isStatic: true },
+      { id: 'hollow-cyl', name: 'U-235 Primary Hollow Cylinder', shape: 'Tube', material: 'U', isotope: 'U-235', pos: [0, 0.227, 0], scale: [0.122, 0.105, 0.122], innerRadiusRatio: 0.63, isStatic: true },
+      { id: 'stand-leg-r', name: 'Al Stage Bracket (+X)', shape: 'Box', material: 'Al', pos: [0.35, 0.74, 0], scale: [0.075, 0.02, 0.18], isStatic: true },
+      { id: 'stand-leg-l', name: 'Al Stage Bracket (-X)', shape: 'Box', material: 'Al', pos: [-0.35, 0.74, 0], scale: [0.075, 0.02, 0.18], isStatic: true },
+      { id: 'drop-sphere', name: 'Pu Falling Sphere', shape: 'Sphere', material: 'Pu', pos: [0, 0.56, 0], scale: [0.066, 0.066, 0.066], isStatic: false },
+      { id: 'hb-fuel-h2', name: 'Deuterium (H-2) Stage Cylinder', shape: 'Cylinder', material: 'H', isotope: 'H-2', pos: [0, 0.96, 0], scale: [0.34, 0.20, 0.34], isStatic: false },
+      { id: 'hb-fuel-h3', name: 'Tritium (H-3) Stage Cylinder', shape: 'Cylinder', material: 'H', isotope: 'H-3', pos: [0, 1.362, 0], scale: [0.34, 0.20, 0.34], isStatic: false },
+      ...buildCriticalNearFieldProps(0.55),
+      ...buildCriticalRangeEnvironmentParts()
+    ]
+  };
+
   return Object.freeze([
     gearBearingBench,
     electricMotorCart,
@@ -3605,7 +3777,8 @@ export function buildWorkshopPresets() {
     stellarDysonRing,
     galacticNebulaSpiral,
     bigBangCosmicWeb,
-    deuteriumXrayFusion
+    deuteriumXrayFusion,
+    thermonuclearTwoStageDrop
   ].map((p) => normalizeWorkshopAssembly(p)));
 }
 

@@ -105,6 +105,13 @@ export const WORKSHOP_MATERIAL_CATALOG = Object.freeze([
   Object.freeze({ key: 'H2O', label: 'Water / Ice (H₂O)', category: 'fluid-media' }),
   Object.freeze({ key: 'SiO2', label: 'Silica Glass (SiO₂ · Insulator)', category: 'insulator' }),
   Object.freeze({ key: 'Al2O3', label: 'Alumina Ceramic (Al₂O₃ · Insulator)', category: 'insulator' }),
+  Object.freeze({ key: 'Al2FeSi4O13', label: 'Fired Clay Brick (Al₂FeSi₄O₁₃)', category: 'structural' }),
+  Object.freeze({ key: 'C10H14O5', label: 'Timber Wood (C₁₀H₁₄O₅)', category: 'structural' }),
+  Object.freeze({ key: 'Ca3SiO5', label: 'Concrete (Ca₃SiO₅)', category: 'structural' }),
+  Object.freeze({ key: 'KAlSi3O8', label: 'Granite Stone (KAlSi₃O₈)', category: 'structural' }),
+  Object.freeze({ key: 'FeMgSiO4', label: 'Basalt Stone (FeMgSiO₄)', category: 'structural' }),
+  Object.freeze({ key: 'C14H10Si2O4', label: 'Asphalt Tarmac (C₁₄H₁₀Si₂O₄)', category: 'structural' }),
+  Object.freeze({ key: 'CaCO3', label: 'Limestone (CaCO₃)', category: 'structural' }),
   Object.freeze({ key: 'C', label: 'Carbon / Graphite (C)', category: 'nuclear-carbon' }),
   // Nuclear Actinides & Neutron Absorbers
   Object.freeze({ key: 'UO2', label: 'Uranium Dioxide (UO₂ · Fissile)', category: 'nuclear-carbon' }),
@@ -1100,7 +1107,14 @@ export function resolveWorkshopMaterial(keyOrZ, isotopeOpt = null, polytopeOpt =
                               : (isDT ? 'Deuterium-Tritium (D-T)'
                                 : (isHD ? 'Hydrogen Deuteride (HD)'
                                   : (isHT ? 'Hydrogen Tritide (HT)'
-                                    : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)' : (dyn.name || baseKey))))))))))))))))));
+                                    : (baseKey === 'AlON' ? 'AlON Transparent Spinel (Al₂₃O₂₇N₅)'
+                                      : (baseKey === 'Al2FeSi4O13' ? 'Fired Clay Brick (Al₂FeSi₄O₁₃)'
+                                        : (baseKey === 'C10H14O5' ? 'Timber Wood (C₁₀H₁₄O₅)'
+                                          : (baseKey === 'Ca3SiO5' ? 'Concrete (Ca₃SiO₅)'
+                                            : (baseKey === 'KAlSi3O8' ? 'Granite Stone (KAlSi₃O₈)'
+                                              : (baseKey === 'FeMgSiO4' ? 'Basalt Stone (FeMgSiO₄)'
+                                                : (baseKey === 'C14H10Si2O4' ? 'Asphalt Tarmac (C₁₄H₁₀Si₂O₄)'
+                                                  : (baseKey === 'CaCO3' ? 'Limestone (CaCO₃)' : (dyn.name || baseKey)))))))))))))))))))))))));
   const polyTag = ice9Struct ? ` · ${ice9Struct.name.split('(')[0].trim()}` : '';
   const showIsoBadge = Boolean(isoSpec && !((isLi6D || isLi6T) && isoSpec.isotope === 'Li-6'));
   const displayName = `${baseDisplayName}${showIsoBadge ? ` [${isoSpec.isotope}]` : ''}${polyTag}`;

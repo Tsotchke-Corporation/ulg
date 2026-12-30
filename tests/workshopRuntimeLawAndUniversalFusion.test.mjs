@@ -165,7 +165,9 @@ test('Fusion multi-channel energy release ABI, FVM/neutronics/MPM coupling & zer
   assert.match(mpSrc, /allocBuf\('uniform-c0',\s*240/, 'uniformColor0Buf must be 240 B');
   assert.match(mpSrc, /allocBuf\('uniform-c1',\s*240/, 'uniformColor1Buf must be 240 B');
   assert.match(mpSrc, /sh_em_minx[\s\S]*sh_em_maxx/, 'reduce_workshop_metrics must reduce live EM AABB');
-  assert.match(mpSrc, /countedFusionBodies:\s*new Set\(\)/, 'radFireballState must track countedFusionBodies');
+  assert.match(mpSrc, /totalSceneFusionEnergyCapJ/, 'Must enforce First-Law totalSceneFusionEnergyCapJ ceiling on GPU fusion energy');
+  assert.match(mpSrc, /fusionMassAdded:\s*false/, 'radFireballState must track fusionMassAdded without fabricating JS yields');
+  assert.equal(/countedFusionBodies/.test(mpSrc), false, 'Legacy JS countedFusionBodies yield fabrication must stay removed');
   assert.match(mpSrc, /totalFusionEnergyJ = Math\.max\(totalFusionEnergyJ, lastIcfTelemetry\?\.totalFusionEnergyJ \|\| 0\)/, 'Must sync ICF totalFusionEnergyJ');
 
   const fvmBlockStart = fvmSrc.indexOf('const VOXEL_FVM_EM_MHD_COUPLE_WGSL');
@@ -175,7 +177,7 @@ test('Fusion multi-channel energy release ABI, FVM/neutronics/MPM coupling & zer
   assert.ok(fvmWgsl.includes('bosch_hale_dhe3_m3s') && fvmWgsl.includes('nevins_swain_pb11_m3s'), 'Must couple aneutronic fusion plasmas');
   assert.equal((fvmWgsl.match(/var<storage/g) || []).length, 3, 'couple_voxel_fvm_em_mhd must remain strictly 3 storage buffers');
 
-  assert.ok(nucSrc.includes('phi1_cap = select(5.0e21, 5.0e26, has_fus_n)'), 'Fast fusion neutron flux ceiling must lift past 5e21');
+  assert.ok(nucSrc.includes('phi1_cap = select(5.0e21, 5.0e30, has_fus_n)'), 'Fast fusion neutron flux ceiling must lift past 5e21');
   assert.ok(nucSrc.includes('1.4e-12'), 'Fast-neutron elastic slowing-down deposit must be lifted to 1.4e-12 J');
   assert.ok(emSrc.includes('p_wall_src = 0.80 * p_neut_avg + 0.50 * p_chg_avg'), 'Solid wall heating must carry 80% neutron + 50% charged power');
   assert.ok(mpmSrc.includes('select(24.0, 120.0, b.thermo.x > 5.0e4)'), 'Superheated plasma expansion speed cap must lift strictly above 50,000 K');

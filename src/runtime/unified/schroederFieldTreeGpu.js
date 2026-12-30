@@ -995,8 +995,12 @@ export function createSchroederFieldTreeGpu(device, {
     const prevSpanZ = prevCoarsest.domainMaxM[2] - prevCoarsest.domainMinM[2];
     const midX = 0.5 * (prevCoarsest.domainMinM[0] + prevCoarsest.domainMaxM[0]);
     const midZ = 0.5 * (prevCoarsest.domainMinM[2] + prevCoarsest.domainMaxM[2]);
-    const nextMin = [midX - prevSpanX, 0.0, midZ - prevSpanZ];
-    const nextMax = [midX + prevSpanX, prevSpanY * 2.0, midZ + prevSpanZ];
+    const prevMinY = prevCoarsest.domainMinM[1];
+    const midY = 0.5 * (prevMinY + prevCoarsest.domainMaxM[1]);
+    const nextMinY = prevMinY <= 1e-4 ? 0.0 : Math.max(0.0, midY - prevSpanY);
+    const nextMaxY = nextMinY + prevSpanY * 2.0;
+    const nextMin = [midX - prevSpanX, nextMinY, midZ - prevSpanZ];
+    const nextMax = [midX + prevSpanX, nextMaxY, midZ + prevSpanZ];
 
     const enc = device.createCommandEncoder({ label: `${label}-spawn-L${nextGlobalLevel}` });
     const slotIdx = allocateSlot(enc);

@@ -174,11 +174,20 @@ export function createWorkshopWingsController({
     step: '0.01',
     'aria-label': 'Exact numeric parameter'
   });
-  const modalHintEl = el('span', { className: 'wings-modal-hint' }, 'LMB confirm · RMB/Esc cancel · Tab exact');
+  const isCoarsePointer = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
+    ? window.matchMedia('(pointer: coarse)').matches
+    : false;
+  const modalHintEl = el(
+    'span',
+    { className: 'wings-modal-hint' },
+    isCoarsePointer ? 'Drag canvas or tap Exact #' : 'LMB confirm · RMB/Esc cancel · Tab exact'
+  );
+  const modalExactBtn = el('button', { id: 'btn-wings-modal-exact', className: 'btn wings-mini-btn', type: 'button', title: 'Type exact numeric value (Tab)' }, 'Exact #');
   const modalOkBtn = el('button', { className: 'btn primary wings-mini-btn', type: 'button' }, 'Apply');
   const modalCancelBtn = el('button', { className: 'btn wings-mini-btn', type: 'button' }, 'Cancel');
-  modalHud.append(modalLabelEl, modalValueEl, modalNumInp, modalOkBtn, modalCancelBtn, modalHintEl);
-  viewportEl.appendChild(modalHud);
+  modalHud.append(modalLabelEl, modalValueEl, modalNumInp, modalExactBtn, modalOkBtn, modalCancelBtn, modalHintEl);
+  const overlayGridEl = viewportEl.querySelector?.('.viewport-overlay-grid') || null;
+  (overlayGridEl || viewportEl).appendChild(modalHud);
 
   // Toolbar DOM hooks (populated from workshop.html)
   const toolbarEl = document.getElementById('wings-toolbar');
@@ -309,7 +318,9 @@ export function createWorkshopWingsController({
     if (wingsStatusChip) {
       const p = currentPart();
       if (!p) {
-        wingsStatusChip.textContent = 'No part selected · RMB menu';
+        wingsStatusChip.textContent = isCoarsePointer
+          ? 'No part · Actions ▾'
+          : 'No part selected · RMB menu';
       } else if (p.shape === 'CustomMesh' && p.customMesh) {
         const topo = buildWingedTopology(p.customMesh);
         const selCnt = selMode === 'body' ? 1 : subSelection.length;
@@ -443,6 +454,7 @@ export function createWorkshopWingsController({
     modalNumInp.select();
   }
 
+  modalExactBtn.addEventListener('click', () => openModalNumericInput(), { signal });
   modalOkBtn.addEventListener('click', () => commitModalOp(), { signal });
   modalCancelBtn.addEventListener('click', () => cancelModalOp(), { signal });
   modalNumInp.addEventListener('input', () => {
@@ -806,7 +818,7 @@ export function createWorkshopWingsController({
     }
   }
 
-  function openContextMenu(clientX, clientY) {
+  function openContextMenu(clientX, clientY, { anchorBottom = false } = {}) {
     if (!isBuildMode()) return;
     if (modalOp) { cancelModalOp(); return; }
     const items = buildContextMenuSpec(clientX, clientY);
@@ -814,9 +826,11 @@ export function createWorkshopWingsController({
     ctxMenu.classList.remove('hidden');
     const vr = viewportEl.getBoundingClientRect();
     const mw = Math.min(220, vr.width - 16);
-    const mh = Math.min(380, vr.height - 16);
+    const maxMh = Math.min(380, vr.height - 16);
+    const measH = Math.min(maxMh, ctxMenu.scrollHeight || maxMh);
     const left = Math.max(8, Math.min(vr.width - mw - 8, clientX - vr.left));
-    const top = Math.max(8, Math.min(vr.height - mh - 8, clientY - vr.top));
+    const rawTop = anchorBottom ? (clientY - vr.top - measH) : (clientY - vr.top);
+    const top = Math.max(8, Math.min(vr.height - measH - 8, rawTop));
     ctxMenu.style.left = `${left}px`;
     ctxMenu.style.top = `${top}px`;
   }
@@ -1317,7 +1331,7 @@ export function createWorkshopWingsController({
   btnActions?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const r = btnActions.getBoundingClientRect();
-    openContextMenu(r.left, r.bottom + 4);
+    openContextMenu(r.left, r.top - 8, { anchorBottom: true });
   }, { signal });
 
   document.addEventListener('pointerdown', (ev) => {

@@ -1821,3 +1821,12 @@ invariants:
       name: "fmtYieldTnt"
     decision:
       path: "src/demos/ulgWorkshopDemo.js"
+
+  - id: workshop-unified-control-layout-and-responsive-ergonomics
+    kind: authority
+    severity: high
+    incident: "Workshop previously split Parts (#panel-left) from Selected Part Material/Inspector (#panel-right), scattered 4 geometry spawners across 3 zones, lacked a live New Part material readout or brush sync, jumped right-dock cards via CSS order, crashed on mobile with undefined setMobileDrawer('right') calls across a 900 vs 980 px mismatch, buried .cam-zoom-pad under wrapped #wings-toolbar rows, lacked dock collapse / large-format 2-column density, and had Paper Light blanket !important collisions in ulgRetroTheme.css. Must unite Parts+Inspector+Brush+Spawners+Library in #panel-left, unite Telemetry+dt+Environment+EM/Overlay+Laws/Eshkol+Labs+shared Scale in #panel-right, route mobile/desktop layout via createWorkshopLayoutController (980 px single source of truth), render viewport controls inside the zero-overlap .viewport-overlay-grid keeping (0..36, 0..36) click-through, and scope Paper Light blanket rules away from Workshop."
+    config:
+      name: "createWorkshopLayoutController"
+    decision:
+      path: "src/demos/workshopLayoutController.js"

@@ -1926,7 +1926,7 @@ export function createWorkshopScaleLabController({
   }
   headerBtnEl?.addEventListener('click', () => {
     if (active) {
-      onFocusDockTab?.();
+      deactivate();
     } else {
       const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
       const target = rec.primary || { domain: 'materials', modeId: 'atomic-orbital' };

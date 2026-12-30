@@ -1,0 +1,24 @@
+{
+  "consequences": "Eliminates cross-panel ping-pong on desktop and mobile, fixes mobile ReferenceError crashes and overlay collisions across 320px-3840px, and preserves every existing DOM ID, public API, zero-iframe, and ADR-0001 contract.",
+  "context": "Adversarial ICC analysis found Workshop split Parts from Selected Part Material/Inspector, scattered 4 geometry spawners across 3 zones, mixed dt/Environment/Overlay/Cursor Tools inside #card-tools, jumped right-dock cards via CSS order, crashed on mobile via undefined setMobileDrawer('right') across a 900 vs 980 px mismatch, buried .cam-zoom-pad under wrapped #wings-toolbar rows, wasted large-format ultrawide/4K width, and hit blanket Paper Light !important collisions in ulgRetroTheme.css.",
+  "created_at": "2026-12-30T17:40:45Z",
+  "decision": "Group Workshop into two domain docks plus a zero-overlap CSS grid viewport overlay: #panel-left owns all authoring (Parts + Selected Part Material Inspector united, Material Brush with live Gate 1-2 preview and Match/Apply sync + all 3 geometry spawners, Library/Templates/Share); #panel-right owns physics/scale/observers (Sim telemetry+dt+Environment, EM+Volumetric Overlay, Laws+Eshkol, Labs, and a shared bottom #card-scale-atlas reachable across all 4 tabs). Extract layout state into createWorkshopLayoutController with a single 980 px breakpoint, fix touch Wings3D modal sculpting, add desktop dock collapse and container-query 2-column large-format docks, and scope ulgRetroTheme.css Paper Light blanket rules away from Workshop.",
+  "id": "ADR-0008",
+  "links": {
+    "audit_policy_refs": [],
+    "graph_nodes": [],
+    "release_streams": [],
+    "tasks": [
+      "workshop-control-layout-reorg-20261230"
+    ]
+  },
+  "schema_version": "1.0",
+  "status": "accepted",
+  "tags": [
+    "responsive",
+    "ux",
+    "workshop"
+  ],
+  "title": "Unified Two-Domain Workshop Control Layout and Zero-Overlap Responsive Shell",
+  "updated_at": "2026-12-30T17:40:45Z"
+}

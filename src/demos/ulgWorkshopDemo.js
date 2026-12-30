@@ -204,6 +204,7 @@ import {
   createWorkshopScaleLabController,
   resolveWorkshopScaleLabRecommendation
 } from './workshopScaleLabController.js';
+import { createWorkshopLayoutController } from './workshopLayoutController.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
   id: 'paper-light',
@@ -344,6 +345,19 @@ export async function mountUlgWorkshopDemo() {
   const mobileBackdrop = $('mobile-backdrop');
   const panelLeft = $('panel-left');
   const panelRight = $('panel-right');
+  const workspaceBody = $('workspace-body');
+  const btnToggleLeftDock = $('btn-toggle-left-dock');
+  const btnToggleRightDock = $('btn-toggle-right-dock');
+  const leftSectionNav = $('left-section-nav');
+  const secPartsInspector = $('sec-parts-inspector');
+  const secCreatePrimitive = $('sec-create-primitive');
+  const secLibrary = $('sec-library');
+  const paneSim = $('pane-sim');
+  const paneEm = $('pane-em');
+  const paneLaws = $('pane-laws');
+  const paneLabs = $('pane-labs');
+  const simToolBar = $('sim-tool-bar');
+  const simBarDtBadge = $('sim-bar-dt-badge');
   const selPreset = $('sel-preset');
   const btnLoadPreset = $('btn-load-preset');
   const btnEmptyCanvas = $('btn-empty-canvas');
@@ -354,6 +368,9 @@ export async function mountUlgWorkshopDemo() {
   const selAddMat = $('sel-add-mat');
   const selAddIsotope = $('sel-add-isotope');
   const selAddPolytope = $('sel-add-polytope');
+  const addMatPhysicsReadout = $('add-mat-physics-readout');
+  const btnBrushMatchSel = $('btn-brush-match-sel');
+  const btnBrushApplySel = $('btn-brush-apply-sel');
   const btnOpenAddMatSelector = $('btn-open-add-mat-selector');
   const btnAddPolytopeMesh = $('btn-add-polytope-mesh');
   const chkGridSnap = $('chk-grid-snap');
@@ -914,33 +931,40 @@ export async function mountUlgWorkshopDemo() {
     }
   }
 
+  const layoutCtrl = createWorkshopLayoutController({
+    workspaceBody,
+    panelLeft,
+    panelRight,
+    mobileBackdrop,
+    btnMobileParts,
+    btnMobileInsp,
+    btnCloseLeft,
+    btnCloseRight,
+    btnToggleLeftDock,
+    btnToggleRightDock,
+    leftSectionNav,
+    leftSections: {
+      parts: secPartsInspector,
+      create: secCreatePrimitive,
+      library: secLibrary
+    },
+    onLayoutChange: () => {
+      syncCanvasSize();
+      if (!disposed && !deviceLost) renderCurrentFrame();
+    },
+    signal: sig
+  });
+
+  function setMobileDrawer(side, opts = {}) {
+    return layoutCtrl.setMobileDrawer(side, opts);
+  }
+
   function closeMobileDrawers({ restoreFocus = true } = {}) {
-    const wasLeftOpen = panelLeft.classList.contains('mobile-open');
-    const wasRightOpen = panelRight.classList.contains('mobile-open');
-    const activeEl = document.activeElement;
-    const leftHadFocus = panelLeft.contains(activeEl);
-    const rightHadFocus = panelRight.contains(activeEl);
-    const activeIsBody = !activeEl || activeEl === document.body || activeEl === document.documentElement;
-    panelLeft.classList.remove('mobile-open');
-    panelRight.classList.remove('mobile-open');
-    mobileBackdrop?.classList.add('hidden');
-    btnMobileParts.setAttribute('aria-expanded', 'false');
-    btnMobileInsp.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && window.innerWidth <= 980 && (wasLeftOpen || wasRightOpen) && (leftHadFocus || rightHadFocus || activeIsBody)) {
-      if ((leftHadFocus || wasLeftOpen) && !rightHadFocus) {
-        btnMobileParts.focus?.();
-      } else if (rightHadFocus || wasRightOpen) {
-        btnMobileInsp.focus?.();
-      }
-    }
+    layoutCtrl.closeMobileDrawers({ restoreFocus });
   }
 
   function syncMobileBackdrop() {
-    const leftOpen = panelLeft.classList.contains('mobile-open');
-    const rightOpen = panelRight.classList.contains('mobile-open');
-    mobileBackdrop?.classList.toggle('hidden', !leftOpen && !rightOpen);
-    btnMobileParts.setAttribute('aria-expanded', leftOpen ? 'true' : 'false');
-    btnMobileInsp.setAttribute('aria-expanded', rightOpen ? 'true' : 'false');
+    layoutCtrl.syncMobileBackdrop();
   }
 
   function updateCanvasCursor() {
@@ -1376,7 +1400,9 @@ export async function mountUlgWorkshopDemo() {
     }
   }
   function syncSimDtUi() {
-    if (valSimDt) valSimDt.textContent = formatWorkshopSimDtLabel(simDtSec);
+    const dtLabel = formatWorkshopSimDtLabel(simDtSec);
+    if (valSimDt) valSimDt.textContent = dtLabel;
+    if (simBarDtBadge) simBarDtBadge.textContent = `dt: ${dtLabel}`;
     if (rngSimDt) rngSimDt.value = String(dtSecToSliderPos(simDtSec));
     if (inpSimDt && document.activeElement !== inpSimDt) {
       inpSimDt.value = formatWorkshopSimDtQueryParam(simDtSec);
@@ -1648,9 +1674,12 @@ export async function mountUlgWorkshopDemo() {
   }
 
   function setRightDockTab(nextTab) {
-    rightDockTab = nextTab === 'laws'
+    const raw = String(nextTab || '').toLowerCase();
+    rightDockTab = (raw === 'laws' || raw === 'law-graph')
       ? 'laws'
-      : (nextTab === 'em' ? 'em' : (nextTab === 'scale-lab' ? 'scale-lab' : 'inspector'));
+      : ((raw === 'em' || raw === 'view')
+        ? 'em'
+        : ((raw === 'scale-lab' || raw === 'labs') ? 'scale-lab' : 'inspector'));
     const isInsp = rightDockTab === 'inspector';
     const isLaws = rightDockTab === 'laws';
     const isEm = rightDockTab === 'em';
@@ -1663,7 +1692,10 @@ export async function mountUlgWorkshopDemo() {
     tabBtnLawGraph?.setAttribute('aria-selected', isLaws ? 'true' : 'false');
     tabBtnEm?.setAttribute('aria-selected', isEm ? 'true' : 'false');
     tabBtnScaleLab?.setAttribute('aria-selected', isSlab ? 'true' : 'false');
-    cardInspector?.classList.toggle('hidden', !isInsp);
+    paneSim?.classList.toggle('hidden', !isInsp);
+    paneEm?.classList.toggle('hidden', !isEm);
+    paneLaws?.classList.toggle('hidden', !isLaws);
+    paneLabs?.classList.toggle('hidden', !isSlab);
     cardLawGraph?.classList.toggle('hidden', !isLaws);
     cardEmSensor?.classList.toggle('hidden', !isEm);
     cardScaleLab?.classList.toggle('hidden', !isSlab);
@@ -1849,6 +1881,9 @@ export async function mountUlgWorkshopDemo() {
       partsCountBadge.textContent = multiSelected.size > 1
         ? `${multiSelected.size}/${assembly.parts.length}`
         : String(assembly.parts.length);
+    }
+    if (btnMobileParts) {
+      btnMobileParts.textContent = assembly.parts.length > 0 ? `Build (${assembly.parts.length})` : 'Build';
     }
     if (inspectorSelBadge) {
       if (multiSelected.size > 1) {
@@ -2919,9 +2954,15 @@ export async function mountUlgWorkshopDemo() {
     btnSimPlay.classList.toggle('hidden', mode !== 'simulate');
     btnSimStep.classList.toggle('hidden', mode !== 'simulate');
     btnSimReset.classList.toggle('hidden', mode !== 'simulate');
+    simToolBar?.classList.toggle('hidden', mode !== 'simulate');
     hudMode.textContent = mode === 'simulate' ? 'MODE: LIVE GPU MULTIPHYSICS' : 'MODE: BUILD CAD';
     if (mode === 'simulate') {
       closeMobileDrawers({ restoreFocus: false });
+      const keepObserverTab = (rightDockTab === 'em' && Boolean(emSensorState.active || emFieldLinesState.enabled))
+        || (rightDockTab === 'scale-lab' && Boolean(scaleLabCtrl?.isActive?.()));
+      if (!keepObserverTab && rightDockTab === 'scale-lab') {
+        setRightDockTab('inspector');
+      }
       restartSimulation();
     } else {
       stopSimulation();
@@ -4690,28 +4731,15 @@ export async function mountUlgWorkshopDemo() {
     syncThemeMetaAndButtons();
   }, { signal: sig });
 
-  btnMobileParts.addEventListener('click', () => {
-    panelRight.classList.remove('mobile-open');
-    const nowOpen = panelLeft.classList.toggle('mobile-open');
-    syncMobileBackdrop();
-    if (nowOpen) btnCloseLeft?.focus?.();
-  }, { signal: sig });
-  btnMobileInsp.addEventListener('click', () => {
-    panelLeft.classList.remove('mobile-open');
-    const nowOpen = panelRight.classList.toggle('mobile-open');
-    syncMobileBackdrop();
-    if (nowOpen) btnCloseRight?.focus?.();
-  }, { signal: sig });
-  btnCloseLeft?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), { signal: sig });
-  btnCloseRight?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), { signal: sig });
-  mobileBackdrop?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), { signal: sig });
-
   selPreset?.addEventListener('change', () => {
     const rawVal = String(selPreset.value || '');
     if (rawVal.startsWith('nuclear:')) {
       const nucId = rawVal.slice('nuclear:'.length);
       const np = NUCLEAR_PRESETS.find((x) => x.id === nucId);
       if (np && presetDesc) presetDesc.textContent = np.summary || '';
+      const qBase = `./workshop.html?slab=${encodeURIComponent(rawVal)}`;
+      if (linkPresetDirect) linkPresetDirect.setAttribute('href', qBase);
+      if (linkPresetSim) linkPresetSim.setAttribute('href', `${qBase}&sim=true`);
       return;
     }
     const found = presets.find((p) => p.id === rawVal);
@@ -5140,6 +5168,7 @@ export async function mountUlgWorkshopDemo() {
         if (selAddMat) selAddMat.value = sel.material;
         populateIsotopeSelect(selAddIsotope, sel.material, sel.isotope || null);
         populatePolytopeSelect(selAddPolytope, sel.material, sel.polytopeId || sel.effectivePolytopeId || null);
+        syncAddMaterialPreview();
         addPolytopePart({
           material: sel.material,
           isotope: sel.isotope || null,
@@ -5160,6 +5189,7 @@ export async function mountUlgWorkshopDemo() {
         if (selAddMat) selAddMat.value = sel.material;
         populateIsotopeSelect(selAddIsotope, sel.material, sel.isotope || null);
         populatePolytopeSelect(selAddPolytope, sel.material, sel.polytopeId || null);
+        syncAddMaterialPreview();
         showToast(`Selected ${sel.resolvedMaterial?.name || sel.material} for new primitives`);
       }
     }
@@ -5184,6 +5214,7 @@ export async function mountUlgWorkshopDemo() {
         selPartMat.value = p.material;
       }
     }
+    syncAddMaterialPreview();
   });
 
   btnOpenAddMatSelector?.addEventListener('click', () => openMaterialSelector('add'), { signal: sig });
@@ -5208,10 +5239,74 @@ export async function mountUlgWorkshopDemo() {
     showToast(`Applied Ice9 crystal habit mesh (${polyId}) to ${prev.name}`);
   }, { signal: sig });
 
+  function syncAddMaterialPreview() {
+    if (!addMatPhysicsReadout) return;
+    const rawMat = String(selAddMat?.value || '').trim();
+    if (!rawMat) {
+      addMatPhysicsReadout.textContent = 'Auto material by shape — pick an element or compound for live Gate 1–2 closure preview.';
+      return;
+    }
+    const iso = normalizeWorkshopIsotopeForMaterial(rawMat, selAddIsotope?.value || null);
+    const poly = normalizeWorkshopPolytopeId(selAddPolytope?.value || null);
+    const m = resolveWorkshopMaterial(rawMat, iso, poly);
+    const isoPrefix = m.isotope && m.nuclearClosure
+      ? `${m.isotope} (${m.nuclearClosure.atomicMassU.toFixed(2)} u, B/A=${m.nuclearClosure.bindingPerNucleonMeV.toFixed(2)} MeV) · `
+      : '';
+    const polyPrefix = m.polytope ? `Polytope ${m.polytope.id} [${m.polytope.spaceGroupSymbol}] · ` : '';
+    addMatPhysicsReadout.textContent =
+      `${isoPrefix}${polyPrefix}ρ=${Math.round(m.rhoSolid)} kg/m³ · Tm=${Math.round(m.meltTempK)} K · σ=${fmtSi(m.sigmaSPerM, 'S/m')}`
+      + (m.mSatT > 0.01 ? ` · B_r≤${m.mSatT.toFixed(2)}T` : '')
+      + (m.nuclear.macroSigF2 > 1e-4 ? ` · Fissile Σf2=${m.nuclear.macroSigF2.toFixed(2)}/m` : '');
+  }
+
   selAddMat?.addEventListener('change', () => {
     populateIsotopeSelect(selAddIsotope, selAddMat.value, selAddIsotope?.value || null);
     populatePolytopeSelect(selAddPolytope, selAddMat.value, selAddPolytope?.value || null);
+    syncAddMaterialPreview();
   }, { signal: sig });
+  selAddIsotope?.addEventListener('change', () => syncAddMaterialPreview(), { signal: sig });
+  selAddPolytope?.addEventListener('change', () => syncAddMaterialPreview(), { signal: sig });
+
+  btnBrushMatchSel?.addEventListener('click', () => {
+    if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) {
+      showToast('Select a part first to match its material into the brush.');
+      return;
+    }
+    const p = assembly.parts[selectedIdx];
+    if (selAddMat && !Array.from(selAddMat.options).some((o) => o.value === p.material)) {
+      selAddMat.appendChild(el('option', { value: p.material }, p.material));
+    }
+    if (selAddMat) selAddMat.value = p.material;
+    populateIsotopeSelect(selAddIsotope, p.material, p.isotope || null);
+    populatePolytopeSelect(selAddPolytope, p.material, p.polytopeId || null);
+    syncAddMaterialPreview();
+    showToast(`Brush matched ${p.isotope || p.material}`);
+  }, { signal: sig });
+
+  btnBrushApplySel?.addEventListener('click', () => {
+    if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) {
+      showToast('Select a part first to apply the brush material.');
+      return;
+    }
+    const rawMat = String(selAddMat?.value || '').trim();
+    if (!rawMat) {
+      showToast('Pick a specific material in the brush (not Auto) first.');
+      return;
+    }
+    const iso = normalizeWorkshopIsotopeForMaterial(rawMat, selAddIsotope?.value || null);
+    const poly = normalizeWorkshopPolytopeId(selAddPolytope?.value || null);
+    if (selPartMat && !Array.from(selPartMat.options).some((o) => o.value === rawMat)) {
+      selPartMat.appendChild(el('option', { value: rawMat }, rawMat));
+    }
+    if (selPartMat) selPartMat.value = rawMat;
+    populateIsotopeSelect(selPartIsotope, rawMat, iso);
+    populatePolytopeSelect(selPartPolytope, rawMat, poly);
+    applyInspectorToSelected(selPartMat);
+    if (iso) applyInspectorToSelected(selPartIsotope);
+    if (poly) applyInspectorToSelected(selPartPolytope);
+    showToast(`Applied ${iso || rawMat} to selected part${multiSelected.size > 1 ? 's' : ''}`);
+  }, { signal: sig });
+  syncAddMaterialPreview();
 
   // Inspector commit handlers (track dirty on `input`, commit on `change`)
   const inspectorControls = [
@@ -5230,7 +5325,19 @@ export async function mountUlgWorkshopDemo() {
   tabBtnScaleLab?.addEventListener('click', () => setRightDockTab('scale-lab'), { signal: sig });
   hudEm?.addEventListener('click', () => {
     setRightDockTab('em');
-    if (window.innerWidth <= 900) setMobileDrawer('right');
+    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
+    else layoutCtrl.setDockCollapsed('right', false);
+  }, { signal: sig });
+  hudScale?.addEventListener('click', () => {
+    setRightDockTab('inspector');
+    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
+    else layoutCtrl.setDockCollapsed('right', false);
+    document.getElementById('card-scale-atlas')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, { signal: sig });
+  simBarDtBadge?.addEventListener('click', () => {
+    setRightDockTab('inspector');
+    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
+    else layoutCtrl.setDockCollapsed('right', false);
   }, { signal: sig });
 
   function setEnvironmentFlags({ floorEnabled, gravityEnabled } = {}) {
@@ -5421,7 +5528,8 @@ export async function mountUlgWorkshopDemo() {
     },
     onFocusDockTab: () => {
       setRightDockTab('scale-lab');
-      if (window.innerWidth <= 900) setMobileDrawer('right');
+      if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
+      else layoutCtrl.setDockCollapsed('right', false);
     },
     onStateChange: (st) => {
       syncScaleLabBadges(st);
@@ -5967,8 +6075,18 @@ export async function mountUlgWorkshopDemo() {
     if (document.activeElement && typeof document.activeElement.blur === 'function' && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
-    // Live Wings3D modal op: LMB confirms, RMB cancels!
+    // Live Wings3D modal op: mouse LMB confirms, RMB cancels; touch drags value live instead of instant-commit!
     if (mode === 'build' && wingsCtrl.isModalActive()) {
+      if (ev.pointerType === 'touch') {
+        dragState = {
+          pointerId: ev.pointerId,
+          pointerType: 'touch',
+          kind: 'wings-modal-touch',
+          startX: ev.clientX,
+          startY: ev.clientY
+        };
+        return;
+      }
       if (ev.button === 0) wingsCtrl.commitModalOp();
       else if (ev.button === 2) wingsCtrl.cancelModalOp();
       return;
@@ -6561,6 +6679,16 @@ export async function mountUlgWorkshopDemo() {
       }
     }
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTypingTarget) {
+      if (ev.key === '[') {
+        ev.preventDefault();
+        layoutCtrl.toggleDockCollapsed('left');
+        return;
+      }
+      if (ev.key === ']') {
+        ev.preventDefault();
+        layoutCtrl.toggleDockCollapsed('right');
+        return;
+      }
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && mode === 'build' && wingsCtrl.getSelectionMode() === 'body' && multiSelected.size > 0) {
         ev.preventDefault();
         deleteSelectedParts();
@@ -6571,17 +6699,19 @@ export async function mountUlgWorkshopDemo() {
         setBoxSelectTool(!boxSelectToolActive);
         return;
       }
-      if (ev.key === '-' || ev.key === '_') {
+      const inSubElementMode = mode === 'build' && wingsCtrl.getSelectionMode() !== 'body';
+      if ((ev.key === '-' || ev.key === '_') && !inSubElementMode) {
         ev.preventDefault();
         applyWorkshopZoomFactor(1.18);
         return;
       }
-      if (ev.key === '=' || ev.key === '+') {
+      if ((ev.key === '=' || ev.key === '+') && !inSubElementMode) {
         ev.preventDefault();
         applyWorkshopZoomFactor(1 / 1.18);
         return;
       }
-      if (ev.key === '0' || String(ev.key || '').toLowerCase() === 'f') {
+      const isShiftF = String(ev.key || '').toLowerCase() === 'f' && (mode !== 'build' || ev.shiftKey);
+      if (ev.key === '0' || isShiftF) {
         ev.preventDefault();
         if (scaleLabCtrl?.isNuclearActive?.()) {
           const pose = scaleLabCtrl.getNuclearCameraPose?.();
@@ -6608,7 +6738,7 @@ export async function mountUlgWorkshopDemo() {
 
   const ro = new ResizeObserver(() => {
     syncCanvasSize();
-    if (window.innerWidth > 980) closeMobileDrawers({ restoreFocus: false });
+    if (!layoutCtrl.isMobileLayout()) closeMobileDrawers({ restoreFocus: false });
   });
   ro.observe(canvas);
   syncCanvasSize();
@@ -7189,6 +7319,11 @@ export async function mountUlgWorkshopDemo() {
     distillEshkolPooled: (opts = {}) => runDistillEshkolAction({ usePool: true, ...opts }),
     setRightDockTab,
     getRightDockTab: () => rightDockTab,
+    setLeftSection: (sec, opts) => layoutCtrl.setLeftSection(sec, opts),
+    setDockCollapsed: (side, collapsed) => layoutCtrl.setDockCollapsed(side, collapsed),
+    toggleDockCollapsed: (side) => layoutCtrl.toggleDockCollapsed(side),
+    setMobileDrawer: (side, opts) => layoutCtrl.setMobileDrawer(side, opts),
+    getLayoutState: () => layoutCtrl.getLayoutState(),
     getEmSensorState: () => ({ ...emSensorState }),
     setEmSensorWindow,
     setEmSensorPreset,

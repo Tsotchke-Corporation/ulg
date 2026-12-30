@@ -649,11 +649,13 @@ html[data-ulg-theme-mode="light"] .ulg-mps-panel {
 .ulg-mps-hidden { display: none !important; }
 @media (max-width: 780px) {
   .ulg-mps-modal { padding: 6px; }
-  .ulg-mps-panel { width: 98vw; max-height: 95dvh; }
-  .ulg-mps-footer { grid-template-columns: 1fr; gap: 8px; }
-  .ulg-mps-pickers-row { grid-template-columns: 1fr; }
-  .ulg-mps-actions-col { flex-direction: row; flex-wrap: wrap; }
-  .ulg-mps-actions-col .ulg-mps-btn { flex: 1; }
+  .ulg-mps-panel { width: 98vw; max-height: 95dvh; overflow-y: auto; }
+  .ulg-mps-body { min-height: 44dvh; }
+  .ulg-mps-footer { grid-template-columns: 1fr; gap: 6px; padding: 8px 10px; }
+  .ulg-mps-wulff-svg { width: 48px; height: 48px; }
+  .ulg-mps-pickers-row { grid-template-columns: 1fr; gap: 6px; }
+  .ulg-mps-actions-col { flex-direction: row; flex-wrap: wrap; min-width: 0; }
+  .ulg-mps-actions-col .ulg-mps-btn { flex: 1; min-height: 36px; }
 }
 `;
   document.head.appendChild(style);

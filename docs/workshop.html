@@ -124,6 +124,11 @@
       .btn.danger:hover:not(:disabled) { background: rgba(153, 27, 27, 0.62); border-color: #f87171; }
       .btn.active { background: rgba(86, 194, 255, 0.28); border-color: var(--cyan); }
       .btn.icon-btn { width: 28px; min-width: 28px; padding: 0; font-size: 13px; }
+      .dock-toggle-btn { padding: 4px 7px; gap: 4px; }
+      @media (min-width: 981px) and (max-width: 1080px) {
+        .dock-toggle-lbl { display: none; }
+        .dock-toggle-btn { width: 28px; min-width: 28px; padding: 0; }
+      }
       html[data-ulg-theme="paper-light"] .btn,
       html[data-ulg-theme="paper"] .btn,
       html[data-ulg-theme-mode="light"] .btn {
@@ -167,19 +172,57 @@
       }
       .mobile-only { display: none; }
       .desktop-only { display: inline-flex; }
+      .dock-sticky-head {
+        position: sticky;
+        top: 0;
+        z-index: 7;
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        background: inherit;
+        margin: -8px -8px 0;
+        padding: 0;
+      }
+      .right-dock .dock-sticky-head {
+        position: relative;
+        top: auto;
+        margin: 0;
+      }
       .drawer-hdr {
-        display: none;
+        display: flex;
         align-items: center;
         justify-content: space-between;
-        padding-bottom: 6px;
+        gap: 6px;
+        padding: 6px 8px 5px;
         border-bottom: 1px solid var(--border);
-        font-size: 11px;
+        font-size: 10.5px;
         font-weight: 800;
         color: var(--accent);
         text-transform: uppercase;
         letter-spacing: 0.06em;
         flex-shrink: 0;
       }
+      .drawer-hdr .btn.icon-btn {
+        width: 24px;
+        min-width: 24px;
+        height: 24px;
+        min-height: 24px;
+        font-size: 14px;
+        line-height: 1;
+      }
+      .dock-sticky-foot {
+        position: relative;
+        z-index: 6;
+        margin: 0;
+        padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+        background: inherit;
+        border-top: 1px solid var(--border);
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dock-sticky-foot .btn { width: 100%; }
       .mobile-backdrop {
         position: absolute;
         inset: 0;
@@ -263,19 +306,31 @@
         border-left: 1px solid var(--border);
         container-type: inline-size;
         container-name: right-dock;
+        overflow: hidden;
+        padding: 0;
+        gap: 0;
+      }
+      .dock-scroll-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 8px;
       }
 
-      /* Sticky Section / Tab Navigation Bars (opaque flush top so scrolled text never bleeds!) */
+      /* Section / Tab Navigation Bars inside sticky pane header */
       .dock-tabs {
-        position: sticky; top: -8px; z-index: 6;
         display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; flex-shrink: 0;
-        background: inherit; margin: -8px -8px 0; padding: 8px 8px 5px;
+        padding: 5px 8px;
         border-bottom: 1px solid var(--border);
       }
       .left-section-nav {
-        position: sticky; top: -8px; z-index: 6;
         display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; flex-shrink: 0;
-        background: inherit; margin: -8px -8px 0; padding: 8px 8px 5px;
+        padding: 5px 8px;
         border-bottom: 1px solid var(--border);
       }
       .dock-tabs .btn, .left-section-nav .btn {
@@ -1089,9 +1144,54 @@
       #card-eshkol-live-law .ulg-esk-vm-section { border-top-color: var(--border); margin-top: 8px; padding-top: 7px; }
       #card-eshkol-live-law .ulg-esk-vm-out { color: var(--text); font-size: 9.5px; gap: 5px; overflow-wrap: anywhere; }
 
-      /* Desktop-only visibility of mobile nav */
+      /* Desktop-only edge restore tabs & mobile backdrop suppression */
+      .dock-reopen-tab {
+        display: none;
+        position: absolute;
+        top: clamp(96px, 44%, calc(100% - 210px));
+        z-index: 24;
+        padding: 7px 10px;
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        background: rgba(10, 17, 28, 0.94);
+        border: 1px solid var(--border-hi);
+        color: var(--accent);
+        backdrop-filter: blur(6px);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+      }
+      .dock-reopen-tab.left {
+        left: 0;
+        border-left: none;
+        border-radius: 0 8px 8px 0;
+      }
+      .dock-reopen-tab.right {
+        right: 0;
+        border-right: none;
+        border-radius: 8px 0 0 8px;
+      }
+      .dock-reopen-tab:hover {
+        background: rgba(18, 34, 52, 0.98);
+        border-color: var(--accent);
+      }
+      html[data-ulg-theme="paper-light"] .dock-reopen-tab,
+      html[data-ulg-theme="paper"] .dock-reopen-tab,
+      html[data-ulg-theme-mode="light"] .dock-reopen-tab {
+        background: rgba(255, 254, 250, 0.96);
+        color: #0b4f3a;
+        border-color: var(--border-hi);
+        box-shadow: 0 4px 16px rgba(21, 34, 30, 0.16);
+      }
+      html[data-ulg-theme="paper-light"] .dock-reopen-tab:hover,
+      html[data-ulg-theme="paper"] .dock-reopen-tab:hover,
+      html[data-ulg-theme-mode="light"] .dock-reopen-tab:hover {
+        background: rgba(232, 244, 239, 0.98);
+        border-color: var(--accent);
+      }
       @media (min-width: 981px) {
         .mobile-backdrop { display: none !important; }
+        .workspace-body[data-left-collapsed="1"] #btn-reopen-left-dock { display: inline-flex; }
+        .workspace-body[data-right-collapsed="1"] #btn-reopen-right-dock { display: inline-flex; }
       }
 
       /* ---- Coarse Pointer & Mobile (<= 980 px) ---- */
@@ -1114,11 +1214,23 @@
         .hdr-actions .btn { padding: 4px 7px; font-size: 10px; min-height: 30px; }
         .hdr-sep, .desktop-only { display: none !important; }
         .mobile-only { display: inline-flex; }
-        .drawer-hdr {
-          display: flex; position: sticky; top: -8px; z-index: 7;
-          background: inherit; margin: -8px -8px 0; padding: 8px 8px 6px;
+        .drawer-hdr .btn.icon-btn { width: 36px; min-width: 36px; height: 36px; min-height: 36px; }
+        .sidebar .dock-sticky-head {
+          margin-left: calc(-1 * max(8px, env(safe-area-inset-left)));
+          margin-right: -8px;
+          padding-left: max(0px, calc(env(safe-area-inset-left) - 8px));
         }
-        .dock-tabs, .left-section-nav { top: 34px; margin: 0 -8px; padding: 5px 8px; }
+        .right-dock .dock-sticky-head,
+        .right-dock .dock-sticky-foot {
+          margin: 0;
+          padding-right: max(0px, calc(env(safe-area-inset-right) - 8px));
+        }
+        .right-dock .dock-scroll-body {
+          padding-right: max(8px, env(safe-area-inset-right));
+        }
+        .right-dock {
+          padding: 0;
+        }
         .workspace-body,
         .workspace-body[data-left-collapsed="1"],
         .workspace-body[data-right-collapsed="1"],
@@ -1183,14 +1295,14 @@
         .ws-law-modal-body { grid-template-rows: minmax(160px, 1fr) 36dvh; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-BvL5w2xg.js"></script>
+    <script type="module" crossorigin src="./assets/workshop-BM_Kvmaf.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-rRfjPgu5.css">
   </head>
   <body>
     <div class="shell">
       <header>
         <div class="hdr-left">
-          <button id="btn-toggle-left-dock" class="btn icon-btn desktop-only" type="button" aria-expanded="true" aria-pressed="false" aria-controls="panel-left" title="Hide Assembly &amp; Materials Dock ([)">◧</button>
+          <button id="btn-toggle-left-dock" class="btn dock-toggle-btn desktop-only active" type="button" aria-expanded="true" aria-pressed="true" aria-controls="panel-left" title="Hide Assembly &amp; Materials Pane ([)"><span aria-hidden="true">◧</span><span class="dock-toggle-lbl">Build</span></button>
           <h1>ULG WORKSHOP</h1>
           <div class="mode-tabs" role="tablist" aria-label="Workshop Mode">
             <button id="btn-mode-build" class="mode-tab active" type="button" role="tab" aria-selected="true">Build CAD</button>
@@ -1209,12 +1321,10 @@
           </div>
           <span class="hdr-sep desktop-only" aria-hidden="true"></span>
           <button id="btn-workshop-labs" class="btn cyan" type="button" aria-pressed="false" title="Toggle In-Volume ULG Scale Labs (Materials, Organic, Bio Lab, Nuclear)">🧪 Labs</button>
-          <button id="btn-open-law-graph" class="btn" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws</button>
           <button id="btn-workshop-mp" class="btn cyan" type="button" aria-pressed="false" title="PeerCompute Multiplayer Workbench &amp; GPU Compute Pool">🌐 Multi</button>
-          <button id="btn-workshop-xr" class="btn cyan" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
-          <button id="btn-theme-toggle" class="btn" type="button" aria-pressed="false">Theme</button>
+          <button id="btn-workshop-xr" class="btn cyan hidden" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
           <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
-          <button id="btn-toggle-right-dock" class="btn icon-btn desktop-only" type="button" aria-expanded="true" aria-pressed="false" aria-controls="panel-right" title="Hide Physics, Scale &amp; Observers Dock (])">◨</button>
+          <button id="btn-toggle-right-dock" class="btn dock-toggle-btn desktop-only active" type="button" aria-expanded="true" aria-pressed="true" aria-controls="panel-right" title="Hide Physics, Scale &amp; Observers Pane (])"><span class="dock-toggle-lbl">Physics</span><span aria-hidden="true">◨</span></button>
         </div>
       </header>
 
@@ -1223,14 +1333,16 @@
 
         <!-- LEFT DOCK: Assembly Authoring (Parts + Selected Material Inspector + Create Brush + Library) -->
         <aside id="panel-left" class="sidebar" data-mobile-section="parts" aria-label="Assembly Parts, Materials, Creation and Library">
-          <div class="drawer-hdr">
-            <span>Assembly &amp; Materials</span>
-            <button id="btn-close-left" class="btn icon-btn" type="button" aria-label="Close Assembly Drawer">×</button>
-          </div>
-          <div id="left-section-nav" class="left-section-nav" role="tablist" aria-label="Assembly Sections">
-            <button id="left-nav-parts" class="btn active" type="button" role="tab" data-left-nav="parts" aria-selected="true">Parts &amp; Mat</button>
-            <button id="left-nav-create" class="btn" type="button" role="tab" data-left-nav="create" aria-selected="false">+ Create</button>
-            <button id="left-nav-library" class="btn" type="button" role="tab" data-left-nav="library" aria-selected="false">Library</button>
+          <div class="dock-sticky-head">
+            <div class="drawer-hdr">
+              <span>Assembly &amp; Materials</span>
+              <button id="btn-close-left" class="btn icon-btn" type="button" aria-label="Dismiss Assembly &amp; Materials Pane ([)" title="Dismiss Assembly &amp; Materials Pane ([)">×</button>
+            </div>
+            <div id="left-section-nav" class="left-section-nav" role="tablist" aria-label="Assembly Sections">
+              <button id="left-nav-parts" class="btn active" type="button" role="tab" data-left-nav="parts" aria-selected="true">Parts &amp; Mat</button>
+              <button id="left-nav-create" class="btn" type="button" role="tab" data-left-nav="create" aria-selected="false">+ Create</button>
+              <button id="left-nav-library" class="btn" type="button" role="tab" data-left-nav="library" aria-selected="false">Library</button>
+            </div>
           </div>
 
           <!-- Section 1: Parts List + Selected Part Material/Physics Inspector UNITED -->
@@ -1513,21 +1625,26 @@
               <button id="sim-bar-dt-badge" class="btn sim-bar-dt-badge" type="button" title="Open Time Step (dt) &amp; Environment controls">dt: 16.7 ms · 1.00×</button>
             </div>
           </div>
+          <button id="btn-reopen-left-dock" class="btn dock-reopen-tab left" type="button" aria-controls="panel-left" aria-hidden="true" title="Show Assembly &amp; Materials Pane ([)">▸ Build</button>
+          <button id="btn-reopen-right-dock" class="btn dock-reopen-tab right" type="button" aria-controls="panel-right" aria-hidden="true" title="Show Physics, Scale &amp; Observers Pane (])">Physics ◂</button>
         </main>
 
         <!-- RIGHT DOCK: Physics, Scale, Telemetry, EM/Overlays, Laws/Eshkol & Labs -->
         <aside id="panel-right" class="right-dock" data-mode="build" aria-label="Physics, Scale, Telemetry and Observers">
-          <div class="drawer-hdr">
-            <span>Physics, Scale &amp; Observers</span>
-            <button id="btn-close-right" class="btn icon-btn" type="button" aria-label="Close Physics Drawer">×</button>
-          </div>
-          <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Physics &amp; Observer View">
-            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Sim</button>
-            <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
-            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
-            <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
+          <div class="dock-sticky-head">
+            <div class="drawer-hdr">
+              <span>Physics, Scale &amp; Observers</span>
+              <button id="btn-close-right" class="btn icon-btn" type="button" aria-label="Dismiss Physics, Scale &amp; Observers Pane (])" title="Dismiss Physics, Scale &amp; Observers Pane (])">×</button>
+            </div>
+            <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Physics &amp; Observer View">
+              <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Sim</button>
+              <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
+              <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
+              <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
+            </div>
           </div>
 
+          <div id="right-dock-scroll" class="dock-scroll-body">
           <!-- Pane 1: Sim (Telemetry + dt + Environment — zero dangling overlay/tool clutter) -->
           <div id="pane-sim" class="ws-tab-pane" role="tabpanel" aria-label="Simulation Controls and Telemetry">
             <section id="card-telemetry" class="card">
@@ -1656,6 +1773,11 @@
               <input id="chk-scale-auto-lab" type="checkbox" /> Auto-activate in-volume lab on scale-button jump
             </label>
           </details>
+          </div>
+
+          <div class="dock-sticky-foot">
+            <button id="btn-open-law-graph" class="btn cyan" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws — All 19 Families</button>
+          </div>
         </aside>
       </div>
     </div>

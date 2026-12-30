@@ -472,7 +472,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     assert.equal(bioVivSt.st.hasRenderScene, true);
 
     // Toggle Paper Light theme while in-volume Bio Vivarium + Atomic Orbital render inside `#ws-canvas`!
-    await page.locator('#btn-theme-toggle').click();
+    await page.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
     await page.waitForTimeout(200);
     const lightCheck = await page.evaluate(async () => {
       await window.__ulgWorkshop.activateScaleLab('materials', 'atomic-orbital', { snapScale: true });

@@ -29,6 +29,8 @@ export function createWorkshopLayoutController({
   btnCloseRight = null,
   btnToggleLeftDock = null,
   btnToggleRightDock = null,
+  btnReopenLeftDock = null,
+  btnReopenRightDock = null,
   leftSectionNav = null,
   leftSections = {},
   onLayoutChange = null,
@@ -71,21 +73,25 @@ export function createWorkshopLayoutController({
       else workspaceBody.removeAttribute('data-right-collapsed');
     }
     if (btnToggleLeftDock) {
-      btnToggleLeftDock.setAttribute('aria-pressed', leftCollapsed ? 'true' : 'false');
-      btnToggleLeftDock.setAttribute('aria-expanded', leftCollapsed ? 'false' : 'true');
-      btnToggleLeftDock.classList.toggle('active', leftCollapsed);
+      const open = !leftCollapsed;
+      btnToggleLeftDock.setAttribute('aria-pressed', open ? 'true' : 'false');
+      btnToggleLeftDock.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btnToggleLeftDock.classList.toggle('active', open);
       btnToggleLeftDock.title = leftCollapsed
-        ? 'Show Assembly & Materials Dock ([)'
-        : 'Hide Assembly & Materials Dock ([)';
+        ? 'Show Assembly & Materials Pane ([)'
+        : 'Hide Assembly & Materials Pane ([)';
     }
     if (btnToggleRightDock) {
-      btnToggleRightDock.setAttribute('aria-pressed', rightCollapsed ? 'true' : 'false');
-      btnToggleRightDock.setAttribute('aria-expanded', rightCollapsed ? 'false' : 'true');
-      btnToggleRightDock.classList.toggle('active', rightCollapsed);
+      const open = !rightCollapsed;
+      btnToggleRightDock.setAttribute('aria-pressed', open ? 'true' : 'false');
+      btnToggleRightDock.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btnToggleRightDock.classList.toggle('active', open);
       btnToggleRightDock.title = rightCollapsed
-        ? 'Show Physics, Scale & Observers Dock (])'
-        : 'Hide Physics, Scale & Observers Dock (])';
+        ? 'Show Physics, Scale & Observers Pane (])'
+        : 'Hide Physics, Scale & Observers Pane (])';
     }
+    btnReopenLeftDock?.setAttribute('aria-hidden', leftCollapsed ? 'false' : 'true');
+    btnReopenRightDock?.setAttribute('aria-hidden', rightCollapsed ? 'false' : 'true');
   }
 
   function syncLeftSectionNavDom() {
@@ -172,12 +178,20 @@ export function createWorkshopLayoutController({
     return getMobileDrawer();
   }
 
-  function setDockCollapsed(side, collapsed) {
+  function setDockCollapsed(side, collapsed, { restoreFocus = false } = {}) {
     const next = Boolean(collapsed);
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocusInPanel = side === 'left'
+      ? Boolean(panelLeft && activeEl && panelLeft.contains(activeEl))
+      : Boolean(panelRight && activeEl && panelRight.contains(activeEl));
     if (side === 'left') leftCollapsed = next;
     else if (side === 'right') rightCollapsed = next;
     else return;
     syncDockCollapseDom();
+    if (restoreFocus && next && hadFocusInPanel && !isMobileLayout()) {
+      if (side === 'left') (btnReopenLeftDock || btnToggleLeftDock)?.focus?.();
+      else (btnReopenRightDock || btnToggleRightDock)?.focus?.();
+    }
     if (typeof onLayoutChange === 'function') {
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => onLayoutChange(getLayoutState()));
@@ -226,11 +240,27 @@ export function createWorkshopLayoutController({
     if (getMobileDrawer() === 'right') closeMobileDrawers({ restoreFocus: true });
     else setMobileDrawer('right', { focusClose: true });
   }, sigOpt);
-  btnCloseLeft?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), sigOpt);
-  btnCloseRight?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), sigOpt);
+  btnCloseLeft?.addEventListener('click', () => {
+    if (isMobileLayout()) closeMobileDrawers({ restoreFocus: true });
+    else setDockCollapsed('left', true, { restoreFocus: true });
+  }, sigOpt);
+  btnCloseRight?.addEventListener('click', () => {
+    if (isMobileLayout()) closeMobileDrawers({ restoreFocus: true });
+    else setDockCollapsed('right', true, { restoreFocus: true });
+  }, sigOpt);
   mobileBackdrop?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), sigOpt);
   btnToggleLeftDock?.addEventListener('click', () => toggleDockCollapsed('left'), sigOpt);
   btnToggleRightDock?.addEventListener('click', () => toggleDockCollapsed('right'), sigOpt);
+  btnReopenLeftDock?.addEventListener('click', () => {
+    const hadFocus = typeof document !== 'undefined' && document.activeElement === btnReopenLeftDock;
+    setDockCollapsed('left', false);
+    if (hadFocus) (btnCloseLeft || btnToggleLeftDock)?.focus?.();
+  }, sigOpt);
+  btnReopenRightDock?.addEventListener('click', () => {
+    const hadFocus = typeof document !== 'undefined' && document.activeElement === btnReopenRightDock;
+    setDockCollapsed('right', false);
+    if (hadFocus) (btnCloseRight || btnToggleRightDock)?.focus?.();
+  }, sigOpt);
 
   leftSectionNav?.addEventListener('click', (ev) => {
     const btn = ev.target?.closest?.('button[data-left-nav]');

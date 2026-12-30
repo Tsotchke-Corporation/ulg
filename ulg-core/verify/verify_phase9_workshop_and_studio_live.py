@@ -13,7 +13,7 @@ Verifies on a real http://127.0.0.1 secure origin in headless Chrome (macOS Meta
     5. Clicks `#btn-sim-step` -> `simTimeS` advances strictly.
     6. Visible canvas animation: `stepOnce(4)` -> `capturePng()` vs `stepOnce(18)` -> `capturePng()`,
        verifies both PNGs `> 2000` chars and differ.
-    7. Theme sync: clicks `#btn-theme-toggle` -> `data-ulg-theme-mode === 'light'` & `isLightTheme() === true`;
+    7. Theme sync: sets Paper Light via `window.__ulgWorkshop.setTheme('paper-light')` -> `data-ulg-theme-mode === 'light'` & `isLightTheme() === true`;
        sends `ulg-exowebtui-theme` postMessage (`section9`, `isLight: false`) -> `'dark'` & `isLightTheme() === false`.
     8. Mobile `390x844` Simulate-mode layout check: zero horizontal overflow (`scrollWidth <= innerWidth + 1`)
        and zero clipped visible header buttons (`maxBtnRight <= 390.5`).
@@ -755,8 +755,8 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
                 };
             }""")
 
-            # 7. Theme sync: click #btn-theme-toggle -> light, postMessage section9 -> dark
-            page.locator("#btn-theme-toggle").click()
+            # 7. Theme sync: programmatic setTheme('paper-light') -> light, postMessage section9 -> dark
+            page.evaluate("() => window.__ulgWorkshop.setTheme('paper-light')")
             theme_light = page.evaluate("""() => ({
                 attrMode: document.documentElement.getAttribute('data-ulg-theme-mode'),
                 isLightTheme: window.__ulgWorkshop.isLightTheme(),
@@ -956,7 +956,7 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             ws_vm["relErr"] = vm_rel_err
 
             # Verify Paper Light mode renders cleanly with open Law Lab drawer (zero errors/overflow)
-            page.locator("#btn-theme-toggle").click()
+            page.evaluate("() => window.__ulgWorkshop.setTheme('paper-light')")
             light_drawer_ok = page.evaluate("""() => ({
                 isLight: window.__ulgWorkshop.isLightTheme(),
                 noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
@@ -1168,7 +1168,7 @@ try {
     };
   });
 
-  await page.locator('#btn-theme-toggle').click();
+  await page.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
   const themeLight = await page.evaluate(() => ({
     attrMode: document.documentElement.getAttribute('data-ulg-theme-mode'),
     isLightTheme: window.__ulgWorkshop.isLightTheme(),
@@ -1310,7 +1310,7 @@ try {
   vmTaitEval.expected = taitExpected;
   vmTaitEval.relErr = vmRelErr;
 
-  await page.locator('#btn-theme-toggle').click();
+  await page.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
   const lightThemeDrawer = await page.evaluate(() => ({
     isLight: window.__ulgWorkshop.isLightTheme(),
     noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,

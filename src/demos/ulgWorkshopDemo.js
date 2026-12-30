@@ -337,7 +337,6 @@ export async function mountUlgWorkshopDemo() {
   const embeddedDeployBar = $('embedded-deploy-bar');
   const embeddedPlanetChip = $('embedded-planet-chip');
   const btnDeployToWorld = $('btn-deploy-to-world');
-  const btnThemeToggle = $('btn-theme-toggle');
   const btnMobileParts = $('btn-mobile-parts');
   const btnMobileInsp = $('btn-mobile-insp');
   const btnCloseLeft = $('btn-close-left');
@@ -348,6 +347,8 @@ export async function mountUlgWorkshopDemo() {
   const workspaceBody = $('workspace-body');
   const btnToggleLeftDock = $('btn-toggle-left-dock');
   const btnToggleRightDock = $('btn-toggle-right-dock');
+  const btnReopenLeftDock = $('btn-reopen-left-dock');
+  const btnReopenRightDock = $('btn-reopen-right-dock');
   const leftSectionNav = $('left-section-nav');
   const secPartsInspector = $('sec-parts-inspector');
   const secCreatePrimitive = $('sec-create-primitive');
@@ -887,10 +888,17 @@ export async function mountUlgWorkshopDemo() {
 
   function syncThemeMetaAndButtons() {
     const light = isLightThemeNow();
-    btnThemeToggle.setAttribute('aria-pressed', light ? 'true' : 'false');
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', light ? '#eceae3' : '#070d14');
     scaleLabCtrl?.syncTheme?.();
+  }
+
+  function setTheme(themeName) {
+    const norm = String(themeName || '').toLowerCase();
+    const nextLight = norm === 'paper-light' || norm === 'paper' || norm === 'light';
+    applyRetroThemeTokens(nextLight ? WORKSHOP_LIGHT_THEME : WORKSHOP_DARK_THEME);
+    syncThemeMetaAndButtons();
+    return isLightThemeNow();
   }
 
   const themeObserver = new MutationObserver(() => syncThemeMetaAndButtons());
@@ -942,6 +950,8 @@ export async function mountUlgWorkshopDemo() {
     btnCloseRight,
     btnToggleLeftDock,
     btnToggleRightDock,
+    btnReopenLeftDock,
+    btnReopenRightDock,
     leftSectionNav,
     leftSections: {
       parts: secPartsInspector,
@@ -2946,7 +2956,9 @@ export async function mountUlgWorkshopDemo() {
     mode = target;
     gizmoHoverAxis = -1;
     panelRight?.setAttribute('data-mode', mode);
-    if (panelRight) panelRight.scrollTop = 0;
+    const rightScroll = panelRight?.querySelector?.('.dock-scroll-body');
+    if (rightScroll) rightScroll.scrollTop = 0;
+    else if (panelRight) panelRight.scrollTop = 0;
     btnModeBuild.classList.toggle('active', mode === 'build');
     btnModeSim.classList.toggle('active', mode === 'simulate');
     btnModeBuild.setAttribute('aria-selected', mode === 'build' ? 'true' : 'false');
@@ -3226,6 +3238,8 @@ export async function mountUlgWorkshopDemo() {
   const xrBridge = createWebXrWebGpuBridge(device, {
     onStateChange: (st) => {
       if (!btnWorkshopXr) return;
+      const xrAvailable = Boolean(st.active || st.immersiveVrSupported || st.immersiveArSupported);
+      btnWorkshopXr.classList.toggle('hidden', !xrAvailable);
       btnWorkshopXr.classList.toggle('active', st.active);
       btnWorkshopXr.setAttribute('aria-pressed', st.active ? 'true' : 'false');
       btnWorkshopXr.textContent = st.active
@@ -4725,12 +4739,6 @@ export async function mountUlgWorkshopDemo() {
     }
   }, { signal: sig });
 
-  btnThemeToggle.addEventListener('click', () => {
-    const nextLight = !isLightThemeNow();
-    applyRetroThemeTokens(nextLight ? WORKSHOP_LIGHT_THEME : WORKSHOP_DARK_THEME);
-    syncThemeMetaAndButtons();
-  }, { signal: sig });
-
   selPreset?.addEventListener('change', () => {
     const rawVal = String(selPreset.value || '');
     if (rawVal.startsWith('nuclear:')) {
@@ -5545,6 +5553,7 @@ export async function mountUlgWorkshopDemo() {
     signal: sig
   });
   const openFullLawWindow = (opts = {}) => {
+    if (layoutCtrl.isMobileLayout()) closeMobileDrawers({ restoreFocus: false });
     fullLawModal.open({
       partIdx: opts.partIdx !== undefined ? opts.partIdx : -1,
       focusNodeId: opts.focusNodeId || null
@@ -7221,6 +7230,7 @@ export async function mountUlgWorkshopDemo() {
     getMode: () => mode,
     isPlaying: () => simPlaying,
     isLightTheme: () => isLightThemeNow(),
+    setTheme,
     getAssembly: () => normalizeWorkshopAssembly(assembly),
     getCompiled: () => compiledPreview,
     getWingsController: () => wingsCtrl,

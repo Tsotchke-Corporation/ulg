@@ -325,14 +325,15 @@ test('ULG Workshop Dynamic EM/MHD Wake, 19-Family Full Law Graph Window, and 2-P
 
     // Paper Light theme check on 19-family window
     await pageA.click('#ws-law-modal-close');
-    await pageA.click('#btn-theme-toggle');
+    await pageA.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
     await pageA.click('#btn-open-law-graph');
     await saveShot(pageA, '03-icf-19-law-graph-paper-light.png');
     await pageA.click('#ws-law-modal-close');
-    await pageA.click('#btn-theme-toggle'); // back to dark
+    await pageA.evaluate(() => window.__ulgWorkshop.setTheme('section9')); // back to dark
 
     // Mobile 390x844 layout & zero horizontal overflow check on BOTH Law Graph & Multiplayer modals
     await pageA.setViewportSize({ width: 390, height: 844 });
+    await pageA.click('#btn-mobile-insp');
     await pageA.click('#btn-open-law-graph');
     const mobileOverflowLaw = await pageA.evaluate(() => {
       const m = document.getElementById('ws-law-modal');

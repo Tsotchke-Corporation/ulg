@@ -1555,7 +1555,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     if (SHOT_DIR) await saveShot('workshop-cart-dark');
 
     // Unconditional Paper Light toggle + ExoWebTUI postMessage theme sync check!
-    await page.click('#btn-theme-toggle');
+    await page.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
     await page.waitForTimeout(150);
     const lightState = await page.evaluate(() => ({
       mode: document.documentElement.getAttribute('data-ulg-theme-mode'),

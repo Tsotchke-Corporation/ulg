@@ -2,7 +2,7 @@
 
 **Branch:** `feat/workshop-desktop-pane-dismiss` (branched from `ulg2` at `caf73a60`)
 **ICC Task ID:** `workshop-desktop-pane-dismiss-20261230`
-**Publication state:** Local feature branch only — **STRICT PUBLICATION HOLD** active (not merged to `ulg2`/`main`, not pushed, `docs/` untouched).
+**Publication state:** Authorized `ulg2` merge & GitHub Pages deploy from `feat/workshop-desktop-pane-dismiss`; future feature branches resume **STRICT PUBLICATION HOLD**.
 
 ## Prompts
 1. Make the side panes dismissable even in desktop mode.

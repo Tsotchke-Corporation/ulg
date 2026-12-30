@@ -5,7 +5,7 @@ Live `.esk` Law Lab in Workshop, & Studio `launchParams.eshkolLaw` URLSearchPara
 Verifies on a real http://127.0.0.1 secure origin in headless Chrome (macOS Metal & Linux Vulkan):
   Part A — Full `workshop.html` Real DOM UI, Theme Sync & Mobile 390x844 E2E:
     1. Boots `workshop.html` cleanly with `#card-eshkol-live-law` collapsed by default (0 WASM fetched).
-    2. Selects `electric-motor-cart` (`#sel-preset`) and clicks `#btn-load-preset`.
+    2. Selects `electric-motor-cart` (Library) and clicks `#btn-load-preset`.
     3. Blur-safe Inspector test: fills `#inp-part-name` with `'Renamed Part 0'`, clicks
        `#parts-list .list-item[data-part-idx="1"]`, verifies row 1 selected on FIRST click
        AND row 0 text includes `'Renamed Part 0'`.
@@ -707,8 +707,11 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             }""")
 
             # 2. Select electric-motor-cart and click #btn-load-preset
-            page.select_option("#sel-preset", "electric-motor-cart")
+            page.locator("#left-nav-library").click()
+            page.locator("#pick-preset").click()
+            page.locator('#find-results [data-value="electric-motor-cart"]').click()
             page.locator("#btn-load-preset").click()
+            page.locator("#left-nav-parts").click()
             page.wait_for_selector('#parts-list .list-item[data-part-idx="1"]', timeout=10000)
 
             # 3. Blur-safe Inspector test: rename part 0, click row 1 -> row 1 selected on FIRST click & row 0 renamed
@@ -850,6 +853,7 @@ def run_with_python_playwright(port: int, chrome_args: list[str], chrome_bin: st
             page.set_viewport_size({"width": 1280, "height": 800})
             page.wait_for_timeout(100)
             drawer_opened = True
+            page.locator("#tab-btn-law-graph").click()
             page.locator("#card-eshkol-live-law > summary").click()
             page.wait_for_selector('#card-eshkol-live-law[open] [data-ulg-esk-panel="1"]', timeout=10000)
 
@@ -1128,8 +1132,11 @@ try {
     };
   });
 
-  await page.selectOption('#sel-preset', 'electric-motor-cart');
+  await page.locator('#left-nav-library').click();
+  await page.locator('#pick-preset').click();
+  await page.locator('#find-results [data-value="electric-motor-cart"]').click();
   await page.locator('#btn-load-preset').click();
+  await page.locator('#left-nav-parts').click();
   await page.waitForSelector('#parts-list .list-item[data-part-idx="1"]', { timeout: 10000 });
 
   await page.locator('#parts-list .list-item[data-part-idx="0"]').click();
@@ -1236,6 +1243,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.waitForTimeout(100);
   drawerOpened = true;
+  await page.locator('#tab-btn-law-graph').click();
   await page.locator('#card-eshkol-live-law > summary').click();
   await page.waitForSelector('#card-eshkol-live-law[open] [data-ulg-esk-panel="1"]', { timeout: 10000 });
   await page.locator('#workshop-eshkol-live-law-mount [data-ulg-esk-compile]').click();

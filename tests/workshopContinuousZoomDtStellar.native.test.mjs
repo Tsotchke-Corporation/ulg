@@ -1,3 +1,4 @@
+import { chooseWorkshopOption } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -160,7 +161,7 @@ test('ULG Workshop continuous 40-OOM wheel zoom, multi-scale dt (days/years/kyr/
     await page.evaluate(() => {
       window.__ulgWorkshop.setWorkingScaleM(9.4607304725808e15, { focusCamera: true, syncUrl: true });
     });
-    await page.selectOption('#sel-add-mat', 'H');
+    await chooseWorkshopOption(page, '#sel-add-mat', 'H');
     await page.click('[data-add-shape="Sphere"]');
     await page.waitForTimeout(180);
 

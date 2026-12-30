@@ -1,3 +1,4 @@
+import { chooseWorkshopOption, showWorkshopTask } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1458,9 +1459,10 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     // 7. Unconditional Real UI Interaction, Blur-Safe Parts List Selection, Theme Sync & Mobile 390x844 Check!
     await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 25_000 });
-    await page.selectOption('#sel-preset', 'electric-motor-cart');
+    await chooseWorkshopOption(page, '#sel-preset', 'electric-motor-cart');
     await page.click('#btn-load-preset');
     // Verify editing an Inspector input and clicking another #parts-list row commits the edit AND selects the clicked row on the FIRST click!
+    await showWorkshopTask(page, 'parts');
     await page.fill('#inp-part-name', 'Renamed Part 0');
     await page.locator('#parts-list .list-item[data-part-idx="1"]').click();
     const afterBlurClick = await page.evaluate(() => ({
@@ -1471,8 +1473,8 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     assert.ok(afterBlurClick.row0Text.includes('Renamed Part 0'), 'Blur-triggered Inspector edit must commit cleanly before switching selection');
 
     // Verify Gate 1 Isotope Selector workflow when defining a new part AND editing in the Inspector!
-    await page.selectOption('#sel-add-mat', 'UO2');
-    await page.selectOption('#sel-add-isotope', 'U-235');
+    await chooseWorkshopOption(page, '#sel-add-mat', 'UO2');
+    await chooseWorkshopOption(page, '#sel-add-isotope', 'U-235');
     await page.click('#shape-palette button[data-add-shape="Cylinder"]');
     const addedIsoCheck = await page.evaluate(() => {
       const asm = window.__ulgWorkshop.getAssembly();
@@ -1490,7 +1492,7 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     assert.equal(addedIsoCheck.selIsoVal, 'U-235');
     assert.ok(addedIsoCheck.readout.includes('U-235') && addedIsoCheck.readout.includes('Fissile'), `Readout must show U-235 Fissile closure: ${addedIsoCheck.readout}`);
     assert.ok(addedIsoCheck.badge.includes('U-235'), `Parts badge must show U-235: ${addedIsoCheck.badge}`);
-    await page.selectOption('#sel-part-isotope', 'U-238');
+    await chooseWorkshopOption(page, '#sel-part-isotope', 'U-238');
     const switchedIsoCheck = await page.evaluate(() => {
       const asm = window.__ulgWorkshop.getAssembly();
       const last = asm.parts[asm.parts.length - 1];
@@ -1501,14 +1503,14 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     });
     assert.equal(switchedIsoCheck.isotope, 'U-238');
     assert.ok(switchedIsoCheck.readout.includes('U-238') && switchedIsoCheck.readout.includes('Fertile'), `Readout must switch to U-238 Fertile: ${switchedIsoCheck.readout}`);
-    await page.selectOption('#sel-part-mat', 'Cu');
+    await chooseWorkshopOption(page, '#sel-part-mat', 'Cu');
     const clearedIsoCheck = await page.evaluate(() => {
       const asm = window.__ulgWorkshop.getAssembly();
       return asm.parts[asm.parts.length - 1]?.isotope ?? null;
     });
     assert.equal(clearedIsoCheck, null, 'Switching material to Cu must clear foreign U-238 isotope cleanly');
     // Reload clean preset for simulation animation & theme checks
-    await page.selectOption('#sel-preset', 'electric-motor-cart');
+    await chooseWorkshopOption(page, '#sel-preset', 'electric-motor-cart');
     await page.click('#btn-load-preset');
     await page.click('#btn-mode-sim');
     await page.waitForTimeout(250);
@@ -1654,29 +1656,32 @@ test('ULG Emergent Material Workshop native Vulkan proof: all 8 emergent machine
     await page.setViewportSize({ width: 320, height: 640 });
     await page.waitForTimeout(150);
     const narrow320 = await page.evaluate(() => {
-      const hdrLeft = document.querySelector('.hdr-left')?.getBoundingClientRect();
+      const hdrActions = document.querySelector('.hdr-actions')?.getBoundingClientRect();
       const modeTabs = document.querySelector('.mode-tabs')?.getBoundingClientRect();
       return {
         scrollW: document.documentElement.scrollWidth,
         clientW: document.documentElement.clientWidth,
         tabsRight: modeTabs?.right || 0,
-        leftRight: hdrLeft?.right || 0
+        actionsRight: hdrActions?.right || 0
       };
     });
     assert.ok(narrow320.scrollW <= narrow320.clientW + 2, `320px overflow: ${narrow320.scrollW} > ${narrow320.clientW}`);
-    assert.ok(narrow320.tabsRight <= narrow320.leftRight + 1, `320px mode-tabs clipped past .hdr-left: ${narrow320.tabsRight} > ${narrow320.leftRight}`);
+    assert.ok(
+      narrow320.tabsRight <= narrow320.actionsRight + 1 && narrow320.tabsRight <= 320,
+      `320px mode-tabs clipped past .hdr-actions/viewport: tabsRight=${narrow320.tabsRight}, actionsRight=${narrow320.actionsRight}`
+    );
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(100);
     // Test mobile drawer open & close via real clicks!
-    await page.click('#btn-mobile-parts');
+    await page.click('#left-nav-parts');
     await page.waitForTimeout(100);
     const leftOpened = await page.evaluate(() => document.getElementById('panel-left').classList.contains('mobile-open')
-      && !document.getElementById('mobile-backdrop').classList.contains('hidden'));
+      && !document.getElementById('mobile-backdrop').hidden);
     assert.equal(leftOpened, true, 'Mobile Parts drawer + backdrop must open');
     await page.click('#btn-close-left');
     await page.waitForTimeout(100);
     const leftClosed = await page.evaluate(() => !document.getElementById('panel-left').classList.contains('mobile-open')
-      && document.getElementById('mobile-backdrop').classList.contains('hidden'));
+      && document.getElementById('mobile-backdrop').hidden);
     assert.equal(leftClosed, true, 'Mobile Parts drawer close × button must dismiss drawer + backdrop');
     if (SHOT_DIR) {
       await saveShot('workshop-mobile-390x844');

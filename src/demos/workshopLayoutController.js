@@ -1,13 +1,5 @@
-// Responsive layout & drawer controller for ULG 3D Material Workshop
-// (`src/demos/workshopLayoutController.js`).
-//
-// Single source of truth for the mobile breakpoint (980 px), mutually exclusive
-// mobile drawers (`#panel-left`, `#panel-right`), mobile sub-section switching
-// inside `#panel-left` (`parts` | `create` | `library`), and independent desktop
-// dock collapse toggles (`[data-left-collapsed]`, `[data-right-collapsed]`).
-//
-// Strict DOM APIs only (zero innerHTML / outerHTML / insertAdjacentHTML).
-
+// Responsive presentation only. Both inspector domains stay mounted so editing,
+// selection and simulation state survive navigation and breakpoint changes.
 export const WORKSHOP_MOBILE_BREAKPOINT_PX = 980;
 export const WORKSHOP_LEFT_SECTIONS = Object.freeze(['parts', 'create', 'library']);
 
@@ -71,277 +63,186 @@ function normalizeLeftSection(sectionId) {
   return 'parts';
 }
 
-export function createWorkshopLayoutController({
-  workspaceBody = null,
-  panelLeft = null,
-  panelRight = null,
-  mobileBackdrop = null,
-  btnMobileParts = null,
-  btnMobileInsp = null,
-  btnCloseLeft = null,
-  btnCloseRight = null,
-  btnToggleLeftDock = null,
-  btnToggleRightDock = null,
-  btnReopenLeftDock = null,
-  btnReopenRightDock = null,
-  leftSectionNav = null,
-  leftSections = {},
-  onLayoutChange = null,
-  signal = null
-} = {}) {
-  const mediaQuery = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
-    ? window.matchMedia(`(max-width: ${WORKSHOP_MOBILE_BREAKPOINT_PX}px)`)
-    : null;
-
-  let leftSection = 'parts';
-  let leftCollapsed = false;
-  let rightCollapsed = false;
-
-  const sigOpt = signal ? { signal } : undefined;
-
-  function isMobileLayout() {
-    if (mediaQuery) return Boolean(mediaQuery.matches);
-    return typeof window !== 'undefined' ? window.innerWidth <= WORKSHOP_MOBILE_BREAKPOINT_PX : false;
+function normalizeRightTab(tab) {
+  switch (String(tab || '').toLowerCase()) {
+    case 'em': case 'view': return 'em';
+    case 'law-graph': case 'laws': return 'laws';
+    case 'labs': case 'scale-lab': return 'scale-lab';
+    case 'scale': return 'scale';
+    default: return 'inspector';
   }
+}
 
-  function getMobileDrawer() {
-    if (panelLeft?.classList?.contains('mobile-open')) return 'left';
-    if (panelRight?.classList?.contains('mobile-open')) return 'right';
-    return null;
-  }
-
-  function syncMobileBackdrop() {
-    const leftOpen = Boolean(panelLeft?.classList?.contains('mobile-open'));
-    const rightOpen = Boolean(panelRight?.classList?.contains('mobile-open'));
-    mobileBackdrop?.classList?.toggle('hidden', !leftOpen && !rightOpen);
-    btnMobileParts?.setAttribute('aria-expanded', leftOpen ? 'true' : 'false');
-    btnMobileInsp?.setAttribute('aria-expanded', rightOpen ? 'true' : 'false');
-  }
-
-  function syncDockCollapseDom() {
-    if (workspaceBody) {
-      if (leftCollapsed) workspaceBody.setAttribute('data-left-collapsed', '1');
-      else workspaceBody.removeAttribute('data-left-collapsed');
-      if (rightCollapsed) workspaceBody.setAttribute('data-right-collapsed', '1');
-      else workspaceBody.removeAttribute('data-right-collapsed');
-    }
-    if (btnToggleLeftDock) {
-      const open = !leftCollapsed;
-      btnToggleLeftDock.setAttribute('aria-pressed', open ? 'true' : 'false');
-      btnToggleLeftDock.setAttribute('aria-expanded', open ? 'true' : 'false');
-      btnToggleLeftDock.classList.toggle('active', open);
-      btnToggleLeftDock.title = leftCollapsed
-        ? 'Show Assembly & Materials Pane ([)'
-        : 'Hide Assembly & Materials Pane ([)';
-    }
-    if (btnToggleRightDock) {
-      const open = !rightCollapsed;
-      btnToggleRightDock.setAttribute('aria-pressed', open ? 'true' : 'false');
-      btnToggleRightDock.setAttribute('aria-expanded', open ? 'true' : 'false');
-      btnToggleRightDock.classList.toggle('active', open);
-      btnToggleRightDock.title = rightCollapsed
-        ? 'Show Physics, Scale & Observers Pane (])'
-        : 'Hide Physics, Scale & Observers Pane (])';
-    }
-    btnReopenLeftDock?.setAttribute('aria-hidden', leftCollapsed ? 'false' : 'true');
-    btnReopenRightDock?.setAttribute('aria-hidden', rightCollapsed ? 'false' : 'true');
-  }
-
-  function syncLeftSectionNavDom() {
-    if (panelLeft) {
-      panelLeft.setAttribute('data-mobile-section', leftSection);
-    }
-    if (leftSectionNav) {
-      for (const btn of leftSectionNav.querySelectorAll('button[data-left-nav]')) {
-        const key = normalizeLeftSection(btn.getAttribute('data-left-nav'));
-        const active = key === leftSection;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      }
-    }
-  }
-
-  function setLeftSection(sectionId, { scroll = true, openDetails = true } = {}) {
-    leftSection = normalizeLeftSection(sectionId);
-    syncLeftSectionNavDom();
-    const targetEl = leftSections?.[leftSection] || null;
-    if (targetEl) {
-      if (openDetails && targetEl.tagName === 'DETAILS' && !targetEl.open) {
-        targetEl.open = true;
-      }
-      if (scroll && typeof targetEl.scrollIntoView === 'function') {
-        if (isMobileLayout()) {
-          if (panelLeft) panelLeft.scrollTop = 0;
-        } else {
-          targetEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        }
-      }
-    }
-    return leftSection;
-  }
-
-  function closeMobileDrawers({ restoreFocus = true } = {}) {
-    const wasLeftOpen = Boolean(panelLeft?.classList?.contains('mobile-open'));
-    const wasRightOpen = Boolean(panelRight?.classList?.contains('mobile-open'));
-    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const leftHadFocus = Boolean(panelLeft && activeEl && panelLeft.contains(activeEl));
-    const rightHadFocus = Boolean(panelRight && activeEl && panelRight.contains(activeEl));
-    const activeIsBody = !activeEl || activeEl === document.body || activeEl === document.documentElement;
-    panelLeft?.classList?.remove('mobile-open');
-    panelRight?.classList?.remove('mobile-open');
-    syncMobileBackdrop();
-    if (restoreFocus && isMobileLayout() && (wasLeftOpen || wasRightOpen) && (leftHadFocus || rightHadFocus || activeIsBody)) {
-      if ((leftHadFocus || wasLeftOpen) && !rightHadFocus) {
-        btnMobileParts?.focus?.();
-      } else if (rightHadFocus || wasRightOpen) {
-        btnMobileInsp?.focus?.();
-      }
-    }
-  }
-
-  function setMobileDrawer(side, { focusClose = true, section = null } = {}) {
-    if (side === null || side === undefined || side === 'none' || side === '') {
-      closeMobileDrawers({ restoreFocus: focusClose });
-      return null;
-    }
-    if (side === 'left') {
-      if (section) setLeftSection(section, { scroll: false, openDetails: true });
-      if (!isMobileLayout()) {
-        if (leftCollapsed) setDockCollapsed('left', false);
-        return 'left';
-      }
-      panelRight?.classList?.remove('mobile-open');
-      panelLeft?.classList?.add('mobile-open');
-      syncMobileBackdrop();
-      if (focusClose) btnCloseLeft?.focus?.();
-      return 'left';
-    }
-    if (side === 'right') {
-      if (!isMobileLayout()) {
-        if (rightCollapsed) setDockCollapsed('right', false);
-        return 'right';
-      }
-      panelLeft?.classList?.remove('mobile-open');
-      panelRight?.classList?.add('mobile-open');
-      syncMobileBackdrop();
-      if (focusClose) btnCloseRight?.focus?.();
-      return 'right';
-    }
-    return getMobileDrawer();
-  }
-
-  function setDockCollapsed(side, collapsed, { restoreFocus = false } = {}) {
-    const next = Boolean(collapsed);
-    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const hadFocusInPanel = side === 'left'
-      ? Boolean(panelLeft && activeEl && panelLeft.contains(activeEl))
-      : Boolean(panelRight && activeEl && panelRight.contains(activeEl));
-    if (side === 'left') leftCollapsed = next;
-    else if (side === 'right') rightCollapsed = next;
-    else return;
-    syncDockCollapseDom();
-    if (restoreFocus && next && hadFocusInPanel && !isMobileLayout()) {
-      if (side === 'left') (btnReopenLeftDock || btnToggleLeftDock)?.focus?.();
-      else (btnReopenRightDock || btnToggleRightDock)?.focus?.();
-    }
-    if (typeof onLayoutChange === 'function') {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => onLayoutChange(getLayoutState()));
-      } else {
-        onLayoutChange(getLayoutState());
-      }
-    }
-  }
-
-  function toggleDockCollapsed(side) {
-    if (side === 'left') {
-      if (isMobileLayout()) {
-        if (getMobileDrawer() === 'left') closeMobileDrawers({ restoreFocus: true });
-        else setMobileDrawer('left');
-        return;
-      }
-      setDockCollapsed('left', !leftCollapsed);
-      return;
-    }
-    if (side === 'right') {
-      if (isMobileLayout()) {
-        if (getMobileDrawer() === 'right') closeMobileDrawers({ restoreFocus: true });
-        else setMobileDrawer('right');
-        return;
-      }
-      setDockCollapsed('right', !rightCollapsed);
-    }
-  }
+export function createWorkshopLayoutController({ workspaceBody, onLayoutChange, onShowLaws, signal }) {
+  const byId = id => document.getElementById(id);
+  const mediaQuery = window.matchMedia(`(max-width: ${WORKSHOP_MOBILE_BREAKPOINT_PX}px)`);
+  const isMobileLayout = () => mediaQuery.matches;
+  const panelLeft = byId('panel-left');
+  const panelRight = byId('panel-right');
+  const backdrop = byId('mobile-backdrop');
+  const splitButton = byId('btn-workshop-split');
+  const observerTabs = byId('right-dock-tabs');
+  const mobilePhysics = byId('btn-mobile-insp');
+  const tasks = [...workspaceBody.querySelectorAll('[data-task]')];
+  const expandButtons = workspaceBody.querySelectorAll('[data-expand-sheet]');
+  const titles = new Map(tasks.map(button => [button.dataset.task, button.dataset.title]));
+  const panes = workspaceBody.querySelectorAll('[data-pane]');
+  const leftScroll = byId('left-dock-scroll');
+  const rightScroll = byId('right-dock-scroll');
+  const scrollPositions = new Map();
+  let state = INITIAL_WORKSHOP_LAYOUT;
 
   function getLayoutState() {
     return {
+      ...state,
       isMobile: isMobileLayout(),
-      mobileDrawer: getMobileDrawer(),
-      leftSection,
-      leftCollapsed,
-      rightCollapsed
+      leftCollapsed: state.desktop !== 'left' && state.desktop !== 'split',
+      rightCollapsed: state.desktop !== 'right' && state.desktop !== 'split'
     };
   }
 
-  // Wire buttons
-  btnMobileParts?.addEventListener('click', () => {
-    if (getMobileDrawer() === 'left') closeMobileDrawers({ restoreFocus: true });
-    else setMobileDrawer('left', { focusClose: true });
-  }, sigOpt);
-  btnMobileInsp?.addEventListener('click', () => {
-    if (getMobileDrawer() === 'right') closeMobileDrawers({ restoreFocus: true });
-    else setMobileDrawer('right', { focusClose: true });
-  }, sigOpt);
-  btnCloseLeft?.addEventListener('click', () => {
-    if (isMobileLayout()) closeMobileDrawers({ restoreFocus: true });
-    else setDockCollapsed('left', true, { restoreFocus: true });
-  }, sigOpt);
-  btnCloseRight?.addEventListener('click', () => {
-    if (isMobileLayout()) closeMobileDrawers({ restoreFocus: true });
-    else setDockCollapsed('right', true, { restoreFocus: true });
-  }, sigOpt);
-  mobileBackdrop?.addEventListener('click', () => closeMobileDrawers({ restoreFocus: true }), sigOpt);
-  btnToggleLeftDock?.addEventListener('click', () => toggleDockCollapsed('left'), sigOpt);
-  btnToggleRightDock?.addEventListener('click', () => toggleDockCollapsed('right'), sigOpt);
-  btnReopenLeftDock?.addEventListener('click', () => {
-    const hadFocus = typeof document !== 'undefined' && document.activeElement === btnReopenLeftDock;
-    setDockCollapsed('left', false);
-    if (hadFocus) (btnCloseLeft || btnToggleLeftDock)?.focus?.();
-  }, sigOpt);
-  btnReopenRightDock?.addEventListener('click', () => {
-    const hadFocus = typeof document !== 'undefined' && document.activeElement === btnReopenRightDock;
-    setDockCollapsed('right', false);
-    if (hadFocus) (btnCloseRight || btnToggleRightDock)?.focus?.();
-  }, sigOpt);
-
-  leftSectionNav?.addEventListener('click', (ev) => {
-    const btn = ev.target?.closest?.('button[data-left-nav]');
-    if (!btn) return;
-    setLeftSection(btn.getAttribute('data-left-nav'), { scroll: true, openDetails: true });
-  }, sigOpt);
-
-  const onBreakpointChange = () => {
-    if (!isMobileLayout()) closeMobileDrawers({ restoreFocus: false });
-    syncDockCollapseDom();
-    onLayoutChange?.(getLayoutState());
-  };
-  if (mediaQuery && typeof mediaQuery.addEventListener === 'function') {
-    mediaQuery.addEventListener('change', onBreakpointChange, sigOpt);
+  function taskTrigger(side) {
+    const key = side === 'left' ? state.leftSection : state.rightTab;
+    if (side === 'right' && isMobileLayout() && key !== 'scale-lab') return mobilePhysics;
+    return tasks.find(button => button.dataset.task === key);
   }
 
-  syncLeftSectionNavDom();
-  syncDockCollapseDom();
-  syncMobileBackdrop();
+  function syncLayout(prev) {
+    const mobile = isMobileLayout();
+    const view = mobile ? state.mobileDrawer : state.desktop;
+    const left = view === 'left' || view === 'split';
+    const right = view === 'right' || view === 'split';
+    const leftTask = state.leftSection;
+    const rightTask = state.rightTab;
+    workspaceBody.dataset.layout = view || 'canvas';
+    workspaceBody.toggleAttribute('data-expanded', mobile && state.expanded);
+    panelLeft.hidden = !left;
+    panelRight.hidden = !right;
+    panelLeft.classList.toggle('mobile-open', mobile && left);
+    panelRight.classList.toggle('mobile-open', mobile && right);
+    backdrop.hidden = !mobile || !view;
+    workspaceBody.querySelector('.viewport').inert = mobile && Boolean(view);
+    byId('mobile-observers').hidden = rightTask === 'scale-lab';
+    byId('left-title').textContent = titles.get(leftTask);
+    byId('right-title').textContent = titles.get(rightTask);
+    for (const pane of panes) {
+      pane.hidden = pane.dataset.pane !== leftTask && pane.dataset.pane !== rightTask;
+    }
+    for (const button of tasks) {
+      const key = button.dataset.task;
+      const active = (left && key === leftTask) || (right && key === rightTask);
+      button.setAttribute('aria-expanded', String(active));
+    }
+    mobilePhysics.setAttribute('aria-expanded', String(right && rightTask !== 'scale-lab'));
+    splitButton.setAttribute('aria-pressed', String(view === 'split'));
+    splitButton.title = view === 'split' ? 'Return to one inspector' : 'Show both inspectors ([ and ] toggle each)';
+    for (const button of expandButtons) {
+      button.setAttribute('aria-label', state.expanded ? 'Reduce sheet' : 'Expand sheet');
+      button.setAttribute('aria-expanded', String(state.expanded));
+    }
+    if (left && (prev.leftSection !== leftTask || !prev.leftVisible)) {
+      leftScroll.scrollTop = scrollPositions.get(leftTask) || 0;
+    }
+    if (right && (prev.rightTab !== rightTask || !prev.rightVisible)) {
+      rightScroll.scrollTop = scrollPositions.get(rightTask) || 0;
+      if (rightTask === 'laws') onShowLaws();
+    }
+  }
+
+  function dispatch(action) {
+    const prev = { ...state, leftVisible: !panelLeft.hidden, rightVisible: !panelRight.hidden };
+    if (prev.leftVisible) scrollPositions.set(state.leftSection, leftScroll.scrollTop);
+    if (prev.rightVisible) scrollPositions.set(state.rightTab, rightScroll.scrollTop);
+    state = resolveWorkshopLayout(state, { ...action, mobile: isMobileLayout() });
+    syncLayout(prev);
+    if (prev.desktop !== state.desktop) onLayoutChange?.();
+  }
+
+  function visit(side, task, { toggle = false, focusClose = false } = {}) {
+    dispatch({ type: 'visit', side, task, toggle });
+    if (focusClose && state.mobileDrawer) byId('btn-close-' + side).focus({ preventScroll: true });
+  }
+
+  function setLeftSection(section, options) {
+    const task = normalizeLeftSection(section);
+    visit('left', task, options);
+    return task;
+  }
+
+  function setRightDockTab(tab, options) {
+    const task = normalizeRightTab(tab);
+    visit('right', task, options);
+    return task;
+  }
+
+  function closeMobileDrawers({ restoreFocus = true } = {}) {
+    const side = state.mobileDrawer;
+    if (!side) return;
+    dispatch({ type: 'dismiss' });
+    if (restoreFocus) taskTrigger(side)?.focus({ preventScroll: true });
+  }
+
+  function setMobileDrawer(side, { section, focusClose = true } = {}) {
+    if (side === 'left') visit(side, section ? normalizeLeftSection(section) : state.leftSection, { focusClose });
+    else if (side === 'right') visit(side, state.rightTab, { focusClose });
+    else closeMobileDrawers({ restoreFocus: focusClose });
+    return side === 'left' || side === 'right' ? side : null;
+  }
+
+  function setDockCollapsed(side, collapsed, { restoreFocus = false } = {}) {
+    if (side !== 'left' && side !== 'right') return;
+    dispatch({ type: 'collapse', side, collapsed });
+    if (restoreFocus && collapsed) taskTrigger(side)?.focus({ preventScroll: true });
+  }
+
+  function toggleDockCollapsed(side) {
+    const open = isMobileLayout() ? state.mobileDrawer === side : state.desktop === side || state.desktop === 'split';
+    const panel = side === 'left' ? panelLeft : panelRight;
+    const hadFocus = Boolean(open && panel?.contains(document.activeElement));
+    return setDockCollapsed(side, open, { restoreFocus: hadFocus });
+  }
+
+  function onBreakpointChange() {
+    // Use the actual observer buttons in the sheet, keeping shortcuts and badges in sync.
+    const holder = byId(isMobileLayout() ? 'mobile-observers' : 'rail-observers');
+    holder.append(observerTabs);
+    dispatch({ type: 'dismiss' });
+  }
+
+  workspaceBody.addEventListener('click', event => {
+    const button = event.target.closest('[data-task]');
+    if (!button) return;
+    const task = button.dataset.task;
+    const toggle = !isMobileLayout() || !observerTabs.contains(button);
+    const side = WORKSHOP_LEFT_SECTIONS.includes(task) ? 'left' : 'right';
+    visit(side, task, { toggle, focusClose: isMobileLayout() && toggle });
+  }, { signal });
+  byId('btn-close-left').addEventListener('click', () => setDockCollapsed('left', true, { restoreFocus: true }), { signal });
+  byId('btn-close-right').addEventListener('click', () => setDockCollapsed('right', true, { restoreFocus: true }), { signal });
+  for (const button of expandButtons) {
+    button.addEventListener('click', () => dispatch({ type: 'expand' }), { signal });
+  }
+  mobilePhysics.addEventListener('click', () => {
+    if (state.mobileDrawer === 'right' && state.rightTab !== 'scale-lab') closeMobileDrawers();
+    else setRightDockTab(state.rightTab === 'scale-lab' ? 'inspector' : state.rightTab, { focusClose: true });
+  }, { signal });
+  splitButton.addEventListener('click', () => {
+    dispatch({ type: 'split', side: panelRight.dataset.mode === 'simulate' ? 'right' : 'left' });
+  }, { signal });
+  backdrop.addEventListener('click', () => closeMobileDrawers(), { signal });
+  mediaQuery.addEventListener('change', onBreakpointChange, { signal });
+  onBreakpointChange();
 
   return {
     isMobileLayout,
-    getMobileDrawer,
+    getMobileDrawer: () => state.mobileDrawer,
     setMobileDrawer,
     closeMobileDrawers,
-    syncMobileBackdrop,
     setLeftSection,
-    getLeftSection: () => leftSection,
+    getLeftSection: () => state.leftSection,
+    setRightDockTab,
+    getRightDockTab: () => state.rightTab,
+    setMode: mode => dispatch({ type: 'mode', mode }),
     setDockCollapsed,
     toggleDockCollapsed,
     getLayoutState

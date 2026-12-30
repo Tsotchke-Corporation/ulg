@@ -60,6 +60,8 @@ export {
 export function mountEmSpectrumSensorWidget(container, {
   initialState = null,
   showGain = true,
+  lightSwitchesOnly = false,
+  bandEditor = null,
   tipText = '',
   idPrefix = 'ulg-em',
   onChange = null,
@@ -143,6 +145,7 @@ export function mountEmSpectrumSensorWidget(container, {
     ticksEl.appendChild(mk('span', isVis ? { class: 'ulg-em-tick-vis' } : null, txt));
   }
   root.appendChild(ticksEl);
+  if (bandEditor) root.appendChild(bandEditor);
 
   const secLbl = mk('div', { class: 'ulg-em-section-label' }, 'Spectral Band Presets');
   root.appendChild(secLbl);
@@ -277,7 +280,7 @@ export function mountEmSpectrumSensorWidget(container, {
       'aria-label': 'Lab Room Illumination'
     });
     rlButtons = new Map();
-    for (const [isOut, bLabel, bTitle] of [
+    for (const [isOut, bLabel, bTitle] of lightSwitchesOnly ? [] : [
       [false, 'Room On', 'Keep overhead lab lighting on'],
       [true, 'Darkroom', 'Turn out overhead lab lights so only live emissions glow']
     ]) {
@@ -302,7 +305,8 @@ export function mountEmSpectrumSensorWidget(container, {
       { class: 'ulg-em-fl-legend', id: `${idPrefix}-lights-out-legend` },
       roomLights.hint || 'Turns off overhead lab lighting so only real thermal, plasma, Cherenkov & EM emissions glow'
     );
-    rlRow.append(rlLabel, rlModes);
+    rlRow.appendChild(rlLabel);
+    if (!lightSwitchesOnly) rlRow.appendChild(rlModes);
     rlBox.append(rlRow, rlLegendEl);
     root.appendChild(rlBox);
   }
@@ -330,7 +334,7 @@ export function mountEmSpectrumSensorWidget(container, {
       'aria-label': 'Blackbody Point Lights'
     });
     bbButtons = new Map();
-    for (const [isOn, bLabel, bTitle] of [
+    for (const [isOn, bLabel, bTitle] of lightSwitchesOnly ? [] : [
       [true, 'On', 'Glowing bodies & fireballs cast Planck spectral point lights'],
       [false, 'Off', 'Disable point lights cast by blackbody radiation']
     ]) {
@@ -355,7 +359,8 @@ export function mountEmSpectrumSensorWidget(container, {
       { class: 'ulg-em-fl-legend', id: `${idPrefix}-bb-lights-legend` },
       blackbodyLights.hint || 'Glowing objects & fireballs cast Planck spectral point lights matching their emission temperature'
     );
-    bbRow.append(bbLabel, bbModes);
+    bbRow.appendChild(bbLabel);
+    if (!lightSwitchesOnly) bbRow.appendChild(bbModes);
     bbBox.append(bbRow, bbLegendEl);
     root.appendChild(bbBox);
   }
@@ -372,6 +377,8 @@ export function mountEmSpectrumSensorWidget(container, {
     const pMax = Math.max(0, Math.min(1, (state.log10LambdaMax - EM_LOG10_MIN) / EM_LOG10_SPAN)) * 100;
     caretMinEl.style.left = `${pMin.toFixed(2)}%`;
     caretMaxEl.style.left = `${pMax.toFixed(2)}%`;
+    caretMinEl.setAttribute('aria-valuetext', formatEmWavelengthShort(state.log10LambdaMin));
+    caretMaxEl.setAttribute('aria-valuetext', formatEmWavelengthShort(state.log10LambdaMax));
     caretMinEl.setAttribute('aria-valuenow', state.log10LambdaMin.toFixed(2));
     caretMaxEl.setAttribute('aria-valuenow', state.log10LambdaMax.toFixed(2));
     windowEl.style.left = `${pMin.toFixed(2)}%`;

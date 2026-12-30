@@ -1839,3 +1839,19 @@ invariants:
       name: "resolveWorkshopLayout"
     decision:
       path: "src/demos/workshopLayoutController.js"
+  - id: workshop-inspector-precise-component-edits
+    kind: authority
+    severity: high
+    incident: "Committing an inspector field reparsed rounded values for every other field, losing small scales and overwriting unrelated components of a multi-selection. Carry only the edited field through the canonical primitive normalizer, preserving untouched coordinates and the selection on invalid input."
+    config:
+      name: "editWorkshopSelection"
+    decision:
+      path: "src/demos/workshopInspectorEdit.js"
+  - id: workshop-em-field-lines-temporal-stability-and-aa-ribbon
+    kind: authority
+    severity: high
+    incident: "EM field line overlays flickered heavily during simulation and when paused due to raw single-voxel EM field snaps, 1 px aliased line-list sub-pixel dropout, wall-clock performance.now brightness pulsing, un-hysteresis seed bounds, and coarse base_step_len overriding fine Schroeder levels. Filter display EM buffers via GPU EMA em_fl_smooth_field, lock seed bounds with hysteresis, drive phase from simulation time, clamp step length to local Schroeder spacing, and render anti-aliased screen-space ribbons via emFieldLineRibbonPipe."
+    config:
+      name: "createWorkshopRendererWebGpu"
+    decision:
+      path: "src/demos/ulgWorkshopRenderer.js"

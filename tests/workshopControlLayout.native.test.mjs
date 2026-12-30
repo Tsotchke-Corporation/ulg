@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { chooseWorkshopOption, showWorkshopTask } from './workshopUiHelpers.mjs';
 
 const RUN_NATIVE = process.env.ULG_RUN_NATIVE_WEBGPU === '1';
 const BASE_URL = process.env.ULG_WORKSHOP_BASE_URL || 'https://127.0.0.1:5173/';
@@ -52,27 +53,33 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
     await page.waitForTimeout(250);
 
-    // 1. Visibility-On-Load Canary (every critical selector tested across Workshop native suites)
-    const onLoadSelectors = [
-      '#sel-preset', '#btn-load-preset', '#btn-empty-canvas',
-      '#scale-regime-bar button[data-scale-m="1e-15"]', '#chk-scale-auto-lab',
-      '#btn-open-add-mat-selector', '#sel-add-mat', '#sel-add-isotope',
-      '#shape-palette button[data-add-shape="Sphere"]', '#sel-wings-prim', '#btn-add-wings-prim',
-      '#parts-list .list-item[data-part-idx="0"]', '#btn-weld-selected', '#btn-copy-part',
-      '#inp-tpl-name', '#btn-save-tpl',
-      '#inp-part-name', '#sel-part-mat', '#sel-part-isotope', '#inp-sx',
-      '#tab-btn-em', '#btn-open-law-graph', '#btn-tool-box-select',
-      '#btn-close-left', '#btn-close-right',
-      '#btn-toggle-left-dock', '#btn-toggle-right-dock'
-    ];
-    for (const sel of onLoadSelectors) {
-      const vis = await page.locator(sel).first().isVisible();
-      assert.equal(vis, true, `On-load visibility canary failed for ${sel} at 1280x800`);
+    // 1. Exercise each visible control from its primary task, including the
+    // picker buttons replacing catalog selects and the three property groups.
+    assert.equal(await page.locator('[data-pane]:visible').count(), 1);
+    assert.equal(await page.locator('#sec-parts-inspector').isVisible(), true);
+    for (const [task, selectors] of Object.entries({
+      parts: ['#parts-list .list-item[data-part-idx="0"]', '#btn-weld-selected', '#btn-copy-part',
+        '#inp-part-name', '#pick-part-mat', '#pick-part-isotope', '#btn-close-left', '#btn-tool-box-select'],
+      create: ['#btn-open-add-mat-selector', '#pick-add-mat', '#pick-add-isotope',
+        '#shape-palette button[data-add-shape="Sphere"]', '#sel-wings-prim', '#btn-add-wings-prim'],
+      library: ['#pick-preset', '#btn-load-preset', '#btn-empty-canvas', '#inp-tpl-name', '#btn-save-tpl'],
+      scale: ['#scale-regime-bar button[data-scale-m="1e-15"]', '#chk-scale-auto-lab'],
+      inspector: ['#tab-btn-em', '#btn-open-law-graph', '#btn-close-right', '#btn-workshop-split']
+    })) {
+      await showWorkshopTask(page, task);
+      for (const sel of selectors) {
+        assert.equal(await page.locator(sel).first().isVisible(), true, 'Missing control in ' + task + ': ' + sel);
+      }
+      if (task === 'parts') {
+        await page.click('[data-inspect="geometry"]');
+        assert.equal(await page.locator('#inp-sx').isVisible(), true);
+        await page.click('[data-inspect="material"]');
+      }
     }
     assert.equal(await page.locator('#btn-theme-toggle').count(), 0, '#btn-theme-toggle must be removed');
     assert.equal(await page.locator('#btn-workshop-xr').isVisible(), false, '#btn-workshop-xr must stay hidden when WebXR is not detected');
-    assert.equal(await page.locator('#btn-reopen-left-dock').isVisible(), false, 'Left reopen tab must stay hidden while pane is open');
-    assert.equal(await page.locator('#btn-reopen-right-dock').isVisible(), false, 'Right reopen tab must stay hidden while pane is open');
+    assert.equal(await page.locator('#left-nav-parts').getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#tab-btn-inspector').getAttribute('aria-expanded'), 'true');
 
     // 2. Unified grouping + Material Brush live preview + Match / Apply sync
     const groupingCheck = await page.evaluate(() => {
@@ -124,22 +131,28 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
       autoLabChecked: false
     });
 
-    await page.selectOption('#sel-add-mat', 'Ti');
+    await chooseWorkshopOption(page, '#sel-add-mat', 'Ti');
     const brushPreview = await page.locator('#add-mat-physics-readout').textContent();
     assert.ok(brushPreview && brushPreview.includes('ρ='), `Brush live preview missing density readout: ${brushPreview}`);
 
+    await showWorkshopTask(page, 'parts');
     await page.click('#parts-list .list-item[data-part-idx="0"]');
     const origMat = await page.evaluate(() => window.__ulgWorkshop.getAssembly().parts[0].material);
+    await showWorkshopTask(page, 'create');
     await page.click('#btn-brush-apply-sel');
     const afterApplyMat = await page.evaluate(() => window.__ulgWorkshop.getAssembly().parts[0].material);
     assert.equal(afterApplyMat, 'Ti', 'Brush Apply to Selected must assign Ti to selected part');
 
-    await page.selectOption('#sel-part-mat', origMat);
+    await chooseWorkshopOption(page, '#sel-part-mat', origMat);
+    await showWorkshopTask(page, 'create');
     await page.click('#btn-brush-match-sel');
     const matchedBrushMat = await page.locator('#sel-add-mat').inputValue();
     assert.equal(matchedBrushMat, origMat, 'Brush Match Selected must copy selected part material into brush');
 
-    // 3. Desktop Pane Dismiss (`×` buttons), Edge Restore Tabs, Header Toggles, `[` / `]` Shortcuts & Non-Empty Render
+    // 3. Split, independent dismissals, rail restore, bracket shortcuts and GPU render
+    await showWorkshopTask(page, 'parts');
+    await page.click('#btn-workshop-split');
+    assert.equal(await page.locator('#btn-workshop-split').getAttribute('aria-pressed'), 'true');
     const wBoth = await page.evaluate(() => document.getElementById('ws-canvas').getBoundingClientRect().width);
     await page.click('#btn-close-left');
     await page.waitForTimeout(100);
@@ -153,8 +166,8 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
       return {
         canvasW: cRect.width,
         leftDisplay: getComputedStyle(document.getElementById('panel-left')).display,
-        reopenVis: getComputedStyle(document.getElementById('btn-reopen-left-dock')).display !== 'none',
-        reopenRect: rectOf(document.getElementById('btn-reopen-left-dock')),
+        reopenVis: getComputedStyle(document.getElementById('left-nav-parts')).display !== 'none',
+        reopenRect: rectOf(document.getElementById('left-nav-parts')),
         hudRect: rectOf(document.querySelector('.hud-stack')),
         wingsRect: rectOf(document.getElementById('wings-toolbar')),
         clickThrough: document.elementFromPoint(cRect.left + 20, cRect.top + 20) === document.getElementById('ws-canvas')
@@ -162,7 +175,7 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
     });
     assert.ok(leftDismissProbe.canvasW > wBoth + 200, `Dismissing left pane via × must widen canvas (${wBoth} -> ${leftDismissProbe.canvasW})`);
     assert.equal(leftDismissProbe.leftDisplay, 'none', '#panel-left must hide when dismissed on desktop');
-    assert.equal(leftDismissProbe.reopenVis, true, '#btn-reopen-left-dock must appear when left pane is dismissed on desktop');
+    assert.equal(leftDismissProbe.reopenVis, true, '#left-nav-parts must appear when left pane is dismissed on desktop');
     assert.equal(leftDismissProbe.clickThrough, true, 'Top-left (20,20) must remain click-through with left pane dismissed');
     assert.equal(rectsOverlap(leftDismissProbe.reopenRect, leftDismissProbe.hudRect, 1), false, 'Left reopen tab overlaps .hud-stack');
     assert.equal(rectsOverlap(leftDismissProbe.reopenRect, leftDismissProbe.wingsRect, 1), false, 'Left reopen tab overlaps #wings-toolbar');
@@ -178,8 +191,8 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
       return {
         canvasW: document.getElementById('ws-canvas').getBoundingClientRect().width,
         rightDisplay: getComputedStyle(document.getElementById('panel-right')).display,
-        reopenVis: getComputedStyle(document.getElementById('btn-reopen-right-dock')).display !== 'none',
-        reopenRect: rectOf(document.getElementById('btn-reopen-right-dock')),
+        reopenVis: getComputedStyle(document.getElementById('tab-btn-inspector')).display !== 'none',
+        reopenRect: rectOf(document.getElementById('tab-btn-inspector')),
         hudRect: rectOf(document.querySelector('.hud-stack')),
         zoomRect: rectOf(document.querySelector('.cam-zoom-pad')),
         wingsRect: rectOf(document.getElementById('wings-toolbar'))
@@ -187,36 +200,24 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
     });
     assert.ok(rightDismissProbe.canvasW > leftDismissProbe.canvasW + 200, `Dismissing right pane via × must maximize canvas (${leftDismissProbe.canvasW} -> ${rightDismissProbe.canvasW})`);
     assert.equal(rightDismissProbe.rightDisplay, 'none', '#panel-right must hide when dismissed on desktop');
-    assert.equal(rightDismissProbe.reopenVis, true, '#btn-reopen-right-dock must appear when right pane is dismissed on desktop');
+    assert.equal(rightDismissProbe.reopenVis, true, '#tab-btn-inspector must appear when right pane is dismissed on desktop');
     assert.equal(rectsOverlap(rightDismissProbe.reopenRect, rightDismissProbe.hudRect, 1), false, 'Right reopen tab overlaps .hud-stack');
     assert.equal(rectsOverlap(rightDismissProbe.reopenRect, rightDismissProbe.zoomRect, 1), false, 'Right reopen tab overlaps .cam-zoom-pad');
     assert.equal(rectsOverlap(rightDismissProbe.reopenRect, rightDismissProbe.wingsRect, 1), false, 'Right reopen tab overlaps #wings-toolbar');
     const collapsedPngLen = await page.evaluate(() => window.__ulgWorkshop.capturePng().length);
     assert.ok(collapsedPngLen > 20_000, `Maximized canvas must render cleanly (len=${collapsedPngLen})`);
 
-    // Restore via edge tabs
-    await page.click('#btn-reopen-left-dock');
-    await page.click('#btn-reopen-right-dock');
-    await page.waitForTimeout(100);
-    assert.equal(await page.locator('#btn-reopen-left-dock').isVisible(), false, 'Left reopen tab must hide after restore');
-    assert.equal(await page.locator('#btn-reopen-right-dock').isVisible(), false, 'Right reopen tab must hide after restore');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'tab-btn-inspector');
+    await page.click('#left-nav-parts');
+    await page.click('#btn-workshop-split');
     assert.equal(await page.evaluate(() => window.__ulgWorkshop.getLayoutState().leftCollapsed), false);
     assert.equal(await page.evaluate(() => window.__ulgWorkshop.getLayoutState().rightCollapsed), false);
-
-    // Header toggles + consistent ARIA state
-    await page.click('#btn-toggle-left-dock');
-    await page.click('#btn-toggle-right-dock');
-    await page.waitForTimeout(80);
-    const ariaAfterHide = await page.evaluate(() => ({
-      leftExp: document.getElementById('btn-toggle-left-dock').getAttribute('aria-expanded'),
-      leftPre: document.getElementById('btn-toggle-left-dock').getAttribute('aria-pressed'),
-      rightExp: document.getElementById('btn-toggle-right-dock').getAttribute('aria-expanded'),
-      rightPre: document.getElementById('btn-toggle-right-dock').getAttribute('aria-pressed')
-    }));
-    assert.deepEqual(ariaAfterHide, { leftExp: 'false', leftPre: 'false', rightExp: 'false', rightPre: 'false' });
-    await page.click('#btn-toggle-left-dock');
-    await page.click('#btn-toggle-right-dock');
-    await page.waitForTimeout(80);
+    await page.click('#left-nav-parts');
+    await page.click('#tab-btn-inspector');
+    assert.equal(await page.locator('#left-nav-parts').getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#tab-btn-inspector').getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#btn-workshop-split').getAttribute('aria-pressed'), 'false');
+    await page.click('#btn-workshop-split');
 
     // `[` and `]` keyboard shortcuts (when viewport/body has focus, not a form button/input)
     await page.evaluate(() => document.activeElement?.blur?.());
@@ -275,7 +276,7 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
             parts: rectOf(document.getElementById('parts-list')),
             inspector: rectOf(document.getElementById('card-inspector')),
             modeTabsRight: document.querySelector('.mode-tabs')?.getBoundingClientRect().right || 0,
-            hdrLeftRight: document.querySelector('.hdr-left')?.getBoundingClientRect().right || 0
+            hdrActionsRight: document.querySelector('.hdr-actions')?.getBoundingClientRect().right || 0
           };
         });
         const tag = `${vp.width}x${vp.height} ${targetMode}`;
@@ -283,7 +284,7 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
         assert.ok(probe.maxBtnRight <= vp.width + 2, `[${tag}] header button clipped: ${probe.maxBtnRight} > ${vp.width}`);
         assert.equal(probe.canvasClickThrough, true, `[${tag}] top-left (20,20) of #ws-canvas must remain click-through`);
         if (vp.width <= 340) {
-          assert.ok(probe.modeTabsRight <= probe.hdrLeftRight + 2, `[${tag}] mode-tabs clipped past .hdr-left`);
+          assert.ok(probe.modeTabsRight <= probe.hdrActionsRight + 2, `[${tag}] mode-tabs clipped past .hdr-actions`);
         }
         const activeBar = targetMode === 'build' ? probe.wingsBar : probe.simBar;
         assert.ok(activeBar && activeBar.height > 20, `[${tag}] active bottom toolbar missing`);
@@ -306,7 +307,7 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
       if (vp.width === 1440 && vp.height === 900) {
         await page.evaluate(() => {
           window.__ulgWorkshop.setMode('build');
-          document.getElementById('panel-left').scrollTop = 0;
+          document.getElementById('left-dock-scroll').scrollTop = 0;
           const rs = document.getElementById('right-dock-scroll');
           if (rs) rs.scrollTop = 0;
         });
@@ -322,14 +323,13 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
         await page.evaluate(() => window.__ulgWorkshop.setTheme('section9'));
         await page.waitForTimeout(150);
         await saveShot('desktop-1440x900-dismissed-dark');
-        await page.click('#btn-reopen-left-dock');
-        await page.click('#btn-reopen-right-dock');
+        await page.click('#btn-workshop-split');
         await page.waitForTimeout(120);
       }
       if (vp.width === 2560 && vp.height === 1440) {
         await page.evaluate(() => {
           window.__ulgWorkshop.setMode('build');
-          document.getElementById('panel-left').scrollTop = 0;
+          document.getElementById('left-dock-scroll').scrollTop = 0;
           const rs = document.getElementById('right-dock-scroll');
           if (rs) rs.scrollTop = 0;
         });
@@ -350,7 +350,7 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
     await saveShot('mobile-390x844-build-dark');
 
     // Open Left drawer and switch clean sections (`parts` -> `create` -> `library`)
-    await page.click('#btn-mobile-parts');
+    await page.click('#left-nav-parts');
     await page.waitForTimeout(120);
     await saveShot('mobile-390x844-drawer-parts-dark');
     await page.click('#left-nav-create');
@@ -372,22 +372,26 @@ test('ULG Workshop unified control layout: visibility canary, grouping, brush sy
     assert.deepEqual(afterHudEm, { rightOpen: true, tab: 'em' });
     await page.click('#btn-close-right');
 
-    // Header Labs button toggles ON (opening mobile right drawer!) then cleanly toggles OFF on second click!
+    // The Labs sheet exposes a single reversible start/stop action.
+    await page.click('#tab-btn-scale-lab');
     await page.click('#btn-workshop-labs');
     await page.waitForFunction(() => window.__ulgWorkshop.getScaleLabState().active === true, null, { timeout: 25_000 });
     await page.waitForTimeout(150);
     assert.equal(await page.evaluate(() => document.getElementById('panel-right')?.classList.contains('mobile-open')), true);
     await page.click('#btn-close-right');
+    await page.click('#tab-btn-scale-lab');
     await page.click('#btn-workshop-labs');
     await page.waitForTimeout(150);
+    await page.click('#btn-close-right');
     assert.equal(await page.evaluate(() => window.__ulgWorkshop.getScaleLabState().active), false, 'Second click on #btn-workshop-labs must cleanly toggle Labs OFF');
 
     // Simulate mode mobile check + Paper Light theme + reopen tabs stay hidden on mobile!
     await page.evaluate(() => window.__ulgWorkshop.setMode('simulate'));
     await page.waitForTimeout(150);
     assert.equal(await page.locator('#sim-tool-bar [data-tool="heat"]').isVisible(), true, 'Torch tool must be directly visible in Simulate viewport bar on mobile');
-    assert.equal(await page.locator('#btn-reopen-left-dock').isVisible(), false, 'Left edge reopen tab must stay hidden on mobile');
-    assert.equal(await page.locator('#btn-reopen-right-dock').isVisible(), false, 'Right edge reopen tab must stay hidden on mobile');
+    assert.equal(await page.locator('#left-nav-parts').isVisible(), true, 'Parts always reachable on phone');
+    assert.equal(await page.locator('#btn-mobile-insp').isVisible(), true, 'Physics always reachable on phone');
+    assert.equal(await page.locator('#btn-workshop-split').isVisible(), false, 'Split is desktop only');
     await saveShot('mobile-390x844-sim-dark');
     await page.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
     await page.waitForTimeout(150);

@@ -427,6 +427,69 @@ test('ULG Workshop Emergent EM/MHD -> Fusion: live Vulkan proofs across cold-sta
       return { pngOffLen: pngOff.length, pngOnLen: pngOn.length, changed: pngOn !== pngOff };
     });
     assert.ok(icfFlCheck.pngOnLen > 2000 && icfFlCheck.changed, 'Capsule-scale ICF MHD field lines must render visibly from live GPU hydroGridBuf');
+
+    // 7B. Anti-flicker verification: paused 0-step stability (no wall-clock strobe) & live 1-step smooth EMA + AA ribbon!
+    const flickerCheck = await page.evaluate(async () => {
+      async function toRgba(url) {
+        const img = new Image(); img.src = url;
+        await new Promise((r, j) => { img.onload = r; img.onerror = j; });
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, c.width, c.height).data;
+      }
+      function meanDiff(a, b) {
+        let sum = 0;
+        for (let k = 0; k < a.length; k += 4) {
+          sum += (Math.abs(a[k] - b[k]) + Math.abs(a[k + 1] - b[k + 1]) + Math.abs(a[k + 2] - b[k + 2])) / 3;
+        }
+        return sum / (a.length / 4);
+      }
+      function pauseSim() {
+        const btn = document.getElementById('btn-sim-play');
+        if (window.__ulgWorkshop.isPlaying?.() && btn) btn.click();
+      }
+      window.__ulgWorkshop.loadPreset('fission-reactor-turbine');
+      window.__ulgWorkshop.setMode('simulate');
+      pauseSim();
+      window.__ulgWorkshop.setEmFieldLinesState({ enabled: true, mode: 'b' });
+      await window.__ulgWorkshop.stepOnce(15);
+      const fisAUrl = window.__ulgWorkshop.capturePng();
+      await new Promise((r) => setTimeout(r, 700));
+      const fisBUrl = window.__ulgWorkshop.capturePng();
+      await window.__ulgWorkshop.stepOnce(1);
+      const fisStepUrl = window.__ulgWorkshop.capturePng();
+
+      window.__ulgWorkshop.loadPreset('electric-motor-cart');
+      window.__ulgWorkshop.setMode('simulate');
+      pauseSim();
+      window.__ulgWorkshop.setEmFieldLinesState({ enabled: true, mode: 'b' });
+      await window.__ulgWorkshop.stepOnce(20);
+      const cartAUrl = window.__ulgWorkshop.capturePng();
+      await new Promise((r) => setTimeout(r, 250));
+      const cartBUrl = window.__ulgWorkshop.capturePng();
+      await window.__ulgWorkshop.stepOnce(1);
+      const cart1Url = window.__ulgWorkshop.capturePng();
+      window.__ulgWorkshop.setEmFieldLinesState({ enabled: false, mode: 'b' });
+      const cartOffUrl = window.__ulgWorkshop.capturePng();
+
+      const [fisA, fisB, fisStep, cartA, cartB, cart1, cartOff] = await Promise.all([
+        fisAUrl, fisBUrl, fisStepUrl, cartAUrl, cartBUrl, cart1Url, cartOffUrl
+      ].map(toRgba));
+      return {
+        fissionPausedDiff: Number(meanDiff(fisA, fisB).toFixed(4)),
+        fissionStepDiff: Number(meanDiff(fisB, fisStep).toFixed(4)),
+        cartPausedDiff: Number(meanDiff(cartA, cartB).toFixed(4)),
+        cartStepDiff: Number(meanDiff(cartB, cart1).toFixed(4)),
+        cartVisibleDiff: Number(meanDiff(cart1, cartOff).toFixed(4))
+      };
+    });
+    console.log('EM_FL_ANTI_FLICKER=' + JSON.stringify(flickerCheck));
+    assert.ok(flickerCheck.fissionPausedDiff < 0.25, `Paused fission EM field lines must not strobe/flicker (got ${flickerCheck.fissionPausedDiff} RGB)`);
+    assert.ok(flickerCheck.fissionStepDiff < 2.0, `Live 1-step fission EM field lines must remain smooth (got ${flickerCheck.fissionStepDiff} RGB)`);
+    assert.ok(flickerCheck.cartPausedDiff < 0.25, `Paused cart EM field lines must not drift/flicker (got ${flickerCheck.cartPausedDiff} RGB)`);
+    assert.ok(flickerCheck.cartVisibleDiff > 1.0, `EM field lines must stay visibly rendered (got ${flickerCheck.cartVisibleDiff} RGB)`);
+    assert.ok(flickerCheck.cartStepDiff < 6.0, `Live 1-step EM field lines must remain smooth without voxel-snap flicker (got ${flickerCheck.cartStepDiff} RGB)`);
+
     assert.equal(pageErrors.length, 0, `Page errors after EM field lines toggle: ${pageErrors.join('; ')}`);
     assert.equal(consoleErrors.length, 0, `Console errors after EM field lines toggle: ${consoleErrors.join('; ')}`);
   } finally {

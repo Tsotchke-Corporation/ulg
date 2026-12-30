@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
+import { chooseWorkshopOption, showWorkshopTask } from './workshopUiHelpers.mjs';
 
 const RUN_NATIVE = process.env.ULG_RUN_NATIVE_WEBGPU === '1';
 const SHOT_DIR = process.env.ULG_SELECTOR_SHOT_DIR || '';
@@ -75,6 +76,7 @@ test('Reusable Periodic Table + Compounds/Molecules + Custom Add + Nanoscale Pol
     });
 
     // Open single reusable Material/Polytope selector via Workshop button
+    await showWorkshopTask(page, 'create');
     await page.click('#btn-open-add-mat-selector');
     await page.waitForSelector('.ulg-mps-modal.open .pt-cell', { timeout: 10_000 });
 
@@ -134,6 +136,7 @@ test('Reusable Periodic Table + Compounds/Molecules + Custom Add + Nanoscale Pol
     // =========================================================================
     // 2. COMPOUNDS & MOLECULES TAB: Define & Add New Custom Compound (`TiB2`) -> Persist & Spawn!
     // =========================================================================
+    await showWorkshopTask(page, 'create');
     await page.click('#btn-open-add-mat-selector');
     await page.waitForSelector('.ulg-mps-modal.open [data-mps-tab="compounds"]', { timeout: 10_000 });
     await page.click('.ulg-mps-modal.open [data-mps-tab="compounds"]');
@@ -186,21 +189,23 @@ test('Reusable Periodic Table + Compounds/Molecules + Custom Add + Nanoscale Pol
     // =========================================================================
     // 2B. DURABLE TEMPLATE SAVE & RELOAD SURVIVAL (localStorage quota recovery + IndexedDB hydration + 6LiD prefab!)
     // =========================================================================
-    await page.selectOption('#sel-add-mat', 'Li6D');
+    await showWorkshopTask(page, 'create');
+    await chooseWorkshopOption(page, '#sel-add-mat', 'Li6D');
     await page.click('[data-add-shape="Sphere"]');
     await page.waitForTimeout(120);
+    await showWorkshopTask(page, 'library');
     await page.fill('#inp-tpl-name', 'Durable 6LiD Assembly');
     // Simulate localStorage clogged by Studio's rebuildable SPH cache key before saving!
     await page.evaluate(() => {
       try { window.localStorage.setItem('peercompute.ulg.sph-static-table-cache.v1', 'S'.repeat(250_000)); } catch {}
     });
     await page.click('#btn-save-tpl');
-    await page.waitForSelector('#tpl-list .list-item', { timeout: 5_000 });
+    await page.waitForSelector('#tpl-list .tpl-item', { timeout: 5_000 });
     // Re-saving under the same name must update in place (1 entry, zero duplicates!)
     await page.click('#btn-save-tpl');
     await page.waitForTimeout(200);
     const beforeReloadTpl = await page.evaluate(() => ({
-      count: document.querySelectorAll('#tpl-list .list-item').length,
+      count: document.querySelectorAll('#tpl-list .tpl-item').length,
       text: document.getElementById('tpl-list')?.textContent || '',
       hasLocal: Boolean(window.localStorage.getItem('ulg_workshop_emergent_templates_v1'))
     }));
@@ -213,13 +218,14 @@ test('Reusable Periodic Table + Compounds/Molecules + Custom Add + Nanoscale Pol
     });
     await page.reload({ waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), null, { timeout: 25_000, polling: 150 });
-    await page.waitForSelector('#tpl-list .list-item', { timeout: 10_000 });
+    await showWorkshopTask(page, 'library');
+    await page.waitForSelector('#tpl-list .tpl-item', { timeout: 10_000 });
     await page.click('#tpl-list [data-tpl-act="load"]');
     await page.waitForTimeout(200);
     const afterReloadTpl = await page.evaluate(() => {
       const asm = window.__ulgWorkshop.getAssembly();
       return {
-        tplCount: document.querySelectorAll('#tpl-list .list-item').length,
+        tplCount: document.querySelectorAll('#tpl-list .tpl-item').length,
         name: asm.name,
         partCount: asm.parts.length,
         hasLi6D: asm.parts.some((p) => p.material === 'Li6D'),

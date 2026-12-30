@@ -1341,7 +1341,7 @@ export function createWorkshopWingsController({
   }, { signal });
 
   window.addEventListener('keydown', (ev) => {
-    if (!isBuildMode()) return;
+    if (!isBuildMode() || ev.defaultPrevented || document.querySelector('dialog[open]')) return;
     const activeEl = document.activeElement;
     const tag = String(activeEl?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {

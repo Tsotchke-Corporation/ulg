@@ -2301,6 +2301,125 @@ const EM_FL_SEGS_PER_STREAM = 42; // 20 fwd + 20 bwd + 2 arrowhead wings
 const EM_FL_VERTS_PER_STREAM = EM_FL_SEGS_PER_STREAM * 2; // 84 vertices (28 B each -> overlayLinePipe)
 const EM_FL_FLOATS_PER_VERT = 7;
 
+const WORKSHOP_EM_FL_SMOOTH_WGSL = /* wgsl */ `
+struct EmFlSmoothParams {
+  count_vec4: u32,
+  alpha: f32,
+  pad0: u32,
+  pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> sp: EmFlSmoothParams;
+@group(0) @binding(1) var<storage, read> em_src: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> em_disp: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn em_fl_smooth_field(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= sp.count_vec4) { return; }
+  let s = em_src[i];
+  if (sp.alpha >= 0.999) {
+    em_disp[i] = s;
+  } else {
+    em_disp[i] = mix(em_disp[i], s, sp.alpha);
+  }
+}
+`;
+
+const WORKSHOP_EM_RIBBON_WGSL = /* wgsl */ `
+${WORKSHOP_RENDER_UNIFORMS_WGSL}
+
+struct EmRibbonParams {
+  inv_res: vec2<f32>,
+  half_width_px: f32,
+  pad: f32,
+};
+
+@group(0) @binding(0) var<uniform> fr: FrameUniforms;
+@group(0) @binding(1) var<uniform> rp: EmRibbonParams;
+
+struct EmSegIn {
+  @location(0) p0: vec3<f32>,
+  @location(1) c0: vec4<f32>,
+  @location(2) p1: vec3<f32>,
+  @location(3) c1: vec4<f32>,
+};
+
+struct EmRibOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) col: vec4<f32>,
+  @location(1) edge: f32,
+};
+
+@vertex
+fn vs_em_ribbon(@builtin(vertex_index) vid: u32, seg: EmSegIn) -> EmRibOut {
+  var out: EmRibOut;
+  let d3 = seg.p1 - seg.p0;
+  if (seg.c0.a + seg.c1.a <= 0.002 || dot(d3, d3) < 1.0e-18) {
+    out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.col = vec4<f32>(0.0);
+    out.edge = 0.0;
+    return out;
+  }
+  var a_clip = fr.vp * vec4<f32>(seg.p0, 1.0);
+  var b_clip = fr.vp * vec4<f32>(seg.p1, 1.0);
+  var ca = seg.c0;
+  var cb = seg.c1;
+  let w_near = 1.0e-4;
+  if (a_clip.w <= w_near && b_clip.w <= w_near) {
+    out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.col = vec4<f32>(0.0);
+    out.edge = 0.0;
+    return out;
+  }
+  if (a_clip.w <= w_near) {
+    let t = (w_near - a_clip.w) / (b_clip.w - a_clip.w);
+    a_clip = mix(a_clip, b_clip, t);
+    ca = mix(ca, cb, t);
+  } else if (b_clip.w <= w_near) {
+    let t = (w_near - b_clip.w) / (a_clip.w - b_clip.w);
+    b_clip = mix(b_clip, a_clip, t);
+    cb = mix(cb, ca, t);
+  }
+  let ndc_a = a_clip.xy / a_clip.w;
+  let ndc_b = b_clip.xy / b_clip.w;
+  let d_px = (ndc_b - ndc_a) / max(rp.inv_res, vec2<f32>(1.0e-6));
+  let len_px = length(d_px);
+  if (len_px < 0.02) {
+    out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.col = vec4<f32>(0.0);
+    out.edge = 0.0;
+    return out;
+  }
+  let n_px = vec2<f32>(-d_px.y, d_px.x) / len_px;
+  var end_t = 0.0;
+  var side = -1.0;
+  switch (vid) {
+    case 0u: { end_t = 0.0; side = -1.0; }
+    case 1u: { end_t = 1.0; side = -1.0; }
+    case 2u: { end_t = 0.0; side = 1.0; }
+    case 3u: { end_t = 0.0; side = 1.0; }
+    case 4u: { end_t = 1.0; side = -1.0; }
+    default: { end_t = 1.0; side = 1.0; }
+  }
+  var clip = select(a_clip, b_clip, end_t > 0.5);
+  let off_ndc = n_px * (side * rp.half_width_px * 2.0) * rp.inv_res;
+  clip.x += off_ndc.x * clip.w;
+  clip.y += off_ndc.y * clip.w;
+  out.clip = clip;
+  out.col = select(ca, cb, end_t > 0.5);
+  out.edge = side;
+  return out;
+}
+
+@fragment
+fn fs_em_ribbon(in: EmRibOut) -> @location(0) vec4<f32> {
+  let cov = 1.0 - smoothstep(0.25, 1.0, abs(in.edge));
+  if (cov <= 0.002) { discard; }
+  return vec4<f32>(in.col.rgb, in.col.a * cov);
+}
+`;
+
 const WORKSHOP_EM_FIELD_LINES_COMPUTE_WGSL = /* wgsl */ `
 ${SCHROEDER_TREE_META_WGSL}
 
@@ -2408,20 +2527,20 @@ fn em_fl_write_seg(base_v: u32, p0_loc: vec3<f32>, p1_loc: vec3<f32>, c0: vec4<f
 
 fn em_fl_color(mag: f32, is_j: bool, phase_t: f32, taper: f32) -> vec4<f32> {
   let is_light = fp.style.z > 0.5;
-  let pulse = 0.80 + 0.20 * sin(phase_t * 6.2831853 - fp.dom_span.w * 4.2);
+  let pulse = 0.94 + 0.06 * sin(phase_t * 6.2831853 - fp.dom_span.w * 2.2);
   if (!is_j) {
     let t = clamp((log(max(1.0e-5, mag)) * 0.43429448 + 5.0) / 7.5, 0.0, 1.0);
     let col_dark = mix(vec3<f32>(0.08, 0.78, 0.98), vec3<f32>(1.0, 0.88, 0.36), smoothstep(0.15, 0.92, t));
     let col_light = mix(vec3<f32>(0.02, 0.45, 0.70), vec3<f32>(0.78, 0.36, 0.04), smoothstep(0.15, 0.92, t));
     let rgb = select(col_dark, col_light, is_light) * select(pulse, 0.92 + 0.08 * pulse, is_light);
-    let a = clamp((0.36 + 0.54 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.95);
+    let a = clamp((0.28 + 0.46 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.82);
     return vec4<f32>(rgb, a);
   }
   let t = clamp((log(max(1.0, mag)) * 0.43429448 - 0.5) / 8.5, 0.0, 1.0);
   let col_dark = mix(vec3<f32>(0.90, 0.28, 0.96), vec3<f32>(1.0, 0.76, 0.22), smoothstep(0.15, 0.92, t));
   let col_light = mix(vec3<f32>(0.68, 0.08, 0.56), vec3<f32>(0.84, 0.30, 0.04), smoothstep(0.15, 0.92, t));
   let rgb = select(col_dark, col_light, is_light) * select(pulse, 0.92 + 0.08 * pulse, is_light);
-  let a = clamp((0.36 + 0.54 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.95);
+  let a = clamp((0.28 + 0.46 * smoothstep(0.0, 0.75, t)) * taper, 0.0, 0.82);
   return vec4<f32>(rgb, a);
 }
 
@@ -2533,7 +2652,7 @@ fn em_trace_field_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
         continue;
       }
       let step_len = select(
-        select(base_step_len, max(base_step_len, smp0.w * 0.85), use_ss),
+        select(base_step_len, clamp(smp0.w * 0.78, l0_dx * 0.65, max(l0_dx, base_step_len * 1.15)), use_ss),
         max(l0_dx * 0.75, smp0.w * 0.72),
         is_dense_core
       );
@@ -3013,6 +3132,58 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     size: EM_FL_MAX_STREAMS * EM_FL_VERTS_PER_STREAM * EM_FL_FLOATS_PER_VERT * 4,
     usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.VERTEX
   });
+  const emFlSmoothMod = device.createShaderModule({ label: 'ulg-ws-em-fl-smooth-wgsl', code: WORKSHOP_EM_FL_SMOOTH_WGSL });
+  const emFlSmoothPipe = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module: emFlSmoothMod, entryPoint: 'em_fl_smooth_field' }
+  });
+  const emFlSmoothUniformBuf = device.createBuffer({
+    label: 'ulg-ws-em-fl-smooth-uniforms',
+    size: 16,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const emRibbonMod = device.createShaderModule({ label: 'ulg-ws-em-ribbon-wgsl', code: WORKSHOP_EM_RIBBON_WGSL });
+  const emRibbonUniformBuf = device.createBuffer({
+    label: 'ulg-ws-em-ribbon-uniforms',
+    size: 16,
+    usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST
+  });
+  const emFieldLineRibbonPipe = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: emRibbonMod,
+      entryPoint: 'vs_em_ribbon',
+      buffers: [{
+        arrayStride: 56,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x4' },
+          { shaderLocation: 2, offset: 28, format: 'float32x3' },
+          { shaderLocation: 3, offset: 40, format: 'float32x4' }
+        ]
+      }]
+    },
+    fragment: { module: emRibbonMod, entryPoint: 'fs_em_ribbon', targets: [{ format, blend: overlayBlend }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
+  });
+  const bgEmRibbon = device.createBindGroup({
+    layout: emFieldLineRibbonPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: frameUniformBuf } },
+      { binding: 1, resource: { buffer: emRibbonUniformBuf } }
+    ]
+  });
+  let emFlSmoothBuf = null;
+  let emFlSmoothCap = 0;
+  let cachedEmFlSmoothSrcBuf = null;
+  let cachedEmFlSmoothBg = null;
+  let lastEmSmoothSrcBuf = null;
+  let lastEmSmoothStepCount = -1;
+  let lastEmSmoothLevels = -1;
+  let lastEmSmoothEnabled = false;
+  let smoothedEmFlBounds = null;
   let cachedEmFlSrcBuf = null;
   let cachedEmFlTreeBuf = null;
   let cachedEmFlBg = null;
@@ -3945,11 +4116,15 @@ export function createWorkshopRendererWebGpu(device, canvas) {
       const flTreeBuf = (!useIcfMhd && session.schroederTreeMetaBuf) ? session.schroederTreeMetaBuf : fallbackTreeMetaBuf;
       const useSsTree = Boolean(!useIcfMhd && session.schroederTreeMetaBuf);
       if (flSrcBuf && (doB || doJ)) {
+        if (flSrcBuf !== lastEmSmoothSrcBuf) {
+          smoothedEmFlBounds = null;
+        }
         let nxFl = 1; let nyFl = 1; let nzFl = 1; let strideVec4 = 3;
         let bOff = 0; let jOff = 1;
         let domMinX = 0; let domMinY = 0; let domMinZ = 0;
         let spanX = 1; let spanY = 1; let spanZ = 1;
         let xfOx = 0; let xfOy = 0; let xfOz = 0; let xfScale = 1;
+        const ssSum = useIcfMhd ? null : (session.schroederFieldTree?.getSummary?.() || null);
         if (useIcfMhd) {
           const icfCfg = icfObj.config;
           const gd = icfObj.gridDim || 32;
@@ -3969,7 +4144,6 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           strideVec4 = 3; bOff = 0; jOff = 1;
           // Anchor seed volume strictly to the physical live EM field & Schroeder Field Tree
           // (zero camera/view confinement so panning or zooming never clips the field!)
-          const ssSum = session.schroederFieldTree?.getSummary?.() || null;
           const outerMin = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMinM) ? ssSum.outerDomainMinM : g.domainMinM;
           const outerMax = (ssSum && ssSum.activeLevelCount >= 2 && ssSum.outerDomainMaxM) ? ssSum.outerDomainMaxM : g.domainMaxM;
           const baseSpanX = Math.max(1e-4, g.domainMaxM[0] - g.domainMinM[0]);
@@ -4004,6 +4178,47 @@ export function createWorkshopRendererWebGpu(device, canvas) {
             spanY = Math.max(1e-5, outerMax[1] - outerMin[1]);
             spanZ = Math.max(1e-5, outerMax[2] - outerMin[2]);
           }
+          // Hysteresis lock keeps all 528 seeds stationary against +/-1-voxel edge jitter.
+          const rawMin = [domMinX, domMinY, domMinZ];
+          const rawMax = [domMinX + spanX, domMinY + spanY, domMinZ + spanZ];
+          if (!smoothedEmFlBounds) {
+            smoothedEmFlBounds = { min: rawMin, max: rawMax };
+          } else {
+            const rawMaxSpan = Math.max(spanX, spanY, spanZ);
+            const curMaxSpan = Math.max(
+              smoothedEmFlBounds.max[0] - smoothedEmFlBounds.min[0],
+              smoothedEmFlBounds.max[1] - smoothedEmFlBounds.min[1],
+              smoothedEmFlBounds.max[2] - smoothedEmFlBounds.min[2]
+            );
+            let expanded = false;
+            const nextMin = [...smoothedEmFlBounds.min];
+            const nextMax = [...smoothedEmFlBounds.max];
+            for (let k = 0; k < 3; k += 1) {
+              const pad = Math.max(1e-4, (rawMax[k] - rawMin[k]) * 0.08);
+              if (rawMin[k] < smoothedEmFlBounds.min[k] - 1e-4) {
+                nextMin[k] = Math.max(outerMin[k], rawMin[k] - pad);
+                expanded = true;
+              }
+              if (rawMax[k] > smoothedEmFlBounds.max[k] + 1e-4) {
+                nextMax[k] = Math.min(outerMax[k], rawMax[k] + pad);
+                expanded = true;
+              }
+            }
+            if (expanded) {
+              smoothedEmFlBounds = { min: nextMin, max: nextMax };
+            } else if (rawMaxSpan < curMaxSpan * 0.65) {
+              for (let k = 0; k < 3; k += 1) {
+                smoothedEmFlBounds.min[k] += (rawMin[k] - smoothedEmFlBounds.min[k]) * 0.15;
+                smoothedEmFlBounds.max[k] += (rawMax[k] - smoothedEmFlBounds.max[k]) * 0.15;
+              }
+            }
+          }
+          domMinX = smoothedEmFlBounds.min[0];
+          domMinY = smoothedEmFlBounds.min[1];
+          domMinZ = smoothedEmFlBounds.min[2];
+          spanX = Math.max(1e-4, smoothedEmFlBounds.max[0] - domMinX);
+          spanY = Math.max(1e-4, smoothedEmFlBounds.max[1] - domMinY);
+          spanZ = Math.max(1e-4, smoothedEmFlBounds.max[2] - domMinZ);
           xfOx = (simOrigin[0] - renderOrigin[0]) * invRenderScale;
           xfOy = (simOrigin[1] - renderOrigin[1]) * invRenderScale;
           xfOz = (simOrigin[2] - renderOrigin[2]) * invRenderScale;
@@ -4019,13 +4234,56 @@ export function createWorkshopRendererWebGpu(device, canvas) {
           maxM: [domMinX + spanX, domMinY + spanY, domMinZ + spanZ],
           spanM: [spanX, spanY, spanZ]
         };
+
+        // Temporal EMA display filter damps single-voxel EM field snaps without altering physics buffers.
+        const maxStorageBytes = device.limits?.maxStorageBufferBindingSize || flSrcBuf.size;
+        const safeSmoothBytes = Math.max(16, Math.min(flSrcBuf.size, maxStorageBytes) & ~15);
+        const countVec4 = safeSmoothBytes >>> 4;
+        let smoothResized = false;
+        if (!emFlSmoothBuf || emFlSmoothCap < safeSmoothBytes) {
+          try { emFlSmoothBuf?.destroy(); } catch {}
+          emFlSmoothCap = Math.min(Math.max(safeSmoothBytes, 64), maxStorageBytes) & ~15;
+          emFlSmoothBuf = device.createBuffer({
+            label: 'ulg-ws-em-fl-smooth-disp',
+            size: Math.max(16, emFlSmoothCap),
+            usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST
+          });
+          cachedEmFlSmoothSrcBuf = null;
+          cachedEmFlSrcBuf = null;
+          smoothResized = true;
+        }
+        if (cachedEmFlSmoothSrcBuf !== flSrcBuf) {
+          cachedEmFlSmoothSrcBuf = flSrcBuf;
+          cachedEmFlSmoothBg = device.createBindGroup({
+            layout: emFlSmoothPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: emFlSmoothUniformBuf } },
+              { binding: 1, resource: { buffer: flSrcBuf } },
+              { binding: 2, resource: { buffer: emFlSmoothBuf } }
+            ]
+          });
+        }
+        const curStep = Number.isFinite(Number(session.stepCount)) ? Number(session.stepCount) : -1;
+        const curLevels = Number(ssSum?.activeLevelCount || 1);
+        const stepDelta = (lastEmSmoothStepCount >= 0 && curStep >= 0) ? (curStep - lastEmSmoothStepCount) : 999;
+        let smoothAlpha = 0.0;
+        if (smoothResized || flSrcBuf !== lastEmSmoothSrcBuf || !lastEmSmoothEnabled || curLevels !== lastEmSmoothLevels || stepDelta < 0 || stepDelta >= 3) {
+          smoothAlpha = 1.0;
+        } else if (stepDelta > 0) {
+          smoothAlpha = 0.14;
+        }
+        lastEmSmoothSrcBuf = flSrcBuf;
+        lastEmSmoothStepCount = curStep;
+        lastEmSmoothLevels = curLevels;
+        lastEmSmoothEnabled = true;
+
         const flFlags = (doB ? 1 : 0) | (doJ ? 2 : 0) | ((bOff & 3) << 2) | ((jOff & 3) << 4) | (useSsTree ? 64 : 0);
         const flAb = new ArrayBuffer(96);
         const flU = new Uint32Array(flAb);
         const flF = new Float32Array(flAb);
         flU[0] = nxFl >>> 0; flU[1] = nyFl >>> 0; flU[2] = nzFl >>> 0; flU[3] = strideVec4 >>> 0;
         flU[4] = EM_FL_OUTER_SEEDS_X; flU[5] = EM_FL_OUTER_SEEDS_Y; flU[6] = EM_FL_OUTER_SEEDS_Z; flU[7] = flFlags >>> 0;
-        const flTimeS = (typeof performance !== 'undefined' ? performance.now() * 0.001 : 0);
+        const flTimeS = Number(session.simTimeS) || 0;
         flF[8] = domMinX; flF[9] = domMinY; flF[10] = domMinZ; flF[11] = stepLen;
         flF[12] = spanX; flF[13] = spanY; flF[14] = spanZ; flF[15] = flTimeS;
         flF[16] = xfOx; flF[17] = xfOy; flF[18] = xfOz; flF[19] = xfScale;
@@ -4034,15 +4292,16 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         flF[22] = (lightTheme && !lightsOut) ? 1.0 : 0.0;
         flF[23] = arrowLen;
         device.queue.writeBuffer(emFieldLineUniformBuf, 0, flAb);
+        device.queue.writeBuffer(emRibbonUniformBuf, 0, new Float32Array([1.0 / eyeW, 1.0 / eyeH, 1.45, 0.0]));
 
-        if (cachedEmFlSrcBuf !== flSrcBuf || cachedEmFlTreeBuf !== flTreeBuf) {
-          cachedEmFlSrcBuf = flSrcBuf;
+        if (cachedEmFlSrcBuf !== emFlSmoothBuf || cachedEmFlTreeBuf !== flTreeBuf) {
+          cachedEmFlSrcBuf = emFlSmoothBuf;
           cachedEmFlTreeBuf = flTreeBuf;
           cachedEmFlBg = device.createBindGroup({
             layout: emFieldLinesPipe.getBindGroupLayout(0),
             entries: [
               { binding: 0, resource: { buffer: emFieldLineUniformBuf } },
-              { binding: 1, resource: { buffer: flSrcBuf } },
+              { binding: 1, resource: { buffer: emFlSmoothBuf } },
               { binding: 2, resource: { buffer: emFieldLineVertsBuf } },
               { binding: 3, resource: { buffer: flTreeBuf } }
             ]
@@ -4050,12 +4309,23 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         }
         const totalStreams = (doB && doJ) ? EM_FL_MAX_STREAMS : EM_FL_SEEDS_PER_FIELD;
         const cpFl = enc.beginComputePass();
+        if (smoothAlpha > 0.0) {
+          const smAb = new ArrayBuffer(16);
+          new Uint32Array(smAb, 0, 1)[0] = countVec4 >>> 0;
+          new Float32Array(smAb, 4, 1)[0] = smoothAlpha;
+          device.queue.writeBuffer(emFlSmoothUniformBuf, 0, smAb);
+          cpFl.setPipeline(emFlSmoothPipe);
+          cpFl.setBindGroup(0, cachedEmFlSmoothBg);
+          cpFl.dispatchWorkgroups(Math.ceil(countVec4 / 64));
+        }
         cpFl.setPipeline(emFieldLinesPipe);
         cpFl.setBindGroup(0, cachedEmFlBg);
         cpFl.dispatchWorkgroups(Math.ceil(totalStreams / 64));
         cpFl.end();
         emFieldLineVertCount = totalStreams * EM_FL_VERTS_PER_STREAM;
       }
+    } else {
+      lastEmSmoothEnabled = false;
     }
 
     const hasInVolumeScene = Boolean(inVolumeScene);
@@ -4259,10 +4529,10 @@ export function createWorkshopRendererWebGpu(device, canvas) {
         pass3.draw(ovLineVertCount);
       }
       if (emFieldLineVertCount > 0) {
-        pass3.setPipeline(overlayLinePipe);
-        pass3.setBindGroup(0, bgOverlayLine);
+        pass3.setPipeline(emFieldLineRibbonPipe);
+        pass3.setBindGroup(0, bgEmRibbon);
         pass3.setVertexBuffer(0, emFieldLineVertsBuf);
-        pass3.draw(emFieldLineVertCount);
+        pass3.draw(6, Math.floor(emFieldLineVertCount / 2));
       }
       if (hasInVolumeScene) {
         if (!inVolumeRenderer) {
@@ -4363,7 +4633,11 @@ export function createWorkshopRendererWebGpu(device, canvas) {
     try { overlayFaceBuf?.destroy(); } catch {}
     try { xrOverlayLineBuf?.destroy(); } catch {}
     try { xrOverlayFaceBuf?.destroy(); } catch {}
-    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, icfHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf, emFieldLineUniformBuf, emFieldLineVertsBuf]) {
+    try { emFlSmoothBuf?.destroy(); } catch {}
+    emFlSmoothBuf = null;
+    cachedEmFlSmoothBg = null;
+    cachedEmFlBg = null;
+    for (const b of [drawListBuf, frameUniformBuf, fallbackTreeMetaBuf, mpmRenderUniformBuf, meltGridUniformBuf, stellarHydroUniformBuf, icfHydroUniformBuf, protoEmbryoUniformBuf, protoEmbryoSpheresBuf, buildBodiesBuf, buildSubsBuf, buildMatBuf, emFieldLineUniformBuf, emFieldLineVertsBuf, emFlSmoothUniformBuf, emRibbonUniformBuf]) {
       try { b.destroy(); } catch {}
     }
   }

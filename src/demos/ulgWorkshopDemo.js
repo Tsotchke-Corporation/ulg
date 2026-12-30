@@ -15,6 +15,8 @@ import {
   normalizeWheelDeltaY,
   requestCompatibleWebGpuDevice
 } from '../runtime/shared/webgpuCompat.js';
+import { editWorkshopSelection } from './workshopInspectorEdit.js';
+import { ELEMENT_NAMES } from './periodicTableMetadata.js';
 import { symbolForZ } from '../runtime/electronicStructure/periodicTable.js';
 import {
   MAX_WORKSHOP_MATERIALS,
@@ -34,6 +36,8 @@ import {
 import { createUlgMaterialPolytopeSelector } from './ulgMaterialPolytopeSelector.js';
 import { NUCLEAR_FACILITIES, NUCLEAR_PRESETS } from './nuclearInfrastructureShared.js';
 import {
+  EM_LOG10_MIN, EM_LOG10_MAX, EM_MIN_WINDOW_DECADES,
+  formatEmWavelengthShort,
   createDefaultEmSensorState,
   formatEmSensorShortBadge,
   mountEmSpectrumSensorWidget,
@@ -51,6 +55,8 @@ import {
   WORKSHOP_ENVIRONMENTS,
   WORKSHOP_MAX_HALF_EXTENT_M,
   WORKSHOP_MAX_POS_M,
+  WORKSHOP_MAX_INIT_VEL_MS,
+  WORKSHOP_MAX_INIT_ANG_VEL_RADS,
   WORKSHOP_MIN_HALF_EXTENT_M,
   WORKSHOP_SHAPE_LIST,
   buildWorkshopPresets,
@@ -62,7 +68,6 @@ import {
   deleteTemplateFromStorageWithStatus,
   dropTemplateIntoAssembly,
   eulerDegToQuat,
-  finiteNumOpt,
   inspectWorkshopEntityLawGraph,
   inspectWorkshopFullLawGraph,
   instantiateClipboardWorkshopParts,
@@ -140,7 +145,6 @@ import {
 import { createWorkshopWingsController } from './ulgWorkshopWingsController.js';
 import {
   cloneWingsMesh,
-  convertWorkshopPartToWingsMesh,
   createWingsMeshFromIce9Polytope,
   wingsBodyFreezeVirtualMirror,
   wingsBodyHollow,
@@ -204,6 +208,7 @@ import {
   createWorkshopScaleLabController,
   resolveWorkshopScaleLabRecommendation
 } from './workshopScaleLabController.js';
+import { createWorkshopFinder } from './workshopFinder.js';
 import { createWorkshopLayoutController } from './workshopLayoutController.js';
 
 const WORKSHOP_LIGHT_THEME = Object.freeze({
@@ -337,26 +342,12 @@ export async function mountUlgWorkshopDemo() {
   const embeddedDeployBar = $('embedded-deploy-bar');
   const embeddedPlanetChip = $('embedded-planet-chip');
   const btnDeployToWorld = $('btn-deploy-to-world');
-  const btnMobileParts = $('btn-mobile-parts');
-  const btnMobileInsp = $('btn-mobile-insp');
-  const btnCloseLeft = $('btn-close-left');
-  const btnCloseRight = $('btn-close-right');
-  const mobileBackdrop = $('mobile-backdrop');
-  const panelLeft = $('panel-left');
   const panelRight = $('panel-right');
   const workspaceBody = $('workspace-body');
-  const btnToggleLeftDock = $('btn-toggle-left-dock');
-  const btnToggleRightDock = $('btn-toggle-right-dock');
-  const btnReopenLeftDock = $('btn-reopen-left-dock');
-  const btnReopenRightDock = $('btn-reopen-right-dock');
-  const leftSectionNav = $('left-section-nav');
-  const secPartsInspector = $('sec-parts-inspector');
-  const secCreatePrimitive = $('sec-create-primitive');
-  const secLibrary = $('sec-library');
-  const paneSim = $('pane-sim');
-  const paneEm = $('pane-em');
-  const paneLaws = $('pane-laws');
-  const paneLabs = $('pane-labs');
+  const inpScale = $('inp-scale');
+  const filterParts = $('filter-parts');
+  const btnMultiSelect = $('btn-multi-select');
+  const moreTools = $('more-tools');
   const simToolBar = $('sim-tool-bar');
   const simBarDtBadge = $('sim-bar-dt-badge');
   const selPreset = $('sel-preset');
@@ -423,7 +414,9 @@ export async function mountUlgWorkshopDemo() {
   const inpSx = $('inp-sx'); const inpSy = $('inp-sy'); const inpSz = $('inp-sz');
   const inpRx = $('inp-rx'); const inpRy = $('inp-ry'); const inpRz = $('inp-rz');
   const inpInner = $('inp-inner'); const inpTeeth = $('inp-teeth');
-  const inpTemp = $('inp-temp'); const inpDensity = $('inp-density'); const inpWz = $('inp-wz');
+  const inpTemp = $('inp-temp'); const inpDensity = $('inp-density');
+  const velocityInputs = ['inp-vx', 'inp-vy', 'inp-vz'].map($);
+  const spinInputs = ['inp-wx', 'inp-wy', 'inp-wz'].map($);
   const inpMx = $('inp-mx'); const inpMy = $('inp-my'); const inpMz = $('inp-mz');
   const inpCoil = $('inp-coil'); const selCavity = $('sel-cavity');
   const rowShapeExtras = $('row-shape-extras');
@@ -436,19 +429,10 @@ export async function mountUlgWorkshopDemo() {
   const selEnv = $('sel-env'); const selOverlay = $('sel-overlay');
   const chkEnvFloor = $('chk-env-floor');
   const chkEnvGravity = $('chk-env-gravity');
-  const tabBtnInspector = $('tab-btn-inspector');
-  const tabBtnLawGraph = $('tab-btn-law-graph');
-  const tabBtnEm = $('tab-btn-em');
-  const tabBtnScaleLab = $('tab-btn-scale-lab');
   const tabLawCount = $('tab-law-count');
   const tabEmBadge = $('tab-em-badge');
   const tabScaleLabBadge = $('tab-scale-lab-badge');
-  const emCardBadge = $('em-card-badge');
-  const scaleLabCardBadge = $('scale-lab-card-badge');
   const cardInspector = $('card-inspector');
-  const cardLawGraph = $('card-law-graph');
-  const cardEmSensor = $('card-em-sensor');
-  const cardScaleLab = $('card-scale-lab');
   const emSensorMount = $('workshop-em-sensor-mount');
   const scaleLabMount = $('workshop-scale-lab-mount');
   const lawGraphEntityBadge = $('law-graph-entity-badge');
@@ -460,7 +444,6 @@ export async function mountUlgWorkshopDemo() {
   const dtPresets = $('dt-presets');
   const inpSimDt = $('inp-sim-dt');
 
-  const hudMode = $('hud-mode');
   const hudBodies = $('hud-bodies');
   const hudScale = $('hud-scale');
   const hudPhysics = $('hud-physics');
@@ -485,9 +468,9 @@ export async function mountUlgWorkshopDemo() {
 
   // Clear and populate static selects cleanly via DOM API (idempotent on remount!)
   selPreset.replaceChildren();
-  const labGroup = el('optgroup', { label: 'Lab-Scale Emergent Machines (1–9 · 1 m)' });
-  const ladderGroup = el('optgroup', { label: '40-OOM Scale-Ladder & ICF Defaults (10–18 · 6 nm → 200 Mpc)' });
-  const nuclearGroup = el('optgroup', { label: 'Nuclear Infrastructure Facilities (5 Facilities · 19 Regimes)' });
+  const labGroup = el('optgroup', { label: 'Lab-scale machines' });
+  const ladderGroup = el('optgroup', { label: 'Scale ladder and fusion' });
+  const nuclearGroup = el('optgroup', { label: 'Nuclear facilities' });
   presets.forEach((p, idx) => {
     const opt = el('option', { value: p.id }, p.name);
     if (idx < 9) labGroup.appendChild(opt);
@@ -527,7 +510,7 @@ export async function mountUlgWorkshopDemo() {
     for (let z = 1; z <= 118; z += 1) {
       const sym = symbolForZ(z);
       if (!sym || curatedKeys.has(sym)) continue;
-      optGroupAll.appendChild(el('option', { value: sym }, `Z=${z} · ${sym}`));
+      optGroupAll.appendChild(el('option', { value: sym }, `${ELEMENT_NAMES[z - 1]} (${sym}) · Z=${z}`));
     }
     selectEl.appendChild(optGroupAll);
     if (prevVal && Array.from(selectEl.options).some((o) => o.value === prevVal)) {
@@ -585,6 +568,7 @@ export async function mountUlgWorkshopDemo() {
       selectEl.appendChild(el('option', { value: normIso }, `${normIso} (Custom Gate 1)`));
     }
     selectEl.value = normIso || '';
+    selectEl.disabled = selectEl.options.length < 2;
   }
 
   selPartShape.replaceChildren();
@@ -657,7 +641,7 @@ export async function mountUlgWorkshopDemo() {
   );
   let assemblyEpoch = 1;
   let partSeq = 1;
-  let inspectorDirty = false;
+  let dirtyInspectorControl = null;
   let dragState = null;
   let gizmoHoverAxis = -1;
 
@@ -889,7 +873,7 @@ export async function mountUlgWorkshopDemo() {
   function syncThemeMetaAndButtons() {
     const light = isLightThemeNow();
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', light ? '#eceae3' : '#070d14');
+    if (meta) meta.setAttribute('content', light ? '#fffefa' : '#171b22');
     scaleLabCtrl?.syncTheme?.();
   }
 
@@ -929,11 +913,33 @@ export async function mountUlgWorkshopDemo() {
   }
 
   let lastJsonTrigger = null;
+  const jsonFile = $('json-file');
+  const downloadJson = $('btn-download-json');
+  function clearDownload() {
+    if (downloadJson.hasAttribute('href')) URL.revokeObjectURL(downloadJson.href);
+    downloadJson.removeAttribute('href');
+  }
+  sig.addEventListener('abort', clearDownload, { once: true });
+  jsonFile.addEventListener('change', async () => {
+    const file = jsonFile.files[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      if (file !== jsonFile.files[0] || txtJsonIo.readOnly || disposed) return;
+      txtJsonIo.value = content;
+      txtJsonIo.focus();
+    } catch {
+      showToast('Could not read this file. Choose a JSON file or paste the assembly.');
+    }
+  }, { signal: sig });
+
 
   function closeJsonIoBox({ restoreFocus = true } = {}) {
     if (!jsonIoBox || jsonIoBox.classList.contains('hidden')) return;
     const hadFocus = jsonIoBox.contains(document.activeElement);
     jsonIoBox.classList.add('hidden');
+    clearDownload();
+    jsonFile.value = '';
     if (restoreFocus && hadFocus && lastJsonTrigger && typeof lastJsonTrigger.focus === 'function') {
       lastJsonTrigger.focus();
     }
@@ -941,23 +947,7 @@ export async function mountUlgWorkshopDemo() {
 
   const layoutCtrl = createWorkshopLayoutController({
     workspaceBody,
-    panelLeft,
-    panelRight,
-    mobileBackdrop,
-    btnMobileParts,
-    btnMobileInsp,
-    btnCloseLeft,
-    btnCloseRight,
-    btnToggleLeftDock,
-    btnToggleRightDock,
-    btnReopenLeftDock,
-    btnReopenRightDock,
-    leftSectionNav,
-    leftSections: {
-      parts: secPartsInspector,
-      create: secCreatePrimitive,
-      library: secLibrary
-    },
+    onShowLaws: () => renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true }),
     onLayoutChange: () => {
       syncCanvasSize();
       if (!disposed && !deviceLost) renderCurrentFrame();
@@ -965,16 +955,27 @@ export async function mountUlgWorkshopDemo() {
     signal: sig
   });
 
-  function setMobileDrawer(side, opts = {}) {
-    return layoutCtrl.setMobileDrawer(side, opts);
+  const { setRightDockTab } = layoutCtrl;
+
+  function showProperties(group) {
+    for (const button of partForm.querySelectorAll('[data-inspect]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.inspect === group));
+    }
+    for (const pane of partForm.querySelectorAll('[data-properties]')) {
+      pane.hidden = pane.dataset.properties !== group;
+    }
   }
+  for (const button of partForm.querySelectorAll('[data-inspect]')) {
+    button.addEventListener('click', () => showProperties(button.dataset.inspect), { signal: sig });
+  }
+  const { syncCatalogs } = createWorkshopFinder({ layout: layoutCtrl, showProperties, signal: sig });
+
+  document.addEventListener('pointerdown', ev => {
+    if (!moreTools.contains(ev.target)) moreTools.open = false;
+  }, { signal: sig });
 
   function closeMobileDrawers({ restoreFocus = true } = {}) {
     layoutCtrl.closeMobileDrawers({ restoreFocus });
-  }
-
-  function syncMobileBackdrop() {
-    layoutCtrl.syncMobileBackdrop();
   }
 
   function updateCanvasCursor() {
@@ -1180,32 +1181,36 @@ export async function mountUlgWorkshopDemo() {
     syncWorkingScaleFromCamera({ syncUrl: false });
   }
 
-  function syncPresetLinksUi(presetId = null, templateId = undefined) {
-    const useTemplateId = templateId !== undefined ? templateId : activeTemplateId;
-    const resolvedId = presetId
-      || (presets.some((p) => p.id === selPreset?.value) ? selPreset.value : null)
-      || (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id || 'electric-motor-cart');
-    const baseSearch = window.location.search;
-    if (linkPresetDirect) {
-      linkPresetDirect.setAttribute('href', buildWorkshopRelativePresetHref({
-        presetId: useTemplateId ? null : resolvedId,
-        templateId: useTemplateId || null,
-        sim: false,
-        dtSec: simDtSec,
-        emSensor: emSensorState,
-        baseSearch
+  let previewingPreset = false;
+  function syncProjectLabels() {
+    $('project-name').textContent = assembly.name;
+    $('btn-project').title = `${assembly.name} · Open library`;
+    const current = presets.find(p => p.id === selPreset.value)
+      || NUCLEAR_PRESETS.find(p => 'nuclear:' + p.id === selPreset.value);
+    presetDesc.textContent = current?.description || current?.summary || '';
+  }
+
+  function syncPresetLinksUi() {
+    // A library link names a preset or local template. Only the separate
+    // multiplayer invite action should carry a room or relay into a new link.
+    const templateId = previewingPreset ? null : activeTemplateId;
+    const presetId = templateId ? null : selPreset.value;
+    const facility = presetId?.startsWith('nuclear:');
+    const params = new URLSearchParams();
+    const theme = new URLSearchParams(window.location.search).get('theme');
+    if (theme) params.set('theme', theme);
+    if (facility) params.set('slab', presetId);
+    for (const link of [linkPresetDirect, linkPresetSim]) {
+      link.setAttribute('href', buildWorkshopRelativePresetHref({
+        presetId: facility ? null : presetId, templateId, sim: link === linkPresetSim,
+        dtSec: simDtSec, emSensor: emSensorState, baseSearch: params.toString()
       }));
     }
-    if (linkPresetSim) {
-      linkPresetSim.setAttribute('href', buildWorkshopRelativePresetHref({
-        presetId: useTemplateId ? null : resolvedId,
-        templateId: useTemplateId || null,
-        sim: true,
-        dtSec: simDtSec,
-        emSensor: emSensorState,
-        baseSearch
-      }));
-    }
+    $('share-target').textContent = templateId
+      ? `“${assembly.name}” is saved in this browser. Its link opens here only. Export JSON to share it elsewhere.`
+      : `Opens the original preset “${selPreset.selectedOptions[0]?.label}”. Use JSON to include edits.`;
+    btnCopyPresetLink.querySelector('span').textContent = mode === 'simulate' ? 'Copy simulation link' : 'Copy build link';
+    $('share-fallback').hidden = true;
   }
 
   function syncScaleUi() {
@@ -1217,6 +1222,8 @@ export async function mountUlgWorkshopDemo() {
     const chartCount = sc?.activeChartCount || 1;
     const spanOom = sc?.spanOrdersOfMagnitude || 0;
     if (scaleLevelBadge) scaleLevelBadge.textContent = `L=${lvStr} · ${lenLabel}`;
+    if (document.activeElement !== inpScale) inpScale.value = formatSiInputM(workingScaleM);
+    rngWorkingScale.setAttribute('aria-valuetext', lenLabel);
     if (rngWorkingScale) rngWorkingScale.value = Math.log10(clampWorkshopScaleM(workingScaleM)).toFixed(1);
     if (scaleAtlasReadout) {
       const spanTxt = spanOom > 0.1
@@ -1226,8 +1233,8 @@ export async function mountUlgWorkshopDemo() {
     }
     if (hudScale) {
       hudScale.textContent = chartCount > 1
-        ? `SS: L=${lvStr} · ${lenLabel} (${chartCount} charts · ${spanOom.toFixed(1)} OOM)`
-        : `SS: L=${lvStr} · ${lenLabel}`;
+        ? `Scale L${lvStr} · ${lenLabel} (${chartCount} charts · ${spanOom.toFixed(1)} OOM)`
+        : `Scale L${lvStr} · ${lenLabel}`;
     }
     if (lblGridSnap) {
       lblGridSnap.textContent = `Gizmo Snap ${formatSiLengthM(getGridSnapStepM(), 2)}`;
@@ -1265,7 +1272,7 @@ export async function mountUlgWorkshopDemo() {
 
   /**
    * Continuous 40-OOM camera-driven scale tracking: scrolling the mousewheel
-   * seamlessly updates `workingScaleM`, HUD `SS: L=...`, Gizmo Snap, and scale-appropriate
+   * seamlessly updates `workingScaleM`, HUD `Scale L...`, Gizmo Snap, and scale-appropriate
    * `dt` bounds across `[1e-15 m, 1e25 m]` without requiring discrete scale button clicks!
    * Preserves exact `L=0` (`workingScaleM = 1.0`) behavior inside the lab bench band `[0.45 m, 48 m]`.
    */
@@ -1350,7 +1357,7 @@ export async function mountUlgWorkshopDemo() {
     } catch {
       // Sandboxed iframes or non-history origins: ignore gracefully
     }
-    syncPresetLinksUi(activePresetId, resolvedTemplateId);
+    syncPresetLinksUi();
   }
 
   function getEffectiveDtScaleM() {
@@ -1413,6 +1420,7 @@ export async function mountUlgWorkshopDemo() {
     const dtLabel = formatWorkshopSimDtLabel(simDtSec);
     if (valSimDt) valSimDt.textContent = dtLabel;
     if (simBarDtBadge) simBarDtBadge.textContent = `dt: ${dtLabel}`;
+    rngSimDt.setAttribute('aria-valuetext', dtLabel);
     if (rngSimDt) rngSimDt.value = String(dtSecToSliderPos(simDtSec));
     if (inpSimDt && document.activeElement !== inpSimDt) {
       inpSimDt.value = formatWorkshopSimDtQueryParam(simDtSec);
@@ -1515,7 +1523,7 @@ export async function mountUlgWorkshopDemo() {
     if (ap.plasma) {
       laws.push(!cp.plasma ? 'BOSCH-HALE⚡' : 'BOSCH-HALE');
     }
-    hudPhysics.textContent = `LAWS: ${laws.join(' + ')}`;
+    hudPhysics.textContent = `Laws · ${laws.join(' + ')}`;
   }
 
   function recompilePreview() {
@@ -1527,13 +1535,13 @@ export async function mountUlgWorkshopDemo() {
       ? ` · CLOUDS: ${cloudCnt}`
       : (icfCnt > 0 ? ` · ICF: ${icfCnt}` : '');
     hudBodies.textContent = splitCnt > 0
-      ? `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag} · ${splitCnt} UNTOUCHED SPLIT`
-      : `BODIES: ${compiledPreview.bodyCount} · PRIMS: ${compiledPreview.subCount}${cloudTag}`;
+      ? `${compiledPreview.bodyCount} bodies · ${compiledPreview.subCount} parts${cloudTag} · ${splitCnt} UNTOUCHED SPLIT`
+      : `${compiledPreview.bodyCount} bodies · ${compiledPreview.subCount} parts${cloudTag}`;
     const liveTel = mode === 'simulate' && session ? session.getTelemetry() : null;
     updateHudPhysicsText(compiledPreview, liveTel);
     syncScaleUi();
     syncSimDtScaleProfile({ autoAdoptDefault: mode === 'build' });
-    presetDesc.textContent = assembly.description || 'Pure material primitives — zero role tags, zero abstract joints.';
+    syncProjectLabels();
     if (assembly.eshkolClosure) {
       const c = assembly.eshkolClosure;
       const errPct = (c.maxRelError * 100).toFixed(2);
@@ -1554,13 +1562,13 @@ export async function mountUlgWorkshopDemo() {
     fullLawModal?.refresh?.({ force: false, tel: liveTel });
   }
 
-  let rightDockTab = 'inspector';
   let selectedLawNodeId = 'neutronics-2g';
   let lastLawGraphRenderMs = 0;
 
   function syncEnvControlsFromAssembly() {
     const resolvedEnv = resolveWorkshopEnvironmentSettings(assembly);
     if (selEnv && selEnv.value !== resolvedEnv.id) selEnv.value = resolvedEnv.id;
+    syncCatalogs();
     if (chkEnvFloor) chkEnvFloor.checked = Boolean(resolvedEnv.floorEnabled);
     if (chkEnvGravity) chkEnvGravity.checked = Boolean(resolvedEnv.gravityEnabled);
   }
@@ -1572,11 +1580,10 @@ export async function mountUlgWorkshopDemo() {
       : '';
     const dkBadge = lightsOutState ? '·🌙' : '';
     if (tabEmBadge) tabEmBadge.textContent = `${shortLbl}${flBadge}${dkBadge}`;
-    if (emCardBadge) emCardBadge.textContent = `${shortLbl}${flBadge}${dkBadge}`;
     if (hudEm) {
       hudEm.textContent = emFieldLinesState.enabled
-        ? `🌈 EM: ${shortLbl} · 🧲 ${emFieldLinesState.mode.toUpperCase()}${dkBadge}`
-        : `🌈 EM: ${shortLbl}${dkBadge}`;
+        ? `EM · ${shortLbl} · 🧲 ${emFieldLinesState.mode.toUpperCase()}${dkBadge}`
+        : `EM · ${shortLbl}${dkBadge}`;
       hudEm.classList.toggle('active', Boolean(emSensorState.active || emFieldLinesState.enabled || lightsOutState));
     }
   }
@@ -1625,6 +1632,7 @@ export async function mountUlgWorkshopDemo() {
       emSensorWidget.setState(emSensorState, { silent: true });
     }
     syncEmSensorBadges();
+    syncBandInputs();
     if (syncUrl) syncBrowserUrl({});
     renderCurrentFrame();
     return { ...emSensorState };
@@ -1641,11 +1649,43 @@ export async function mountUlgWorkshopDemo() {
     return applyEmSensorState(next, { syncUrl, syncWidget: true });
   }
 
+  function syncBandInputs() {
+    const [lo, hi] = [emSensorState.log10LambdaMin, emSensorState.log10LambdaMax];
+    const lengthText = log => {
+      const short = formatEmWavelengthShort(log);
+      return Math.abs(Math.log10(parseSiLengthM(short)) - log) < 1e-10
+        ? short : Number((10 ** log).toPrecision(12)) + ' m';
+    };
+    $('ws-em-short').value = lengthText(lo);
+    $('ws-em-long').value = lengthText(hi);
+    $('ws-em-band-error').textContent = '';
+  }
+
   if (emSensorMount) {
+    const band = $('ws-em-band');
+    $('ws-em-band-hint').textContent = `Enter lengths from ${formatEmWavelengthShort(EM_LOG10_MIN)} to ${formatEmWavelengthShort(EM_LOG10_MAX)}. Plain numbers are metres.`;
+    $('ws-em-band-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const lo = Math.log10(parseSiLengthM($('ws-em-short').value));
+      const hi = Math.log10(parseSiLengthM($('ws-em-long').value));
+      const error = $('ws-em-band-error');
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < EM_LOG10_MIN || hi > EM_LOG10_MAX) {
+        error.textContent = 'Enter two positive wavelengths within range, including their units.';
+      } else if (hi - lo < EM_MIN_WINDOW_DECADES) {
+        error.textContent = `The longest wavelength must be at least ${(10 ** EM_MIN_WINDOW_DECADES).toFixed(3)}× the shortest.`;
+      } else {
+        setEmSensorWindow(lo, hi, { active: true });
+        band.open = false;
+        band.querySelector('summary').focus();
+      }
+    }, { signal: sig });
+    syncBandInputs();
     emSensorWidget = mountEmSpectrumSensorWidget(emSensorMount, {
       initialState: emSensorState,
       showGain: true,
       idPrefix: 'ws-em',
+      lightSwitchesOnly: true,
+      bandEditor: band,
       fieldLines: {
         enabled: emFieldLinesState.enabled,
         mode: emFieldLinesState.mode,
@@ -1671,6 +1711,7 @@ export async function mountUlgWorkshopDemo() {
         applyEmSensorState(next, { syncUrl: true, syncWidget: false });
       }
     });
+    for (const toggle of emSensorMount.querySelectorAll('.ulg-em-fl-toggle')) toggle.classList.add('switch');
   }
   syncEmSensorBadges();
 
@@ -1680,38 +1721,7 @@ export async function mountUlgWorkshopDemo() {
       ? (cur.domain === 'materials' ? 'MAT' : (cur.domain === 'organic' ? 'ORG' : (cur.domain === 'nuclear' ? 'NUC' : 'BIO')))
       : 'OFF';
     if (tabScaleLabBadge) tabScaleLabBadge.textContent = label;
-    if (scaleLabCardBadge) scaleLabCardBadge.textContent = cur?.active ? `${label} · LIVE` : 'OFF';
-  }
-
-  function setRightDockTab(nextTab) {
-    const raw = String(nextTab || '').toLowerCase();
-    rightDockTab = (raw === 'laws' || raw === 'law-graph')
-      ? 'laws'
-      : ((raw === 'em' || raw === 'view')
-        ? 'em'
-        : ((raw === 'scale-lab' || raw === 'labs') ? 'scale-lab' : 'inspector'));
-    const isInsp = rightDockTab === 'inspector';
-    const isLaws = rightDockTab === 'laws';
-    const isEm = rightDockTab === 'em';
-    const isSlab = rightDockTab === 'scale-lab';
-    tabBtnInspector?.classList.toggle('active', isInsp);
-    tabBtnLawGraph?.classList.toggle('active', isLaws);
-    tabBtnEm?.classList.toggle('active', isEm);
-    tabBtnScaleLab?.classList.toggle('active', isSlab);
-    tabBtnInspector?.setAttribute('aria-selected', isInsp ? 'true' : 'false');
-    tabBtnLawGraph?.setAttribute('aria-selected', isLaws ? 'true' : 'false');
-    tabBtnEm?.setAttribute('aria-selected', isEm ? 'true' : 'false');
-    tabBtnScaleLab?.setAttribute('aria-selected', isSlab ? 'true' : 'false');
-    paneSim?.classList.toggle('hidden', !isInsp);
-    paneEm?.classList.toggle('hidden', !isEm);
-    paneLaws?.classList.toggle('hidden', !isLaws);
-    paneLabs?.classList.toggle('hidden', !isSlab);
-    cardLawGraph?.classList.toggle('hidden', !isLaws);
-    cardEmSensor?.classList.toggle('hidden', !isEm);
-    cardScaleLab?.classList.toggle('hidden', !isSlab);
-    if (isLaws) {
-      renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
-    }
+    btnWorkshopLabs.textContent = cur?.active ? 'Stop lab' : 'Start suggested lab';
   }
 
   function getActiveLawGraphPartIdx() {
@@ -1797,7 +1807,7 @@ export async function mountUlgWorkshopDemo() {
 
   function renderEntityLawGraph(tel = null, { force = false } = {}) {
     const nowMs = performance.now();
-    if (!force && rightDockTab === 'laws' && (nowMs - lastLawGraphRenderMs) < 220) {
+    if (!force && layoutCtrl.getRightDockTab() === 'laws' && (nowMs - lastLawGraphRenderMs) < 220) {
       return;
     }
     const graph = computeCurrentEntityLawGraph(null, tel);
@@ -1807,7 +1817,7 @@ export async function mountUlgWorkshopDemo() {
     if (lawGraphEntityBadge) {
       lawGraphEntityBadge.textContent = String(graph.entityLabel || 'Scene').slice(0, 24);
     }
-    if (rightDockTab !== 'laws' || !lawGraphSvg) return;
+    if (panelRight.hidden || layoutCtrl.getRightDockTab() !== 'laws' || !lawGraphSvg) return;
     lastLawGraphRenderMs = nowMs;
 
     if (!graph.nodes.some((n) => n.id === selectedLawNodeId)) {
@@ -1892,9 +1902,7 @@ export async function mountUlgWorkshopDemo() {
         ? `${multiSelected.size}/${assembly.parts.length}`
         : String(assembly.parts.length);
     }
-    if (btnMobileParts) {
-      btnMobileParts.textContent = assembly.parts.length > 0 ? `Build (${assembly.parts.length})` : 'Build';
-    }
+    $('batch-hint').hidden = multiSelected.size < 2;
     if (inspectorSelBadge) {
       if (multiSelected.size > 1) {
         inspectorSelBadge.textContent = `${multiSelected.size} sel`;
@@ -1917,7 +1925,13 @@ export async function mountUlgWorkshopDemo() {
 
   function syncClipboardButtonsUi() {
     const hasSel = multiSelected.size > 0 || (selectedIdx >= 0 && selectedIdx < assembly.parts.length);
-    if (btnCopyPart) btnCopyPart.disabled = !hasSel;
+    btnCopyPart.disabled = !hasSel;
+    btnDelPart.disabled = !hasSel;
+    btnDupPart.disabled = !hasSel;
+    btnWeldSelected.disabled = multiSelected.size < 2;
+    btnUnweldSelected.disabled = ![...multiSelected].some(i => assembly.parts[i]?.weldGroupId);
+    btnBrushMatchSel.disabled = !hasSel;
+    btnBrushApplySel.disabled = !hasSel || !selAddMat.value;
     if (btnPastePart) btnPastePart.disabled = !(partsClipboard && Array.isArray(partsClipboard.parts) && partsClipboard.parts.length > 0);
   }
 
@@ -2268,6 +2282,42 @@ export async function mountUlgWorkshopDemo() {
     return [...multiSelected].sort((a, b) => a - b);
   }
 
+  function filterPartRows() {
+    const terms = filterParts.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const names = terms.length ? new Map(Array.from(selPartMat.options, option => [option.value, option.label])) : null;
+    let first = null;
+    let current = null;
+    for (const item of partsList.children) {
+      const p = assembly.parts[Number(item.dataset.partIdx)];
+      const key = [p.name, p.shape, p.material, names?.get(p.material), p.isotope, p.weldGroupId].join(' ').toLowerCase();
+      item.hidden = !terms.every(term => key.includes(term));
+      item.tabIndex = -1;
+      if (!item.hidden) {
+        first ||= item;
+        if (item.classList.contains('selected')) current = item;
+      }
+    }
+    const entry = current || first;
+    if (entry) entry.tabIndex = 0;
+    const empty = $('parts-empty');
+    empty.hidden = Boolean(first);
+    empty.textContent = first ? '' : assembly.parts.length ? 'No matching parts.' : 'Choose Create to add your first part.';
+  }
+
+  filterParts.addEventListener('input', filterPartRows, { signal: sig });
+  filterParts.addEventListener('keydown', ev => {
+    if (ev.key !== 'ArrowDown' && ev.key !== 'Enter') return;
+    ev.preventDefault();
+    const first = partsList.querySelector('[role="option"]:not([hidden])');
+    first?.focus();
+    if (ev.key === 'Enter') first?.click();
+  }, { signal: sig });
+  btnMultiSelect.addEventListener('click', () => {
+    const active = btnMultiSelect.getAttribute('aria-pressed') !== 'true';
+    btnMultiSelect.setAttribute('aria-pressed', String(active));
+    btnMultiSelect.textContent = active ? 'Done selecting' : 'Select multiple';
+  }, { signal: sig });
+
   // Zero per-item listeners + in-place row patching when length is unchanged so Inspector blur-change NEVER detaches a clicked row before mouseup!
   function syncPartListRow(item, p, idx) {
     const isSel = idx === selectedIdx;
@@ -2276,15 +2326,23 @@ export async function mountUlgWorkshopDemo() {
     if (item.className !== nextClass) item.className = nextClass;
     item.setAttribute('data-part-idx', String(idx));
     item.setAttribute('aria-selected', isSel || isMulti ? 'true' : 'false');
-    let left = item.firstElementChild;
+    let left = item.children[1];
     let right = left?.nextElementSibling;
     if (!left || !right) {
       item.replaceChildren();
-      left = el('span');
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('class', 'icon');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.appendChild(document.createElementNS(icon.namespaceURI, 'use'));
+      item.appendChild(icon);
+      left = el('span', { className: 'part-name' });
       right = el('span', { className: 'row' });
       item.appendChild(left);
       item.appendChild(right);
     }
+    item.firstElementChild.firstElementChild.setAttribute('href', '#i-' + (p.shape === 'CustomMesh' ? 'workshop' : p.shape));
+    item.title = p.shape;
     if (left.textContent !== p.name) left.textContent = p.name;
     let matBadge = right.firstElementChild;
     if (!matBadge) {
@@ -2297,7 +2355,7 @@ export async function mountUlgWorkshopDemo() {
     if (matBadge.textContent !== matBadgeText) matBadge.textContent = matBadgeText;
     let weldBadge = matBadge.nextElementSibling;
     if (p.weldGroupId) {
-      const weldText = `W:${p.weldGroupId.slice(0, 8)}`;
+      const weldText = `W · ${p.weldGroupId}`;
       if (!weldBadge) {
         weldBadge = el('span', { className: 'badge' }, weldText);
         right.appendChild(weldBadge);
@@ -2317,6 +2375,7 @@ export async function mountUlgWorkshopDemo() {
       for (let idx = 0; idx < assembly.parts.length; idx += 1) {
         syncPartListRow(partsList.children[idx], assembly.parts[idx], idx);
       }
+      filterPartRows();
       return;
     }
     const activeEl = document.activeElement;
@@ -2334,6 +2393,7 @@ export async function mountUlgWorkshopDemo() {
       syncPartListRow(item, p, idx);
       partsList.appendChild(item);
     });
+    filterPartRows();
     if (focusedIdx >= 0 && assembly.parts.length > 0) {
       const clampedIdx = Math.min(focusedIdx, assembly.parts.length - 1);
       const targetRow = partsList.querySelector(`[data-part-idx="${clampedIdx}"]`);
@@ -2346,7 +2406,7 @@ export async function mountUlgWorkshopDemo() {
     if (!item || !partsList.contains(item)) return;
     const idx = Number(item.getAttribute('data-part-idx'));
     if (!Number.isInteger(idx)) return;
-    if (ev.ctrlKey || ev.metaKey) {
+    if (ev.ctrlKey || ev.metaKey || btnMultiSelect.getAttribute('aria-pressed') === 'true') {
       selectPartIndex(idx, { mode: 'toggle' });
     } else if (ev.shiftKey) {
       selectPartIndex(idx, { mode: 'range' });
@@ -2372,13 +2432,27 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   partsList.addEventListener('keydown', (ev) => {
+    if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(ev.key)) {
+      ev.preventDefault();
+      const rows = [...partsList.querySelectorAll('[role="option"]:not([hidden])')];
+      const idx = rows.indexOf(ev.target);
+      const destination = ev.key === 'Home' ? 0 : ev.key === 'End' ? rows.length - 1
+        : idx + (ev.key === 'ArrowUp' ? -1 : 1);
+      const target = rows[destination];
+      if (target) {
+        for (const r of rows) r.tabIndex = -1;
+        target.tabIndex = 0;
+        target.focus();
+      }
+      return;
+    }
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     const item = ev.target?.closest?.('[data-part-idx]');
     if (!item || !partsList.contains(item)) return;
     ev.preventDefault();
     const idx = Number(item.getAttribute('data-part-idx'));
     if (!Number.isInteger(idx)) return;
-    if (ev.ctrlKey || ev.metaKey) {
+    if (ev.ctrlKey || ev.metaKey || btnMultiSelect.getAttribute('aria-pressed') === 'true') {
       selectPartIndex(idx, { mode: 'toggle' });
     } else if (ev.shiftKey) {
       selectPartIndex(idx, { mode: 'range' });
@@ -2403,7 +2477,7 @@ export async function mountUlgWorkshopDemo() {
   }
 
   function syncInspectorFromSelection() {
-    inspectorDirty = false;
+    dirtyInspectorControl = null;
     syncSnapButtonHints();
     const p = selectedIdx >= 0 && selectedIdx < assembly.parts.length ? assembly.parts[selectedIdx] : null;
     if (!p) {
@@ -2425,29 +2499,25 @@ export async function mountUlgWorkshopDemo() {
     populatePolytopeSelect(selPartPolytope, p.material, p.polytopeId || null);
     chkPartStatic.checked = Boolean(p.isStatic);
     inpPartWeld.value = p.weldGroupId || '';
-    inpPx.value = formatSiInputM(p.pos[0]);
-    inpPy.value = formatSiInputM(p.pos[1]);
-    inpPz.value = formatSiInputM(p.pos[2]);
-    inpSx.value = formatSiInputM(p.scale[0]);
-    inpSy.value = formatSiInputM(p.scale[1]);
-    inpSz.value = formatSiInputM(p.scale[2]);
-    syncSelectionStatusUi();
-    inpRx.value = String(Number(p.rotDeg[0].toFixed(1)));
-    inpRy.value = String(Number(p.rotDeg[1].toFixed(1)));
-    inpRz.value = String(Number(p.rotDeg[2].toFixed(1)));
-    inpInner.value = String(Number(p.innerRadiusRatio.toFixed(2)));
-    inpTeeth.value = String(p.teeth);
-    inpTemp.value = String(Number(p.tempK.toFixed(1)));
-    if (inpDensity) {
-      inpDensity.value = (p.densityKgM3 != null && Number.isFinite(p.densityKgM3))
-        ? p.densityKgM3.toExponential(2)
-        : '';
+    syncCatalogs();
+    for (const [inputs, values] of [
+      [[inpPx, inpPy, inpPz], p.pos],
+      [[inpSx, inpSy, inpSz], p.scale],
+      [[inpRx, inpRy, inpRz], p.rotDeg],
+      [velocityInputs, p.initVel],
+      [spinInputs, p.initAngVel],
+      [[inpMx, inpMy, inpMz], p.magnetizationT]
+    ]) {
+      inputs.forEach((input, i) => { input.value = String(values[i]); });
     }
-    inpWz.value = String(Number((p.initAngVel?.[2] || 0).toFixed(2)));
-    inpMx.value = String(Number((p.magnetizationT?.[0] || 0).toFixed(2)));
-    inpMy.value = String(Number((p.magnetizationT?.[1] || 0).toFixed(2)));
-    inpMz.value = String(Number((p.magnetizationT?.[2] || 0).toFixed(2)));
-    inpCoil.value = String(Math.round(p.coilCurrentA || 0));
+    for (const input of [inpSx, inpSy, inpSz]) input.readOnly = Boolean(p.customMesh);
+    $('mesh-size-hint').hidden = !p.customMesh;
+    syncSelectionStatusUi();
+    inpInner.value = String(p.innerRadiusRatio);
+    inpTeeth.value = String(p.teeth);
+    inpTemp.value = String(p.tempK);
+    inpDensity.value = p.densityKgM3 == null ? '' : String(p.densityKgM3);
+    inpCoil.value = String(p.coilCurrentA);
     selCavity.value = p.cavityFill || 'none';
 
     const m = resolveWorkshopMaterial(p.material, p.isotope || null, p.polytopeId || null);
@@ -2501,115 +2571,24 @@ export async function mountUlgWorkshopDemo() {
     renderEntityLawGraph(mode === 'simulate' && session ? session.getTelemetry() : null, { force: true });
   }
 
-  // Exact typed inspector values (SI lengths across all 40 OOM + batch shared-field apply when multi-selected!)
-  function applyInspectorToSelected(changedControl = null) {
-    inspectorDirty = false;
-    if (selectedIdx < 0 || selectedIdx >= assembly.parts.length) return;
-    const prev = assembly.parts[selectedIdx];
-    const nextMat = selPartMat.value;
-    const nextIso = normalizeWorkshopIsotopeForMaterial(nextMat, selPartIsotope?.value || null);
-    const nextPoly = normalizeWorkshopPolytopeId(selPartPolytope?.value || null);
-    const nextShape = selPartShape.value;
-    const customMeshNext = nextShape === 'CustomMesh'
-      ? (prev.customMesh || convertWorkshopPartToWingsMesh(prev))
-      : null;
-    const parsedPx = parseSiLengthM(inpPx.value);
-    const parsedPy = parseSiLengthM(inpPy.value);
-    const parsedPz = parseSiLengthM(inpPz.value);
-    const parsedSx = parseSiLengthM(inpSx.value);
-    const parsedSy = parseSiLengthM(inpSy.value);
-    const parsedSz = parseSiLengthM(inpSz.value);
-    const parsedDensRaw = inpDensity ? String(inpDensity.value || '').trim() : '';
-    const parsedDensityKgM3 = parsedDensRaw === '' ? null : finiteNumOpt(parsedDensRaw);
-    const updated = normalizeWorkshopPrimitive({
-      ...prev,
-      name: inpPartName.value.trim() || prev.name,
-      shape: nextShape,
-      customMesh: customMeshNext,
-      material: nextMat,
-      isotope: nextIso,
-      polytopeId: nextPoly,
-      isStatic: chkPartStatic.checked,
-      weldGroupId: inpPartWeld.value.trim() || null,
-      pos: [
-        parsedPx ?? prev.pos[0],
-        parsedPy ?? prev.pos[1],
-        parsedPz ?? prev.pos[2]
-      ],
-      scale: [
-        (parsedSx !== null && parsedSx > 0) ? parsedSx : prev.scale[0],
-        (parsedSy !== null && parsedSy > 0) ? parsedSy : prev.scale[1],
-        (parsedSz !== null && parsedSz > 0) ? parsedSz : prev.scale[2]
-      ],
-      rotDeg: [
-        finiteNumOpt(inpRx.value) ?? prev.rotDeg[0],
-        finiteNumOpt(inpRy.value) ?? prev.rotDeg[1],
-        finiteNumOpt(inpRz.value) ?? prev.rotDeg[2]
-      ],
-      innerRadiusRatio: finiteNumOpt(inpInner.value) ?? prev.innerRadiusRatio,
-      teeth: finiteNumOpt(inpTeeth.value) ?? prev.teeth,
-      tempK: finiteNumOpt(inpTemp.value) ?? prev.tempK,
-      densityKgM3: parsedDensRaw === '' ? null : (parsedDensityKgM3 !== null && parsedDensityKgM3 > 0 ? parsedDensityKgM3 : prev.densityKgM3),
-      initAngVel: [
-        prev.initAngVel?.[0] || 0,
-        prev.initAngVel?.[1] || 0,
-        finiteNumOpt(inpWz.value) ?? (prev.initAngVel?.[2] || 0)
-      ],
-      magnetizationT: [
-        finiteNumOpt(inpMx.value) ?? (prev.magnetizationT?.[0] || 0),
-        finiteNumOpt(inpMy.value) ?? (prev.magnetizationT?.[1] || 0),
-        finiteNumOpt(inpMz.value) ?? (prev.magnetizationT?.[2] || 0)
-      ],
-      coilCurrentA: finiteNumOpt(inpCoil.value) ?? prev.coilCurrentA,
-      cavityFill: selCavity.value
-    }, selectedIdx);
-    const candidateParts = assembly.parts.slice();
-    candidateParts[selectedIdx] = updated;
-
-    // When multiple parts are selected, propagate changed shared physical attributes to every selected part!
-    if (multiSelected.size > 1) {
-      const matChanged = changedControl === selPartMat || updated.material !== prev.material;
-      const isoChanged = changedControl === selPartIsotope || updated.isotope !== prev.isotope;
-      const polyChanged = changedControl === selPartPolytope || (updated.polytopeId || null) !== (prev.polytopeId || null);
-      const staticChanged = changedControl === chkPartStatic || updated.isStatic !== prev.isStatic;
-      const weldChanged = changedControl === inpPartWeld || updated.weldGroupId !== prev.weldGroupId;
-      const tempChanged = changedControl === inpTemp || updated.tempK !== prev.tempK;
-      const densChanged = changedControl === inpDensity || updated.densityKgM3 !== prev.densityKgM3;
-      const wzChanged = changedControl === inpWz || updated.initAngVel[2] !== prev.initAngVel[2];
-      const magChanged = changedControl === inpMx || changedControl === inpMy || changedControl === inpMz
-        || updated.magnetizationT[0] !== prev.magnetizationT[0]
-        || updated.magnetizationT[1] !== prev.magnetizationT[1]
-        || updated.magnetizationT[2] !== prev.magnetizationT[2];
-      const coilChanged = changedControl === inpCoil || updated.coilCurrentA !== prev.coilCurrentA;
-      const cavChanged = changedControl === selCavity || updated.cavityFill !== prev.cavityFill;
-      for (const idx of multiSelected) {
-        if (idx === selectedIdx || idx < 0 || idx >= candidateParts.length) continue;
-        const p = candidateParts[idx];
-        const nextP = { ...p };
-        if (matChanged) {
-          nextP.material = updated.material;
-          nextP.isotope = normalizeWorkshopIsotopeForMaterial(updated.material, isoChanged ? updated.isotope : null);
-          nextP.polytopeId = polyChanged ? (updated.polytopeId || null) : null;
-        } else {
-          if (isoChanged) {
-            nextP.isotope = normalizeWorkshopIsotopeForMaterial(nextP.material, updated.isotope);
-          }
-          if (polyChanged) {
-            nextP.polytopeId = updated.polytopeId || null;
-          }
-        }
-        if (staticChanged) nextP.isStatic = updated.isStatic;
-        if (weldChanged) nextP.weldGroupId = updated.weldGroupId;
-        if (tempChanged) nextP.tempK = updated.tempK;
-        if (densChanged) nextP.densityKgM3 = updated.densityKgM3;
-        if (wzChanged) nextP.initAngVel = [p.initAngVel[0], p.initAngVel[1], updated.initAngVel[2]];
-        if (magChanged) nextP.magnetizationT = [...updated.magnetizationT];
-        if (coilChanged) nextP.coilCurrentA = updated.coilCurrentA;
-        if (cavChanged) nextP.cavityFill = updated.cavityFill;
-        candidateParts[idx] = normalizeWorkshopPrimitive(nextP, idx);
-      }
+  // Only commit the focused field. The browser and brush send the complete
+  // material specification together so a batch edit restarts simulation once.
+  function applyInspectorToSelected(control, materialSpec = null) {
+    dirtyInspectorControl = null;
+    if (!control || selectedIdx < 0 || selectedIdx >= assembly.parts.length) return false;
+    let candidateParts;
+    try {
+      if (!control.validity.valid) throw new RangeError(control.validationMessage);
+      candidateParts = editWorkshopSelection(assembly.parts, selectedIdx, multiSelected, {
+        id: control.id, value: control.value, checked: control.checked, materialSpec
+      });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      showToast(error.message);
+      syncInspectorFromSelection();
+      return false;
     }
-
+    const updated = candidateParts[selectedIdx];
     if (countDistinctBodies(candidateParts) > MAX_WORKSHOP_BODIES) {
       syncInspectorFromSelection();
       showToast(`Cannot change weld group: exceeds ${MAX_WORKSHOP_BODIES} rigid body limit.`);
@@ -2622,55 +2601,61 @@ export async function mountUlgWorkshopDemo() {
     }
     assembly.parts = candidateParts;
     markAssemblyMutated({ restartIfSim: true, refreshList: true, refreshInspector: true });
+    return true;
   }
 
   function flushActiveInspectorEdit() {
-    if (inspectorDirty && selectedIdx >= 0 && selectedIdx < assembly.parts.length) {
-      applyInspectorToSelected();
-    }
+    if (dirtyInspectorControl) applyInspectorToSelected(dirtyInspectorControl);
   }
 
   // Delegated template list (zero per-item listeners!)
+  function syncSaveLabel() {
+    const name = inpTplName.value.trim().toLowerCase();
+    const existing = savedTemplates.some(t => t.name.trim().toLowerCase() === name);
+    btnSaveTpl.textContent = existing ? 'Update template' : 'Save template';
+    btnSaveTpl.disabled = !name;
+  }
+
   function renderTemplateList() {
+    syncSaveLabel();
+    $('tpl-count').textContent = String(savedTemplates.length);
     tplList.replaceChildren();
     if (!savedTemplates.length) {
-      tplList.appendChild(el('div', { className: 'note-muted' }, 'No saved templates yet. Build parts and click Save Template.'));
-      return;
+      tplList.appendChild(el('div', { className: 'note-muted' }, 'Saved on this device. Give your project a name to keep a copy.'));
     }
     for (const tpl of savedTemplates) {
-      const isActiveTpl = Boolean(activeTemplateId && tpl.id === activeTemplateId);
-      const row = el('div', { className: `list-item${isActiveTpl ? ' selected' : ''}`, 'data-tpl-id': tpl.id });
-      const label = el('span', { className: 'row' }, `${tpl.name} (${tpl.parts.length})`);
-      if (isActiveTpl) {
-        label.appendChild(el('span', { className: 'badge' }, 'ACTIVE'));
+      const active = tpl.id === activeTemplateId;
+      const row = el('div', { className: 'tpl-item', 'data-tpl-id': tpl.id, 'aria-current': String(active) });
+      const info = el('div', { className: 'row' });
+      info.appendChild(el('span', { className: 'note-muted' }, `${tpl.parts.length} ${tpl.parts.length === 1 ? 'part' : 'parts'}`));
+      if (active) info.appendChild(el('span', { className: 'badge' }, 'Active'));
+      const actions = el('div', { className: 'tpl-actions' });
+      for (const [action, text, label] of [
+        ['load', 'Load', 'Load template'],
+        ['drop', 'Add to scene', 'Add to scene'],
+        ['del', 'Delete', 'Delete template']
+      ]) {
+        actions.appendChild(el('button', {
+          className: action === 'del' ? 'btn danger' : 'btn', type: 'button',
+          'data-tpl-act': action, 'data-tpl-id': tpl.id, 'aria-label': `${label} ${tpl.name}`
+        }, text));
       }
-      const actions = el('span', { className: 'row' });
-      actions.appendChild(el('button', {
-        className: 'btn', type: 'button', 'data-tpl-act': 'load', 'data-tpl-id': tpl.id,
-        style: 'padding:2px 6px;min-height:22px;', 'aria-label': `Load template ${tpl.name}`
-      }, 'Load'));
-      actions.appendChild(el('button', {
-        className: 'btn cyan', type: 'button', 'data-tpl-act': 'drop', 'data-tpl-id': tpl.id,
-        style: 'padding:2px 6px;min-height:22px;', 'aria-label': `Drop template ${tpl.name} into scene`
-      }, '+Drop'));
-      actions.appendChild(el('button', {
-        className: 'btn danger', type: 'button', 'data-tpl-act': 'del', 'data-tpl-id': tpl.id,
-        style: 'padding:2px 5px;min-height:22px;', 'aria-label': `Delete template ${tpl.name}`
-      }, '×'));
-      row.appendChild(label);
-      row.appendChild(actions);
+      row.append(el('strong', {}, tpl.name), info, actions);
       tplList.appendChild(row);
     }
   }
 
+  inpTplName.addEventListener('input', () => {
+    if (inpTplName.value.includes('\n')) inpTplName.value = inpTplName.value.replace(/\n+/g, ' ');
+    syncSaveLabel();
+  }, { signal: sig });
+  const deleteDialog = $('delete-template');
   tplList.addEventListener('click', (ev) => {
-    const btn = ev.target?.closest?.('[data-tpl-act]');
+    const btn = ev.target.closest('[data-tpl-act]');
     if (!btn || !tplList.contains(btn)) return;
-    ev.stopPropagation();
-    const act = btn.getAttribute('data-tpl-act');
-    const tplId = btn.getAttribute('data-tpl-id');
-    const tpl = savedTemplates.find((t) => t.id === tplId);
-    if (!tpl && act !== 'del') return;
+    const act = btn.dataset.tplAct;
+    const tpl = savedTemplates.find(t => t.id === btn.dataset.tplId);
+    if (!tpl) return;
     if (act === 'load') {
       try {
         loadAssembly(tpl, { activeTemplateId: tpl.id });
@@ -2709,6 +2694,20 @@ export async function mountUlgWorkshopDemo() {
       closeMobileDrawers();
       showToast(`Dropped "${tpl.name}" into scene (+${tpl.parts.length} parts)`);
     } else if (act === 'del') {
+      deleteDialog.dataset.template = tpl.id;
+      $('delete-name').textContent = `“${tpl.name}” will be removed from this browser.`;
+      deleteDialog.returnValue = '';
+      deleteDialog.showModal();
+    }
+  }, { signal: sig });
+
+  // Queue durable deletion synchronously with confirmation. A native dialog's
+  // close event runs on a later frame and can lose the operation on navigation.
+  deleteDialog.addEventListener('submit', event => {
+    if (event.submitter?.value === 'delete') {
+      event.preventDefault();
+      deleteDialog.close('delete');
+      const tplId = deleteDialog.dataset.template;
       const reqEpoch = ++tplMutationEpoch;
       try {
         const syncDel = deleteTemplateFromStorageWithStatus(tplId, undefined, savedTemplates);
@@ -2722,6 +2721,7 @@ export async function mountUlgWorkshopDemo() {
           void enqueueTemplateOp(() => clearActiveWorkshopTemplateSelectionDurable());
         }
         renderTemplateList();
+        inpTplName.focus();
       } catch (err) {
         showToast(`Delete failed: ${err?.message || err}`, 4500);
         return;
@@ -2908,6 +2908,7 @@ export async function mountUlgWorkshopDemo() {
 
   function setSimPlayingUi(playing) {
     simPlaying = Boolean(playing);
+    $('telemetry-status').textContent = mode === 'simulate' ? (simPlaying ? 'Live' : 'Paused') : 'Preview';
     btnSimPlay.textContent = simPlaying ? 'Pause' : 'Play';
     btnSimPlay.setAttribute('aria-pressed', simPlaying ? 'true' : 'false');
   }
@@ -2956,25 +2957,18 @@ export async function mountUlgWorkshopDemo() {
     mode = target;
     gizmoHoverAxis = -1;
     panelRight?.setAttribute('data-mode', mode);
-    const rightScroll = panelRight?.querySelector?.('.dock-scroll-body');
-    if (rightScroll) rightScroll.scrollTop = 0;
-    else if (panelRight) panelRight.scrollTop = 0;
+    layoutCtrl.setMode(mode);
+    moreTools.open = false;
+    if (mode === 'build') $('telemetry-status').textContent = 'Preview';
     btnModeBuild.classList.toggle('active', mode === 'build');
     btnModeSim.classList.toggle('active', mode === 'simulate');
-    btnModeBuild.setAttribute('aria-selected', mode === 'build' ? 'true' : 'false');
-    btnModeSim.setAttribute('aria-selected', mode === 'simulate' ? 'true' : 'false');
+    btnModeBuild.setAttribute('aria-pressed', mode === 'build' ? 'true' : 'false');
+    btnModeSim.setAttribute('aria-pressed', mode === 'simulate' ? 'true' : 'false');
     btnSimPlay.classList.toggle('hidden', mode !== 'simulate');
     btnSimStep.classList.toggle('hidden', mode !== 'simulate');
     btnSimReset.classList.toggle('hidden', mode !== 'simulate');
     simToolBar?.classList.toggle('hidden', mode !== 'simulate');
-    hudMode.textContent = mode === 'simulate' ? 'MODE: LIVE GPU MULTIPHYSICS' : 'MODE: BUILD CAD';
     if (mode === 'simulate') {
-      closeMobileDrawers({ restoreFocus: false });
-      const keepObserverTab = (rightDockTab === 'em' && Boolean(emSensorState.active || emFieldLinesState.enabled))
-        || (rightDockTab === 'scale-lab' && Boolean(scaleLabCtrl?.isActive?.()));
-      if (!keepObserverTab && rightDockTab === 'scale-lab') {
-        setRightDockTab('inspector');
-      }
       restartSimulation();
     } else {
       stopSimulation();
@@ -3001,7 +2995,7 @@ export async function mountUlgWorkshopDemo() {
     }
     // Pre-compile before mutating live assembly so any error leaves current workbench untouched!
     const nextCompiled = compileWorkshopAssembly(candidate);
-    inspectorDirty = false;
+    dirtyInspectorControl = null;
     clearDrag();
     const prevSuppress = suppressUrlSync;
     suppressUrlSync = true;
@@ -3011,6 +3005,10 @@ export async function mountUlgWorkshopDemo() {
       suppressUrlSync = prevSuppress;
     }
     assembly = candidate;
+    previewingPreset = false;
+    filterParts.value = '';
+    btnMultiSelect.setAttribute('aria-pressed', 'false');
+    btnMultiSelect.textContent = 'Select multiple';
     compiledPreview = nextCompiled;
     workingScaleM = clampWorkshopScaleM(
       candidate.workingScaleM ?? (nextCompiled.scaleChart?.isIdentityChart ? 1.0 : nextCompiled.scaleChart.chartScaleM)
@@ -4714,7 +4712,8 @@ export async function mountUlgWorkshopDemo() {
     if (parsed !== null) {
       setSimDt(parsed, { syncUrl: true, pin: true });
     } else {
-      syncSimDtUi();
+      showToast('Enter a time step with units, such as 1 ms.');
+      inpSimDt.value = formatWorkshopSimDtQueryParam(simDtSec);
     }
   }, { signal: sig });
   inpSimDt?.addEventListener('keydown', (ev) => {
@@ -4739,22 +4738,10 @@ export async function mountUlgWorkshopDemo() {
     }
   }, { signal: sig });
 
-  selPreset?.addEventListener('change', () => {
-    const rawVal = String(selPreset.value || '');
-    if (rawVal.startsWith('nuclear:')) {
-      const nucId = rawVal.slice('nuclear:'.length);
-      const np = NUCLEAR_PRESETS.find((x) => x.id === nucId);
-      if (np && presetDesc) presetDesc.textContent = np.summary || '';
-      const qBase = `./workshop.html?slab=${encodeURIComponent(rawVal)}`;
-      if (linkPresetDirect) linkPresetDirect.setAttribute('href', qBase);
-      if (linkPresetSim) linkPresetSim.setAttribute('href', `${qBase}&sim=true`);
-      return;
-    }
-    const found = presets.find((p) => p.id === rawVal);
-    if (found) {
-      syncPresetLinksUi(found.id);
-      if (presetDesc) presetDesc.textContent = found.description || '';
-    }
+  selPreset.addEventListener('change', () => {
+    previewingPreset = true;
+    syncProjectLabels();
+    syncPresetLinksUi();
   }, { signal: sig });
 
   btnLoadPreset.addEventListener('click', () => {
@@ -4769,31 +4756,18 @@ export async function mountUlgWorkshopDemo() {
     showToast(`Loaded "${found.name}"`);
   }, { signal: sig });
 
-  btnCopyPresetLink?.addEventListener('click', async () => {
-    const useActiveTpl = Boolean(activeTemplateId && assembly.id === activeTemplateId);
-    const targetPresetId = useActiveTpl
-      ? null
-      : (presets.some((p) => p.id === selPreset?.value)
-        ? selPreset.value
-        : (presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0]?.id));
-    const shareUrl = buildWorkshopPresetUrl(window.location.href, {
-      presetId: targetPresetId,
-      templateId: useActiveTpl ? activeTemplateId : null,
-      empty: false,
-      sim: mode === 'simulate',
-      dtSec: simDtSec
-    });
+  btnCopyPresetLink.addEventListener('click', async () => {
+    const url = (mode === 'simulate' ? linkPresetSim : linkPresetDirect).href;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast(useActiveTpl
-          ? `Copied link: ?template=${activeTemplateId}${mode === 'simulate' ? '&sim=true' : ''}`
-          : `Copied link: ?preset=${targetPresetId}${mode === 'simulate' ? '&sim=true' : ''}`);
-      } else {
-        showToast(shareUrl, 4000);
-      }
+      await navigator.clipboard.writeText(url);
+      showToast('Link copied');
     } catch {
-      showToast(shareUrl, 4000);
+      const field = $('share-fallback');
+      field.value = url;
+      field.hidden = false;
+      field.focus();
+      field.select();
+      showToast('Copy the selected link');
     }
   }, { signal: sig });
 
@@ -4876,6 +4850,18 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   // 40-OOM Schroeder Scale Atlas slider, quick-jump regime buttons, and Box Select toggle
+  inpScale.addEventListener('change', () => {
+    const length = parseSiLengthM(inpScale.value);
+    if (Number.isFinite(length) && length === clampWorkshopScaleM(length)) {
+      setWorkingScaleM(length, { focusCamera: true });
+    } else {
+      showToast('Enter a positive length from 1 fm to 10²⁵ m.');
+    }
+    inpScale.value = formatSiInputM(workingScaleM);
+  }, { signal: sig });
+  inpScale.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') inpScale.blur();
+  }, { signal: sig });
   rngWorkingScale?.addEventListener('input', () => {
     const exp10 = Number(rngWorkingScale.value);
     if (Number.isFinite(exp10)) {
@@ -5033,7 +5019,7 @@ export async function mountUlgWorkshopDemo() {
     const delCount = idxs.length;
     const delName = delCount === 1 ? assembly.parts[idxs[0]].name : `${delCount} parts`;
     const wasSim = mode === 'simulate';
-    inspectorDirty = false;
+    dirtyInspectorControl = null;
     setMode('build');
     wingsCtrl.pushUndoSnapshot?.(`Delete ${delName}`);
     for (const idx of idxs) {
@@ -5189,9 +5175,9 @@ export async function mountUlgWorkshopDemo() {
         if (selPartMat) selPartMat.value = sel.material;
         populateIsotopeSelect(selPartIsotope, sel.material, sel.isotope || null);
         populatePolytopeSelect(selPartPolytope, sel.material, sel.polytopeId || null);
-        applyInspectorToSelected(selPartMat);
-        if (sel.polytopeId) applyInspectorToSelected(selPartPolytope);
-        showToast(`Assigned ${sel.resolvedMaterial?.name || sel.material}`);
+        if (applyInspectorToSelected(selPartMat, sel)) {
+          showToast(`Assigned ${sel.resolvedMaterial?.name || sel.material}`);
+        }
       } else {
         ensureOpt(selAddMat, sel.material);
         if (selAddMat) selAddMat.value = sel.material;
@@ -5248,10 +5234,12 @@ export async function mountUlgWorkshopDemo() {
   }, { signal: sig });
 
   function syncAddMaterialPreview() {
+    syncCatalogs();
+    syncClipboardButtonsUi();
     if (!addMatPhysicsReadout) return;
     const rawMat = String(selAddMat?.value || '').trim();
     if (!rawMat) {
-      addMatPhysicsReadout.textContent = 'Auto material by shape — pick an element or compound for live Gate 1–2 closure preview.';
+      addMatPhysicsReadout.textContent = 'Choose a material to preview its properties and use it for new parts.';
       return;
     }
     const iso = normalizeWorkshopIsotopeForMaterial(rawMat, selAddIsotope?.value || null);
@@ -5309,9 +5297,7 @@ export async function mountUlgWorkshopDemo() {
     if (selPartMat) selPartMat.value = rawMat;
     populateIsotopeSelect(selPartIsotope, rawMat, iso);
     populatePolytopeSelect(selPartPolytope, rawMat, poly);
-    applyInspectorToSelected(selPartMat);
-    if (iso) applyInspectorToSelected(selPartIsotope);
-    if (poly) applyInspectorToSelected(selPartPolytope);
+    if (!applyInspectorToSelected(selPartMat, { isotope: iso, polytopeId: poly })) return;
     showToast(`Applied ${iso || rawMat} to selected part${multiSelected.size > 1 ? 's' : ''}`);
   }, { signal: sig });
   syncAddMaterialPreview();
@@ -5320,32 +5306,36 @@ export async function mountUlgWorkshopDemo() {
   const inspectorControls = [
     inpPartName, selPartShape, selPartMat, selPartIsotope, selPartPolytope, chkPartStatic, inpPartWeld,
     inpPx, inpPy, inpPz, inpSx, inpSy, inpSz, inpRx, inpRy, inpRz,
-    inpInner, inpTeeth, inpTemp, inpDensity, inpWz, inpMx, inpMy, inpMz, inpCoil, selCavity
+    inpInner, inpTeeth, inpTemp, inpDensity, ...velocityInputs, ...spinInputs, inpMx, inpMy, inpMz, inpCoil, selCavity
   ].filter(Boolean);
+  for (const [inputs, limit] of [[velocityInputs, WORKSHOP_MAX_INIT_VEL_MS], [spinInputs, WORKSHOP_MAX_INIT_ANG_VEL_RADS]]) {
+    for (const input of inputs) {
+      input.min = String(-limit);
+      input.max = String(limit);
+    }
+  }
   for (const ctrl of inspectorControls) {
-    ctrl.addEventListener('input', () => { inspectorDirty = true; }, { signal: sig });
+    ctrl.addEventListener('input', () => { dirtyInspectorControl = ctrl; }, { signal: sig });
+    if (ctrl.matches('input[type="text"],input[type="number"]')) {
+      ctrl.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          dirtyInspectorControl = null;
+          syncInspectorFromSelection();
+          ctrl.blur();
+        }
+        if (ev.key === 'Enter') ctrl.blur();
+      }, { signal: sig });
+    }
     ctrl.addEventListener('change', () => applyInspectorToSelected(ctrl), { signal: sig });
   }
 
-  tabBtnInspector?.addEventListener('click', () => setRightDockTab('inspector'), { signal: sig });
-  tabBtnLawGraph?.addEventListener('click', () => setRightDockTab('laws'), { signal: sig });
-  tabBtnEm?.addEventListener('click', () => setRightDockTab('em'), { signal: sig });
-  tabBtnScaleLab?.addEventListener('click', () => setRightDockTab('scale-lab'), { signal: sig });
-  hudEm?.addEventListener('click', () => {
-    setRightDockTab('em');
-    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
-    else layoutCtrl.setDockCollapsed('right', false);
-  }, { signal: sig });
-  hudScale?.addEventListener('click', () => {
+  hudEm.addEventListener('click', () => setRightDockTab('em', { focusClose: true }), { signal: sig });
+  hudScale.addEventListener('click', () => setRightDockTab('scale', { focusClose: true }), { signal: sig });
+  simBarDtBadge.addEventListener('click', () => {
     setRightDockTab('inspector');
-    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
-    else layoutCtrl.setDockCollapsed('right', false);
-    document.getElementById('card-scale-atlas')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-  }, { signal: sig });
-  simBarDtBadge?.addEventListener('click', () => {
-    setRightDockTab('inspector');
-    if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
-    else layoutCtrl.setDockCollapsed('right', false);
+    inpSimDt.focus();
+    inpSimDt.select();
   }, { signal: sig });
 
   function setEnvironmentFlags({ floorEnabled, gravityEnabled } = {}) {
@@ -5423,7 +5413,7 @@ export async function mountUlgWorkshopDemo() {
   }
 
   inpTplName?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
+    if (ev.key === 'Enter' && !ev.isComposing) {
       ev.preventDefault();
       btnSaveTpl?.click();
     }
@@ -5467,6 +5457,8 @@ export async function mountUlgWorkshopDemo() {
       tplStorageHealthy = syncRes.persisted;
       assembly.id = tplId;
       assembly.name = title;
+      previewingPreset = false;
+      syncProjectLabels();
       assembly.savedAtMs = syncRes.savedTemplate.savedAtMs;
       if (snapshot.workingScaleM != null) assembly.workingScaleM = snapshot.workingScaleM;
       else delete assembly.workingScaleM;
@@ -5534,11 +5526,7 @@ export async function mountUlgWorkshopDemo() {
       camera.target = [...pose.target];
       sanitizeWorkshopCamera();
     },
-    onFocusDockTab: () => {
-      setRightDockTab('scale-lab');
-      if (layoutCtrl.isMobileLayout()) setMobileDrawer('right');
-      else layoutCtrl.setDockCollapsed('right', false);
-    },
+    onFocusDockTab: () => setRightDockTab('scale-lab', { focusClose: true }),
     onStateChange: (st) => {
       syncScaleLabBadges(st);
     },
@@ -5569,9 +5557,9 @@ export async function mountUlgWorkshopDemo() {
     btnWorkshopMp.setAttribute('aria-pressed', st.connected ? 'true' : 'false');
     if (st.connected) {
       const modeTag = st.workMode === 'personal' ? 'Zone' : 'Shared';
-      btnWorkshopMp.textContent = `🌐 ${st.peerCount + 1}P · ${st.poolWorkerCount}W (${modeTag})`;
+      $('mp-label').textContent = `${st.peerCount + 1}P · ${st.poolWorkerCount}W (${modeTag})`;
     } else {
-      btnWorkshopMp.textContent = '🌐 Multi';
+      $('mp-label').textContent = 'Multiplayer';
     }
   }
 
@@ -5874,21 +5862,29 @@ export async function mountUlgWorkshopDemo() {
     lastJsonTrigger = btnExportJson;
     txtJsonIo.value = serializeWorkshopAssemblyJson(buildCleanAssemblySnapshot());
     txtJsonIo.readOnly = true;
+    jsonFile.hidden = true;
+    clearDownload();
+    downloadJson.href = URL.createObjectURL(new Blob([txtJsonIo.value], { type: 'application/json' }));
+    downloadJson.classList.remove('hidden');
     btnApplyImport?.classList.add('hidden');
     jsonIoBox?.classList.remove('hidden');
     txtJsonIo.focus();
     txtJsonIo.select();
-    showToast('Exported assembly JSON below');
+    jsonIoBox.scrollIntoView({ block: 'nearest' });
   }, { signal: sig });
 
   btnImportJson.addEventListener('click', () => {
     lastJsonTrigger = btnImportJson;
     txtJsonIo.value = '';
     txtJsonIo.readOnly = false;
+    clearDownload();
+    jsonFile.hidden = false;
+    jsonFile.value = '';
+    downloadJson.classList.add('hidden');
     btnApplyImport?.classList.remove('hidden');
     jsonIoBox?.classList.remove('hidden');
     txtJsonIo.focus();
-    showToast('Paste JSON into box and click Apply Import');
+    jsonIoBox.scrollIntoView({ block: 'nearest' });
   }, { signal: sig });
 
   btnApplyImport?.addEventListener('click', () => {
@@ -6621,7 +6617,19 @@ export async function mountUlgWorkshopDemo() {
   }, { passive: false, signal: sig });
 
   window.addEventListener('keydown', (ev) => {
+    if (ev.defaultPrevented || document.querySelector('dialog[open]')) return;
     if (ev.key === 'Escape') {
+      if (moreTools.open) {
+        moreTools.open = false;
+        moreTools.querySelector('summary').focus();
+        return;
+      }
+      if (document.activeElement === filterParts && filterParts.value) return;
+      if (ev.target.closest?.('input,select,textarea') && !jsonIoBox.contains(ev.target)) {
+        ev.target.blur();
+        return;
+      }
+
       if (dragState?.kind === 'marquee-or-click') {
         clearDrag();
         return;
@@ -6630,7 +6638,10 @@ export async function mountUlgWorkshopDemo() {
         closeJsonIoBox({ restoreFocus: true });
         return;
       }
-      closeMobileDrawers({ restoreFocus: true });
+      if (layoutCtrl.getMobileDrawer()) {
+        closeMobileDrawers({ restoreFocus: true });
+        return;
+      }
       closeJsonIoBox({ restoreFocus: true });
       if (boxSelectToolActive) {
         setBoxSelectTool(false);
@@ -6687,7 +6698,7 @@ export async function mountUlgWorkshopDemo() {
         }
       }
     }
-    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTypingTarget) {
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !isTextInput) {
       if (ev.key === '[') {
         ev.preventDefault();
         layoutCtrl.toggleDockCollapsed('left');
@@ -6698,6 +6709,7 @@ export async function mountUlgWorkshopDemo() {
         layoutCtrl.toggleDockCollapsed('right');
         return;
       }
+      if (isTypingTarget) return;
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && mode === 'build' && wingsCtrl.getSelectionMode() === 'body' && multiSelected.size > 0) {
         ev.preventDefault();
         deleteSelectedParts();
@@ -6853,7 +6865,7 @@ export async function mountUlgWorkshopDemo() {
   if (bootTpl.source === 'storage' && activeTemplateId) {
     syncBrowserUrl({ templateId: activeTemplateId, sim: Boolean(urlOpts.autoStartSim) });
   } else {
-    syncPresetLinksUi(presets.some((p) => p.id === assembly.id) ? assembly.id : presets[0].id, activeTemplateId);
+    syncPresetLinksUi();
   }
   const urlSearchParams = new URLSearchParams(window.location.search);
   const rawUrlSlab = urlSearchParams.get('slab');
@@ -6954,7 +6966,7 @@ export async function mountUlgWorkshopDemo() {
         }
         sanitizeWorkshopCamera();
       }
-    } else if (mode === 'simulate' && !dragState && session) {
+    } else if (mode === 'simulate' && simPlaying && !dragState && session) {
       const telNow = session.getTelemetry?.();
       const hasStatic = compiledPreview?.bodies?.some((b) => b.isStatic || b.mass <= 0);
       if (!hasStatic && telNow?.bodies?.length > 0) {
@@ -7328,11 +7340,11 @@ export async function mountUlgWorkshopDemo() {
     setComputePoolEnabled: (enabled) => mp?.setComputePoolEnabled?.(enabled),
     distillEshkolPooled: (opts = {}) => runDistillEshkolAction({ usePool: true, ...opts }),
     setRightDockTab,
-    getRightDockTab: () => rightDockTab,
+    getRightDockTab: layoutCtrl.getRightDockTab,
     setLeftSection: (sec, opts) => layoutCtrl.setLeftSection(sec, opts),
     setDockCollapsed: (side, collapsed) => layoutCtrl.setDockCollapsed(side, collapsed),
     toggleDockCollapsed: (side) => layoutCtrl.toggleDockCollapsed(side),
-    setMobileDrawer: (side, opts) => layoutCtrl.setMobileDrawer(side, opts),
+    setMobileDrawer: layoutCtrl.setMobileDrawer,
     getLayoutState: () => layoutCtrl.getLayoutState(),
     getEmSensorState: () => ({ ...emSensorState }),
     setEmSensorWindow,

@@ -27,6 +27,7 @@ test('Workshop control layout unites related controls across Authoring (left) an
   const css = readText('src/styles/workshop.css');
   assert.ok(html.includes('href="./src/styles/workshop.css"'));
   const header = sliceRegion(html, '<header>', '</header>');
+  const rail = sliceRegion(html, '<nav class="task-rail"', '</nav>');
   const leftDock = sliceRegion(html, 'id="panel-left"', '<!-- CENTER VIEWPORT:');
   const viewport = sliceRegion(html, '<main class="viewport">', '<!-- RIGHT DOCK:');
   const rightDock = sliceRegion(html, 'id="panel-right"', '<script type="module">');
@@ -35,15 +36,29 @@ test('Workshop control layout unites related controls across Authoring (left) an
   assert.equal(html.includes('id="btn-theme-toggle"'), false, '#btn-theme-toggle must be removed from workshop.html');
   assert.equal(header.includes('id="btn-open-law-graph"'), false, '#btn-open-law-graph must be moved out of <header> under Physics pane');
   assert.ok(/id="btn-workshop-xr"[^>]*class="[^"]*\bhidden\b/.test(header), '#btn-workshop-xr must start hidden until WebXR is detected');
-  assert.ok(header.includes('class="dock-toggle-lbl">Build</span>'), 'Desktop left dock toggle must carry clear Build label');
-  assert.ok(header.includes('class="dock-toggle-lbl">Physics</span>'), 'Desktop right dock toggle must carry clear Physics label');
+  assert.match(header, /id="btn-mode-build".*Build<\/button>/);
+  assert.match(header, /id="btn-mode-sim".*Simulate<\/button>/);
+  for (const id of ['left-section-nav', 'right-dock-tabs', 'btn-workshop-split', 'btn-mobile-insp']) {
+    assert.ok(rail.includes('id="' + id + '"'), 'Missing rail control ' + id);
+  }
+  assert.equal(header.includes('dock-toggle'), false, 'There is one navigation control per task');
+  const tasks = [...rail.matchAll(/data-task="([^"]+)"/g)].map(m => m[1]);
+  const panes = [...html.matchAll(/data-pane="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tasks.sort(), ['create', 'em', 'inspector', 'laws', 'library', 'parts', 'scale', 'scale-lab']);
+  assert.deepEqual(panes.sort(), tasks);
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'Controls must have unique DOM ids');
+  for (const [, target] of html.matchAll(/(?:data-catalog|aria-controls|for)="([^"]+)"/g)) {
+    assert.ok(ids.includes(target), 'Orphan control reference ' + target);
+  }
   assert.ok(/\.drawer-hdr\s*\{\s*display:\s*flex;/.test(css), '.drawer-hdr must be visible by default on desktop and mobile');
 
   // 1. Parts list AND selected-part material inspector live together inside #panel-left!
   for (const id of [
     'class="dock-sticky-head"',
     'id="btn-close-left"',
-    'id="left-section-nav"',
+    'id="filter-parts"',
+    'id="btn-multi-select"',
     'id="sec-parts-inspector"',
     'id="parts-list"',
     'id="card-inspector"',
@@ -82,8 +97,8 @@ test('Workshop control layout unites related controls across Authoring (left) an
   assert.ok(viewport.includes('id="sim-tool-bar"'), 'Missing #sim-tool-bar');
   assert.ok(viewport.includes('id="tool-bar"'), 'Missing interactive #tool-bar inside viewport');
   assert.ok(viewport.includes('id="sim-bar-dt-badge"'), 'Missing #sim-bar-dt-badge inside #sim-tool-bar');
-  assert.ok(viewport.includes('id="btn-reopen-left-dock"'), 'Missing desktop edge restore tab #btn-reopen-left-dock in viewport');
-  assert.ok(viewport.includes('id="btn-reopen-right-dock"'), 'Missing desktop edge restore tab #btn-reopen-right-dock in viewport');
+  assert.ok(rail.includes('aria-controls="panel-left"') && rail.includes('aria-controls="panel-right"'));
+  assert.equal(viewport.includes('btn-reopen'), false, 'Rail restore controls must leave the canvas unobstructed');
   assert.equal(viewport.includes('id="sel-wings-prim"'), false, '#sel-wings-prim must live with material brush in #panel-left, not orphaned in viewport toolbar');
   assert.equal(viewport.includes('id="btn-add-wings-prim"'), false, '#btn-add-wings-prim must live with material brush in #panel-left');
   assert.ok(/id="hud-yield"[^>]*style="display:none"/.test(viewport), '#hud-yield must start hidden via inline style="display:none"');
@@ -92,7 +107,7 @@ test('Workshop control layout unites related controls across Authoring (left) an
   for (const id of [
     'class="dock-sticky-head"',
     'id="btn-close-right"',
-    'id="right-dock-tabs"',
+    'id="mobile-observers"',
     'id="pane-sim"',
     'id="card-telemetry"',
     'id="card-tools"',
@@ -123,8 +138,9 @@ test('Workshop control layout unites related controls across Authoring (left) an
     assert.ok(rightDock.includes(id), `Expected ${id} inside #panel-right`);
   }
 
-  // 4. Shared scale atlas and Laws button footer stay OUTSIDE individual tab panes so they work from Sim / EM / Laws / Labs!
-  const paneLabsEnd = rightDock.indexOf('</div>\n\n          <!-- Shared 40-OOM');
+  // Scale remains directly accessible via the rail and HUD. The Laws action stays below all observer panes.
+  const paneLabsEnd = rightDock.indexOf('</div>', rightDock.indexOf('id="workshop-scale-lab-mount"'));
+  assert.ok(viewport.includes('id="hud-scale"') && rail.includes('id="tab-btn-scale"'));
   const scaleIdx = rightDock.indexOf('id="card-scale-atlas"');
   const lawsFooterIdx = rightDock.indexOf('id="btn-open-law-graph"');
   assert.ok(paneLabsEnd > 0 && scaleIdx > paneLabsEnd, '#card-scale-atlas must sit outside tab panes at bottom of #panel-right');
@@ -150,6 +166,7 @@ test('Workshop layout controller & demo JS satisfy strict DOM, zero-iframe, and 
 
   for (const [name, src] of [
     ['workshopLayoutController.js', layoutSrc],
+    ['workshopFinder.js', readText('src/demos/workshopFinder.js')],
     ['ulgWorkshopDemo.js', demoSrc],
     ['ulgWorkshopWingsController.js', wingsSrc]
   ]) {
@@ -159,11 +176,11 @@ test('Workshop layout controller & demo JS satisfy strict DOM, zero-iframe, and 
   assert.ok(layoutSrc.includes('WORKSHOP_MOBILE_BREAKPOINT_PX = 980'), 'Single 980 px breakpoint constant missing');
   assert.ok(layoutSrc.includes("setDockCollapsed('left', true"), 'Desktop #btn-close-left must dismiss left dock');
   assert.ok(layoutSrc.includes("setDockCollapsed('right', true"), 'Desktop #btn-close-right must dismiss right dock');
-  assert.ok(layoutSrc.includes('btnReopenLeftDock') && layoutSrc.includes('btnReopenRightDock'), 'Desktop edge restore tabs must be wired in workshopLayoutController.js');
+  assert.ok(layoutSrc.includes('function taskTrigger(') && layoutSrc.includes('restoreFocus'), 'Dismissal must restore focus to the correct navigation control');
   assert.ok(demoSrc.includes('st.immersiveVrSupported || st.immersiveArSupported'), 'VR/AR button must be gated on WebXR detection');
   assert.ok(demoSrc.includes('setTheme,'), 'window.__ulgWorkshop.setTheme must be exposed after removing #btn-theme-toggle');
   assert.equal(demoSrc.includes('btn-theme-toggle'), false, 'Stale btn-theme-toggle reference left in ulgWorkshopDemo.js');
-  assert.ok(demoSrc.includes('function setMobileDrawer('), 'setMobileDrawer must be defined (fixes ReferenceError on mobile!)');
+  assert.ok(layoutSrc.includes('function setMobileDrawer(') && demoSrc.includes('setMobileDrawer: layoutCtrl.setMobileDrawer'), 'setMobileDrawer must be defined (fixes ReferenceError on mobile!)');
   assert.equal(/window\.innerWidth\s*<=\s*900/.test(demoSrc), false, 'No stale <= 900 breakpoint mismatch allowed in ulgWorkshopDemo.js');
   assert.equal(/window\.innerWidth\s*>\s*980/.test(demoSrc), false, 'Use layoutCtrl.isMobileLayout() instead of raw > 980 checks in ulgWorkshopDemo.js');
   assert.ok(demoSrc.includes("ev.pointerType === 'touch'") && demoSrc.includes('wings-modal-touch'), 'Touch drag handling for Wings3D modal ops missing');
@@ -200,4 +217,21 @@ test('Workshop task routing follows Build and Simulate but preserves explicit in
   assert.equal(dismissed.mobileDrawer, null);
   assert.equal(dismissed.expanded, false);
   assert.equal(dismissed.desktop, 'split');
+});
+
+test('Workshop UI polish, Escape blur, roving tabindex, Paper Light scoping, and lab range manual entry', () => {
+  const css = readText('src/styles/workshop.css');
+  const retroCss = readText('src/styles/ulgRetroTheme.css');
+  const demoSrc = readText('src/demos/ulgWorkshopDemo.js');
+  const layoutSrc = readText('src/demos/workshopLayoutController.js');
+  const rangeSrc = readText('src/demos/workshopLabRange.js');
+
+  assert.match(css, /\.law-metric-cell\s*\{[^}]*flex-direction:\s*column;/, '.law-metric-cell must stack label and value cleanly');
+  assert.match(css, /#btn-mode-sim:not\(\.active\)\s+\.icon/, 'Inactive Simulate tab must only color its icon, keeping text muted');
+  assert.match(retroCss, /html\[data-ulg-retro="1"\]\[data-ulg-theme-mode="light"\]:not\(\[data-ulg-lab="workshop"\]\)\s+header h1/, 'Paper Light retro rule must not force green onto Workshop header h1');
+  assert.match(rangeSrc, /numeric\.step\s*=\s*step\s*===\s*1\s*\?\s*'1'\s*:\s*'any';/, 'workshopLabRange numeric input must allow valid arbitrary decimal values');
+  assert.match(rangeSrc, /event\.key === 'Escape'[\s\S]{0,120}numeric\.blur\(\);/, 'workshopLabRange Escape must blur numeric input after reverting');
+  assert.match(layoutSrc, /function toggleDockCollapsed\(side\)[\s\S]{0,400}restoreFocus:\s*hadFocus/, 'toggleDockCollapsed must restore focus when collapsing a panel containing focus');
+  assert.match(demoSrc, /ev\.key === 'Escape'[\s\S]{0,160}dirtyInspectorControl = null;[\s\S]{0,120}ctrl\.blur\(\);/, 'Inspector Escape must clear dirty flag, revert, and blur');
+  assert.match(demoSrc, /for \(const r of rows\) r\.tabIndex = -1;\s*target\.tabIndex = 0;\s*target\.focus\(\);/, '#parts-list arrow navigation must maintain roving tabindex');
 });

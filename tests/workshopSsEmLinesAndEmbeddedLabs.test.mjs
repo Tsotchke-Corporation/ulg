@@ -166,6 +166,18 @@ test('ULG Workshop Multi-Level SS EM & Same-Viewport-Volume Labs: strict zero-if
   assert.ok(rendSrc.includes('getLastEmFieldLineBounds'), 'Renderer must expose getLastEmFieldLineBounds');
   assert.ok(demoSrc.includes('getLastEmFieldLineBounds'), 'Workshop demo API must expose getLastEmFieldLineBounds');
 
+  // Temporal EMA smoothing, AA screen-space ribbon renderer, and simulation-time wave phase (anti-flicker)
+  assert.ok(rendSrc.includes('WORKSHOP_EM_FL_SMOOTH_WGSL') && rendSrc.includes('fn em_fl_smooth_field('), 'Missing GPU temporal EMA display filter for EM field lines');
+  assert.ok(rendSrc.includes('WORKSHOP_EM_RIBBON_WGSL') && rendSrc.includes('emFieldLineRibbonPipe'), 'Missing anti-aliased screen-space ribbon renderer for EM field lines');
+  assert.ok(flSetupSrc.includes('session.simTimeS') && !flSetupSrc.includes('performance.now()'), 'EM field line phase must track simulation time, not wall-clock performance.now()');
+  const smoothStart = rendSrc.indexOf('const WORKSHOP_EM_FL_SMOOTH_WGSL');
+  const smoothEnd = rendSrc.indexOf('\n`;', smoothStart);
+  const ribStart = rendSrc.indexOf('const WORKSHOP_EM_RIBBON_WGSL');
+  const ribEnd = rendSrc.indexOf('\n`;', ribStart);
+  assert.ok(smoothStart > 0 && smoothEnd > smoothStart && ribStart > 0 && ribEnd > ribStart);
+  assert.equal(/@workgroup_size\(\s*1\s*(,\s*1\s*(,\s*1\s*)?)?\)/.test(rendSrc.slice(smoothStart, smoothEnd)), false, 'Zero @workgroup_size(1) in em_fl_smooth_field');
+  assert.equal((rendSrc.slice(smoothStart, smoothEnd).match(/var<storage/g) || []).length <= 2, true, 'em_fl_smooth_field must stay <= 2 storage buffers');
+
   // EM tab Lights Out (Darkroom) & Blackbody Spectral Point Lights toggles + strict-DOM hygiene
   const emWidgetSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/demos/ulgEmSpectrumSensor.js'), 'utf8');
   assert.ok(emWidgetSrc.includes('setLightsOutState'), 'EM widget must expose setLightsOutState');

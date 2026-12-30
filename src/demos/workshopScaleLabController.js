@@ -7,6 +7,7 @@
 // volume with synchronized 40-OOM scale awareness, interactive controls, live telemetry,
 // and real-time 2D scientific canvas plots inside Workshop's right dock!
 
+import { createWorkshopLabRange } from './workshopLabRange.js';
 import { symbolForZ, zForSymbol } from '../runtime/electronicStructure/periodicTable.js';
 import { formatSiLengthM } from '../runtime/unified/workshopUrlState.js';
 import { deriveElementBundleWebGpu } from '../runtime/material/periodicTableEngineWebGpu.js';
@@ -1421,29 +1422,14 @@ export function createWorkshopScaleLabController({
     }
   }
 
-  function addSliderControl(parent, { label, min, max, step, value, formatVal = (v) => String(v), onInput }) {
-    const row = domEl('div', { className: 'field-row' });
-    const head = domEl('div', { className: 'dt-header' });
-    head.appendChild(domEl('label', {}, label));
-    const badge = domEl('span', { className: 'badge' }, formatVal(value));
-    head.appendChild(badge);
-    const inp = domEl('input', { type: 'range', min, max, step, value });
-    inp.addEventListener('input', () => {
-      const v = Number(inp.value);
-      badge.textContent = formatVal(v);
-      onInput(v);
-    }, { signal });
-    row.appendChild(head);
-    row.appendChild(inp);
-    parent.appendChild(row);
-    return { inp, badge };
+  function addSliderControl(parent, options) {
+    parent.appendChild(createWorkshopLabRange({ ...options, signal }));
   }
 
   function renderDockUi() {
     if (!dockMountEl) return;
     dockMountEl.replaceChildren();
 
-    // Domain switcher row (3-column CSS grid for 5 buttons: Materials, Organic, Bio Lab, Nuclear, Off)
     const domRow = domEl('div', { className: 'ws-slab-dom-row' });
     for (const dom of WORKSHOP_SCALE_LAB_DOMAINS) {
       const isAct = active && activeDomain === dom.id;
@@ -1451,8 +1437,9 @@ export function createWorkshopScaleLabController({
         className: `btn${isAct ? ' active' : ''}`,
         type: 'button',
         'data-slab-domain': dom.id,
+        'aria-pressed': String(isAct),
         title: dom.title
-      }, `${dom.icon} ${dom.label}`);
+      }, dom.label);
       b.addEventListener('click', () => {
         const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
         const recForDom = rec.chips.find((c) => c.domain === dom.id);
@@ -1460,21 +1447,19 @@ export function createWorkshopScaleLabController({
       }, { signal });
       domRow.appendChild(b);
     }
-    const offBtn = domEl('button', {
-      className: `btn${!active ? ' active' : ''}`,
-      type: 'button',
-      'data-slab-domain': 'off',
-      title: 'Hide in-volume Scale Lab overlay and view standard Workshop CAD/Multiphysics only'
-    }, '✕ Off');
-    offBtn.addEventListener('click', () => deactivate(), { signal });
-    domRow.appendChild(offBtn);
+    // A standalone mount with no start/stop button still needs a way out.
+    if (!headerBtnEl && active) {
+      const stop = domEl('button', { className: 'btn', type: 'button', 'data-slab-domain': 'off' }, 'Stop lab');
+      stop.addEventListener('click', () => deactivate(), { signal });
+      domRow.appendChild(stop);
+    }
     dockMountEl.appendChild(domRow);
 
     if (!active) {
       nuclearDockBodyEl = null;
       const rec = resolveWorkshopScaleLabRecommendation(getScaleM(), getSelectedPart());
       dockMountEl.appendChild(domEl('div', { className: 'note-muted' },
-        `Pick Materials, Organic, Bio Lab, or Nuclear above — or click a scale-matched chip in the Scale Atlas — to run ULG's full GPU engines directly inside this same 3D Workshop viewport (${rec.scaleLabel}).`));
+        `Choose a lab to run in the viewport at ${rec.scaleLabel}. The suggested lab follows the current scale and selected part.`));
       return;
     }
 
@@ -1492,7 +1477,7 @@ export function createWorkshopScaleLabController({
 
     const domSpec = DOMAIN_BY_ID.get(activeDomain);
     const modeWrap = domEl('div', { className: 'field-row' });
-    modeWrap.appendChild(domEl('label', {}, `${domSpec.icon} ${domSpec.label} Simulation Mode`));
+    modeWrap.appendChild(domEl('label', { for: 'sel-ws-scale-lab-mode' }, `${domSpec.label} mode`));
     modeSelectEl = domEl('select', { id: 'sel-ws-scale-lab-mode', 'aria-label': 'In-Volume Scale Lab Mode' });
     for (const m of domSpec.modes) {
       const opt = domEl('option', { value: m.id }, m.label);
@@ -1529,7 +1514,7 @@ export function createWorkshopScaleLabController({
     controlsWrapEl = domEl('div', { className: 'part-form' });
     if (activeDomain === 'materials') {
       addSliderControl(controlsWrapEl, {
-        label: 'Element Z (1..118)', min: 1, max: 118, step: 1, value: matZ,
+        label: 'Element Z (1..118)', commitOnRelease: true, min: 1, max: 118, step: 1, value: matZ,
         formatVal: (v) => `Z=${Math.round(v)} (${symbolForZ(Math.round(v))})`,
         onInput: (v) => {
           matZ = Math.round(v);
@@ -1545,12 +1530,12 @@ export function createWorkshopScaleLabController({
         });
       } else if (activeModeId === 'atomic-orbital') {
         addSliderControl(controlsWrapEl, {
-          label: 'Principal Quantum n', min: 1, max: 6, step: 1, value: orbN,
+          label: 'Principal Quantum n', commitOnRelease: true, min: 1, max: 6, step: 1, value: orbN,
           formatVal: (v) => `n=${Math.round(v)}`,
           onInput: (v) => { orbN = Math.round(v); orbL = Math.min(orbL, orbN - 1); orbM = Math.max(-orbL, Math.min(orbL, orbM)); rebuildAtomicOrbitalCloud(); renderDockUi(); updateTelemetryAndPlot(); }
         });
         addSliderControl(controlsWrapEl, {
-          label: 'Angular Momentum l', min: 0, max: Math.max(0, orbN - 1), step: 1, value: orbL,
+          label: 'Angular Momentum l', commitOnRelease: true, min: 0, max: Math.max(0, orbN - 1), step: 1, value: orbL,
           formatVal: (v) => `l=${Math.round(v)} (${['s', 'p', 'd', 'f', 'g', 'h'][Math.round(v)] || ''})`,
           onInput: (v) => { orbL = Math.round(v); orbM = Math.max(-orbL, Math.min(orbL, orbM)); rebuildAtomicOrbitalCloud(); renderDockUi(); updateTelemetryAndPlot(); }
         });

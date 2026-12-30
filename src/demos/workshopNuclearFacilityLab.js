@@ -7,6 +7,7 @@
 // WebGPU swapchain by reusing Workshop's `GPUDevice`, `GPUCanvasContext`, and `format` through
 // `createUlgNuclearInfrastructureRenderer` -> `createUnifiedWorldRenderer`.
 
+import { createWorkshopLabRange } from './workshopLabRange.js';
 import {
   ACCELERATOR_SPECIES,
   FLIBE_MELT_TEMP_K,
@@ -237,30 +238,13 @@ export function createWorkshopNuclearFacilityLab({
   }
 
   function makeSlider(labelText, min, max, step, val, fmt, onChange) {
-    const row = domEl('div', { className: 'field-row' });
-    const head = domEl('div', { className: 'dt-header' });
-    head.appendChild(domEl('label', {}, labelText));
-    const badge = domEl('span', { className: 'badge' }, fmt(val));
-    head.appendChild(badge);
-    const inp = domEl('input', {
-      type: 'range',
-      min: String(min),
-      max: String(max),
-      step: String(step),
-      value: String(val),
-      'aria-label': labelText
+    return createWorkshopLabRange({
+      label: labelText, min, max, step, value: val, formatVal: fmt, signal,
+      onInput(v) {
+        onChange(v);
+        if (session) updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
+      }
     });
-    const handle = () => {
-      const v = Number(inp.value);
-      badge.textContent = fmt(v);
-      onChange(v);
-      if (session) updateTelemetryUi(session.getTelemetry(), { recordHistory: false });
-    };
-    inp.addEventListener('input', handle, { signal });
-    inp.addEventListener('change', handle, { signal });
-    row.appendChild(head);
-    row.appendChild(inp);
-    return row;
   }
 
   function makeSelect(labelText, options, val, onChange, id = null) {

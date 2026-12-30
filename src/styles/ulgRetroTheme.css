@@ -504,8 +504,8 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .plot-head,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .val-badge,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stat-val,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .specimen-pill,
-html[data-ulg-retro="1"][data-ulg-theme-mode="light"] select,
-html[data-ulg-retro="1"][data-ulg-theme-mode="light"] option,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="workshop"]) select,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="workshop"]) option,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] code {
   color: var(--ulg-retro-text) !important;
   text-shadow: none !important;
@@ -519,7 +519,7 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="worksho
   color: var(--ulg-retro-accent) !important;
 }
 
-html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .muted,
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="workshop"]) .muted,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .stat-lbl,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-btn small,
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .mat-hdr small,
@@ -593,7 +593,7 @@ html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="worksho
 }
 
 html[data-ulg-retro="1"][data-ulg-theme-mode="light"] .uv-brand-title,
-html[data-ulg-retro="1"][data-ulg-theme-mode="light"] header h1 {
+html[data-ulg-retro="1"][data-ulg-theme-mode="light"]:not([data-ulg-lab="workshop"]) header h1 {
   text-shadow: none !important;
   color: var(--ulg-retro-accent) !important;
 }

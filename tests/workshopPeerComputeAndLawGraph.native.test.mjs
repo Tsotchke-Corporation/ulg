@@ -1,3 +1,4 @@
+import { showWorkshopTask } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -326,6 +327,7 @@ test('ULG Workshop Dynamic EM/MHD Wake, 19-Family Full Law Graph Window, and 2-P
     // Paper Light theme check on 19-family window
     await pageA.click('#ws-law-modal-close');
     await pageA.evaluate(() => window.__ulgWorkshop.setTheme('paper-light'));
+    await showWorkshopTask(pageA, 'laws');
     await pageA.click('#btn-open-law-graph');
     await saveShot(pageA, '03-icf-19-law-graph-paper-light.png');
     await pageA.click('#ws-law-modal-close');
@@ -375,6 +377,7 @@ test('ULG Workshop Dynamic EM/MHD Wake, 19-Family Full Law Graph Window, and 2-P
 
     // 3A. Shared Collaboration: Page A adds a pure material primitive -> Page B converges automatically!
     const initPartsB = await pageB.evaluate(() => window.__ulgWorkshop.getAssembly().parts.length);
+    await showWorkshopTask(pageA, 'create');
     await pageA.click('[data-add-shape="Box"]');
     await pageB.waitForFunction((prev) => window.__ulgWorkshop.getAssembly().parts.length === prev + 1, initPartsB, { timeout: 15_000 });
     const convergedParts = await pageB.evaluate(() => window.__ulgWorkshop.getAssembly().parts.length);

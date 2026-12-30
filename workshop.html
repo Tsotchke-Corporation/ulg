@@ -3,495 +3,631 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#070d14" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d14'/%3E%3Crect x='12' y='20' width='20' height='24' rx='3' fill='none' stroke='%2356f0b8' stroke-width='3.5'/%3E%3Ccircle cx='44' cy='32' r='12' fill='none' stroke='%2356c2ff' stroke-width='3.5'/%3E%3Ccircle cx='44' cy='32' r='5' fill='none' stroke='%23f59e0b' stroke-width='3'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#171b22" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20rx%3D%224%22%20fill%3D%22%23171b22%22%2F%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23ffbe63%22%20stroke-width%3D%221.5%22%20d%3D%22M12%202%202%207v10l10%205%2010-5V7L12%202ZM2%207l10%205%2010-5M12%2012v10M7%204.5l10%205v5l-5%202.5-5-2.5V9.5L17%204.5%22%2F%3E%3C%2Fsvg%3E" />
     <title>ULG — 3D Emergent Material Assembly & Machine Workshop</title>
     <link rel="stylesheet" href="./src/styles/ulgRetroTheme.css" />
     <link rel="stylesheet" href="./src/styles/workshop.css" />
   </head>
   <body>
+    <svg class="icon-library" aria-hidden="true" width="0" height="0">
+      <defs>
+        <path id="i-workshop" d="M12 2 2 7v10l10 5 10-5V7L12 2ZM2 7l10 5 10-5M12 12v10M7 4.5l10 5v5l-5 2.5-5-2.5V9.5L17 4.5"/>
+        <path id="i-parts" d="m12 2 10 5-10 5L2 7l10-5ZM2 12l10 5 10-5M2 17l10 5 10-5"/>
+        <path id="i-create" d="M12 5v14M5 12h14M3 7V4q0-1 1-1h3m10 0h3q1 0 1 1v3m0 10v3q0 1-1 1h-3M7 21H4q-1 0-1-1v-3"/>
+        <path id="i-library" d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 11h18"/>
+        <path id="i-inspector" d="M2 12h5l3-9 4 18 3-9h5"/>
+        <path id="i-em" d="M2 12Q6 5 12 5t10 7q-4 7-10 7T2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>
+        <path id="i-scale" d="M4 14 15 3l6 6-12 12-6-6Zm4-3 2 2m1-5 3 3m0-6 2 2M5 14l3 3"/>
+        <path id="i-laws" d="M15 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM8 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm14 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM11 8l-5 7m7-7 5 7M8 18h8"/>
+        <path id="i-scale-lab" d="M9 3h6m-5 0v6L4 19q-1 2 2 2h12q3 0 2-2L14 9V3M7 14h10"/>
+        <path id="i-split" d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM8 4v16m8-16v16"/>
+        <path id="i-edit" d="m4 15 12-12 5 5L9 20l-6 1ZM13 6l5 5"/>
+        <path id="i-run" d="M6 4v16l14-8Z"/>
+        <path id="i-step" d="M5 5v14l11-7ZM19 5v14"/>
+        <path id="i-reset" d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/>
+        <path id="i-search" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6"/>
+        <path id="i-save" d="M4 3h12l5 5v13H3V3ZM8 3v6h7V3M7 21v-8h10v8"/>
+        <path id="i-people" d="M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20v-1q0-4 5-4h4q5 0 5 4v1M17 4q6 4 0 8m1.5 3q3.5 0 3.5 5"/>
+        <path id="i-chevron" d="m6 9 6 6 6-6"/>
+        <path id="i-close" d="M6 6l12 12M6 18 18 6"/>
+        <path id="i-expand" d="M5 10V5h5m4 0h5v5m0 4v5h-5m-4 0H5v-5"/>
+        <path id="i-frame" d="M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4m10-3a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/>
+        <path id="i-move" d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3"/>
+        <path id="i-rotate" d="M5 6a9 9 0 1 1-1 11M5 2v5h5m4 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/>
+        <path id="i-resize" d="M4 12h8v8H4ZM4 8V4h4m8 16h4v-4m-5-7 5-5m-6 0h6v6"/>
+        <path id="i-box" d="M3 7V3h4m4 0h2m4 0h4v4m0 4v2m0 4v4h-4m-4 0h-2m-4 0H3v-4m0-4v-2"/>
+        <path id="i-undo" d="m8 5-5 5 5 5M3 10h12a6 6 0 0 1 6 6v2"/>
+        <path id="i-redo" d="m16 5 5 5-5 5m5-5H9a6 6 0 0 0-6 6v2"/>
+        <path id="i-more" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/>
+        <path id="i-copy" d="M9 9h12v12H9zM5 15H3V3h12v2"/>
+        <path id="i-trash" d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/>
+        <path id="i-Box" d="m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5M12 12v10"/>
+        <path id="i-Cylinder" d="M4 6a8 3 0 1 0 16 0A8 3 0 1 0 4 6Zm0 0v12a8 3 0 1 0 16 0V6"/>
+        <path id="i-Tube" d="M4 6a8 4 0 1 0 16 0A8 4 0 1 0 4 6Zm0 0v12a8 4 0 0 0 16 0V6M9 6a3 1 0 1 0 6 0 3 1 0 1 0-6 0Z"/>
+        <path id="i-Sphere" d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Zm0 0a9 3 0 0 0 18 0M12 3a4 9 0 0 1 0 18"/>
+        <path id="i-Cone" d="M4 17 12 3l8 14a8 4 0 1 1-16 0Zm0 0q8-4 16 0"/>
+        <path id="i-Torus" d="M2 12a10 7 0 1 0 20 0 10 7 0 1 0-20 0Zm5 0a5 2.5 0 1 0 10 0 5 2.5 0 1 0-10 0Z"/>
+        <path id="i-Gear" d="M10 2h4l.6 3 2 .9L20 5l2 4-3 2v2l3 2-2 4-3.4-.9-2 .9-.6 3h-4l-.6-3-2-.9L4 19l-2-4 3-2v-2L2 9l2-4 3.4.9 2-.9ZM8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0Z"/>
+        <path id="i-Blade" d="M12 10Q6 3 11 2q6-1 2 8m1 2q9-2 8 4-2 4-9-2m-3-1q-2 10-7 6-4-5 7-7m4 0a2 2 0 1 0-4 0 2 2 0 1 0 4 0Z"/>
+        <path id="i-orbit" d="M6 20q-5-3 0-11T18 4q5 3 0 11T6 20Zm14-2q-3 5-11 0T4 6q3-5 11 0t5 12Z"/>
+        <path id="i-grab" d="M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-13 3l-4-6q-1-4 2-3Z"/>
+        <path id="i-heat" d="M12 2q0 4-5 9a6 6 0 1 0 11 0l-2-3-1 3Q16 6 12 2Z"/>
+        <path id="i-cryo" d="M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3M3 11l4-2-1-4m12 14-1-4 4-2M6 19l1-4-4-2M21 11l-4-2 1-4"/>
+      </defs>
+    </svg>
     <div class="shell">
       <header>
         <div class="hdr-left">
-          <button id="btn-toggle-left-dock" class="btn dock-toggle-btn desktop-only active" type="button" aria-expanded="true" aria-pressed="true" aria-controls="panel-left" title="Hide Assembly &amp; Materials Pane ([)"><span aria-hidden="true">◧</span><span class="dock-toggle-lbl">Build</span></button>
-          <h1>ULG WORKSHOP</h1>
-          <div class="mode-tabs" role="tablist" aria-label="Workshop Mode">
-            <button id="btn-mode-build" class="mode-tab active" type="button" role="tab" aria-selected="true">Build CAD</button>
-            <button id="btn-mode-sim" class="mode-tab" type="button" role="tab" aria-selected="false">Simulate GPU</button>
+          <a class="brand ulg-hide-when-embedded" href="./index.html" aria-label="Workshop · Back to ULG hub" title="Back to ULG hub"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-workshop"/></svg><h1>Workshop</h1></a>
+          <button id="btn-project" class="btn quiet" type="button" aria-controls="panel-left" title="Open library"><span id="project-name">Assembly</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <button id="btn-project-save" class="btn icon-btn" type="button" title="Save a template (Ctrl+S)" aria-label="Save a template"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-save"/></svg></button>
+        </div>
+        <button id="btn-find" class="btn" type="button" aria-haspopup="dialog" aria-label="Find tools and settings" title="Find tools and settings (Ctrl+K)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><span>Find tools</span><kbd>Ctrl K</kbd></button>
+        <div class="hdr-actions">
+          <button data-find="Multiplayer and shared compute" id="btn-workshop-mp" class="btn quiet" type="button" aria-pressed="false" title="Multiplayer workbench and compute pool" aria-label="Multiplayer workbench"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-people"/></svg><span id="mp-label">Multiplayer</span></button>
+          <button id="btn-workshop-xr" class="btn hidden" type="button" aria-pressed="false" title="Enter WebXR VR / AR">VR/AR</button>
+          <div class="mode-tabs" role="group" aria-label="Workshop mode">
+            <button id="btn-mode-build" class="mode-tab active" type="button" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-edit"/></svg>Build</button>
+            <button id="btn-mode-sim" class="mode-tab" type="button" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-run"/></svg>Simulate</button>
           </div>
         </div>
-        <div class="hdr-actions">
-          <button id="btn-mobile-parts" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-left">Build</button>
-          <button id="btn-mobile-insp" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-right">Physics</button>
-          <button id="btn-sim-play" class="btn primary hidden" type="button" aria-pressed="true">Pause</button>
-          <button id="btn-sim-step" class="btn hidden" type="button">Step</button>
-          <button id="btn-sim-reset" class="btn hidden" type="button">Reset</button>
-          <div id="embedded-deploy-bar" class="embedded-deploy-bar hidden">
-            <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
-            <button id="btn-deploy-to-world" class="btn primary" type="button">🚀 Deploy to World</button>
-          </div>
-          <span class="hdr-sep desktop-only" aria-hidden="true"></span>
-          <button id="btn-workshop-labs" class="btn cyan" type="button" aria-pressed="false" title="Toggle In-Volume ULG Scale Labs (Materials, Organic, Bio Lab, Nuclear)">🧪 Labs</button>
-          <button id="btn-workshop-mp" class="btn cyan" type="button" aria-pressed="false" title="PeerCompute Multiplayer Workbench &amp; GPU Compute Pool">🌐 Multi</button>
-          <button id="btn-workshop-xr" class="btn cyan hidden" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
-          <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
-          <button id="btn-toggle-right-dock" class="btn dock-toggle-btn desktop-only active" type="button" aria-expanded="true" aria-pressed="true" aria-controls="panel-right" title="Hide Physics, Scale &amp; Observers Pane (])"><span class="dock-toggle-lbl">Physics</span><span aria-hidden="true">◨</span></button>
+        <div id="embedded-deploy-bar" class="embedded-deploy-bar hidden">
+          <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
+          <button id="btn-deploy-to-world" class="btn primary" type="button">Deploy to world</button>
         </div>
       </header>
 
-      <div id="workspace-body" class="workspace-body">
-        <div id="mobile-backdrop" class="mobile-backdrop hidden" aria-hidden="true"></div>
-
-        <!-- LEFT DOCK: Assembly Authoring (Parts + Selected Material Inspector + Create Brush + Library) -->
-        <aside id="panel-left" class="sidebar" data-mobile-section="parts" aria-label="Assembly Parts, Materials, Creation and Library">
-          <div class="dock-sticky-head">
-            <div class="drawer-hdr">
-              <span>Assembly &amp; Materials</span>
-              <button id="btn-close-left" class="btn icon-btn" type="button" aria-label="Dismiss Assembly &amp; Materials Pane ([)" title="Dismiss Assembly &amp; Materials Pane ([)">×</button>
-            </div>
-            <div id="left-section-nav" class="left-section-nav" role="tablist" aria-label="Assembly Sections">
-              <button id="left-nav-parts" class="btn active" type="button" role="tab" data-left-nav="parts" aria-selected="true">Parts &amp; Mat</button>
-              <button id="left-nav-create" class="btn" type="button" role="tab" data-left-nav="create" aria-selected="false">+ Create</button>
-              <button id="left-nav-library" class="btn" type="button" role="tab" data-left-nav="library" aria-selected="false">Library</button>
+      <div id="workspace-body" class="workspace-body" data-layout="left">
+        <nav class="task-rail" aria-label="Workshop tools">
+          <div id="left-section-nav" class="rail-group">
+            <button id="left-nav-parts" type="button" data-task="parts" data-title="Assembly" aria-controls="panel-left" title="Assembly"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-parts"/></svg>Parts</button>
+            <button id="left-nav-create" type="button" data-task="create" data-title="Create a part" aria-controls="panel-left" title="Create a part"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-create"/></svg>Create</button>
+            <button id="left-nav-library" type="button" data-task="library" data-title="Library" aria-controls="panel-left" title="Library"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-library"/></svg>Library</button>
+          </div>
+          <div id="rail-observers">
+            <div id="right-dock-tabs" class="rail-group">
+              <button id="tab-btn-inspector" type="button" data-task="inspector" data-title="Simulation" aria-controls="panel-right" title="Simulation"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-inspector"/></svg>Physics</button>
+              <button id="tab-btn-scale" type="button" data-task="scale" data-title="Schroeder scale" aria-controls="panel-right" title="Schroeder scale"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scale"/></svg>Scale</button>
+              <button id="tab-btn-em" type="button" data-task="em" data-title="EM sensor" aria-controls="panel-right" title="EM sensor"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-em"/></svg>Sensor</button>
+              <button id="tab-btn-law-graph" type="button" data-task="laws" data-title="Physical laws" aria-controls="panel-right" title="Physical laws"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-laws"/></svg>Laws</button>
             </div>
           </div>
+          <button id="btn-mobile-insp" class="mobile-only" type="button" aria-controls="panel-right"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-inspector"/></svg>Physics</button>
+          <button id="tab-btn-scale-lab" type="button" data-task="scale-lab" data-title="Scale labs" aria-controls="panel-right" title="Scale labs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-scale-lab"/></svg>Labs</button>
+          <button id="btn-workshop-split" type="button" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-split"/></svg>Split</button>
+        </nav>
+        <div id="mobile-backdrop" class="mobile-backdrop" hidden aria-hidden="true"></div>
 
-          <!-- Section 1: Parts List + Selected Part Material/Physics Inspector UNITED -->
-          <details id="sec-parts-inspector" class="ws-section" data-section="parts" open>
-            <summary>Parts &amp; Selected Material</summary>
-            <div class="parts-inspector-grid">
+        <!-- LEFT DOCK: assembly authoring -->
+        <aside id="panel-left" class="sidebar" aria-labelledby="left-title">
+          <div class="dock-sticky-head">
+            <div class="drawer-hdr">
+              <h2 id="left-title" tabindex="-1">Assembly</h2>
+              <button class="btn icon-btn mobile-only" type="button" data-expand-sheet aria-label="Expand sheet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-expand"/></svg></button>
+              <button id="btn-close-left" class="btn icon-btn" type="button" aria-label="Close build inspector" title="Close inspector ([)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+            </div>
+          </div>
+          <div id="left-dock-scroll" class="dock-scroll-body">
+
+            <div id="sec-parts-inspector" data-pane="parts" class="parts-inspector-grid">
               <section id="card-parts" class="card">
-                <h3><span>Parts &amp; Weld Groups</span><span id="parts-count-badge" class="badge">0</span></h3>
-                <div id="parts-list" class="parts-list" role="listbox" aria-multiselectable="true" aria-label="Assembly Parts"></div>
-                <div class="grid-3">
-                  <button id="btn-weld-selected" class="btn cyan" type="button">Weld Selected</button>
-                  <button id="btn-unweld-selected" class="btn" type="button">Unweld</button>
-                  <button id="btn-copy-part" class="btn" type="button" title="Copy selected object(s) (Ctrl+C)">Copy</button>
-                  <button id="btn-paste-part" class="btn" type="button" title="Paste copied object(s) (Ctrl+V)" disabled>Paste</button>
-                  <button id="btn-dup-part" class="btn" type="button" title="Duplicate selected object(s) (Ctrl+D)">Duplicate</button>
-                  <button id="btn-del-part" class="btn danger" type="button" title="Delete selected object(s) (Del)">Delete</button>
+                <h3>Parts <span id="parts-count-badge" class="badge">0</span>
+                  <button id="btn-multi-select" class="btn quiet" type="button" aria-pressed="false" title="Toggle individual parts in the selection">Select multiple</button>
+                </h3>
+                <label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input id="filter-parts" type="search" aria-label="Filter parts" placeholder="Name, material or weld group" /></label>
+                <div id="parts-list" class="parts-list" role="listbox" aria-multiselectable="true" aria-label="Assembly parts"></div>
+                <p id="parts-empty" class="note-muted" role="status" hidden></p>
+                <div class="part-actions" role="group" aria-label="Part actions">
+                  <button id="btn-weld-selected" class="btn" type="button" title="Weld selected parts">Weld</button>
+                  <button id="btn-unweld-selected" class="btn" type="button" title="Unweld selected parts">Unweld</button>
+                  <button id="btn-copy-part" class="btn" type="button" title="Copy selection (Ctrl+C)">Copy</button>
+                  <button id="btn-paste-part" class="btn" type="button" title="Paste (Ctrl+V)" disabled>Paste</button>
+                  <button id="btn-dup-part" class="btn" type="button" title="Duplicate selection (Ctrl+D)">Duplicate</button>
+                  <button id="btn-del-part" class="btn danger" type="button" title="Delete selection (Del)">Delete</button>
                 </div>
-                <div class="note-muted">Box drag / Shift+Click adds · Ctrl+Click toggles · Ctrl+A all · Ctrl+C/V/D.</div>
               </section>
 
               <section id="card-inspector" class="card">
-                <h3><span>Selected Part &amp; Material</span><span id="inspector-sel-badge" class="badge hidden">1 sel</span></h3>
-                <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its Gate 1–2 material, geometry, and initial conditions.</div>
+                <h3>Selection <span id="inspector-sel-badge" class="badge hidden"></span></h3>
+                <div id="no-sel-msg" class="note-muted">Select a part on the canvas or in the list to edit its properties.</div>
                 <div id="part-form" class="part-form hidden">
-                  <div class="ws-subhdr">Identity &amp; Gate 1–2 Material</div>
+                  <p id="batch-hint" class="note-muted" hidden>Material, physics, anchoring and weld changes apply to all selected parts. Name and geometry affect the highlighted part.</p>
                   <div class="field-row">
-                    <label for="inp-part-name">Label (Cosmetic Only)</label>
-                    <input id="inp-part-name" type="text" />
+                    <label for="inp-part-name">Part name</label>
+                    <input id="inp-part-name" maxlength="64" type="text" autocomplete="off" />
                   </div>
-                  <div class="grid-2">
+                  <div class="segments" role="group" aria-label="Part properties">
+                    <button type="button" data-inspect="material" aria-pressed="true">Material</button>
+                    <button type="button" data-inspect="geometry" aria-pressed="false">Geometry</button>
+                    <button type="button" data-inspect="initial" aria-pressed="false">Physics</button>
+                  </div>
+                  <div class="property-group" data-properties="material">
+                    <div class="field-row">
+                      <label for="pick-part-mat">Material</label>
+                      <select id="sel-part-mat" aria-label="Material" hidden></select>
+                      <button type="button" id="pick-part-mat" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-part-mat"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                    </div>
+                    <div class="field-row">
+                      <label for="pick-part-isotope">Isotope</label>
+                      <select id="sel-part-isotope" aria-label="Isotope" hidden></select>
+                      <button type="button" id="pick-part-isotope" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-part-isotope"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                    </div>
+                    <div class="field-row">
+                      <label for="pick-part-polytope">Crystal structure</label>
+                      <select id="sel-part-polytope" aria-label="Crystal structure" hidden></select>
+                      <button type="button" id="pick-part-polytope" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-part-polytope"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                    </div>
+                    <div class="grid-2">
+                      <button id="btn-open-part-mat-selector" class="btn" type="button" title="Explore elements, isotopes, compounds and polytopes">Material browser</button>
+                      <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part with the exact crystal polytope mesh">Apply crystal shape</button>
+                    </div>
+                    <div id="mat-physics-readout" class="mat-readout"></div>
+                  </div>
+                  <div class="property-group" data-properties="geometry" hidden>
                     <div class="field-row">
                       <label for="sel-part-shape">Shape</label>
                       <select id="sel-part-shape"></select>
                     </div>
-                    <div class="field-row">
-                      <label for="sel-part-mat">Material</label>
-                      <select id="sel-part-mat"></select>
+                    <fieldset class="vector">
+                      <legend>Position (m)</legend>
+                      <div class="grid-3">
+                        <label><span>X</span><input id="inp-px" aria-label="Position (m) X" type="text" placeholder="0 m" /></label>
+                        <label><span>Y</span><input id="inp-py" aria-label="Position (m) Y" type="text" placeholder="0 m" /></label>
+                        <label><span>Z</span><input id="inp-pz" aria-label="Position (m) Z" type="text" placeholder="0 m" /></label>
+                      </div>
+                    </fieldset>
+                    <fieldset class="vector">
+                      <legend>Half extents (m)</legend>
+                      <div class="grid-3">
+                        <label><span>X</span><input id="inp-sx" aria-label="Half extents (m) X" type="text" placeholder="0.1 m" /></label>
+                        <label><span>Y</span><input id="inp-sy" aria-label="Half extents (m) Y" type="text" placeholder="0.1 m" /></label>
+                        <label><span>Z</span><input id="inp-sz" aria-label="Half extents (m) Z" type="text" placeholder="0.1 m" /></label>
+                      </div>
+                    </fieldset>
+                    <span class="note-muted">Lengths also accept units such as mm or km.</span>
+                    <p id="mesh-size-hint" class="note-muted" hidden>Mesh dimensions come from the vertices. Use Scale on the canvas to resize this part.</p>
+                    <fieldset class="vector">
+                      <legend>Rotation (°)</legend>
+                      <div class="grid-3">
+                        <label><span>X</span><input id="inp-rx" aria-label="Rotation (°) X" type="number" step="any" min="-360" max="360" /></label>
+                        <label><span>Y</span><input id="inp-ry" aria-label="Rotation (°) Y" type="number" step="any" min="-360" max="360" /></label>
+                        <label><span>Z</span><input id="inp-rz" aria-label="Rotation (°) Z" type="number" step="any" min="-360" max="360" /></label>
+                      </div>
+                    </fieldset>
+                    <div id="row-shape-extras" class="grid-2">
+                      <div id="field-inner" class="field-row"><label for="inp-inner">Tube inner ratio</label><input id="inp-inner" type="number" step="any" min="0.18" max="0.9" /></div>
+                      <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
                     </div>
-                  </div>
-                  <div class="grid-2">
                     <div class="field-row">
-                      <label for="sel-part-isotope">Isotope (Z, A)</label>
-                      <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+                      <label for="inp-part-weld">Weld group</label>
+                      <input id="inp-part-weld" maxlength="48" type="text" placeholder="Standalone" />
                     </div>
-                    <div class="field-row">
-                      <label for="sel-part-polytope">Polytope (Ice9)</label>
-                      <select id="sel-part-polytope" aria-label="Selected Part Material Polytope"></select>
+                    <label class="switch"><input id="chk-part-static" type="checkbox" /> Anchored</label>
+                  </div>
+                  <div class="property-group" data-properties="initial" hidden>
+                    <div class="field-row"><label for="inp-temp">Temperature (K)</label><input id="inp-temp" type="number" step="any" min="1.8" max="3e9" /></div>
+                    <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" placeholder="Use material density" /></div>
+                    <fieldset class="vector">
+                      <legend>Initial velocity (m/s)</legend>
+                      <div class="grid-3">
+                        <label><span>X</span><input id="inp-vx" aria-label="Initial velocity (m/s) X" type="number" step="any" /></label>
+                        <label><span>Y</span><input id="inp-vy" aria-label="Initial velocity (m/s) Y" type="number" step="any" /></label>
+                        <label><span>Z</span><input id="inp-vz" aria-label="Initial velocity (m/s) Z" type="number" step="any" /></label>
+                      </div>
+                    </fieldset>
+                    <fieldset class="vector">
+                      <legend>Initial spin (rad/s)</legend>
+                      <div class="grid-3">
+                        <label><span>X</span><input id="inp-wx" aria-label="Initial spin (rad/s) X" type="number" step="any" /></label>
+                        <label><span>Y</span><input id="inp-wy" aria-label="Initial spin (rad/s) Y" type="number" step="any" /></label>
+                        <label><span>Z</span><input id="inp-wz" aria-label="Initial spin (rad/s) Z" type="number" step="any" /></label>
+                      </div>
+                    </fieldset>
+                    <div id="row-em-mag">
+                      <fieldset class="vector">
+                        <legend>Magnetization (T)</legend>
+                        <div class="grid-3">
+                          <label><span>X</span><input id="inp-mx" aria-label="Magnetization (T) X" type="number" step="any" min="-2.5" max="2.5" /></label>
+                          <label><span>Y</span><input id="inp-my" aria-label="Magnetization (T) Y" type="number" step="any" min="-2.5" max="2.5" /></label>
+                          <label><span>Z</span><input id="inp-mz" aria-label="Magnetization (T) Z" type="number" step="any" min="-2.5" max="2.5" /></label>
+                        </div>
+                      </fieldset>
                     </div>
-                  </div>
-                  <div class="grid-2">
-                    <button id="btn-open-part-mat-selector" class="btn cyan" type="button" title="Pick Element, Isotope, Compound/Molecule, or Material Polytope via shared selector">⚛ Pick Material…</button>
-                    <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part's shape with its exact watertight Ice9 Wulff crystal polytope mesh">◇ Crystal Habit</button>
-                  </div>
-                  <div id="mat-physics-readout" class="mat-readout"></div>
-                  <div class="grid-2">
-                    <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                      <input id="chk-part-static" type="checkbox" /> Anchored / Bolted
-                    </label>
-                    <div class="field-row">
-                      <label for="inp-part-weld">Weld Group</label>
-                      <input id="inp-part-weld" type="text" placeholder="(standalone)" />
-                    </div>
-                  </div>
-
-                  <div class="ws-subhdr">Transform &amp; Geometry</div>
-                  <div class="grid-3">
-                    <div class="field-row"><label for="inp-px">Pos X (SI)</label><input id="inp-px" type="text" inputmode="decimal" placeholder="0 m" /></div>
-                    <div class="field-row"><label for="inp-py">Pos Y (SI)</label><input id="inp-py" type="text" inputmode="decimal" placeholder="0.3 m" /></div>
-                    <div class="field-row"><label for="inp-pz">Pos Z (SI)</label><input id="inp-pz" type="text" inputmode="decimal" placeholder="0 m" /></div>
-                  </div>
-                  <div class="grid-3">
-                    <div class="field-row"><label for="inp-sx">Half X (SI)</label><input id="inp-sx" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-                    <div class="field-row"><label for="inp-sy">Half Y (SI)</label><input id="inp-sy" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-                    <div class="field-row"><label for="inp-sz">Half Z (SI)</label><input id="inp-sz" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-                  </div>
-                  <div class="grid-3">
-                    <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>
-                    <div class="field-row"><label for="inp-ry">Rot Y (°)</label><input id="inp-ry" type="number" step="5" /></div>
-                    <div class="field-row"><label for="inp-rz">Rot Z (°)</label><input id="inp-rz" type="number" step="5" /></div>
-                  </div>
-                  <div id="row-shape-extras" class="grid-2">
-                    <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
-                    <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
-                  </div>
-
-                  <div class="ws-subhdr">Initial Physics, EM &amp; Cavity</div>
-                  <div class="grid-3">
-                    <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
-                    <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" inputmode="decimal" placeholder="Auto" /></div>
-                    <div class="field-row"><label for="inp-wz">Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
-                  </div>
-                  <div id="row-em-mag" class="grid-3">
-                    <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
-                    <div class="field-row"><label for="inp-my">Mag My (T)</label><input id="inp-my" type="number" step="0.1" /></div>
-                    <div class="field-row"><label for="inp-mz">Mag Mz (T)</label><input id="inp-mz" type="number" step="0.1" /></div>
-                  </div>
-                  <div id="row-em-coil-cavity" class="grid-2">
-                    <div id="field-coil" class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
-                    <div id="field-cavity" class="field-row">
-                      <label for="sel-cavity">Cavity Fill</label>
-                      <select id="sel-cavity">
-                        <option value="none">None (Air)</option>
-                        <option value="h2o">H₂O Water / Steam</option>
-                        <option value="fuel_air">Fuel + Air (C₈H₁₈+O₂)</option>
-                        <option value="dt_plasma">D–T Fusion Plasma</option>
-                      </select>
+                    <div id="row-em-coil-cavity" class="property-group">
+                      <div id="field-coil" class="field-row"><label for="inp-coil">Coil current (A)</label><input id="inp-coil" type="number" step="any" min="-5e6" max="5e6" /></div>
+                      <div id="field-cavity" class="field-row">
+                        <label for="sel-cavity">Cavity fill</label>
+                        <select id="sel-cavity">
+                          <option value="none">None (air)</option>
+                          <option value="h2o">H₂O water / steam</option>
+                          <option value="fuel_air">Fuel + air (C₈H₁₈ + O₂)</option>
+                          <option value="dt_plasma">D–T fusion plasma</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 </div>
               </section>
             </div>
-          </details>
 
-          <!-- Section 2: Unified Material Brush + ALL 3 Geometry Spawners + Snap/Align -->
-          <details id="sec-create-primitive" class="ws-section" data-section="create" open>
-            <summary>Create Primitive &amp; Material Brush</summary>
-            <section class="card">
-              <h3><span>New Part Material Brush</span></h3>
-              <button id="btn-open-add-mat-selector" class="btn cyan" type="button" title="Open reusable ULG Periodic Table, Compounds &amp; Material Polytope selector (define custom compounds, pick isotope &amp; crystal habit)">⚛ Periodic Table / Compounds / Polytope…</button>
-              <div class="grid-2">
+            <div id="sec-create-primitive" data-pane="create" hidden>
+              <section class="card">
+                <h3>Solid shapes</h3>
+                <div class="grid-4" id="shape-palette">
+                  <button class="btn" type="button" data-add-shape="Box" title="Add box"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Box"/></svg>Box</button>
+                  <button class="btn" type="button" data-add-shape="Cylinder" title="Add cylinder"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Cylinder"/></svg>Cylinder</button>
+                  <button class="btn" type="button" data-add-shape="Tube" title="Add tube"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Tube"/></svg>Tube</button>
+                  <button class="btn" type="button" data-add-shape="Sphere" title="Add sphere"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Sphere"/></svg>Sphere</button>
+                  <button class="btn" type="button" data-add-shape="Cone" title="Add cone"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Cone"/></svg>Cone</button>
+                  <button class="btn" type="button" data-add-shape="Torus" title="Add torus"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Torus"/></svg>Torus</button>
+                  <button class="btn" type="button" data-add-shape="Gear" title="Add gear"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Gear"/></svg>Gear</button>
+                  <button class="btn" type="button" data-add-shape="Blade" title="Add blade"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-Blade"/></svg>Blade</button>
+                </div>
+              </section>
+              <section class="card">
+                <h3>Material brush</h3>
                 <div class="field-row">
-                  <label for="sel-add-mat">Material</label>
-                  <select id="sel-add-mat" aria-label="New Primitive Material"></select>
+                  <label for="pick-add-mat">New part material</label>
+                  <select id="sel-add-mat" aria-label="New part material" hidden></select>
+                  <button type="button" id="pick-add-mat" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-add-mat"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
                 </div>
                 <div class="field-row">
-                  <label for="sel-add-isotope">Isotope (Z, A)</label>
-                  <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
+                  <label for="pick-add-isotope">Isotope</label>
+                  <select id="sel-add-isotope" aria-label="Isotope" hidden></select>
+                  <button type="button" id="pick-add-isotope" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-add-isotope"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
                 </div>
-              </div>
-              <div class="field-row">
-                <label for="sel-add-polytope">Material Polytope (Ice9 Crystal)</label>
-                <select id="sel-add-polytope" aria-label="New Primitive Material Polytope"></select>
-              </div>
-              <div id="add-mat-physics-readout" class="mat-readout">Auto material by shape — pick an element or compound for live Gate 1–2 closure preview.</div>
-              <div class="grid-2">
-                <button id="btn-brush-match-sel" class="btn" type="button" title="Copy selected part's material, isotope &amp; polytope into this New Part brush">⟳ Match Selected</button>
-                <button id="btn-brush-apply-sel" class="btn cyan" type="button" title="Apply this brush material, isotope &amp; polytope onto currently selected part(s)">↳ Apply to Selected</button>
-              </div>
-
-              <div class="ws-subhdr">Parametric Solids</div>
-              <div class="grid-4" id="shape-palette">
-                <button class="btn" type="button" data-add-shape="Box">Box</button>
-                <button class="btn" type="button" data-add-shape="Cylinder">Cyl</button>
-                <button class="btn" type="button" data-add-shape="Tube">Tube</button>
-                <button class="btn" type="button" data-add-shape="Sphere">Sphere</button>
-                <button class="btn" type="button" data-add-shape="Cone">Cone</button>
-                <button class="btn" type="button" data-add-shape="Torus">Torus</button>
-                <button class="btn" type="button" data-add-shape="Gear">Gear</button>
-                <button class="btn" type="button" data-add-shape="Blade">Blade</button>
-              </div>
-
-              <div class="ws-subhdr">Sculptable Mesh &amp; Crystal Spawners</div>
-              <div class="ws-wings-spawn-row">
-                <select id="sel-wings-prim" aria-label="Wings3D Mesh Primitive"></select>
-                <button id="btn-add-wings-prim" class="btn primary" type="button">+ Mesh</button>
-              </div>
-              <button id="btn-add-polytope-mesh" class="btn primary" type="button" title="Spawn exact watertight 3D Ice9 Wulff/Hopper crystal polytope mesh for the chosen material at the active Schroeder scale">◇ Spawn Crystal Polytope Mesh</button>
-
-              <div class="ws-subhdr">Snap &amp; Alignment</div>
-              <div class="row">
-                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                  <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
-                </label>
-              </div>
-              <div class="grid-2">
-                <button id="btn-snap-concentric" class="btn" type="button" title="Align selected part concentrically inside previous part bore">Center in Prev</button>
-                <button id="btn-snap-flush" class="btn" type="button" title="Snap selected part flush against previous part +X face">Flush +X</button>
-              </div>
-            </section>
-          </details>
-
-          <!-- Section 3: Presets, Saved Templates, Share Links & JSON I/O UNITED -->
-          <details id="sec-library" class="ws-section" data-section="library" open>
-            <summary>Machines, Templates &amp; Share</summary>
-            <section class="card">
-              <h3><span>Workbench &amp; Presets</span></h3>
-              <div class="row">
-                <select id="sel-preset" aria-label="Example Machine Preset"></select>
-              </div>
-              <div class="grid-2">
-                <button id="btn-load-preset" class="btn primary" type="button">Load Machine</button>
-                <button id="btn-empty-canvas" class="btn cyan" type="button">+ Empty Canvas</button>
-              </div>
-              <div id="preset-desc" class="note-muted"></div>
-            </section>
-
-            <section class="card">
-              <h3><span>Saved Templates</span></h3>
-              <div class="row">
-                <input id="inp-tpl-name" type="text" placeholder="Template name..." aria-label="Template Name" />
-              </div>
-              <button id="btn-save-tpl" class="btn primary" type="button">Save Template</button>
-              <div id="tpl-list" class="tpl-list" aria-label="Saved Templates"></div>
-            </section>
-
-            <section class="card">
-              <h3><span>Share &amp; JSON Exchange</span></h3>
-              <div class="grid-3">
-                <a id="link-preset-direct" class="btn" href="./workshop.html?preset=electric-motor-cart" title="Direct link to open this machine preset">Direct Link</a>
-                <a id="link-preset-sim" class="btn cyan" href="./workshop.html?preset=electric-motor-cart&amp;sim=true" title="Direct link to open and immediately start simulating this preset">Auto-Sim ↗</a>
-                <button id="btn-copy-preset-link" class="btn" type="button" title="Copy shareable direct link for current preset">Copy Link</button>
-              </div>
-              <div class="grid-2">
-                <button id="btn-export-json" class="btn" type="button">Export JSON</button>
-                <button id="btn-import-json" class="btn" type="button">Import JSON</button>
-              </div>
-              <div id="json-io-box" class="json-io-box hidden">
-                <textarea id="txt-json-io" rows="3" aria-label="Assembly JSON" placeholder="Paste assembly JSON here and click Apply Import..."></textarea>
+                <div class="field-row">
+                  <label for="pick-add-polytope">Crystal structure</label>
+                  <select id="sel-add-polytope" aria-label="Crystal structure" hidden></select>
+                  <button type="button" id="pick-add-polytope" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-add-polytope"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                </div>
+                <button id="btn-open-add-mat-selector" class="btn" type="button">Browse elements and compounds</button>
+                <div id="add-mat-physics-readout" class="mat-readout"></div>
                 <div class="grid-2">
-                  <button id="btn-apply-import" class="btn primary hidden" type="button">Apply Import</button>
-                  <button id="btn-close-json" class="btn" type="button">Close JSON</button>
+                  <button id="btn-brush-match-sel" class="btn" type="button" title="Copy the selected part’s material into the brush">Match selection</button>
+                  <button id="btn-brush-apply-sel" class="btn cyan" type="button" title="Apply brush material, isotope and crystal structure to selected parts">Apply to selection</button>
                 </div>
-              </div>
-            </section>
-          </details>
+              </section>
+              <section class="card">
+                <h3>Editable meshes</h3>
+                <div class="ws-wings-spawn-row">
+                  <select id="sel-wings-prim" aria-label="Wings3D mesh primitive"></select>
+                  <button id="btn-add-wings-prim" class="btn primary" type="button">Add mesh</button>
+                </div>
+                <button id="btn-add-polytope-mesh" class="btn" type="button" title="Create an Ice9 Wulff crystal mesh from the brush material">Add crystal mesh</button>
+              </section>
+              <section class="card">
+                <h3>Alignment</h3>
+                <label class="switch"><input id="chk-grid-snap" type="checkbox" checked /><span id="lbl-grid-snap">Grid snap</span></label>
+                <div class="grid-2">
+                  <button id="btn-snap-concentric" class="btn" type="button" title="Align inside the previously selected part">Center in previous</button>
+                  <button id="btn-snap-flush" class="btn" type="button" title="Snap flush to the previous part’s +X face">Flush +X</button>
+                </div>
+              </section>
+            </div>
+
+            <div id="sec-library" data-pane="library" hidden>
+              <section class="card" id="card-examples">
+                <h3>Start a project</h3>
+                <div class="field-row">
+                  <label for="pick-preset">Browse presets</label>
+                  <select id="sel-preset" aria-label="Browse presets" hidden></select>
+                  <button type="button" id="pick-preset" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-preset"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                </div>
+                <div id="preset-desc" class="note-muted"></div>
+                <div class="grid-2">
+                  <button id="btn-load-preset" class="btn primary" type="button">Load preset</button>
+                  <button id="btn-empty-canvas" class="btn" type="button">New blank</button>
+                </div>
+              </section>
+              <section class="card" id="card-templates">
+                <h3>Saved templates <span id="tpl-count" class="badge">0</span></h3>
+                <div class="field-row">
+                  <label for="inp-tpl-name">Template name</label>
+                  <textarea id="inp-tpl-name" maxlength="80" rows="1" placeholder="Name this assembly" enterkeyhint="done"></textarea>
+                </div>
+                <button id="btn-save-tpl" class="btn primary" type="button">Save template</button>
+                <div id="tpl-list" class="tpl-list" aria-label="Saved templates"></div>
+              </section>
+              <section class="card" id="card-share">
+                <h3>Share a link</h3>
+                <div id="share-target" class="note-muted"></div>
+                <div class="grid-2">
+                  <a id="link-preset-direct" class="btn" href="./workshop.html?preset=electric-motor-cart">Open in Build</a>
+                  <a id="link-preset-sim" class="btn" href="./workshop.html?preset=electric-motor-cart&amp;sim=true">Open in Simulate</a>
+                </div>
+                <button id="btn-copy-preset-link" class="btn" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy link</span></button>
+                <input id="share-fallback" type="text" aria-label="Copy this link" readonly hidden />
+              </section>
+              <section class="card" id="card-json">
+                <h3>Assembly JSON</h3>
+                <div class="note-muted">Transfer the complete assembly and your edits between devices.</div>
+                <div class="grid-2">
+                  <button id="btn-export-json" class="btn" type="button">Export JSON</button>
+                  <button id="btn-import-json" class="btn" type="button">Import JSON</button>
+                </div>
+                <div id="json-io-box" class="json-io-box hidden">
+                  <input type="file" id="json-file" accept=".json,application/json" aria-label="Choose assembly JSON" />
+                  <textarea id="txt-json-io" rows="6" aria-label="Assembly JSON" placeholder="Choose a file or paste assembly JSON" spellcheck="false"></textarea>
+                  <div class="grid-2">
+                    <button id="btn-apply-import" class="btn primary hidden" type="button">Apply import</button>
+                    <a id="btn-download-json" class="btn primary hidden" download="assembly.json">Download file</a>
+                    <button id="btn-close-json" class="btn" type="button">Close</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
         </aside>
 
-        <!-- CENTER VIEWPORT: 3D WebGPU Canvas + Zero-Overlap Overlay Grid -->
+        <!-- CENTER VIEWPORT: shared live WebGPU surface -->
         <main class="viewport">
-          <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
+          <canvas id="ws-canvas" aria-label="3D material workshop" tabindex="0"></canvas>
           <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
             <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
           </div>
           <div id="ws-overlay-grid" class="viewport-overlay-grid">
             <div class="hud-stack">
               <div class="hud-bar">
-                <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
-                <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
-                <button id="hud-scale" class="hud-chip hud-scale-btn" type="button" title="Jump to Schroeder 40-OOM Scale controls">SS: L=0 · 1.00 m</button>
-                <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
-                <span id="hud-yield" class="hud-chip hud-yield" style="display:none" title="Cumulative first-principles nuclear reaction yield (fission + fusion, SI Joules &amp; TNT equivalent)">Yield: 0 J</span>
-                <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor &amp; Overlays (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
-                <div id="hud-fps" class="hud-chip">READY</div>
-                <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
-                <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
+                <div id="hud-bodies"></div>
+                <div id="hud-fps"></div>
               </div>
-              <div id="ws-viewport-lab-strip" class="ws-viewport-lab-strip hidden" role="toolbar" aria-label="Scale-Matched ULG Simulation Suite"></div>
-            </div>
-
-            <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
-              <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
-              <button id="btn-cam-zoom-out" class="btn" type="button" aria-label="Zoom Out" title="Zoom Out (-)">−</button>
-              <button id="btn-cam-frame" class="btn" type="button" aria-label="Reframe Camera" title="Reframe Camera (0)">⌖</button>
-            </div>
-
-            <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
-
-            <!-- Build-Mode Viewport Sculpting Toolbar (spawners moved to Left Create + Material Brush!) -->
-            <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Wings3D Modeling Toolbar">
-              <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body Mode (B)">Body</button>
-              <button class="btn" type="button" data-wings-mode="face" aria-pressed="false" title="Face Mode (F)">Face</button>
-              <button class="btn" type="button" data-wings-mode="edge" aria-pressed="false" title="Edge Mode (E)">Edge</button>
-              <button class="btn" type="button" data-wings-mode="vertex" aria-pressed="false" title="Vertex Mode (V)">Vert</button>
-              <span class="wings-sep"></span>
-              <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
-              <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
-              <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
-              <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box Marquee Multi-Select (Q) — or Shift/Ctrl+Drag anytime">Box Sel</button>
-              <span class="wings-sep"></span>
-              <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
-              <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
-              <button id="btn-wings-tweak" class="btn" type="button" aria-pressed="false" title="Tweak Direct Drag (T)">Tweak</button>
-              <button id="btn-wings-actions" class="btn cyan" type="button" title="Wings3D Context Commands (RMB)">Actions ▾</button>
-              <button id="btn-wings-convert" class="btn" type="button" title="Convert Selected Part to Editable Wings3D Mesh">To Mesh</button>
-              <span class="wings-sep"></span>
-              <button id="btn-wings-undo" class="btn" type="button" title="Undo (Ctrl+Z)">↶</button>
-              <button id="btn-wings-redo" class="btn" type="button" title="Redo (Ctrl+Y)">↷</button>
-              <span id="wings-sel-status" class="wings-sel-status">Body · RMB menu</span>
-            </div>
-
-            <!-- Simulate-Mode Viewport Interaction Toolbar (rescued from right sidebar!) -->
-            <div id="sim-tool-bar" class="sim-tool-bar hidden" role="toolbar" aria-label="Simulate Viewport Tools">
-              <div class="sim-tool-group" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
-                <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>
-                <button class="btn" type="button" data-tool="grab" aria-pressed="false">Grab</button>
-                <button class="btn" type="button" data-tool="heat" aria-pressed="false">Torch</button>
-                <button class="btn" type="button" data-tool="cryo" aria-pressed="false">Cryo</button>
+              <div class="hud-actions">
+                <button id="hud-scale" type="button" title="Working scale"></button>
+                <button id="hud-em" type="button" title="EM sensor and overlays"></button>
+                <button id="hud-physics" type="button" title="Open the full law graph"></button>
               </div>
-              <span class="wings-sep"></span>
-              <button id="sim-bar-dt-badge" class="btn sim-bar-dt-badge" type="button" title="Open Time Step (dt) &amp; Environment controls">dt: 16.7 ms · 1.00×</button>
+              <span id="hud-yield" class="hud-yield" style="display:none" title="Cumulative reaction yield"></span>
+              <div class="hud-tracking">
+                <button id="hud-track" class="hidden" type="button" title="Stop tracking (Esc)"></button>
+                <button id="hud-track-zoom" class="hidden" type="button" title="Zoom to tracked object (F / 0)">Frame</button>
+              </div>
+              <div id="ws-viewport-lab-strip" class="ws-viewport-lab-strip hidden" role="toolbar" aria-label="Scale labs"></div>
+            </div>
+
+            <div class="cam-zoom-pad" role="group" aria-label="Camera">
+              <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>
+              <button id="btn-cam-zoom-out" class="btn" type="button" aria-label="Zoom out" title="Zoom out (-)">−</button>
+              <button data-find="Reframe camera" id="btn-cam-frame" class="btn" type="button" aria-label="Reframe camera" title="Reframe camera (0)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-frame"/></svg></button>
+            </div>
+
+            <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Modeling tools">
+              <div class="mode-group" role="group" aria-label="Selection mode">
+                <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body mode (B)">Body</button>
+                <button class="btn" type="button" data-wings-mode="face" aria-pressed="false" title="Face mode (F)">Face</button>
+                <button class="btn" type="button" data-wings-mode="edge" aria-pressed="false" title="Edge mode (E)">Edge</button>
+                <button class="btn" type="button" data-wings-mode="vertex" aria-pressed="false" title="Vertex mode (V)">Vertex</button>
+              </div>
+              <div class="transform-group" role="group" aria-label="Transform and select">
+                <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move" aria-label="Move"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-move"/></svg><span>Move</span></button>
+                <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate" aria-label="Rotate"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-rotate"/></svg><span>Rotate</span></button>
+                <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale" aria-label="Scale"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-resize"/></svg><span>Scale</span></button>
+                <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box select (Q)" aria-label="Box select"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-box"/></svg></button>
+                <button id="btn-wings-actions" class="btn" type="button" title="Modeling commands (right-click)">Actions <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                <details id="more-tools">
+                  <summary class="btn" aria-label="More modeling tools" title="More modeling tools"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-more"/></svg></summary>
+                  <div class="tool-popover">
+                    <div class="grid-2">
+                      <button data-find="Undo" id="btn-wings-undo" class="btn" type="button" title="Undo (Ctrl+Z)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-undo"/></svg>Undo</button>
+                      <button data-find="Redo" id="btn-wings-redo" class="btn" type="button" title="Redo (Ctrl+Y)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-redo"/></svg>Redo</button>
+                    </div>
+                    <button data-find="Wireframe" id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe overlay (W)">Wireframe</button>
+                    <button data-find="Magnet" id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Soft selection (M)">Magnet</button>
+                    <button data-find="Tweak" id="btn-wings-tweak" class="btn" type="button" aria-pressed="false" title="Direct drag (T)">Tweak</button>
+                    <button data-find="Convert to mesh" id="btn-wings-convert" class="btn" type="button">Convert to mesh</button>
+                  </div>
+                </details>
+              </div>
+              <span id="wings-sel-status" class="wings-sel-status"></span>
+            </div>
+
+            <div id="sim-tool-bar" class="sim-tool-bar hidden" role="toolbar" aria-label="Simulation">
+              <div class="transport" role="group" aria-label="Playback">
+                <button id="btn-sim-play" class="btn primary hidden" type="button" aria-pressed="true" title="Play or pause (Space)">Pause</button>
+                <button id="btn-sim-step" class="btn hidden" type="button" aria-label="Step once" title="Step once"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-step"/></svg></button>
+                <button id="btn-sim-reset" class="btn hidden" type="button" aria-label="Reset simulation" title="Reset simulation"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reset"/></svg></button>
+                <button id="sim-bar-dt-badge" class="btn" type="button" title="Time step and environment"></button>
+              </div>
+              <div class="sim-tool-group" id="tool-bar" role="group" aria-label="Viewport tools">
+                <button class="btn active" type="button" data-tool="orbit" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-orbit"/></svg>Orbit</button>
+                <button class="btn" type="button" data-tool="grab" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-grab"/></svg>Grab</button>
+                <button class="btn" type="button" data-tool="heat" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-heat"/></svg>Torch</button>
+                <button class="btn" type="button" data-tool="cryo" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cryo"/></svg>Cryo</button>
+              </div>
             </div>
           </div>
-          <button id="btn-reopen-left-dock" class="btn dock-reopen-tab left" type="button" aria-controls="panel-left" aria-hidden="true" title="Show Assembly &amp; Materials Pane ([)">▸ Build</button>
-          <button id="btn-reopen-right-dock" class="btn dock-reopen-tab right" type="button" aria-controls="panel-right" aria-hidden="true" title="Show Physics, Scale &amp; Observers Pane (])">Physics ◂</button>
         </main>
 
-        <!-- RIGHT DOCK: Physics, Scale, Telemetry, EM/Overlays, Laws/Eshkol & Labs -->
-        <aside id="panel-right" class="right-dock" data-mode="build" aria-label="Physics, Scale, Telemetry and Observers">
+        <!-- RIGHT DOCK: simulation and observation -->
+        <aside id="panel-right" class="right-dock" data-mode="build" aria-labelledby="right-title" hidden>
           <div class="dock-sticky-head">
             <div class="drawer-hdr">
-              <span>Physics, Scale &amp; Observers</span>
-              <button id="btn-close-right" class="btn icon-btn" type="button" aria-label="Dismiss Physics, Scale &amp; Observers Pane (])" title="Dismiss Physics, Scale &amp; Observers Pane (])">×</button>
+              <h2 id="right-title" tabindex="-1">Simulation</h2>
+              <button class="btn icon-btn mobile-only" type="button" data-expand-sheet aria-label="Expand sheet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-expand"/></svg></button>
+              <button id="btn-close-right" class="btn icon-btn" type="button" aria-label="Close physics inspector" title="Close inspector (])"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
             </div>
-            <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Physics &amp; Observer View">
-              <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Sim</button>
-              <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
-              <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
-              <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
-            </div>
+            <div id="mobile-observers"></div>
           </div>
 
           <div id="right-dock-scroll" class="dock-scroll-body">
-          <!-- Pane 1: Sim (Telemetry + dt + Environment — zero dangling overlay/tool clutter) -->
-          <div id="pane-sim" class="ws-tab-pane" role="tabpanel" aria-label="Simulation Controls and Telemetry">
-            <section id="card-telemetry" class="card">
-              <h3><span>Live GPU Multiphysics Telemetry</span></h3>
-              <div class="tel-grid">
-                <div class="tel-box"><span class="tel-k">Kinetic E</span><span id="tel-ke" class="tel-v">0.00 J</span></div>
-                <div class="tel-box"><span class="tel-k">Max ω / v</span><span id="tel-vel" class="tel-v">0.0 rad/s</span></div>
-                <div class="tel-box"><span class="tel-k">Peak T Solid</span><span id="tel-temp" class="tel-v">300 K</span></div>
-                <div class="tel-box"><span class="tel-k">PPF Contacts</span><span id="tel-contacts" class="tel-v">0</span></div>
-                <div class="tel-box"><span class="tel-k">EM |J| / |B|</span><span id="tel-em" class="tel-v">0 A/m²</span></div>
-                <div class="tel-box"><span class="tel-k">Lorentz τ</span><span id="tel-tau" class="tel-v">0.00 N·m</span></div>
-                <div class="tel-box"><span class="tel-k">FVM P / Comb</span><span id="tel-fvm" class="tel-v">1.01 bar</span></div>
-                <div class="tel-box"><span class="tel-k">Nuc / Fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
-              </div>
-            </section>
-
-            <section id="card-tools" class="card">
-              <h3><span>Time Step (dt) &amp; Environment</span></h3>
-              <div class="field-row">
-                <div class="dt-header">
-                  <label for="rng-sim-dt">Time Step (dt)</label>
-                  <span id="val-sim-dt" class="badge">16.7 ms · 1.00×</span>
+            <div id="pane-sim" data-pane="inspector" class="ws-tab-pane" role="region" aria-label="Simulation Controls and Telemetry">
+              <section id="card-telemetry" class="card">
+                <h3><span>Telemetry</span><span id="telemetry-status" class="badge">Preview</span></h3>
+                <div class="tel-grid">
+                  <div class="tel-box"><span class="tel-k">Kinetic energy</span><span id="tel-ke" class="tel-v">0.00 J</span></div>
+                  <div class="tel-box"><span class="tel-k">Peak spin / speed</span><span id="tel-vel" class="tel-v">0.0 rad/s</span></div>
+                  <div class="tel-box"><span class="tel-k">Peak solid temp.</span><span id="tel-temp" class="tel-v">300 K</span></div>
+                  <div class="tel-box"><span class="tel-k">Contacts</span><span id="tel-contacts" class="tel-v">0</span></div>
+                  <div class="tel-box"><span class="tel-k">EM |J| / |B|</span><span id="tel-em" class="tel-v">0 A/m²</span></div>
+                  <div class="tel-box"><span class="tel-k">Lorentz torque</span><span id="tel-tau" class="tel-v">0.00 N·m</span></div>
+                  <div class="tel-box"><span class="tel-k">Pressure / combustion</span><span id="tel-fvm" class="tel-v">1.01 bar</span></div>
+                  <div class="tel-box"><span class="tel-k">Nuclear / fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
                 </div>
-                <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
-                <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
-                  <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
-                  <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
-                  <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
-                  <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
+              </section>
+
+              <section id="card-tools" class="card">
+                <h3>Timing</h3>
+                <div class="field-row">
+                  <div class="dt-header">
+                    <label for="rng-sim-dt">Time step</label>
+                    <span id="val-sim-dt" class="badge">16.7 ms · 1.00×</span>
+                  </div>
+                  <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Time step" />
+                  <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
+                    <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
+                    <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
+                    <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
+                    <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
+                  </div>
+                  <label for="inp-sim-dt">Exact step with unit</label>
+                  <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="1ms, 1d, 10yr, 5kyr or 1Myr" />
                 </div>
-                <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="Custom dt: e.g. 1ms, 1d, 10yr, 5kyr, 1Myr" />
-              </div>
-              <div class="ws-subhdr">Drop Arena Environment</div>
-              <div class="field-row">
-                <label for="sel-env">Environment Preset</label>
-                <select id="sel-env"></select>
-              </div>
-              <div class="grid-2" id="row-env-toggles">
-                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable the y = 0 physical &amp; visual floor plane">
-                  <input id="chk-env-floor" type="checkbox" checked /> Floor Plane (y=0)
-                </label>
-                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable uniform downward global gravity (independent of Newtonian self-gravity)">
-                  <input id="chk-env-gravity" type="checkbox" checked /> Global Gravity
-                </label>
-              </div>
-            </section>
-          </div>
-
-          <!-- Pane 2: EM Sensor, 3D Volumetric Field Overlay & Lighting UNITED -->
-          <div id="pane-em" class="ws-tab-pane hidden" role="tabpanel" aria-label="EM Sensor, Overlays and Lighting">
-            <section id="card-em-sensor" class="card hidden">
-              <h3><span>🌈 EM Sensor, Overlays &amp; Lights</span><span id="em-card-badge" class="badge">VIS</span></h3>
-              <div class="field-row">
-                <label for="sel-overlay">3D Volumetric Field Overlay</label>
-                <select id="sel-overlay">
-                  <option value="0">Auto (All Active Fields)</option>
-                  <option value="1">EM Current |J|, |B| &amp; Plasma</option>
-                  <option value="2">FVM Steam &amp; Combustion</option>
-                  <option value="3">Cherenkov / Neutron Flux</option>
-                  <option value="4">Off (Solids Only)</option>
-                </select>
-              </div>
-              <div id="workshop-em-sensor-mount"></div>
-            </section>
-          </div>
-
-          <!-- Pane 3: Universal Law Graph + ALL Eshkol Closures UNITED -->
-          <div id="pane-laws" class="ws-tab-pane hidden" role="tabpanel" aria-label="Entity Law Graph and Eshkol Closures">
-            <section id="card-law-graph" class="card hidden">
-              <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
-              <button id="btn-expand-law-graph" class="btn cyan" type="button" title="Expand dedicated full-screen Universal Law Graph showing all 19 ULG law families at once">⤢ All 19 Law Families Window</button>
-              <div class="law-graph-legend">
-                <span><i class="lg-dot active"></i>Active</span>
-                <span><i class="lg-dot scene"></i>Scene</span>
-                <span><i class="lg-dot dormant"></i>Dormant</span>
-              </div>
-              <svg id="law-graph-svg" class="law-graph-svg" viewBox="0 0 284 244" role="img" aria-label="Entity Physical Law DAG"></svg>
-              <div id="law-graph-detail" class="law-graph-detail"></div>
-            </section>
-
-            <section id="card-eshkol-distill" class="card">
-              <h3><span>Eshkol Tier-1 Distillation</span></h3>
-              <button id="btn-distill-eshkol" class="btn cyan" type="button">Distill Eshkol</button>
-              <div id="eshkol-status" class="note-muted"></div>
-            </section>
-
-            <details id="card-eshkol-live-law" class="card">
-              <summary>Live Eshkol Law Lab (.esk -&gt; WGSL + VM)</summary>
-              <div id="workshop-eshkol-law-readout" class="muted">Default canonical laws active</div>
-              <div id="workshop-eshkol-live-law-mount"></div>
-            </details>
-          </div>
-
-          <!-- Pane 4: In-Volume Scale Labs & Nuclear Facilities -->
-          <div id="pane-labs" class="ws-tab-pane hidden" role="tabpanel" aria-label="In-Volume Scale Lab Controls and Telemetry">
-            <section id="card-scale-lab" class="card hidden">
-              <h3><span>🧪 In-Volume Scale Lab</span><span id="scale-lab-card-badge" class="badge">OFF</span></h3>
-              <div id="workshop-scale-lab-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
-            </section>
-          </div>
-
-          <!-- Shared 40-OOM Schroeder Scale Atlas (visible across Sim / EM / Laws / Labs tabs) -->
-          <details id="card-scale-atlas" class="card ws-section" open>
-            <summary><span>Schroeder Scale (40 OOM)</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></summary>
-            <input id="rng-working-scale" type="range" min="-15" max="25" step="0.1" value="0" aria-label="Schroeder Working Scale (10^-15 m to 10^+25 m)" />
-            <div class="grid-6" id="scale-regime-bar" role="group" aria-label="Schroeder 40-OOM Scale Regimes">
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-15" title="Nuclear scale (1 fm = 10^-15 m)">1 fm</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-10" title="Atomic scale (1 Å = 10^-10 m)">1 Å</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-9" title="Nanoscale (1 nm = 10^-9 m)">1 nm</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-6" title="Microscale (1 µm = 10^-6 m)">1 µm</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e-3" title="Millimeter scale (1 mm = 10^-3 m)">1 mm</button>
-              <button class="btn scale-regime-btn active" type="button" data-scale-m="1" title="Lab Bench scale (1 m)">1 m</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e3" title="Kilometer scale (1 km = 10^3 m)">1 km</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e7" title="Planetary scale (10 Mm = 10^7 m)">10 Mm</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1.495978707e11" title="Solar System scale (1 AU ≈ 1.5×10^11 m)">1 AU</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="9.4607304725808e15" title="Interstellar scale (1 ly ≈ 9.46×10^15 m)">1 ly</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="3.08567758149e20" title="Galactic scale (10 kpc ≈ 3.09×10^20 m)">10 kpc</button>
-              <button class="btn scale-regime-btn" type="button" data-scale-m="1e25" title="Supergalactic Cosmic Web (10^25 m)">10²⁵m</button>
+              </section>
+              <section class="card">
+                <h3>Environment</h3>
+                <div class="field-row">
+                  <label for="pick-env">Conditions</label>
+                  <select id="sel-env" aria-label="Conditions" hidden></select>
+                  <button type="button" id="pick-env" class="btn catalog" aria-haspopup="dialog" data-catalog="sel-env"><span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+                </div>
+                <div class="grid-2" id="row-env-toggles">
+                  <label class="switch" title="Enable or disable the y = 0 physical &amp; visual floor plane">
+                    <input id="chk-env-floor" type="checkbox" checked /> Floor at y = 0
+                  </label>
+                  <label class="switch" title="Enable or disable uniform downward global gravity (independent of Newtonian self-gravity)">
+                    <input id="chk-env-gravity" type="checkbox" checked /> Gravity
+                  </label>
+                </div>
+              </section>
             </div>
-            <div class="row" style="justify-content:space-between;">
-              <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
-              <button id="btn-scale-focus" class="btn" type="button" title="Focus camera onto current Schroeder scale">Focus Scale</button>
+
+            <div id="pane-em" data-pane="em" class="ws-tab-pane" hidden role="region" aria-label="EM Sensor, Overlays and Lighting">
+              <section id="card-em-sensor" class="card">
+                <h3><span>Display</span><span id="tab-em-badge" class="badge">VIS</span></h3>
+                <div class="field-row">
+                  <label for="sel-overlay">3D field overlay</label>
+                  <select id="sel-overlay">
+                    <option value="0">Auto (All Active Fields)</option>
+                    <option value="1">EM Current |J|, |B| &amp; Plasma</option>
+                    <option value="2">FVM Steam &amp; Combustion</option>
+                    <option value="3">Cherenkov / Neutron Flux</option>
+                    <option value="4">Off (Solids Only)</option>
+                  </select>
+                </div>
+                <div id="workshop-em-sensor-mount"></div>
+                <details id="ws-em-band">
+                  <summary>Set exact wavelengths</summary>
+                  <form id="ws-em-band-form">
+                    <div class="grid-2">
+                      <div class="field-row">
+                        <label for="ws-em-short">Shortest</label>
+                        <input id="ws-em-short" type="text" placeholder="380 nm" required />
+                      </div>
+                      <div class="field-row">
+                        <label for="ws-em-long">Longest</label>
+                        <input id="ws-em-long" type="text" placeholder="750 nm" required />
+                      </div>
+                    </div>
+                    <p id="ws-em-band-hint" class="note-muted"></p>
+                    <p id="ws-em-band-error" role="alert"></p>
+                    <button type="submit" class="btn">Apply band</button>
+                  </form>
+                </details>
+              </section>
             </div>
-            <div id="ws-scale-lab-strip" class="ws-scale-lab-strip" aria-label="In-Volume Scale-Matched ULG Simulation Labs"></div>
-            <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="When enabled, clicking a scale-regime button or dragging the Scale Atlas slider automatically activates the matching in-volume lab inside Workshop's 3D viewport (mousewheel zoom never pops labs in uninvited)">
-              <input id="chk-scale-auto-lab" type="checkbox" /> Auto-activate in-volume lab on scale-button jump
-            </label>
-          </details>
+
+            <div id="pane-laws" data-pane="laws" class="ws-tab-pane" hidden role="region" aria-label="Entity Law Graph and Eshkol Closures">
+              <section id="card-law-graph" class="card">
+                <h3><span>Entity laws</span><span id="tab-law-count" class="badge"></span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
+                <button id="btn-expand-law-graph" class="btn cyan" type="button" title="Expand dedicated full-screen Universal Law Graph showing all 19 ULG law families at once">Inspect selected entity</button>
+                <div class="law-graph-legend">
+                  <span><i class="lg-dot active"></i>Active</span>
+                  <span><i class="lg-dot scene"></i>Scene</span>
+                  <span><i class="lg-dot dormant"></i>Dormant</span>
+                </div>
+                <svg id="law-graph-svg" class="law-graph-svg" viewBox="0 0 284 244" role="img" aria-label="Entity Physical Law DAG"></svg>
+                <div id="law-graph-detail" class="law-graph-detail"></div>
+              </section>
+
+              <section id="card-eshkol-distill" class="card">
+                <h3><span>Eshkol Tier-1 Distillation</span></h3>
+                <button id="btn-distill-eshkol" class="btn cyan" type="button">Distill Eshkol</button>
+                <div id="eshkol-status" class="note-muted"></div>
+              </section>
+
+              <details id="card-eshkol-live-law" class="card">
+                <summary>Live Eshkol Law Lab (.esk -&gt; WGSL + VM)</summary>
+                <div id="workshop-eshkol-law-readout" class="muted">Default canonical laws active</div>
+                <div id="workshop-eshkol-live-law-mount"></div>
+              </details>
+            </div>
+
+            <div id="pane-labs" data-pane="scale-lab" class="ws-tab-pane" hidden role="region" aria-label="In-Volume Scale Lab Controls and Telemetry">
+              <section id="card-scale-lab" class="card">
+                <h3><span>In-volume labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></h3>
+                <button id="btn-workshop-labs" class="btn primary" type="button" aria-pressed="false">Start suggested lab</button>
+                <div id="workshop-scale-lab-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
+              </section>
+            </div>
+
+            <section id="card-scale-atlas" class="card" data-pane="scale" hidden>
+              <h3><span>Working scale</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></h3>
+              <input id="rng-working-scale" type="range" min="-15" max="25" step="0.1" value="0" aria-label="Schroeder Working Scale (10^-15 m to 10^+25 m)" />
+              <div class="field-row">
+                <label for="inp-scale">Exact length with SI unit</label>
+                <input id="inp-scale" type="text" placeholder="1 m" />
+              </div>
+              <div class="grid-6" id="scale-regime-bar" role="group" aria-label="Schroeder 40-OOM Scale Regimes">
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e-15" title="Nuclear scale (1 fm = 10^-15 m)">1 fm</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e-10" title="Atomic scale (1 Å = 10^-10 m)">1 Å</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e-9" title="Nanoscale (1 nm = 10^-9 m)">1 nm</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e-6" title="Microscale (1 µm = 10^-6 m)">1 µm</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e-3" title="Millimeter scale (1 mm = 10^-3 m)">1 mm</button>
+                <button class="btn scale-regime-btn active" type="button" data-scale-m="1" title="Lab Bench scale (1 m)">1 m</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e3" title="Kilometer scale (1 km = 10^3 m)">1 km</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e7" title="Planetary scale (10 Mm = 10^7 m)">10 Mm</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1.495978707e11" title="Solar System scale (1 AU ≈ 1.5×10^11 m)">1 AU</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="9.4607304725808e15" title="Interstellar scale (1 ly ≈ 9.46×10^15 m)">1 ly</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="3.08567758149e20" title="Galactic scale (10 kpc ≈ 3.09×10^20 m)">10 kpc</button>
+                <button class="btn scale-regime-btn" type="button" data-scale-m="1e25" title="Supergalactic Cosmic Web (10^25 m)">10²⁵m</button>
+              </div>
+              <div class="row" style="justify-content:space-between;">
+                <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
+                <button id="btn-scale-focus" class="btn" type="button" title="Focus camera onto current Schroeder scale">Frame scale</button>
+              </div>
+              <div id="ws-scale-lab-strip" class="ws-scale-lab-strip" aria-label="In-Volume Scale-Matched ULG Simulation Labs"></div>
+              <label class="switch" title="When enabled, clicking a scale-regime button or dragging the Scale Atlas slider automatically activates the matching in-volume lab inside Workshop's 3D viewport (mousewheel zoom never pops labs in uninvited)">
+                <input id="chk-scale-auto-lab" type="checkbox" /> Start the matching lab when changing scale
+              </label>
+            </section>
           </div>
 
           <div class="dock-sticky-foot">
-            <button id="btn-open-law-graph" class="btn cyan" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws — All 19 Families</button>
+            <button id="btn-open-law-graph" class="btn cyan" type="button" title="Open Full 19-Family Universal Law Graph Window">Open all 19 law families</button>
           </div>
         </aside>
       </div>
     </div>
+    <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
+
+    <dialog id="workshop-finder" aria-labelledby="find-title">
+      <div class="drawer-hdr">
+        <h2 id="find-title">Find tools</h2>
+        <button id="find-close" class="btn icon-btn" type="button" aria-label="Close search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input id="find-query" type="search" autocomplete="off" role="combobox" aria-controls="find-results" aria-autocomplete="list" aria-expanded="true" aria-labelledby="find-title" /></label>
+      <div id="find-results" role="listbox" aria-labelledby="find-title"></div>
+      <p id="find-empty" role="status" hidden>No matches. Try a different search.</p>
+    </dialog>
+    <dialog id="delete-template" aria-labelledby="delete-title">
+      <h2 id="delete-title">Delete saved template?</h2>
+      <p id="delete-name"></p>
+      <form method="dialog" class="grid-2">
+        <button class="btn" value="cancel" autofocus>Cancel</button>
+        <button id="confirm-delete-template" class="btn danger" value="delete">Delete template</button>
+      </form>
+    </dialog>
 
     <script type="module">
       import { mountUlgWorkshopDemo } from './src/demos/ulgWorkshopDemo.js';

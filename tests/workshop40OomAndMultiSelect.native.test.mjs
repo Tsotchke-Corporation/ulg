@@ -1,3 +1,4 @@
+import { chooseWorkshopOption, showWorkshopTask } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -318,7 +319,7 @@ test('ULG Workshop 40-OOM Schroeder Scale Atlas GPU physics + live multi-select 
     );
 
     // 2E. Batch Inspector Material edit on [0, 2] -> both become Cu, part 1 stays Al!
-    await page.selectOption('#sel-part-mat', 'Cu');
+    await chooseWorkshopOption(page, '#sel-part-mat', 'Cu');
     await page.waitForTimeout(100);
     const matsAfterBatch = await page.evaluate(() => window.__ulgWorkshop.getAssembly().parts.map((p) => p.material));
     assert.deepEqual(matsAfterBatch, ['Cu', 'Al', 'Cu'], 'batch Inspector material edit must update all multi-selected parts');
@@ -341,9 +342,12 @@ test('ULG Workshop 40-OOM Schroeder Scale Atlas GPU physics + live multi-select 
     assert.equal(afterDelCount, 3, 'Delete key on 2 selected parts must delete both (5 -> 3)');
 
     // 2G. Live 40-OOM Scale UI: create a 1 fm nuclear Sphere and a 10^25 m cosmic Box, edit SI text, and simulate!
+    await showWorkshopTask(page, 'library');
     await page.click('#btn-empty-canvas');
     await page.waitForTimeout(100);
+    await showWorkshopTask(page, 'scale');
     await page.click('#scale-regime-bar button[data-scale-m="1e-15"]');
+    await showWorkshopTask(page, 'create');
     await page.click('#shape-palette button[data-add-shape="Sphere"]');
     await page.waitForTimeout(140);
     const nucUiState = await page.evaluate(() => ({
@@ -357,6 +361,8 @@ test('ULG Workshop 40-OOM Schroeder Scale Atlas GPU physics + live multi-select 
     await saveShot('ws_03_scale_1fm');
 
     // Type SI unit string "1 fm" directly into Half X inspector input!
+    await showWorkshopTask(page, 'parts');
+    await page.click('[data-inspect="geometry"]');
     await page.fill('#inp-sx', '2.5 fm');
     await page.locator('#inp-sx').press('Tab');
     await page.waitForTimeout(100);
@@ -367,10 +373,14 @@ test('ULG Workshop 40-OOM Schroeder Scale Atlas GPU physics + live multi-select 
     await page.waitForTimeout(80);
 
     // Now switch to 10^25 m Cosmic Web scale and add a second shape in the SAME assembly (40 OOM simultaneous!)
+    await showWorkshopTask(page, 'scale');
     await page.click('#scale-regime-bar button[data-scale-m="1e25"]');
+    await showWorkshopTask(page, 'create');
     await page.click('#shape-palette button[data-add-shape="Box"]');
     await page.waitForTimeout(150);
     // Also type "1e25" scientific notation into Inspector Half X to reach full 40 OOM span!
+    await showWorkshopTask(page, 'parts');
+    await page.click('[data-inspect="geometry"]');
     await page.fill('#inp-sx', '1e25');
     await page.locator('#inp-sx').press('Tab');
     await page.waitForTimeout(120);

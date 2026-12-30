@@ -1,3 +1,4 @@
+import { showWorkshopTask } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -205,7 +206,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     // EM tab Lights Out (Darkroom) toggle live pixel-luma proof on cold room-lit bench
     await page.goto(`${BASE_URL}workshop.html?preset=u235-critical-drop`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
-    await page.locator('#tab-btn-em').click();
+    await showWorkshopTask(page, 'em');
     await page.waitForSelector('#ws-em-lights-out-toggle', { timeout: 10_000 });
     const measureLuma = async () => page.evaluate(async () => {
       const waitFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -272,7 +273,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
 
     await page.goto(`${BASE_URL}workshop.html?empty=1&lights=off`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
-    await page.locator('#tab-btn-em').click();
+    await showWorkshopTask(page, 'em');
     await page.waitForSelector('#ws-em-bb-lights-toggle', { timeout: 10_000 });
 
     const setupBbScene = async (tempK) => page.evaluate((tK) => {
@@ -379,6 +380,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     assert.equal(zoomNoPop.anyDockHijack, false, 'Mousewheel zoom must NEVER hijack right dock to scale-lab');
     assert.equal(zoomNoPop.anyVbarShown, false, 'Mousewheel zoom must NEVER pop #ws-viewport-lab-strip when Labs and autoByScale are OFF');
 
+    await showWorkshopTask(page, 'scale');
     await page.locator('#scale-regime-bar button[data-scale-m="1e-3"]').click();
     await page.waitForTimeout(150);
     const clickNoPop = await page.evaluate(() => ({
@@ -395,6 +397,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     await page.waitForTimeout(80);
 
     // 2A. Click `1 fm` -> Auto-activate U-235 Nuclear Fission directly inside `#ws-canvas`!
+    await showWorkshopTask(page, 'scale');
     await page.locator('#scale-regime-bar button[data-scale-m="1e-15"]').click();
     await page.waitForFunction(() => {
       const st = window.__ulgWorkshop?.getScaleLabState?.();
@@ -416,6 +419,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     assert.equal(nucState.canvasVisible, true, 'Workshop #ws-canvas must remain the sole 3D viewport');
 
     // 2B. Click `1 Å` -> Auto-activate Dirac-KS Atomic Orbital directly inside `#ws-canvas`!
+    await showWorkshopTask(page, 'scale');
     await page.locator('#scale-regime-bar button[data-scale-m="1e-10"]').click();
     await page.waitForFunction(() => {
       const st = window.__ulgWorkshop?.getScaleLabState?.();
@@ -487,6 +491,7 @@ test('ULG Workshop Multi-Level SS EM Field Lines & Same-Viewport-Volume Multisca
     assert.equal(lightCheck.iframeCount, 0);
 
     // 2E. Click `1 m` -> Auto-deactivate in-volume overlay cleanly back to 3D Workshop bench!
+    await showWorkshopTask(page, 'scale');
     await page.locator('#scale-regime-bar button[data-scale-m="1"]').click();
     await page.waitForFunction(() => window.__ulgWorkshop?.getScaleLabState?.()?.active === false, null, { timeout: 10_000 });
     const afterReturn = await page.evaluate(() => ({

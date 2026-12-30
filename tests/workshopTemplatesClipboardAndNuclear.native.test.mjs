@@ -1,3 +1,4 @@
+import { chooseWorkshopOption, showWorkshopTask } from './workshopUiHelpers.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -30,6 +31,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
 
     // 1. Copy & Paste (single + multi-part weld-group remap + CustomMesh + cross-tab storage sync!)
+    await showWorkshopTask(page, 'library');
     await page.click('#btn-empty-canvas');
     await page.waitForTimeout(100);
     await page.evaluate(() => {
@@ -44,6 +46,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
       });
       window.__ulgWorkshop.selectPartIndices([0, 1]);
     });
+    await showWorkshopTask(page, 'parts');
     await page.click('#btn-weld-selected');
     await page.click('#btn-copy-part');
     const afterCopy = await page.evaluate(() => ({
@@ -70,6 +73,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     assert.ok(afterPaste.dx > 0.1, `Expected +X offset on pasted group, got dx=${afterPaste.dx}`);
 
     // 2. Custom Template Auto-Reload on bare reload AND Preset switch persistence
+    await showWorkshopTask(page, 'library');
     await page.fill('#inp-tpl-name', 'E2E Reload Rig');
     await page.evaluate(() => { window.__ulgWorkshop.setSimDt(0.002); });
     await page.click('#btn-save-tpl');
@@ -93,7 +97,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
       name: window.__ulgWorkshop.getAssembly().name,
       count: window.__ulgWorkshop.getAssembly().parts.length,
       dt: window.__ulgWorkshop.getSimDt(),
-      activeBadge: Boolean(document.querySelector('#tpl-list .list-item.selected .badge'))
+      activeBadge: Boolean(document.querySelector('#tpl-list .tpl-item[aria-current="true"] .badge'))
     }));
     assert.equal(reloadedTpl.tplId, savedInfo.tplId);
     assert.equal(reloadedTpl.name, 'E2E Reload Rig');
@@ -116,6 +120,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
         return window.__origLsSetItem.call(this, k, v);
       };
     });
+    await showWorkshopTask(page, 'library');
     await page.fill('#inp-tpl-name', 'E2E Reload Rig');
     await page.click('#btn-save-tpl');
     await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
@@ -150,7 +155,10 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
         return orig.call(this, k, v);
       };
     });
+    await showWorkshopTask(page, 'library');
     await page.click(`#tpl-list [data-tpl-act="del"][data-tpl-id="${savedInfo.tplId}"]`);
+    await page.click('#confirm-delete-template');
+    await page.waitForSelector('#delete-template', { state: 'hidden' });
     await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
     await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
     await page.waitForFunction(() => Boolean(window.__ulgWorkshop), { timeout: 30_000 });
@@ -163,13 +171,14 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     assert.equal(afterDel.activeId, null);
 
     // 2c. Large u235-critical-drop save while zoomed out to 15 km -> no workingScaleM pollution + instant reload survives!
-    await page.selectOption('#sel-preset', 'u235-critical-drop');
+    await chooseWorkshopOption(page, '#sel-preset', 'u235-critical-drop');
     await page.click('#btn-load-preset');
     await page.waitForFunction(() => window.__ulgWorkshop.getAssembly().id === 'u235-critical-drop', { timeout: 10_000 });
     const critPartsBefore = await page.evaluate(() => {
       window.__ulgWorkshop.setCamera({ distance: 15000 });
       return window.__ulgWorkshop.getAssembly().parts.length;
     });
+    await showWorkshopTask(page, 'library');
     await page.fill('#inp-tpl-name', 'E2E Crit Copy');
     await page.click('#btn-save-tpl');
     // Immediate reload right after click (before awaiting flushTemplateStorage!) to prove sync local commit
@@ -186,11 +195,14 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
     assert.equal(critReloaded.count, critPartsBefore);
     assert.equal(critReloaded.workingScaleM, null, 'Zooming out on an L=0 assembly must not pollute saved workingScaleM');
     // Clean up temporary template
+    await showWorkshopTask(page, 'library');
     await page.click(`#tpl-list [data-tpl-act="del"][data-tpl-id="${critReloaded.tplId}"]`);
+    await page.click('#confirm-delete-template');
+    await page.waitForSelector('#delete-template', { state: 'hidden' });
     await page.evaluate(() => window.__ulgWorkshop.flushTemplateStorage());
 
     // Switch back to standard preset -> bare reload must NOT snap back to old template
-    await page.selectOption('#sel-preset', 'gear-bearing-bench');
+    await chooseWorkshopOption(page, '#sel-preset', 'gear-bearing-bench');
     await page.click('#btn-load-preset');
     await page.waitForFunction(() => window.__ulgWorkshop.getActiveTemplateId() === null, { timeout: 5_000 });
     await page.goto(`${BASE_URL}workshop.html`, { waitUntil: 'load', timeout: 60_000 });
@@ -206,7 +218,7 @@ test('ULG Workshop native Vulkan E2E: template auto-reload, multi-part copy/past
       { opt: 'nuclear:msr-lftr-nominal', fac: 'msr' }
     ];
     for (const item of facilities) {
-      await page.selectOption('#sel-preset', item.opt);
+      await chooseWorkshopOption(page, '#sel-preset', item.opt);
       await page.click('#btn-load-preset');
       await page.waitForFunction(
         (expectedFac) => {

@@ -10,24 +10,52 @@
       :root {
         --bg: #070d14;
         --panel: rgba(10, 17, 28, 0.96);
-        --card: rgba(16, 26, 42, 0.88);
+        --card: rgba(16, 26, 42, 0.92);
+        --card-alt: rgba(11, 20, 34, 0.86);
         --border: rgba(86, 240, 184, 0.24);
+        --border-hi: rgba(103, 216, 255, 0.62);
         --accent: #56f0b8;
+        --on-accent: #04100d;
         --cyan: #56c2ff;
         --amber: #f59e0b;
         --danger: #f87171;
         --text: #e6f4f0;
         --muted: #8fb2aa;
-        --input-bg: rgba(7, 13, 20, 0.85);
+        --input-bg: rgba(7, 13, 20, 0.90);
+        --dock-left-w: clamp(304px, 22.5vw, 376px);
+        --dock-right-w: clamp(308px, 22.5vw, 384px);
+        --ui-fs: 11px;
+      }
+      html[data-ulg-retro="1"][data-ulg-lab="workshop"] {
+        --bg: var(--ulg-retro-bg, #070d14);
+        --panel: var(--ulg-retro-surface, rgba(10, 17, 28, 0.96));
+        --card: var(--ulg-retro-surface-strong, rgba(16, 26, 42, 0.92));
+        --card-alt: rgba(7, 13, 20, 0.56);
+        --border: var(--ulg-retro-border, rgba(86, 240, 184, 0.24));
+        --border-hi: var(--ulg-retro-border-hi, rgba(103, 216, 255, 0.62));
+        --accent: var(--ulg-retro-accent, #56f0b8);
+        --on-accent: var(--ulg-retro-on-accent, #04100d);
+        --cyan: var(--ulg-retro-cyan, #56c2ff);
+        --amber: var(--ulg-retro-amber, #f59e0b);
+        --danger: var(--ulg-retro-danger, #f87171);
+        --text: var(--ulg-retro-text, #e6f4f0);
+        --muted: var(--ulg-retro-muted, #8fb2aa);
+        --input-bg: rgba(7, 13, 20, 0.88);
       }
       html[data-ulg-theme="paper-light"],
       html[data-ulg-theme="paper"],
-      html[data-ulg-theme-mode="light"] {
+      html[data-ulg-theme-mode="light"],
+      html[data-ulg-retro="1"][data-ulg-lab="workshop"][data-ulg-theme-mode="light"],
+      html[data-ulg-retro="1"][data-ulg-lab="workshop"][data-ulg-theme="paper-light"],
+      html[data-ulg-retro="1"][data-ulg-lab="workshop"][data-ulg-theme="paper"] {
         --bg: #eceae3;
-        --panel: rgba(244, 242, 236, 0.97);
-        --card: rgba(255, 254, 250, 0.94);
+        --panel: rgba(242, 239, 232, 0.98);
+        --card: rgba(255, 254, 250, 0.98);
+        --card-alt: rgba(235, 232, 224, 0.86);
         --border: rgba(26, 56, 48, 0.22);
+        --border-hi: rgba(3, 105, 161, 0.52);
         --accent: #0c7a57;
+        --on-accent: #ffffff;
         --cyan: #0369a1;
         --amber: #b45309;
         --danger: #b91c1c;
@@ -48,104 +76,97 @@
         flex-direction: column;
         height: 100dvh; width: 100vw; max-width: 100vw; overflow: hidden;
       }
+
+      /* ---- Header ---- */
       header {
         flex-shrink: 0;
         display: flex; align-items: center; justify-content: space-between;
-        padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
+        padding: max(5px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 5px max(10px, env(safe-area-inset-left));
         background: var(--panel); border-bottom: 1px solid var(--border);
-        gap: 8px; min-width: 0; z-index: 40; min-height: 46px;
+        gap: 8px; min-width: 0; z-index: 40; min-height: 44px;
       }
-      .workspace-body {
-        position: relative;
-        flex: 1 1 auto;
-        min-height: 0;
-        width: 100%;
-        display: grid;
-        grid-template-columns: 312px 1fr 316px;
-        overflow: hidden;
+      .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; overflow: hidden; }
+      header h1 {
+        font-size: 12px; font-weight: 800; margin: 0; letter-spacing: 0.05em;
+        color: var(--accent); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis;
       }
-      .hdr-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
-      header h1 { font-size: 12.5px; font-weight: 800; margin: 0; letter-spacing: 0.05em; color: var(--accent); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .mode-tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; flex-shrink: 0; }
+      .mode-tabs {
+        display: inline-flex; border: 1px solid var(--border); border-radius: 6px;
+        overflow: hidden; flex-shrink: 0; background: var(--card-alt);
+      }
       .mode-tab {
         background: transparent; border: none; color: var(--muted);
-        padding: 5px 11px; font-size: 11px; font-weight: 700; cursor: pointer;
+        padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+        white-space: nowrap;
       }
       .mode-tab.active { background: rgba(86, 240, 184, 0.22); color: var(--text); }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .mode-tab.active,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .mode-tab.active,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .mode-tab.active,
       html[data-ulg-theme="paper-light"] .mode-tab.active,
       html[data-ulg-theme="paper"] .mode-tab.active,
       html[data-ulg-theme-mode="light"] .mode-tab.active {
-        background-color: rgba(12, 122, 87, 0.20) !important;
-        color: #0b4f3a !important;
-        border-color: var(--accent) !important;
+        background: rgba(12, 122, 87, 0.18);
+        color: #0b4f3a;
       }
-      .hdr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+      .hdr-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
+      .hdr-sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
       .btn {
         display: inline-flex; align-items: center; justify-content: center; gap: 4px;
         background: rgba(86, 240, 184, 0.10); border: 1px solid var(--border);
-        color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 700;
+        color: var(--text); border-radius: 6px; padding: 4px 8px; font-size: var(--ui-fs); font-weight: 700;
         cursor: pointer; min-height: 28px; white-space: nowrap; text-decoration: none;
+        font-family: inherit;
       }
       .btn:hover:not(:disabled) { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn:hover:not(:disabled),
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn:hover:not(:disabled),
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn:hover:not(:disabled),
+      .btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+      .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .btn.primary { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); }
+      .btn.cyan { background: rgba(86, 194, 255, 0.16); border-color: rgba(86, 194, 255, 0.48); }
+      .btn.danger { background: rgba(127, 29, 29, 0.42); border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+      .btn.danger:hover:not(:disabled) { background: rgba(153, 27, 27, 0.62); border-color: #f87171; }
+      .btn.active { background: rgba(86, 194, 255, 0.28); border-color: var(--cyan); }
+      .btn.icon-btn { width: 28px; min-width: 28px; padding: 0; font-size: 13px; }
+      html[data-ulg-theme="paper-light"] .btn,
+      html[data-ulg-theme="paper"] .btn,
+      html[data-ulg-theme-mode="light"] .btn {
+        background: rgba(255, 254, 250, 0.94);
+        color: var(--text);
+        border-color: var(--border);
+      }
       html[data-ulg-theme="paper-light"] .btn:hover:not(:disabled),
       html[data-ulg-theme="paper"] .btn:hover:not(:disabled),
       html[data-ulg-theme-mode="light"] .btn:hover:not(:disabled) {
-        filter: brightness(0.92);
-        border-color: var(--accent) !important;
+        background: rgba(12, 122, 87, 0.10);
+        border-color: var(--accent);
       }
-      .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-      .btn.primary { background: rgba(86, 240, 184, 0.24); border-color: var(--accent); }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.primary,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.primary,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.primary,
       html[data-ulg-theme="paper-light"] .btn.primary,
       html[data-ulg-theme="paper"] .btn.primary,
       html[data-ulg-theme-mode="light"] .btn.primary {
-        background-color: rgba(12, 122, 87, 0.18) !important;
-        border-color: var(--accent) !important;
-        color: #0b4f3a !important;
+        background: rgba(12, 122, 87, 0.18);
+        border-color: var(--accent);
+        color: #0b4f3a;
       }
-      .btn.cyan { background: rgba(86, 194, 255, 0.16); border-color: rgba(86, 194, 255, 0.45); }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.cyan,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.cyan,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.cyan,
       html[data-ulg-theme="paper-light"] .btn.cyan,
       html[data-ulg-theme="paper"] .btn.cyan,
       html[data-ulg-theme-mode="light"] .btn.cyan {
-        background-color: rgba(3, 105, 161, 0.14) !important;
-        border-color: rgba(3, 105, 161, 0.48) !important;
-        color: #03456b !important;
+        background: rgba(3, 105, 161, 0.13);
+        border-color: rgba(3, 105, 161, 0.46);
+        color: #03456b;
       }
-      .btn.danger { background: rgba(127, 29, 29, 0.42); border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
-      .btn.danger:hover:not(:disabled) { background: rgba(153, 27, 27, 0.62); border-color: #f87171; }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.danger,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.danger,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.danger,
       html[data-ulg-theme="paper-light"] .btn.danger,
       html[data-ulg-theme="paper"] .btn.danger,
       html[data-ulg-theme-mode="light"] .btn.danger {
-        background-color: rgba(185, 28, 28, 0.10) !important;
-        border-color: rgba(185, 28, 28, 0.45) !important;
-        color: #991b1b !important;
+        background: rgba(185, 28, 28, 0.10);
+        border-color: rgba(185, 28, 28, 0.45);
+        color: #991b1b;
       }
-      .btn.active { background: rgba(86, 194, 255, 0.28); border-color: var(--cyan); }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .btn.active,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .btn.active,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .btn.active,
       html[data-ulg-theme="paper-light"] .btn.active,
       html[data-ulg-theme="paper"] .btn.active,
       html[data-ulg-theme-mode="light"] .btn.active {
-        background-color: rgba(3, 105, 161, 0.22) !important;
-        border-color: var(--cyan) !important;
-        color: #03456b !important;
+        background: rgba(3, 105, 161, 0.20);
+        border-color: var(--cyan);
+        color: #03456b;
       }
       .mobile-only { display: none; }
+      .desktop-only { display: inline-flex; }
       .drawer-hdr {
         display: none;
         align-items: center;
@@ -157,35 +178,263 @@
         color: var(--accent);
         text-transform: uppercase;
         letter-spacing: 0.06em;
+        flex-shrink: 0;
       }
       .mobile-backdrop {
         position: absolute;
         inset: 0;
-        background: rgba(0, 0, 0, 0.48);
+        background: rgba(0, 0, 0, 0.50);
         z-index: 30;
       }
 
+      /* ---- Main Responsive 3-Column Workspace Grid ---- */
+      .workspace-body {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        display: grid;
+        grid-template-columns: var(--dock-left-w) minmax(0, 1fr) var(--dock-right-w);
+        overflow: hidden;
+      }
+      .workspace-body[data-left-collapsed="1"] {
+        grid-template-columns: minmax(0, 1fr) var(--dock-right-w);
+      }
+      .workspace-body[data-left-collapsed="1"] > #panel-left {
+        display: none;
+      }
+      .workspace-body[data-right-collapsed="1"] {
+        grid-template-columns: var(--dock-left-w) minmax(0, 1fr);
+      }
+      .workspace-body[data-right-collapsed="1"] > #panel-right {
+        display: none;
+      }
+      .workspace-body[data-left-collapsed="1"][data-right-collapsed="1"] {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      @media (min-width: 981px) and (max-width: 1240px) {
+        :root {
+          --dock-left-w: 276px;
+          --dock-right-w: 282px;
+        }
+      }
+      @media (min-width: 2200px) {
+        :root {
+          --dock-left-w: clamp(460px, 22.5vw, 620px);
+          --dock-right-w: clamp(460px, 21.5vw, 580px);
+          --ui-fs: 12px;
+        }
+        header { padding: 8px 16px; min-height: 50px; }
+        header h1 { font-size: 13.5px; }
+        .mode-tab { font-size: 12px; padding: 6px 13px; }
+        .ws-law-modal { width: min(94vw, 1800px); height: min(92dvh, 1120px); }
+        .ws-mp-modal { width: min(92vw, 1360px); height: min(88dvh, 960px); }
+      }
+      @media (min-width: 3200px) {
+        :root {
+          --ui-fs: 13px;
+        }
+      }
+
       .sidebar, .right-dock {
-        background: var(--panel);
-        padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 8px;
+        background: #0a111c;
+        padding: 8px 8px max(10px, env(safe-area-inset-bottom)) 8px;
         overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
         display: flex; flex-direction: column; gap: 7px; min-height: 0;
+        min-width: 0;
       }
-      .sidebar { border-right: 1px solid var(--border); }
-      .right-dock { border-left: 1px solid var(--border); }
-      .right-dock[data-mode="simulate"] .drawer-hdr { order: -5; }
-      .right-dock[data-mode="simulate"] #right-dock-tabs { order: -4; }
-      .right-dock[data-mode="simulate"] #card-law-graph,
-      .right-dock[data-mode="simulate"] #card-em-sensor,
-      .right-dock[data-mode="simulate"] #card-scale-lab { order: -3; }
-      .right-dock[data-mode="simulate"] #card-telemetry { order: -2; }
-      .right-dock[data-mode="simulate"] #card-tools { order: -1; }
-      .right-dock[data-mode="simulate"] #card-inspector { order: 0; }
-      .right-dock[data-mode="simulate"] #card-eshkol-live-law { order: 1; }
+      html[data-ulg-theme="paper-light"] .sidebar,
+      html[data-ulg-theme="paper"] .sidebar,
+      html[data-ulg-theme-mode="light"] .sidebar,
+      html[data-ulg-theme="paper-light"] .right-dock,
+      html[data-ulg-theme="paper"] .right-dock,
+      html[data-ulg-theme-mode="light"] .right-dock {
+        background: #f2efe8;
+      }
+      .sidebar {
+        border-right: 1px solid var(--border);
+        container-type: inline-size;
+        container-name: left-dock;
+      }
+      .right-dock {
+        border-left: 1px solid var(--border);
+        container-type: inline-size;
+        container-name: right-dock;
+      }
+
+      /* Sticky Section / Tab Navigation Bars (opaque flush top so scrolled text never bleeds!) */
       .dock-tabs {
+        position: sticky; top: -8px; z-index: 6;
         display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; flex-shrink: 0;
+        background: inherit; margin: -8px -8px 0; padding: 8px 8px 5px;
+        border-bottom: 1px solid var(--border);
       }
-      .dock-tabs .btn { font-size: 9.5px; padding: 4px 3px; min-height: 26px; gap: 3px; }
+      .left-section-nav {
+        position: sticky; top: -8px; z-index: 6;
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; flex-shrink: 0;
+        background: inherit; margin: -8px -8px 0; padding: 8px 8px 5px;
+        border-bottom: 1px solid var(--border);
+      }
+      .dock-tabs .btn, .left-section-nav .btn {
+        font-size: 10px; padding: 4px 4px; min-height: 27px; gap: 3px;
+      }
+      .ws-tab-pane {
+        display: flex; flex-direction: column; gap: 7px; min-width: 0;
+      }
+
+      /* Collapsible Domain Sections (<details>) */
+      .ws-section {
+        display: flex; flex-direction: column; gap: 6px; min-width: 0; flex-shrink: 0;
+        border: 1px solid var(--border); border-radius: 8px;
+        background: var(--card-alt); padding: 6px 7px;
+      }
+      .ws-section > summary {
+        cursor: pointer; list-style: none;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.06em; user-select: none;
+        padding: 1px 0;
+      }
+      .ws-section > summary::-webkit-details-marker { display: none; }
+      .ws-section > summary::after { content: "▾"; font-size: 11px; color: var(--accent); flex-shrink: 0; }
+      .ws-section:not([open]) > summary::after { content: "▸"; color: var(--muted); }
+      .ws-section[open] > summary { padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+
+      .parts-inspector-grid {
+        display: flex; flex-direction: column; gap: 6px; min-width: 0;
+      }
+      @container left-dock (min-width: 450px) {
+        .parts-inspector-grid {
+          display: grid;
+          grid-template-columns: minmax(185px, 0.85fr) minmax(245px, 1.15fr);
+          gap: 7px;
+          align-items: start;
+        }
+        #parts-list {
+          max-height: clamp(260px, 44vh, 520px);
+        }
+      }
+      @container right-dock (min-width: 450px) {
+        .tel-grid {
+          grid-template-columns: repeat(4, 1fr);
+        }
+      }
+
+      /* Cards & Inspector Subgroups */
+      .card {
+        background: var(--card); border: 1px solid var(--border);
+        border-radius: 8px; padding: 7px 8px; font-size: var(--ui-fs);
+        display: flex; flex-direction: column; gap: 5px; flex-shrink: 0; min-width: 0;
+      }
+      .card h3 {
+        margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
+        text-transform: uppercase; letter-spacing: 0.06em;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .card h3 .badge { text-transform: none; white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em; }
+      .ws-subhdr {
+        font-size: 9px; font-weight: 800; color: var(--cyan);
+        text-transform: uppercase; letter-spacing: 0.06em;
+        padding-top: 4px; margin-top: 2px; border-top: 1px dashed var(--border);
+      }
+      .ws-subhdr:first-child { padding-top: 0; margin-top: 0; border-top: none; }
+      .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .grid-2.single-col { grid-template-columns: 1fr; }
+      .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+      .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+      .scale-regime-btn { padding: 3px 2px; font-size: 9.5px; min-height: 24px; }
+      .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .field-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .field-row label { font-size: 9.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+      input[type="text"], input[type="number"], select, textarea {
+        width: 100%; background: var(--input-bg); border: 1px solid var(--border);
+        color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: var(--ui-fs);
+        font-family: ui-monospace, monospace; min-width: 0;
+      }
+      input[type="text"]:focus-visible, input[type="number"]:focus-visible, select:focus-visible, textarea:focus-visible {
+        outline: 2px solid var(--cyan); outline-offset: -1px;
+      }
+      input[type="range"] {
+        width: 100%; accent-color: var(--accent); cursor: pointer; margin: 2px 0;
+      }
+      .dt-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .part-form { display: flex; flex-direction: column; gap: 5px; }
+      .parts-list {
+        display: flex; flex-direction: column; gap: 3px;
+        max-height: clamp(136px, 20vh, 260px);
+        overflow-y: auto; overscroll-behavior: contain;
+      }
+      .tpl-list {
+        display: flex; flex-direction: column; gap: 3px; max-height: 140px;
+        overflow-y: auto; overscroll-behavior: contain;
+      }
+      .list-item {
+        display: flex; align-items: center; justify-content: space-between; gap: 5px;
+        padding: 4px 6px; border-radius: 6px; border: 1px solid transparent;
+        background: rgba(255, 255, 255, 0.04); cursor: pointer; font-size: 10.5px;
+      }
+      .list-item:focus-visible { outline: 2px solid var(--cyan); outline-offset: -1px; }
+      html[data-ulg-theme="paper-light"] .list-item,
+      html[data-ulg-theme="paper"] .list-item,
+      html[data-ulg-theme-mode="light"] .list-item {
+        background: rgba(0, 0, 0, 0.035);
+      }
+      .list-item.selected { border-color: var(--accent); background: rgba(86, 240, 184, 0.14); }
+      .list-item.multi-selected { border-color: var(--cyan); background: rgba(86, 194, 255, 0.14); }
+      html[data-ulg-theme="paper-light"] .list-item.selected,
+      html[data-ulg-theme="paper"] .list-item.selected,
+      html[data-ulg-theme-mode="light"] .list-item.selected {
+        border-color: var(--accent);
+        background: rgba(12, 122, 87, 0.14);
+      }
+      html[data-ulg-theme="paper-light"] .list-item.multi-selected,
+      html[data-ulg-theme="paper"] .list-item.multi-selected,
+      html[data-ulg-theme-mode="light"] .list-item.multi-selected {
+        border-color: var(--cyan);
+        background: rgba(3, 105, 161, 0.14);
+      }
+      .badge {
+        font-family: ui-monospace, monospace; font-size: 9.5px; padding: 1px 5px;
+        border-radius: 4px; background: rgba(7, 13, 20, 0.78); color: #8cd8ff;
+        border: 1px solid rgba(86, 194, 255, 0.38);
+      }
+      html[data-ulg-theme="paper-light"] .badge,
+      html[data-ulg-theme="paper"] .badge,
+      html[data-ulg-theme-mode="light"] .badge {
+        background: rgba(255, 254, 250, 0.92);
+        color: #03456b;
+        border: 1px solid rgba(3, 105, 161, 0.32);
+      }
+      .mat-readout {
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
+        background: rgba(0, 0, 0, 0.22); border-radius: 5px; padding: 5px 6px; line-height: 1.4;
+        border: 1px solid rgba(86, 240, 184, 0.12); overflow-wrap: anywhere;
+      }
+      html[data-ulg-theme="paper-light"] .mat-readout,
+      html[data-ulg-theme="paper"] .mat-readout,
+      html[data-ulg-theme-mode="light"] .mat-readout {
+        background: rgba(0, 0, 0, 0.04);
+        border-color: rgba(26, 56, 48, 0.12);
+      }
+      .tel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: ui-monospace, monospace; font-size: 10px; }
+      .tel-box { padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.16); }
+      html[data-ulg-theme="paper-light"] .tel-box,
+      html[data-ulg-theme="paper"] .tel-box,
+      html[data-ulg-theme-mode="light"] .tel-box {
+        background: rgba(0, 0, 0, 0.03);
+      }
+      .tel-k { font-size: 9px; color: var(--muted); display: block; }
+      .tel-v { font-size: 11px; font-weight: 700; color: var(--text); }
+      .note-muted { font-size: 10px; color: var(--muted); line-height: 1.35; }
+      .muted { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; line-height: 1.35; overflow-wrap: anywhere; }
+      .json-io-box { display: flex; flex-direction: column; gap: 5px; }
+      .ws-wings-spawn-row { display: grid; grid-template-columns: 1fr auto; gap: 5px; align-items: center; }
+
+      /* ---- EM Spectrum Sensor Widget ---- */
       .ulg-em-widget { display: flex; flex-direction: column; gap: 6px; }
       .ulg-em-head {
         display: flex; justify-content: space-between; align-items: center; gap: 6px;
@@ -206,7 +455,7 @@
         border: 1.5px solid #ffffff; box-shadow: 0 0 10px rgba(56, 189, 248, 0.5); cursor: grab;
       }
       .ulg-em-caret {
-        position: absolute; top: -4px; bottom: -4px; width: 14px; margin-left: -7px;
+        position: absolute; top: -4px; bottom: -4px; width: 16px; margin-left: -8px;
         border-radius: 5px; background: #f8fafc; border: 2px solid #0284c7;
         box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55); cursor: ew-resize;
         display: flex; align-items: center; justify-content: center;
@@ -251,15 +500,16 @@
       .ulg-em-fl-modes button {
         appearance: none; border: 1px solid var(--border); background: rgba(12, 22, 36, 0.85);
         color: var(--muted); font-family: ui-monospace, monospace; font-size: 9px; font-weight: 700;
-        padding: 2px 6px; border-radius: 4px; cursor: pointer;
+        padding: 3px 7px; border-radius: 4px; cursor: pointer;
       }
       .ulg-em-fl-modes button:hover, .ulg-em-fl-modes button.active {
         border-color: var(--cyan); background: rgba(56, 189, 248, 0.24); color: #ffffff;
       }
       .ulg-em-fl-legend {
         font-size: 9px; line-height: 1.3; color: var(--muted); font-family: ui-monospace, monospace;
+        background: transparent;
       }
-      .ulg-em-fl-legend.active { color: var(--cyan); }
+      .ulg-em-fl-legend.active { color: var(--cyan); background: transparent; }
       .ulg-em-tip {
         font-size: 9.5px; line-height: 1.4; color: var(--muted);
         background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border); border-radius: 6px; padding: 6px 7px;
@@ -271,47 +521,275 @@
       }
       html[data-ulg-theme="paper-light"] .ulg-em-fl-modes button,
       html[data-ulg-theme="paper"] .ulg-em-fl-modes button,
-      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button {
-        background: rgba(255, 254, 250, 0.94); color: var(--text);
-      }
-      html[data-ulg-theme="paper-light"] .ulg-em-fl-modes button.active,
-      html[data-ulg-theme="paper"] .ulg-em-fl-modes button.active,
-      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button.active {
-        background: rgba(14, 111, 140, 0.16); border-color: #0e6f8c; color: #0f172a;
-      }
+      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button,
       html[data-ulg-theme="paper-light"] .ulg-em-presets button,
       html[data-ulg-theme="paper"] .ulg-em-presets button,
       html[data-ulg-theme-mode="light"] .ulg-em-presets button {
-        background: rgba(255, 254, 250, 0.94); color: var(--text);
+        background: rgba(255, 254, 250, 0.96); color: var(--text);
       }
+      html[data-ulg-theme="paper-light"] .ulg-em-fl-modes button.active,
+      html[data-ulg-theme="paper"] .ulg-em-fl-modes button.active,
+      html[data-ulg-theme-mode="light"] .ulg-em-fl-modes button.active,
       html[data-ulg-theme="paper-light"] .ulg-em-presets button.active,
       html[data-ulg-theme="paper"] .ulg-em-presets button.active,
       html[data-ulg-theme-mode="light"] .ulg-em-presets button.active {
-        background: rgba(14, 111, 140, 0.16); border-color: #0e6f8c; color: #0f172a;
+        background: rgba(3, 105, 161, 0.16); border-color: #0369a1; color: #03456b;
       }
       html[data-ulg-theme="paper-light"] .ulg-em-tip,
       html[data-ulg-theme="paper"] .ulg-em-tip,
       html[data-ulg-theme-mode="light"] .ulg-em-tip {
         background: rgba(0, 0, 0, 0.03);
       }
-      .hud-chip.hud-em {
-        pointer-events: auto; cursor: pointer;
+
+      /* ---- Center Viewport & Zero-Overlap Overlay Grid ---- */
+      .viewport {
+        position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
+        min-width: 0; min-height: 0;
       }
-      .hud-chip.hud-em.active {
+      #ws-canvas {
+        display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
+      }
+      #ws-canvas:active { cursor: grabbing; }
+      .viewport-overlay-grid {
+        position: absolute;
+        inset: 10px max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px;
+        pointer-events: none;
+        z-index: 22;
+      }
+      .hud-stack {
+        grid-row: 1; grid-column: 1 / -1;
+        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+        pointer-events: none; min-width: 0;
+      }
+      .hud-bar {
+        display: flex; flex-wrap: wrap; gap: 5px; pointer-events: none; width: 100%;
+      }
+      .hud-chip {
+        background: rgba(7, 13, 20, 0.80); border: 1px solid var(--border);
+        border-radius: 6px; padding: 3px 8px; font-size: 10.5px;
+        font-family: ui-monospace, monospace; color: var(--text);
+        pointer-events: none;
+      }
+      .hud-chip.hud-track {
+        pointer-events: auto; cursor: pointer;
         border-color: var(--cyan); color: var(--cyan); font-weight: 700;
       }
-      .hud-chip.hud-laws {
+      .hud-chip.hud-track:hover { background: rgba(12, 34, 54, 0.92); }
+      .hud-chip.hud-em, .hud-chip.hud-laws, .hud-chip.hud-scale-btn {
         pointer-events: auto; cursor: pointer;
       }
-      .hud-chip.hud-laws:hover {
-        border-color: var(--accent); color: var(--accent);
+      .hud-chip.hud-em.active { border-color: var(--cyan); color: var(--cyan); font-weight: 700; }
+      .hud-chip.hud-laws:hover { border-color: var(--accent); color: var(--accent); }
+      .hud-chip.hud-yield {
+        border-color: rgba(245, 158, 11, 0.65); color: #fcd34d;
+        background: rgba(45, 24, 6, 0.86); font-weight: 700;
       }
+      html[data-ulg-theme="paper-light"] .hud-chip,
+      html[data-ulg-theme="paper"] .hud-chip,
+      html[data-ulg-theme-mode="light"] .hud-chip {
+        background: rgba(255, 254, 250, 0.92); color: var(--text);
+      }
+      html[data-ulg-theme="paper-light"] .hud-chip.hud-track,
+      html[data-ulg-theme="paper"] .hud-chip.hud-track,
+      html[data-ulg-theme-mode="light"] .hud-chip.hud-track {
+        border-color: #0369a1; color: #0369a1;
+      }
+      html[data-ulg-theme="paper-light"] .hud-chip.hud-yield,
+      html[data-ulg-theme="paper"] .hud-chip.hud-yield,
+      html[data-ulg-theme-mode="light"] .hud-chip.hud-yield {
+        border-color: #b45309; color: #92400e; background: rgba(254, 243, 199, 0.96);
+      }
+      .cam-zoom-pad {
+        grid-row: 3; grid-column: 2; align-self: end; justify-self: end;
+        display: flex; flex-direction: column; gap: 4px; pointer-events: auto;
+      }
+      .cam-zoom-pad .btn {
+        width: 34px; height: 34px; padding: 0; font-size: 15px; font-weight: 700;
+        background: rgba(7, 13, 20, 0.84); backdrop-filter: blur(4px);
+        touch-action: manipulation; user-select: none; -webkit-user-select: none;
+      }
+      html[data-ulg-theme="paper-light"] .cam-zoom-pad .btn,
+      html[data-ulg-theme="paper"] .cam-zoom-pad .btn,
+      html[data-ulg-theme-mode="light"] .cam-zoom-pad .btn {
+        background: rgba(255, 254, 250, 0.94);
+      }
+      .toast-msg {
+        grid-row: 4; grid-column: 1 / -1; justify-self: center;
+        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent);
+        color: var(--text); border-radius: 7px; padding: 6px 12px; font-size: 11px;
+        font-weight: 600; pointer-events: none; max-width: 92%; text-align: center;
+      }
+      html[data-ulg-theme="paper-light"] .toast-msg,
+      html[data-ulg-theme="paper"] .toast-msg,
+      html[data-ulg-theme-mode="light"] .toast-msg {
+        background: rgba(255, 254, 250, 0.97);
+      }
+
+      /* Floating Centered Bottom Toolbars (Build Wings3D + Simulate Tool Dock) */
+      .wings-toolbar, .sim-tool-bar {
+        grid-row: 5; grid-column: 1 / -1; justify-self: center;
+        width: max-content; max-width: 100%;
+        display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.92); border: 1px solid var(--border);
+        border-radius: 8px; padding: 5px 8px; backdrop-filter: blur(6px);
+        pointer-events: auto;
+      }
+      html[data-ulg-theme="paper-light"] .wings-toolbar,
+      html[data-ulg-theme="paper"] .wings-toolbar,
+      html[data-ulg-theme-mode="light"] .wings-toolbar,
+      html[data-ulg-theme="paper-light"] .sim-tool-bar,
+      html[data-ulg-theme="paper"] .sim-tool-bar,
+      html[data-ulg-theme-mode="light"] .sim-tool-bar {
+        background: rgba(255, 254, 250, 0.96);
+      }
+      .wings-toolbar .btn, .sim-tool-bar .btn { padding: 3px 7px; font-size: 10px; min-height: 25px; }
+      .wings-toolbar .wings-sep, .sim-tool-bar .wings-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+      .wings-sel-status {
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+        padding-left: 4px;
+      }
+      .sim-tool-group { display: inline-flex; align-items: center; gap: 4px; }
+      .sim-bar-dt-badge {
+        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 700;
+        color: var(--cyan); border-color: rgba(86, 194, 255, 0.48);
+      }
+
+      /* Dynamic Wings3D Context Menu & Modal HUD */
+      .wings-ctx-menu {
+        position: absolute; min-width: 185px; max-width: 235px;
+        max-height: min(390px, calc(100% - 16px)); overflow-y: auto;
+        background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 4px; z-index: 42; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        display: flex; flex-direction: column; gap: 2px;
+        overscroll-behavior: contain;
+      }
+      .wings-ctx-hdr {
+        font-size: 9.5px; font-weight: 800; color: var(--accent); text-transform: uppercase;
+        letter-spacing: 0.05em; padding: 4px 7px 2px; border-bottom: 1px solid var(--border);
+      }
+      .wings-ctx-sep { height: 1px; background: var(--border); margin: 2px 0; }
+      .wings-ctx-item {
+        width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
+        color: var(--text); border-radius: 5px; padding: 5px 8px; font-size: 11px; cursor: pointer;
+        font-family: inherit;
+      }
+      .wings-ctx-item:hover, .wings-ctx-item:focus-visible {
+        background: rgba(86, 240, 184, 0.16); border-color: var(--accent); outline: none;
+      }
+      html[data-ulg-theme="paper-light"] .wings-ctx-item:hover,
+      html[data-ulg-theme="paper"] .wings-ctx-item:hover,
+      html[data-ulg-theme-mode="light"] .wings-ctx-item:hover {
+        background: rgba(12, 122, 87, 0.14);
+      }
+      .wings-ctx-subwrap { display: flex; flex-direction: column; }
+      .wings-ctx-submenu {
+        display: none; flex-direction: column; gap: 2px; margin: 2px 0 3px 10px;
+        padding-left: 6px; border-left: 2px solid var(--border);
+      }
+      .wings-ctx-subwrap.open > .wings-ctx-submenu { display: flex; }
+      .wings-modal-hud {
+        grid-row: 2; grid-column: 1 / -1; justify-self: center;
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 5px 10px; font-family: ui-monospace, monospace; font-size: 11px;
+        color: var(--text); max-width: 100%; pointer-events: auto;
+      }
+      html[data-ulg-theme="paper-light"] .wings-modal-hud,
+      html[data-ulg-theme="paper"] .wings-modal-hud,
+      html[data-ulg-theme-mode="light"] .wings-modal-hud {
+        background: rgba(255, 254, 250, 0.97);
+      }
+      .wings-modal-label { font-weight: 800; color: var(--accent); }
+      .wings-modal-val { font-weight: 700; color: var(--cyan); }
+      .wings-modal-num { width: 82px !important; padding: 2px 5px !important; font-size: 11px !important; }
+      .wings-modal-hint { font-size: 9.5px; color: var(--muted); }
+      .wings-mini-btn { padding: 3px 8px; font-size: 10px; min-height: 24px; }
+
+      /* Scale Labs & Embedded Banners */
+      .ws-scale-lab-strip {
+        display: flex; flex-direction: column; gap: 4px;
+        padding-top: 4px; border-top: 1px dashed var(--border);
+      }
+      .ws-scale-lab-hdr {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 9.5px; font-weight: 800; color: var(--cyan); letter-spacing: 0.03em;
+      }
+      .ws-scale-lab-hdr .badge { white-space: nowrap; flex-shrink: 0; }
+      .ws-scale-lab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .ws-scale-lab-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+      .ws-scale-lab-chip { padding: 3px 6px; font-size: 9.5px; min-height: 24px; }
+      .ws-viewport-lab-strip {
+        pointer-events: auto; max-width: 100%;
+        display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        background: rgba(10, 17, 28, 0.92); border: 1px solid var(--cyan);
+        border-radius: 8px; padding: 4px 8px; backdrop-filter: blur(6px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      }
+      .ws-vlab-label {
+        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800; color: var(--cyan);
+        white-space: nowrap;
+      }
+      .ws-vlab-btn { padding: 3px 7px; font-size: 10px; min-height: 24px; }
+      .ws-slab-dom-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+      .ws-slab-dom-row .btn { padding: 4px 3px; font-size: 9.5px; min-height: 26px; }
+      .ws-scale-lab-plot {
+        width: 100%; height: 112px; display: block;
+        border-radius: 6px; border: 1px solid var(--border); background: #050b14;
+      }
+      html[data-ulg-theme="paper-light"] .ws-viewport-lab-strip,
+      html[data-ulg-theme="paper"] .ws-viewport-lab-strip,
+      html[data-ulg-theme-mode="light"] .ws-viewport-lab-strip {
+        background: rgba(255, 254, 250, 0.95);
+      }
+      .embedded-deploy-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .embedded-planet-chip {
+        font-family: ui-monospace, monospace; font-size: 10px; color: var(--cyan);
+        background: rgba(86, 194, 255, 0.14); border: 1px solid var(--cyan);
+        border-radius: 5px; padding: 3px 7px;
+      }
+
+      /* Marquee Box */
+      .ws-marquee-box {
+        position: absolute; pointer-events: none; z-index: 26;
+        border: 1.5px dashed var(--cyan); background: rgba(86, 194, 255, 0.16);
+        box-shadow: inset 0 0 0 1px rgba(86, 240, 184, 0.30); border-radius: 3px;
+      }
+      .ws-marquee-box[data-mode="add"] { border-color: var(--accent); background: rgba(86, 240, 184, 0.16); }
+      .ws-marquee-box[data-mode="toggle"] { border-color: var(--amber); background: rgba(245, 158, 11, 0.15); }
+      .ws-marquee-badge {
+        position: absolute; right: 4px; bottom: 4px; padding: 1px 5px; border-radius: 4px;
+        font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 700;
+        background: rgba(7, 13, 20, 0.88); color: var(--accent); border: 1px solid var(--border);
+        white-space: nowrap;
+      }
+      html[data-ulg-theme="paper-light"] .ws-marquee-badge,
+      html[data-ulg-theme="paper"] .ws-marquee-badge,
+      html[data-ulg-theme-mode="light"] .ws-marquee-badge {
+        background: rgba(255, 254, 250, 0.94); color: #0b4f3a;
+      }
+
+      /* Law Graph & Multiplayer Modals */
+      .lg-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+      .lg-dot.active { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+      .lg-dot.scene { background: var(--amber); }
+      .lg-dot.dormant { background: rgba(143, 178, 170, 0.35); border: 1px solid var(--muted); }
       .lg-dot.wake { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
       .lg-dot.armed { background: transparent; border: 1.5px dashed var(--cyan); }
+      .law-status-pill {
+        font-family: ui-monospace, monospace; font-size: 8.5px; font-weight: 800;
+        padding: 1px 5px; border-radius: 4px; text-transform: uppercase;
+      }
+      .law-status-pill.active { background: rgba(86, 240, 184, 0.20); color: var(--accent); border: 1px solid var(--accent); }
+      .law-status-pill.scene { background: rgba(245, 158, 11, 0.18); color: var(--amber); border: 1px solid var(--amber); }
+      .law-status-pill.dormant { background: rgba(143, 178, 170, 0.12); color: var(--muted); border: 1px solid var(--border); }
       .law-status-pill.wake { background: rgba(56, 189, 248, 0.22); color: #38bdf8; border: 1px solid #38bdf8; }
       .law-status-pill.armed { background: rgba(86, 194, 255, 0.14); color: var(--cyan); border: 1px dashed var(--cyan); }
 
-      /* Dedicated Full 19-Family Universal Law Graph Window & PeerCompute Multiplayer Modal */
       .ws-law-modal-backdrop, .ws-mp-modal-backdrop {
         position: fixed; inset: 0; background: rgba(3, 8, 14, 0.72);
         backdrop-filter: blur(5px); z-index: 90;
@@ -323,9 +801,7 @@
         box-shadow: 0 22px 64px rgba(0, 0, 0, 0.65); z-index: 95;
         display: flex; flex-direction: column; overflow: hidden;
       }
-      .ws-mp-modal {
-        width: min(94vw, 980px); height: min(88dvh, 760px); border-color: var(--cyan);
-      }
+      .ws-mp-modal { width: min(94vw, 980px); height: min(88dvh, 760px); border-color: var(--cyan); }
       .ws-law-modal-head, .ws-mp-modal-head {
         display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
         padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--card);
@@ -337,12 +813,8 @@
       .ws-law-modal-sub, .ws-mp-status-sub {
         font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--muted); margin-top: 2px;
       }
-      .ws-law-modal-controls {
-        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-      }
-      .ws-law-scope-wrap {
-        display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted);
-      }
+      .ws-law-modal-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .ws-law-scope-wrap { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); }
       .ws-law-scope-wrap select { width: auto; max-width: 220px; }
       .ws-law-filter-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
       .ws-law-modal-legend {
@@ -356,17 +828,13 @@
         flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 320px; overflow: hidden;
       }
       .ws-law-canvas-pane {
-        padding: 10px; overflow: auto; display: flex; align-items: flex-start; justify-content: center;
-        background: rgba(4, 9, 15, 0.72);
+        padding: 10px; overflow: auto; display: flex; align-items: flex-start;
+        justify-content: safe center; background: rgba(4, 9, 15, 0.72);
+        overscroll-behavior: contain;
       }
-      .ws-full-law-graph-svg {
-        width: 100%; min-width: 760px; max-width: 1160px; height: auto; display: block;
-      }
+      .ws-full-law-graph-svg { width: 100%; min-width: 760px; max-width: 1160px; height: auto; display: block; flex-shrink: 0; }
       .ws-lg-tier-band { fill: rgba(16, 28, 44, 0.42); stroke: rgba(86, 240, 184, 0.14); stroke-width: 1; }
-      .ws-lg-tier-lbl {
-        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800;
-        fill: var(--muted); letter-spacing: 0.05em; text-transform: uppercase;
-      }
+      .ws-lg-tier-lbl { font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800; fill: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
       .ws-lg-edge { fill: none; stroke: rgba(143, 178, 170, 0.18); stroke-width: 1.2; }
       .ws-lg-edge.scene { stroke: rgba(245, 158, 11, 0.42); stroke-dasharray: 4 3; }
       .ws-lg-edge.active { stroke: var(--accent); stroke-width: 1.85; opacity: 0.88; }
@@ -376,24 +844,12 @@
       .ws-lg-arr.active { fill: var(--accent); }
       .ws-lg-node { cursor: pointer; transition: opacity 0.15s ease; }
       .ws-lg-node.dimmed { opacity: 0.24; }
-      .ws-lg-node-box {
-        fill: rgba(13, 22, 36, 0.96); stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.25;
-      }
-      .ws-lg-node.armed .ws-lg-node-box {
-        fill: rgba(14, 30, 44, 0.94); stroke: var(--cyan); stroke-dasharray: 4 3;
-      }
-      .ws-lg-node.scene .ws-lg-node-box {
-        fill: rgba(42, 31, 14, 0.90); stroke: var(--amber); stroke-dasharray: 4 2;
-      }
-      .ws-lg-node.active .ws-lg-node-box {
-        fill: rgba(11, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.8;
-      }
-      .ws-lg-node.wake .ws-lg-node-box {
-        fill: rgba(10, 44, 62, 0.98); stroke: #38bdf8; stroke-width: 2.2;
-      }
-      .ws-lg-node.selected .ws-lg-node-box {
-        stroke: #ffffff; stroke-width: 2.5;
-      }
+      .ws-lg-node-box { fill: rgba(13, 22, 36, 0.96); stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.25; }
+      .ws-lg-node.armed .ws-lg-node-box { fill: rgba(14, 30, 44, 0.94); stroke: var(--cyan); stroke-dasharray: 4 3; }
+      .ws-lg-node.scene .ws-lg-node-box { fill: rgba(42, 31, 14, 0.90); stroke: var(--amber); stroke-dasharray: 4 2; }
+      .ws-lg-node.active .ws-lg-node-box { fill: rgba(11, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.8; }
+      .ws-lg-node.wake .ws-lg-node-box { fill: rgba(10, 44, 62, 0.98); stroke: #38bdf8; stroke-width: 2.2; }
+      .ws-lg-node.selected .ws-lg-node-box { stroke: #ffffff; stroke-width: 2.5; }
       .ws-lg-node-dot.dormant { fill: rgba(143, 178, 170, 0.35); }
       .ws-lg-node-dot.armed { fill: none; stroke: var(--cyan); stroke-width: 1.5; }
       .ws-lg-node-dot.scene { fill: var(--amber); }
@@ -412,6 +868,7 @@
       .ws-law-detail-pane {
         border-left: 1px solid var(--border); padding: 12px; overflow-y: auto;
         display: flex; flex-direction: column; gap: 9px; background: var(--panel);
+        overscroll-behavior: contain;
       }
       .ws-law-detail-hdr { display: flex; flex-direction: column; gap: 5px; }
       .ws-law-detail-title { font-size: 13px; font-weight: 800; color: var(--text); }
@@ -425,14 +882,15 @@
       .ws-law-detail-reason { font-size: 11px; line-height: 1.45; color: var(--text); }
       .ws-law-links-sec { display: flex; flex-direction: column; gap: 5px; }
       .ws-law-links-wrap { display: flex; flex-wrap: wrap; gap: 5px; }
-      .ws-law-link-chip { font-size: 10px !important; padding: 3px 7px !important; min-height: 24px !important; }
+      .ws-law-link-chip { font-size: 10px; padding: 3px 7px; min-height: 24px; }
       .ws-law-link-chip.active { border-color: var(--accent); color: var(--accent); }
       .ws-law-link-chip.scene { border-color: var(--amber); color: var(--amber); }
 
-      /* PeerCompute Multiplayer Modal */
+      /* Multiplayer Modal */
       .ws-mp-modal-body {
         flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px;
         display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 10px;
+        overscroll-behavior: contain;
       }
       .ws-mp-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
       .ws-mp-card {
@@ -447,9 +905,14 @@
       }
       .ws-mp-swatches { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .ws-mp-swatch {
-        width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0;
+        width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0;
       }
       .ws-mp-swatch.active { border-color: #ffffff; box-shadow: 0 0 8px rgba(255, 255, 255, 0.7); }
+      html[data-ulg-theme="paper-light"] .ws-mp-swatch.active,
+      html[data-ulg-theme="paper"] .ws-mp-swatch.active,
+      html[data-ulg-theme-mode="light"] .ws-mp-swatch.active {
+        border-color: #15221e; box-shadow: 0 0 0 2px #fffefa;
+      }
       .ws-mp-toggle-row {
         display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; color: var(--text); cursor: pointer; line-height: 1.35;
       }
@@ -471,7 +934,7 @@
       .ws-mp-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
       .ws-mp-roster-sub { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted); }
       .ws-mp-roster-acts { display: flex; gap: 5px; flex-wrap: wrap; }
-      .ws-mp-roster-acts .btn { padding: 2px 7px; font-size: 10px; min-height: 23px; }
+      .ws-mp-roster-acts .btn { padding: 3px 7px; font-size: 10px; min-height: 24px; }
 
       /* Paper Light overrides for Full Law Graph & Multiplayer Modals */
       html[data-ulg-theme="paper-light"] .ws-law-canvas-pane,
@@ -482,7 +945,7 @@
       html[data-ulg-theme-mode="light"] .ws-law-modal-legend { background: rgba(0, 0, 0, 0.04); }
       html[data-ulg-theme="paper-light"] .ws-lg-tier-band,
       html[data-ulg-theme="paper"] .ws-lg-tier-band,
-      html[data-ulg-theme-mode="light"] .ws-lg-tier-band { fill: rgba(255, 254, 250, 0.65); stroke: rgba(26, 56, 48, 0.16); }
+      html[data-ulg-theme-mode="light"] .ws-lg-tier-band { fill: rgba(255, 254, 250, 0.72); stroke: rgba(26, 56, 48, 0.16); }
       html[data-ulg-theme="paper-light"] .ws-lg-node-box,
       html[data-ulg-theme="paper"] .ws-lg-node-box,
       html[data-ulg-theme-mode="light"] .ws-lg-node-box { fill: #fffefa; stroke: rgba(26, 56, 48, 0.30); }
@@ -500,7 +963,7 @@
       html[data-ulg-theme-mode="light"] .ws-lg-node.selected .ws-lg-node-box { stroke: #15221e; }
       html[data-ulg-theme="paper-light"] .ws-lg-wake-txt,
       html[data-ulg-theme="paper"] .ws-lg-wake-txt,
-      html[data-ulg-theme-mode="light"] .ws-lg-wake-txt { fill: #0369a1; }
+      html[data-ulg-theme-mode="light"] .ws-lg-wake-txt,
       html[data-ulg-theme="paper-light"] .ws-lg-node.wake .ws-lg-node-sub,
       html[data-ulg-theme="paper"] .ws-lg-node.wake .ws-lg-node-sub,
       html[data-ulg-theme-mode="light"] .ws-lg-node.wake .ws-lg-node-sub { fill: #0369a1; }
@@ -516,16 +979,12 @@
       html[data-ulg-theme-mode="light"] .ws-law-eq-box,
       html[data-ulg-theme-mode="light"] .ws-mp-mono-note,
       html[data-ulg-theme-mode="light"] .ws-mp-roster-item { background: rgba(0, 0, 0, 0.03); }
+
+      /* Compact Entity Law Graph SVG */
       .law-graph-legend {
         display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
         font-size: 9.5px; color: var(--muted); font-family: ui-monospace, monospace;
       }
-      .lg-dot {
-        display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; vertical-align: middle;
-      }
-      .lg-dot.active { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
-      .lg-dot.scene { background: var(--amber); }
-      .lg-dot.dormant { background: rgba(143, 178, 170, 0.35); border: 1px solid var(--muted); }
       .law-graph-svg {
         width: 100%; height: auto; display: block;
         background: rgba(5, 10, 16, 0.72); border: 1px solid var(--border);
@@ -533,416 +992,44 @@
       }
       html[data-ulg-theme="paper-light"] .law-graph-svg,
       html[data-ulg-theme="paper"] .law-graph-svg,
-      html[data-ulg-theme-mode="light"] .law-graph-svg {
-        background: rgba(240, 238, 232, 0.92);
-      }
+      html[data-ulg-theme-mode="light"] .law-graph-svg { background: rgba(240, 238, 232, 0.92); }
       .lg-edge { fill: none; stroke: rgba(143, 178, 170, 0.16); stroke-width: 1.1; }
       .lg-edge.scene { stroke: rgba(245, 158, 11, 0.35); stroke-dasharray: 3 2; }
       .lg-edge.active { stroke: var(--accent); stroke-width: 1.75; opacity: 0.85; }
       .lg-node { cursor: pointer; }
-      .lg-node rect {
-        rx: 6; ry: 6; fill: rgba(14, 24, 38, 0.94);
-        stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.1;
-      }
-      .lg-node.scene rect {
-        fill: rgba(42, 32, 16, 0.85); stroke: var(--amber); stroke-dasharray: 3 2;
-      }
-      .lg-node.active rect {
-        fill: rgba(12, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.6;
-      }
-      .lg-node.selected rect {
-        stroke: var(--cyan); stroke-width: 2.2;
-      }
-      .lg-node text.lg-title {
-        font-family: Inter, system-ui, sans-serif; font-size: 9px; font-weight: 800;
-        fill: var(--muted); text-anchor: middle; pointer-events: none;
-      }
+      .lg-node rect { rx: 6; ry: 6; fill: rgba(14, 24, 38, 0.94); stroke: rgba(143, 178, 170, 0.28); stroke-width: 1.1; }
+      .lg-node.scene rect { fill: rgba(42, 32, 16, 0.85); stroke: var(--amber); stroke-dasharray: 3 2; }
+      .lg-node.active rect { fill: rgba(12, 46, 38, 0.96); stroke: var(--accent); stroke-width: 1.6; }
+      .lg-node.selected rect { stroke: var(--cyan); stroke-width: 2.2; }
+      .lg-node text.lg-title { font-family: Inter, system-ui, sans-serif; font-size: 9px; font-weight: 800; fill: var(--muted); text-anchor: middle; pointer-events: none; }
       .lg-node.active text.lg-title { fill: var(--text); }
       .lg-node.scene text.lg-title { fill: var(--amber); }
-      .lg-node text.lg-sub {
-        font-family: ui-monospace, monospace; font-size: 7.4px;
-        fill: var(--muted); text-anchor: middle; pointer-events: none;
-      }
+      .lg-node text.lg-sub { font-family: ui-monospace, monospace; font-size: 7.4px; fill: var(--muted); text-anchor: middle; pointer-events: none; }
       .lg-node.active text.lg-sub { fill: var(--accent); }
       html[data-ulg-theme="paper-light"] .lg-node rect,
       html[data-ulg-theme="paper"] .lg-node rect,
-      html[data-ulg-theme-mode="light"] .lg-node rect {
-        fill: rgba(255, 254, 250, 0.96); stroke: rgba(26, 56, 48, 0.28);
-      }
+      html[data-ulg-theme-mode="light"] .lg-node rect { fill: rgba(255, 254, 250, 0.96); stroke: rgba(26, 56, 48, 0.28); }
       html[data-ulg-theme="paper-light"] .lg-node.active rect,
       html[data-ulg-theme="paper"] .lg-node.active rect,
-      html[data-ulg-theme-mode="light"] .lg-node.active rect {
-        fill: rgba(12, 122, 87, 0.14); stroke: var(--accent);
-      }
+      html[data-ulg-theme-mode="light"] .lg-node.active rect { fill: rgba(12, 122, 87, 0.14); stroke: var(--accent); }
       html[data-ulg-theme="paper-light"] .lg-node.scene rect,
       html[data-ulg-theme="paper"] .lg-node.scene rect,
-      html[data-ulg-theme-mode="light"] .lg-node.scene rect {
-        fill: rgba(180, 83, 9, 0.10); stroke: var(--amber);
-      }
+      html[data-ulg-theme-mode="light"] .lg-node.scene rect { fill: rgba(180, 83, 9, 0.10); stroke: var(--amber); }
       .law-graph-detail {
         background: rgba(0, 0, 0, 0.20); border: 1px solid var(--border);
         border-radius: 6px; padding: 6px 7px; display: flex; flex-direction: column; gap: 4px;
       }
       html[data-ulg-theme="paper-light"] .law-graph-detail,
       html[data-ulg-theme="paper"] .law-graph-detail,
-      html[data-ulg-theme-mode="light"] .law-graph-detail {
-        background: rgba(0, 0, 0, 0.03);
-      }
-      .law-graph-detail-hdr {
-        display: flex; align-items: center; justify-content: space-between; gap: 6px;
-        font-size: 10.5px; font-weight: 800; color: var(--text);
-      }
-      .law-status-pill {
-        font-family: ui-monospace, monospace; font-size: 8.5px; font-weight: 800;
-        padding: 1px 5px; border-radius: 4px; text-transform: uppercase;
-      }
-      .law-status-pill.active { background: rgba(86, 240, 184, 0.20); color: var(--accent); border: 1px solid var(--accent); }
-      .law-status-pill.scene { background: rgba(245, 158, 11, 0.18); color: var(--amber); border: 1px solid var(--amber); }
-      .law-status-pill.dormant { background: rgba(143, 178, 170, 0.12); color: var(--muted); border: 1px solid var(--border); }
-      .law-metrics-grid {
-        display: grid; grid-template-columns: 1fr 1fr; gap: 3px; font-family: ui-monospace, monospace; font-size: 9.5px;
-      }
-      .law-metric-cell {
-        padding: 3px 5px; border-radius: 4px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.14);
-      }
+      html[data-ulg-theme-mode="light"] .law-graph-detail { background: rgba(0, 0, 0, 0.03); }
+      .law-graph-detail-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; font-weight: 800; color: var(--text); }
+      .law-metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; font-family: ui-monospace, monospace; font-size: 9.5px; }
+      .law-metric-cell { padding: 3px 5px; border-radius: 4px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.14); }
       html[data-ulg-theme="paper-light"] .law-metric-cell,
       html[data-ulg-theme="paper"] .law-metric-cell,
-      html[data-ulg-theme-mode="light"] .law-metric-cell {
-        background: rgba(255, 255, 255, 0.72);
-      }
+      html[data-ulg-theme-mode="light"] .law-metric-cell { background: rgba(255, 255, 255, 0.72); }
 
-      .viewport {
-        position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--bg);
-      }
-      #ws-canvas {
-        display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
-      }
-      #ws-canvas:active { cursor: grabbing; }
-      .hud-stack {
-        position: absolute; left: 10px; top: 10px; right: 10px;
-        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
-        pointer-events: none; z-index: 23;
-      }
-      .hud-bar {
-        display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; width: 100%;
-      }
-      .hud-chip {
-        background: rgba(7, 13, 20, 0.78); border: 1px solid var(--border);
-        border-radius: 6px; padding: 3px 8px; font-size: 10.5px;
-        font-family: ui-monospace, monospace; color: var(--text);
-      }
-      .hud-chip.hud-track {
-        pointer-events: auto; cursor: pointer;
-        border-color: var(--cyan); color: var(--cyan);
-        font-weight: 700;
-      }
-      .hud-chip.hud-track:hover {
-        background: rgba(12, 34, 54, 0.92);
-      }
-      .hud-chip.hud-yield {
-        border-color: rgba(245, 158, 11, 0.65);
-        color: #fcd34d;
-        background: rgba(45, 24, 6, 0.84);
-        font-weight: 700;
-      }
-      .cam-zoom-pad {
-        position: absolute; right: 10px; bottom: 62px;
-        display: flex; flex-direction: column; gap: 4px; z-index: 12;
-      }
-      .cam-zoom-pad .btn {
-        width: 34px; height: 34px; padding: 0; font-size: 15px; font-weight: 700;
-        display: flex; align-items: center; justify-content: center;
-        background: rgba(7, 13, 20, 0.82); backdrop-filter: blur(4px);
-        touch-action: manipulation; user-select: none; -webkit-user-select: none;
-      }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .cam-zoom-pad .btn,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .cam-zoom-pad .btn,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .cam-zoom-pad .btn,
-      html[data-ulg-theme="paper-light"] .cam-zoom-pad .btn,
-      html[data-ulg-theme="paper"] .cam-zoom-pad .btn,
-      html[data-ulg-theme-mode="light"] .cam-zoom-pad .btn {
-        background: rgba(255, 254, 250, 0.92);
-      }
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper-light"] .hud-chip,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme="paper"] .hud-chip,
-      html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-theme-mode="light"] .hud-chip,
-      html[data-ulg-theme="paper-light"] .hud-chip,
-      html[data-ulg-theme="paper"] .hud-chip,
-      html[data-ulg-theme-mode="light"] .hud-chip {
-        background: rgba(255, 254, 250, 0.90);
-        color: var(--text);
-      }
-      html[data-ulg-theme="paper-light"] .hud-chip.hud-track,
-      html[data-ulg-theme="paper"] .hud-chip.hud-track,
-      html[data-ulg-theme-mode="light"] .hud-chip.hud-track {
-        border-color: #0e6f8c;
-        color: #0e6f8c;
-      }
-      html[data-ulg-theme="paper-light"] .hud-chip.hud-yield,
-      html[data-ulg-theme="paper"] .hud-chip.hud-yield,
-      html[data-ulg-theme-mode="light"] .hud-chip.hud-yield {
-        border-color: #b45309;
-        color: #92400e;
-        background: rgba(254, 243, 199, 0.94);
-      }
-      .toast-msg {
-        position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
-        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent);
-        color: var(--text); border-radius: 7px; padding: 6px 12px; font-size: 11px;
-        font-weight: 600; z-index: 38; pointer-events: none; max-width: 90%; text-align: center;
-      }
-      html[data-ulg-theme="paper-light"] .toast-msg,
-      html[data-ulg-theme="paper"] .toast-msg,
-      html[data-ulg-theme-mode="light"] .toast-msg {
-        background: rgba(255, 254, 250, 0.96);
-      }
-
-      .card {
-        background: var(--card); border: 1px solid var(--border);
-        border-radius: 8px; padding: 7px 8px; font-size: 11px;
-        display: flex; flex-direction: column; gap: 5px; flex-shrink: 0;
-      }
-      .card h3 {
-        margin: 0; font-size: 10px; font-weight: 800; color: var(--accent);
-        text-transform: uppercase; letter-spacing: 0.06em;
-        display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      }
-      .card h3 .badge { text-transform: none; white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em; }
-      .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-      .grid-2.single-col { grid-template-columns: 1fr; }
-      .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
-      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-      .grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
-      .scale-regime-btn { padding: 3px 2px !important; font-size: 9.5px !important; min-height: 22px !important; }
-      .ws-scale-lab-strip {
-        display: flex; flex-direction: column; gap: 4px;
-        padding-top: 4px; border-top: 1px dashed var(--border);
-      }
-      .ws-scale-lab-hdr {
-        display: flex; align-items: center; justify-content: space-between; gap: 6px;
-        font-size: 9.5px; font-weight: 800; color: var(--cyan); letter-spacing: 0.03em;
-      }
-      .ws-scale-lab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .ws-scale-lab-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-      .ws-scale-lab-chip {
-        padding: 3px 6px !important; font-size: 9.5px !important; min-height: 23px !important;
-      }
-      .ws-viewport-lab-strip {
-        pointer-events: auto; max-width: 100%;
-        display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
-        background: rgba(10, 17, 28, 0.92); border: 1px solid var(--cyan);
-        border-radius: 8px; padding: 4px 8px; backdrop-filter: blur(6px);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-      }
-      .ws-vlab-label {
-        font-family: ui-monospace, monospace; font-size: 10px; font-weight: 800; color: var(--cyan);
-        white-space: nowrap;
-      }
-      .ws-vlab-btn { padding: 3px 7px !important; font-size: 10px !important; min-height: 24px !important; }
-      .ws-slab-dom-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
-      .ws-slab-dom-row .btn { padding: 4px 3px !important; font-size: 9.5px !important; min-height: 26px !important; }
-      .ws-scale-lab-plot {
-        width: 100%; height: 112px; display: block;
-        border-radius: 6px; border: 1px solid var(--border);
-        background: #050b14;
-      }
-      html[data-ulg-theme="paper-light"] .ws-viewport-lab-strip,
-      html[data-ulg-theme="paper"] .ws-viewport-lab-strip,
-      html[data-ulg-theme-mode="light"] .ws-viewport-lab-strip {
-        background: rgba(255, 254, 250, 0.94);
-      }
-      .ws-marquee-box {
-        position: absolute;
-        pointer-events: none;
-        z-index: 26;
-        border: 1.5px dashed var(--cyan);
-        background: rgba(86, 194, 255, 0.16);
-        box-shadow: inset 0 0 0 1px rgba(86, 240, 184, 0.30);
-        border-radius: 3px;
-      }
-      .ws-marquee-box[data-mode="add"] {
-        border-color: var(--accent);
-        background: rgba(86, 240, 184, 0.16);
-      }
-      .ws-marquee-box[data-mode="toggle"] {
-        border-color: var(--amber);
-        background: rgba(245, 158, 11, 0.15);
-      }
-      .ws-marquee-badge {
-        position: absolute;
-        right: 4px;
-        bottom: 4px;
-        padding: 1px 5px;
-        border-radius: 4px;
-        font-family: ui-monospace, monospace;
-        font-size: 9.5px;
-        font-weight: 700;
-        background: rgba(7, 13, 20, 0.88);
-        color: var(--accent);
-        border: 1px solid var(--border);
-        white-space: nowrap;
-      }
-      html[data-ulg-theme="paper-light"] .ws-marquee-badge,
-      html[data-ulg-theme="paper"] .ws-marquee-badge,
-      html[data-ulg-theme-mode="light"] .ws-marquee-badge {
-        background: rgba(255, 254, 250, 0.94);
-        color: #0b4f3a;
-      }
-      .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-      .field-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-      .field-row label { font-size: 9.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
-      input[type="text"], input[type="number"], select, textarea {
-        width: 100%; background: var(--input-bg); border: 1px solid var(--border);
-        color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: 11px;
-        font-family: ui-monospace, monospace;
-      }
-      input[type="range"] {
-        width: 100%; accent-color: var(--accent); cursor: pointer; margin: 2px 0;
-      }
-      .dt-header {
-        display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      }
-      .part-form { display: flex; flex-direction: column; gap: 5px; }
-      .parts-list {
-        display: flex; flex-direction: column; gap: 3px; max-height: 145px; overflow-y: auto;
-      }
-      .tpl-list {
-        display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow-y: auto;
-      }
-      .list-item {
-        display: flex; align-items: center; justify-content: space-between; gap: 5px;
-        padding: 4px 6px; border-radius: 6px; border: 1px solid transparent;
-        background: rgba(255, 255, 255, 0.03); cursor: pointer; font-size: 10.5px;
-      }
-      .list-item:focus-visible { outline: 2px solid var(--cyan); outline-offset: -1px; }
-      html[data-ulg-theme="paper-light"] .list-item,
-      html[data-ulg-theme="paper"] .list-item,
-      html[data-ulg-theme-mode="light"] .list-item {
-        background: rgba(0, 0, 0, 0.03);
-      }
-      .list-item.selected { border-color: var(--accent); background: rgba(86, 240, 184, 0.14); }
-      .list-item.multi-selected { border-color: var(--cyan); background: rgba(86, 194, 255, 0.14); }
-      html[data-ulg-theme="paper-light"] .list-item.selected,
-      html[data-ulg-theme="paper"] .list-item.selected,
-      html[data-ulg-theme-mode="light"] .list-item.selected {
-        border-color: var(--accent);
-        background: rgba(12, 122, 87, 0.16);
-      }
-      html[data-ulg-theme="paper-light"] .list-item.multi-selected,
-      html[data-ulg-theme="paper"] .list-item.multi-selected,
-      html[data-ulg-theme-mode="light"] .list-item.multi-selected {
-        border-color: var(--cyan);
-        background: rgba(3, 105, 161, 0.16);
-      }
-      .badge {
-        font-family: ui-monospace, monospace; font-size: 9.5px; padding: 1px 5px;
-        border-radius: 4px; background: rgba(7, 13, 20, 0.78); color: #8cd8ff;
-        border: 1px solid rgba(86, 194, 255, 0.38);
-      }
-      html[data-ulg-theme="paper-light"] .badge,
-      html[data-ulg-theme="paper"] .badge,
-      html[data-ulg-theme-mode="light"] .badge {
-        background: rgba(255, 254, 250, 0.88);
-        color: #03456b;
-        border: 1px solid rgba(3, 105, 161, 0.30);
-      }
-      .mat-readout {
-        font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
-        background: rgba(0, 0, 0, 0.18); border-radius: 5px; padding: 5px 6px; line-height: 1.45;
-      }
-      html[data-ulg-theme="paper-light"] .mat-readout,
-      html[data-ulg-theme="paper"] .mat-readout,
-      html[data-ulg-theme-mode="light"] .mat-readout {
-        background: rgba(0, 0, 0, 0.04);
-      }
-      .tel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: ui-monospace, monospace; font-size: 10px; }
-      .tel-box { padding: 4px 6px; border-radius: 5px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.14); }
-      html[data-ulg-theme="paper-light"] .tel-box,
-      html[data-ulg-theme="paper"] .tel-box,
-      html[data-ulg-theme-mode="light"] .tel-box {
-        background: rgba(0, 0, 0, 0.03);
-      }
-      .tel-k { font-size: 9px; color: var(--muted); display: block; }
-      .tel-v { font-size: 11px; font-weight: 700; color: var(--text); }
-      .note-muted { font-size: 10px; color: var(--muted); line-height: 1.35; }
-      .muted { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; line-height: 1.35; overflow-wrap: anywhere; }
-      .json-io-box { display: flex; flex-direction: column; gap: 5px; }
-
-      /* Wings3D Floating Toolbar, Right-Click Context Menu, Modal Numeric HUD & Embedded Deploy Banner */
-      .wings-toolbar {
-        position: absolute; left: 8px; right: 8px; bottom: max(10px, env(safe-area-inset-bottom));
-        display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
-        background: rgba(10, 17, 28, 0.90); border: 1px solid var(--border);
-        border-radius: 8px; padding: 5px 7px; z-index: 22; backdrop-filter: blur(6px);
-      }
-      html[data-ulg-theme="paper-light"] .wings-toolbar,
-      html[data-ulg-theme="paper"] .wings-toolbar,
-      html[data-ulg-theme-mode="light"] .wings-toolbar {
-        background: rgba(255, 254, 250, 0.94);
-      }
-      .wings-toolbar .btn { padding: 3px 6px; font-size: 10px; min-height: 24px; }
-      .wings-toolbar select { width: auto; max-width: 112px; padding: 2px 5px; font-size: 10px; height: 24px; }
-      .wings-toolbar .wings-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
-      .wings-sel-status {
-        margin-left: auto; font-family: ui-monospace, monospace; font-size: 10px; color: var(--muted);
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
-      }
-      .wings-ctx-menu {
-        position: absolute; min-width: 185px; max-width: 235px; max-height: 390px; overflow-y: auto;
-        background: var(--panel); border: 1px solid var(--accent); border-radius: 8px;
-        padding: 4px; z-index: 42; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-        display: flex; flex-direction: column; gap: 2px;
-      }
-      .wings-ctx-hdr {
-        font-size: 9.5px; font-weight: 800; color: var(--accent); text-transform: uppercase;
-        letter-spacing: 0.05em; padding: 4px 7px 2px; border-bottom: 1px solid var(--border);
-      }
-      .wings-ctx-sep { height: 1px; background: var(--border); margin: 2px 0; }
-      .wings-ctx-item {
-        width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
-        color: var(--text); border-radius: 5px; padding: 4px 7px; font-size: 11px; cursor: pointer;
-        font-family: inherit;
-      }
-      .wings-ctx-item:hover, .wings-ctx-item:focus-visible {
-        background: rgba(86, 240, 184, 0.16); border-color: var(--accent); outline: none;
-      }
-      html[data-ulg-theme="paper-light"] .wings-ctx-item:hover,
-      html[data-ulg-theme="paper"] .wings-ctx-item:hover,
-      html[data-ulg-theme-mode="light"] .wings-ctx-item:hover {
-        background: rgba(12, 122, 87, 0.14);
-      }
-      .wings-ctx-subwrap { display: flex; flex-direction: column; }
-      .wings-ctx-submenu {
-        display: none; flex-direction: column; gap: 2px; margin: 2px 0 3px 10px;
-        padding-left: 6px; border-left: 2px solid var(--border);
-      }
-      .wings-ctx-subwrap.open > .wings-ctx-submenu { display: flex; }
-      .wings-modal-hud {
-        position: absolute; left: 50%; top: 44px; transform: translateX(-50%);
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-        background: rgba(10, 17, 28, 0.94); border: 1px solid var(--accent); border-radius: 8px;
-        padding: 5px 10px; z-index: 36; font-family: ui-monospace, monospace; font-size: 11px;
-        color: var(--text); max-width: 92%;
-      }
-      html[data-ulg-theme="paper-light"] .wings-modal-hud,
-      html[data-ulg-theme="paper"] .wings-modal-hud,
-      html[data-ulg-theme-mode="light"] .wings-modal-hud {
-        background: rgba(255, 254, 250, 0.96);
-      }
-      .wings-modal-label { font-weight: 800; color: var(--accent); }
-      .wings-modal-val { font-weight: 700; color: var(--cyan); }
-      .wings-modal-num { width: 82px !important; padding: 2px 5px !important; font-size: 11px !important; }
-      .wings-modal-hint { font-size: 9.5px; color: var(--muted); }
-      .wings-mini-btn { padding: 2px 7px; font-size: 10px; min-height: 22px; }
-      .embedded-deploy-bar {
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      }
-      .embedded-planet-chip {
-        font-family: ui-monospace, monospace; font-size: 10px; color: var(--cyan);
-        background: rgba(86, 194, 255, 0.14); border: 1px solid var(--cyan);
-        border-radius: 5px; padding: 3px 7px;
-      }
-
+      /* Live Eshkol Law Lab Panel */
       #card-eshkol-live-law { min-width: 0; max-width: 100%; overflow: hidden; }
       #card-eshkol-live-law > summary {
         cursor: pointer; list-style: none;
@@ -975,11 +1062,8 @@
       #card-eshkol-live-law .ulg-esk-badge[data-ulg-esk-vm-status="error"] {
         color: var(--danger); border-color: var(--danger);
       }
-      #card-eshkol-live-law .ulg-esk-toolbar,
-      #card-eshkol-live-law .ulg-esk-vm-row { gap: 5px; min-width: 0; }
-      #card-eshkol-live-law .ulg-esk-label {
-        font-size: 9.5px; color: var(--muted); max-width: 100%; flex-wrap: wrap;
-      }
+      #card-eshkol-live-law .ulg-esk-toolbar, #card-eshkol-live-law .ulg-esk-vm-row { gap: 5px; min-width: 0; }
+      #card-eshkol-live-law .ulg-esk-label { font-size: 9.5px; color: var(--muted); max-width: 100%; flex-wrap: wrap; }
       #card-eshkol-live-law .ulg-esk-select,
       #card-eshkol-live-law .ulg-esk-input,
       #card-eshkol-live-law .ulg-esk-textarea {
@@ -988,23 +1072,15 @@
       }
       #card-eshkol-live-law .ulg-esk-input { flex: 1 1 100%; }
       #card-eshkol-live-law .ulg-esk-textarea { min-height: 110px; padding: 6px; }
-      #card-eshkol-live-law .ulg-esk-btn {
-        background: var(--card); color: var(--text); border-color: var(--border);
-        font-size: 10px; padding: 4px 8px; max-width: 100%;
-      }
-      #card-eshkol-live-law .ulg-esk-btn-primary {
-        background: rgba(86, 240, 184, 0.22); border-color: var(--accent); color: var(--text);
-      }
+      #card-eshkol-live-law .ulg-esk-btn { background: var(--card); color: var(--text); border-color: var(--border); font-size: 10px; padding: 4px 8px; max-width: 100%; }
+      #card-eshkol-live-law .ulg-esk-btn-primary { background: rgba(86, 240, 184, 0.22); border-color: var(--accent); color: var(--text); }
       html[data-ulg-theme="paper-light"] #card-eshkol-live-law .ulg-esk-btn-primary,
       html[data-ulg-theme="paper"] #card-eshkol-live-law .ulg-esk-btn-primary,
       html[data-ulg-theme-mode="light"] #card-eshkol-live-law .ulg-esk-btn-primary {
         background: rgba(12, 122, 87, 0.18); border-color: var(--accent); color: #0b4f3a;
       }
-      #card-eshkol-live-law .ulg-esk-receipt-grid {
-        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px;
-      }
-      #card-eshkol-live-law .ulg-esk-receipt-cell,
-      #card-eshkol-live-law .ulg-esk-message {
+      #card-eshkol-live-law .ulg-esk-receipt-grid { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px; }
+      #card-eshkol-live-law .ulg-esk-receipt-cell, #card-eshkol-live-law .ulg-esk-message {
         background: var(--card); border-color: var(--border); color: var(--muted);
         font-size: 9.5px; padding: 4px 6px; overflow-wrap: anywhere;
       }
@@ -1013,61 +1089,117 @@
       #card-eshkol-live-law .ulg-esk-vm-section { border-top-color: var(--border); margin-top: 8px; padding-top: 7px; }
       #card-eshkol-live-law .ulg-esk-vm-out { color: var(--text); font-size: 9.5px; gap: 5px; overflow-wrap: anywhere; }
 
+      /* Desktop-only visibility of mobile nav */
       @media (min-width: 981px) {
         .mobile-backdrop { display: none !important; }
+      }
+
+      /* ---- Coarse Pointer & Mobile (<= 980 px) ---- */
+      @media (pointer: coarse) {
+        input[type="text"], input[type="number"], select, textarea { font-size: 16px; }
+        .ulg-em-caret { width: 32px; margin-left: -16px; }
+        .ws-mp-swatch { width: 34px; height: 34px; }
       }
 
       @media (max-width: 980px) {
         header {
           flex-wrap: wrap;
-          padding: max(5px, env(safe-area-inset-top)) max(7px, env(safe-area-inset-right)) 5px max(7px, env(safe-area-inset-left));
+          padding: max(4px, env(safe-area-inset-top)) max(7px, env(safe-area-inset-right)) 4px max(7px, env(safe-area-inset-left));
           gap: 4px; height: auto;
         }
-        html[data-ulg-app="workshop"][data-ulg-retro="1"][data-ulg-lab="workshop"] header h1,
-        html[data-ulg-app="workshop"][data-ulg-lab="workshop"] header h1,
-        html[data-ulg-app="workshop"] header h1,
         header h1 { font-size: 11px; letter-spacing: 0.02em; }
-        .mode-tab { padding: 4px 7px; font-size: 10px; }
+        .mode-tab { padding: 5px 8px; font-size: 10.5px; }
         .hdr-left { width: 100%; justify-content: space-between; gap: 6px; }
         .hdr-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 4px; }
-        .hdr-actions .btn { padding: 3px 7px; font-size: 10px; min-height: 26px; }
+        .hdr-actions .btn { padding: 4px 7px; font-size: 10px; min-height: 30px; }
+        .hdr-sep, .desktop-only { display: none !important; }
         .mobile-only { display: inline-flex; }
-        .drawer-hdr { display: flex; }
-        .workspace-body { grid-template-columns: 1fr; }
-        .sidebar, .right-dock {
-          position: absolute; top: 0; bottom: 0; width: min(90vw, 340px); z-index: 35;
-          display: none; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+        .drawer-hdr {
+          display: flex; position: sticky; top: -8px; z-index: 7;
+          background: inherit; margin: -8px -8px 0; padding: 8px 8px 6px;
         }
-        .sidebar { left: 0; }
-        .right-dock { right: 0; }
-        .sidebar.mobile-open, .right-dock.mobile-open { display: flex; }
-        .cam-zoom-pad { bottom: 134px; z-index: 24; }
-        .ws-viewport-lab-strip { padding: 4px 6px; gap: 4px; }
-        .ws-lab-topbar { padding: 4px 6px; gap: 4px; }
-        .ws-lab-ctx-pill { display: none; }
+        .dock-tabs, .left-section-nav { top: 34px; margin: 0 -8px; padding: 5px 8px; }
+        .workspace-body,
+        .workspace-body[data-left-collapsed="1"],
+        .workspace-body[data-right-collapsed="1"],
+        .workspace-body[data-left-collapsed="1"][data-right-collapsed="1"] {
+          grid-template-columns: 1fr;
+        }
+        .sidebar, .right-dock {
+          position: absolute; top: 0; bottom: 0; width: min(92vw, 372px); z-index: 35;
+          display: none !important; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.58);
+          padding-bottom: max(12px, env(safe-area-inset-bottom));
+        }
+        .sidebar { left: 0; padding-left: max(8px, env(safe-area-inset-left)); }
+        .right-dock { right: 0; padding-right: max(8px, env(safe-area-inset-right)); }
+        .sidebar.mobile-open, .right-dock.mobile-open { display: flex !important; }
+
+        /* On mobile, Left Drawer acts as clean 3-tab surface so users never scroll 1,400px */
+        #panel-left[data-mobile-section="parts"] > .ws-section:not([data-section="parts"]),
+        #panel-left[data-mobile-section="create"] > .ws-section:not([data-section="create"]),
+        #panel-left[data-mobile-section="library"] > .ws-section:not([data-section="library"]) {
+          display: none;
+        }
+        #panel-left .ws-section > summary { pointer-events: none; }
+        #panel-left .ws-section > summary::after { content: ""; }
+        #panel-left .parts-list { max-height: 34vh; }
+
+        /* Touch-friendly controls inside drawers & bottom tool rail */
+        .dock-tabs .btn, .left-section-nav .btn { min-height: 38px; font-size: 10.5px; }
+        .sidebar .btn, .right-dock .btn { min-height: 38px; }
+        .scale-regime-btn { min-height: 34px; font-size: 10px; }
+        .ws-scale-lab-chip, .ws-vlab-btn { min-height: 34px; font-size: 10px; }
+        .list-item { min-height: 40px; padding: 6px 8px; }
+        .wings-ctx-item { min-height: 40px; display: flex; align-items: center; }
+        .cam-zoom-pad .btn { width: 38px; height: 38px; }
+        .wings-mini-btn { min-height: 34px; padding: 4px 10px; }
+
+        /* Single-row horizontally scrollable viewport toolbar on mobile */
+        .wings-toolbar, .sim-tool-bar {
+          flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+          justify-content: flex-start; max-width: 100%; padding: 5px 6px;
+        }
+        .wings-toolbar::-webkit-scrollbar, .sim-tool-bar::-webkit-scrollbar { display: none; }
+        .wings-toolbar .btn, .sim-tool-bar .btn { min-height: 34px; flex-shrink: 0; }
+        .wings-sel-status { display: none; }
+
+        /* Modals on mobile & landscape phone */
         .ws-law-modal, .ws-mp-modal { width: 98vw; height: 94dvh; border-radius: 8px; }
-        .ws-law-modal-body { grid-template-columns: 1fr; grid-template-rows: 1fr 220px; }
+        .ws-law-modal-body {
+          grid-template-columns: 1fr;
+          grid-template-rows: minmax(210px, 1fr) minmax(145px, 34dvh);
+        }
+        .ws-law-canvas-pane { justify-content: flex-start; }
         .ws-law-detail-pane { border-left: none; border-top: 1px solid var(--border); }
         .ws-mp-modal-body { grid-template-columns: 1fr; }
         .ws-mp-stats-grid { grid-template-columns: repeat(2, 1fr); }
+        .ws-mp-roster-list { max-height: none; }
+        .ws-mp-conn-btns { grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); }
+      }
+
+      @media (max-width: 980px) and (max-height: 500px) {
+        .hdr-left { width: auto; flex: 0 1 auto; }
+        .hdr-actions { width: auto; justify-content: flex-end; }
+        .ws-law-modal-body { grid-template-rows: minmax(160px, 1fr) 36dvh; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/workshop-9Yecxzcu.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-f6MrdffO.css">
+    <script type="module" crossorigin src="./assets/workshop-BvL5w2xg.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/ulgRetroTheme-rRfjPgu5.css">
   </head>
   <body>
     <div class="shell">
       <header>
         <div class="hdr-left">
-          <h1>ULG 3D MATERIAL WORKSHOP</h1>
+          <button id="btn-toggle-left-dock" class="btn icon-btn desktop-only" type="button" aria-expanded="true" aria-pressed="false" aria-controls="panel-left" title="Hide Assembly &amp; Materials Dock ([)">◧</button>
+          <h1>ULG WORKSHOP</h1>
           <div class="mode-tabs" role="tablist" aria-label="Workshop Mode">
             <button id="btn-mode-build" class="mode-tab active" type="button" role="tab" aria-selected="true">Build CAD</button>
             <button id="btn-mode-sim" class="mode-tab" type="button" role="tab" aria-selected="false">Simulate GPU</button>
           </div>
         </div>
         <div class="hdr-actions">
-          <button id="btn-mobile-parts" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-left">Parts</button>
-          <button id="btn-mobile-insp" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-right">Inspect</button>
+          <button id="btn-mobile-parts" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-left">Build</button>
+          <button id="btn-mobile-insp" class="btn mobile-only" type="button" aria-expanded="false" aria-controls="panel-right">Physics</button>
           <button id="btn-sim-play" class="btn primary hidden" type="button" aria-pressed="true">Pause</button>
           <button id="btn-sim-step" class="btn hidden" type="button">Step</button>
           <button id="btn-sim-reset" class="btn hidden" type="button">Reset</button>
@@ -1075,42 +1207,431 @@
             <span id="embedded-planet-chip" class="embedded-planet-chip">WORLD</span>
             <button id="btn-deploy-to-world" class="btn primary" type="button">🚀 Deploy to World</button>
           </div>
-          <button id="btn-workshop-labs" class="btn cyan" type="button" aria-pressed="false" title="Toggle In-Volume ULG Scale Labs (Material Physics, Organic Chemistry, Bio Lab) rendered directly inside Workshop's 3D viewport volume">🧪 Labs</button>
+          <span class="hdr-sep desktop-only" aria-hidden="true"></span>
+          <button id="btn-workshop-labs" class="btn cyan" type="button" aria-pressed="false" title="Toggle In-Volume ULG Scale Labs (Materials, Organic, Bio Lab, Nuclear)">🧪 Labs</button>
           <button id="btn-open-law-graph" class="btn" type="button" title="Open Full 19-Family Universal Law Graph Window">⚛ Laws</button>
           <button id="btn-workshop-mp" class="btn cyan" type="button" aria-pressed="false" title="PeerCompute Multiplayer Workbench &amp; GPU Compute Pool">🌐 Multi</button>
           <button id="btn-workshop-xr" class="btn cyan" type="button" aria-pressed="false" title="Enter WebXR VR / AR">🥽 VR/AR</button>
           <button id="btn-theme-toggle" class="btn" type="button" aria-pressed="false">Theme</button>
           <a class="btn ulg-hide-when-embedded" href="./index.html" aria-label="Back to ULG Landing Hub" title="Back to ULG Landing Hub">← Hub</a>
+          <button id="btn-toggle-right-dock" class="btn icon-btn desktop-only" type="button" aria-expanded="true" aria-pressed="false" aria-controls="panel-right" title="Hide Physics, Scale &amp; Observers Dock (])">◨</button>
         </div>
       </header>
 
-      <div class="workspace-body">
+      <div id="workspace-body" class="workspace-body">
         <div id="mobile-backdrop" class="mobile-backdrop hidden" aria-hidden="true"></div>
 
-        <aside id="panel-left" class="sidebar" aria-label="Workbench, Primitives, Parts and Templates">
+        <!-- LEFT DOCK: Assembly Authoring (Parts + Selected Material Inspector + Create Brush + Library) -->
+        <aside id="panel-left" class="sidebar" data-mobile-section="parts" aria-label="Assembly Parts, Materials, Creation and Library">
           <div class="drawer-hdr">
-            <span>Parts &amp; Workbench</span>
-            <button id="btn-close-left" class="btn" type="button" aria-label="Close Parts Drawer">×</button>
+            <span>Assembly &amp; Materials</span>
+            <button id="btn-close-left" class="btn icon-btn" type="button" aria-label="Close Assembly Drawer">×</button>
           </div>
-          <section class="card">
-            <h3><span>Workbench &amp; Machines</span></h3>
-            <div class="row">
-              <select id="sel-preset" aria-label="Example Machine Preset"></select>
-            </div>
-            <div class="grid-2">
-              <button id="btn-load-preset" class="btn primary" type="button">Load Machine</button>
-              <button id="btn-empty-canvas" class="btn cyan" type="button">+ Empty Canvas</button>
-            </div>
-            <div class="grid-3">
-              <a id="link-preset-direct" class="btn" href="./workshop.html?preset=electric-motor-cart" style="text-decoration:none;text-align:center;" title="Direct link to open this machine preset">Direct Link</a>
-              <a id="link-preset-sim" class="btn cyan" href="./workshop.html?preset=electric-motor-cart&amp;sim=true" style="text-decoration:none;text-align:center;" title="Direct link to open and immediately start simulating this preset">Auto-Sim ↗</a>
-              <button id="btn-copy-preset-link" class="btn" type="button" title="Copy shareable direct link for current preset">Copy Link</button>
-            </div>
-            <div id="preset-desc" class="note-muted"></div>
-          </section>
+          <div id="left-section-nav" class="left-section-nav" role="tablist" aria-label="Assembly Sections">
+            <button id="left-nav-parts" class="btn active" type="button" role="tab" data-left-nav="parts" aria-selected="true">Parts &amp; Mat</button>
+            <button id="left-nav-create" class="btn" type="button" role="tab" data-left-nav="create" aria-selected="false">+ Create</button>
+            <button id="left-nav-library" class="btn" type="button" role="tab" data-left-nav="library" aria-selected="false">Library</button>
+          </div>
 
-          <section class="card" id="card-scale-atlas">
-            <h3><span>Schroeder Scale (40 OOM)</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></h3>
+          <!-- Section 1: Parts List + Selected Part Material/Physics Inspector UNITED -->
+          <details id="sec-parts-inspector" class="ws-section" data-section="parts" open>
+            <summary>Parts &amp; Selected Material</summary>
+            <div class="parts-inspector-grid">
+              <section id="card-parts" class="card">
+                <h3><span>Parts &amp; Weld Groups</span><span id="parts-count-badge" class="badge">0</span></h3>
+                <div id="parts-list" class="parts-list" role="listbox" aria-multiselectable="true" aria-label="Assembly Parts"></div>
+                <div class="grid-3">
+                  <button id="btn-weld-selected" class="btn cyan" type="button">Weld Selected</button>
+                  <button id="btn-unweld-selected" class="btn" type="button">Unweld</button>
+                  <button id="btn-copy-part" class="btn" type="button" title="Copy selected object(s) (Ctrl+C)">Copy</button>
+                  <button id="btn-paste-part" class="btn" type="button" title="Paste copied object(s) (Ctrl+V)" disabled>Paste</button>
+                  <button id="btn-dup-part" class="btn" type="button" title="Duplicate selected object(s) (Ctrl+D)">Duplicate</button>
+                  <button id="btn-del-part" class="btn danger" type="button" title="Delete selected object(s) (Del)">Delete</button>
+                </div>
+                <div class="note-muted">Box drag / Shift+Click adds · Ctrl+Click toggles · Ctrl+A all · Ctrl+C/V/D.</div>
+              </section>
+
+              <section id="card-inspector" class="card">
+                <h3><span>Selected Part &amp; Material</span><span id="inspector-sel-badge" class="badge hidden">1 sel</span></h3>
+                <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its Gate 1–2 material, geometry, and initial conditions.</div>
+                <div id="part-form" class="part-form hidden">
+                  <div class="ws-subhdr">Identity &amp; Gate 1–2 Material</div>
+                  <div class="field-row">
+                    <label for="inp-part-name">Label (Cosmetic Only)</label>
+                    <input id="inp-part-name" type="text" />
+                  </div>
+                  <div class="grid-2">
+                    <div class="field-row">
+                      <label for="sel-part-shape">Shape</label>
+                      <select id="sel-part-shape"></select>
+                    </div>
+                    <div class="field-row">
+                      <label for="sel-part-mat">Material</label>
+                      <select id="sel-part-mat"></select>
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <div class="field-row">
+                      <label for="sel-part-isotope">Isotope (Z, A)</label>
+                      <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
+                    </div>
+                    <div class="field-row">
+                      <label for="sel-part-polytope">Polytope (Ice9)</label>
+                      <select id="sel-part-polytope" aria-label="Selected Part Material Polytope"></select>
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <button id="btn-open-part-mat-selector" class="btn cyan" type="button" title="Pick Element, Isotope, Compound/Molecule, or Material Polytope via shared selector">⚛ Pick Material…</button>
+                    <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part's shape with its exact watertight Ice9 Wulff crystal polytope mesh">◇ Crystal Habit</button>
+                  </div>
+                  <div id="mat-physics-readout" class="mat-readout"></div>
+                  <div class="grid-2">
+                    <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                      <input id="chk-part-static" type="checkbox" /> Anchored / Bolted
+                    </label>
+                    <div class="field-row">
+                      <label for="inp-part-weld">Weld Group</label>
+                      <input id="inp-part-weld" type="text" placeholder="(standalone)" />
+                    </div>
+                  </div>
+
+                  <div class="ws-subhdr">Transform &amp; Geometry</div>
+                  <div class="grid-3">
+                    <div class="field-row"><label for="inp-px">Pos X (SI)</label><input id="inp-px" type="text" inputmode="decimal" placeholder="0 m" /></div>
+                    <div class="field-row"><label for="inp-py">Pos Y (SI)</label><input id="inp-py" type="text" inputmode="decimal" placeholder="0.3 m" /></div>
+                    <div class="field-row"><label for="inp-pz">Pos Z (SI)</label><input id="inp-pz" type="text" inputmode="decimal" placeholder="0 m" /></div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field-row"><label for="inp-sx">Half X (SI)</label><input id="inp-sx" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                    <div class="field-row"><label for="inp-sy">Half Y (SI)</label><input id="inp-sy" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                    <div class="field-row"><label for="inp-sz">Half Z (SI)</label><input id="inp-sz" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>
+                    <div class="field-row"><label for="inp-ry">Rot Y (°)</label><input id="inp-ry" type="number" step="5" /></div>
+                    <div class="field-row"><label for="inp-rz">Rot Z (°)</label><input id="inp-rz" type="number" step="5" /></div>
+                  </div>
+                  <div id="row-shape-extras" class="grid-2">
+                    <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
+                    <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
+                  </div>
+
+                  <div class="ws-subhdr">Initial Physics, EM &amp; Cavity</div>
+                  <div class="grid-3">
+                    <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
+                    <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" inputmode="decimal" placeholder="Auto" /></div>
+                    <div class="field-row"><label for="inp-wz">Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
+                  </div>
+                  <div id="row-em-mag" class="grid-3">
+                    <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
+                    <div class="field-row"><label for="inp-my">Mag My (T)</label><input id="inp-my" type="number" step="0.1" /></div>
+                    <div class="field-row"><label for="inp-mz">Mag Mz (T)</label><input id="inp-mz" type="number" step="0.1" /></div>
+                  </div>
+                  <div id="row-em-coil-cavity" class="grid-2">
+                    <div id="field-coil" class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
+                    <div id="field-cavity" class="field-row">
+                      <label for="sel-cavity">Cavity Fill</label>
+                      <select id="sel-cavity">
+                        <option value="none">None (Air)</option>
+                        <option value="h2o">H₂O Water / Steam</option>
+                        <option value="fuel_air">Fuel + Air (C₈H₁₈+O₂)</option>
+                        <option value="dt_plasma">D–T Fusion Plasma</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </details>
+
+          <!-- Section 2: Unified Material Brush + ALL 3 Geometry Spawners + Snap/Align -->
+          <details id="sec-create-primitive" class="ws-section" data-section="create" open>
+            <summary>Create Primitive &amp; Material Brush</summary>
+            <section class="card">
+              <h3><span>New Part Material Brush</span></h3>
+              <button id="btn-open-add-mat-selector" class="btn cyan" type="button" title="Open reusable ULG Periodic Table, Compounds &amp; Material Polytope selector (define custom compounds, pick isotope &amp; crystal habit)">⚛ Periodic Table / Compounds / Polytope…</button>
+              <div class="grid-2">
+                <div class="field-row">
+                  <label for="sel-add-mat">Material</label>
+                  <select id="sel-add-mat" aria-label="New Primitive Material"></select>
+                </div>
+                <div class="field-row">
+                  <label for="sel-add-isotope">Isotope (Z, A)</label>
+                  <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label for="sel-add-polytope">Material Polytope (Ice9 Crystal)</label>
+                <select id="sel-add-polytope" aria-label="New Primitive Material Polytope"></select>
+              </div>
+              <div id="add-mat-physics-readout" class="mat-readout">Auto material by shape — pick an element or compound for live Gate 1–2 closure preview.</div>
+              <div class="grid-2">
+                <button id="btn-brush-match-sel" class="btn" type="button" title="Copy selected part's material, isotope &amp; polytope into this New Part brush">⟳ Match Selected</button>
+                <button id="btn-brush-apply-sel" class="btn cyan" type="button" title="Apply this brush material, isotope &amp; polytope onto currently selected part(s)">↳ Apply to Selected</button>
+              </div>
+
+              <div class="ws-subhdr">Parametric Solids</div>
+              <div class="grid-4" id="shape-palette">
+                <button class="btn" type="button" data-add-shape="Box">Box</button>
+                <button class="btn" type="button" data-add-shape="Cylinder">Cyl</button>
+                <button class="btn" type="button" data-add-shape="Tube">Tube</button>
+                <button class="btn" type="button" data-add-shape="Sphere">Sphere</button>
+                <button class="btn" type="button" data-add-shape="Cone">Cone</button>
+                <button class="btn" type="button" data-add-shape="Torus">Torus</button>
+                <button class="btn" type="button" data-add-shape="Gear">Gear</button>
+                <button class="btn" type="button" data-add-shape="Blade">Blade</button>
+              </div>
+
+              <div class="ws-subhdr">Sculptable Mesh &amp; Crystal Spawners</div>
+              <div class="ws-wings-spawn-row">
+                <select id="sel-wings-prim" aria-label="Wings3D Mesh Primitive"></select>
+                <button id="btn-add-wings-prim" class="btn primary" type="button">+ Mesh</button>
+              </div>
+              <button id="btn-add-polytope-mesh" class="btn primary" type="button" title="Spawn exact watertight 3D Ice9 Wulff/Hopper crystal polytope mesh for the chosen material at the active Schroeder scale">◇ Spawn Crystal Polytope Mesh</button>
+
+              <div class="ws-subhdr">Snap &amp; Alignment</div>
+              <div class="row">
+                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                  <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
+                </label>
+              </div>
+              <div class="grid-2">
+                <button id="btn-snap-concentric" class="btn" type="button" title="Align selected part concentrically inside previous part bore">Center in Prev</button>
+                <button id="btn-snap-flush" class="btn" type="button" title="Snap selected part flush against previous part +X face">Flush +X</button>
+              </div>
+            </section>
+          </details>
+
+          <!-- Section 3: Presets, Saved Templates, Share Links & JSON I/O UNITED -->
+          <details id="sec-library" class="ws-section" data-section="library" open>
+            <summary>Machines, Templates &amp; Share</summary>
+            <section class="card">
+              <h3><span>Workbench &amp; Presets</span></h3>
+              <div class="row">
+                <select id="sel-preset" aria-label="Example Machine Preset"></select>
+              </div>
+              <div class="grid-2">
+                <button id="btn-load-preset" class="btn primary" type="button">Load Machine</button>
+                <button id="btn-empty-canvas" class="btn cyan" type="button">+ Empty Canvas</button>
+              </div>
+              <div id="preset-desc" class="note-muted"></div>
+            </section>
+
+            <section class="card">
+              <h3><span>Saved Templates</span></h3>
+              <div class="row">
+                <input id="inp-tpl-name" type="text" placeholder="Template name..." aria-label="Template Name" />
+              </div>
+              <button id="btn-save-tpl" class="btn primary" type="button">Save Template</button>
+              <div id="tpl-list" class="tpl-list" aria-label="Saved Templates"></div>
+            </section>
+
+            <section class="card">
+              <h3><span>Share &amp; JSON Exchange</span></h3>
+              <div class="grid-3">
+                <a id="link-preset-direct" class="btn" href="./workshop.html?preset=electric-motor-cart" title="Direct link to open this machine preset">Direct Link</a>
+                <a id="link-preset-sim" class="btn cyan" href="./workshop.html?preset=electric-motor-cart&amp;sim=true" title="Direct link to open and immediately start simulating this preset">Auto-Sim ↗</a>
+                <button id="btn-copy-preset-link" class="btn" type="button" title="Copy shareable direct link for current preset">Copy Link</button>
+              </div>
+              <div class="grid-2">
+                <button id="btn-export-json" class="btn" type="button">Export JSON</button>
+                <button id="btn-import-json" class="btn" type="button">Import JSON</button>
+              </div>
+              <div id="json-io-box" class="json-io-box hidden">
+                <textarea id="txt-json-io" rows="3" aria-label="Assembly JSON" placeholder="Paste assembly JSON here and click Apply Import..."></textarea>
+                <div class="grid-2">
+                  <button id="btn-apply-import" class="btn primary hidden" type="button">Apply Import</button>
+                  <button id="btn-close-json" class="btn" type="button">Close JSON</button>
+                </div>
+              </div>
+            </section>
+          </details>
+        </aside>
+
+        <!-- CENTER VIEWPORT: 3D WebGPU Canvas + Zero-Overlap Overlay Grid -->
+        <main class="viewport">
+          <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
+          <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
+            <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
+          </div>
+          <div id="ws-overlay-grid" class="viewport-overlay-grid">
+            <div class="hud-stack">
+              <div class="hud-bar">
+                <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
+                <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
+                <button id="hud-scale" class="hud-chip hud-scale-btn" type="button" title="Jump to Schroeder 40-OOM Scale controls">SS: L=0 · 1.00 m</button>
+                <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
+                <span id="hud-yield" class="hud-chip hud-yield" style="display:none" title="Cumulative first-principles nuclear reaction yield (fission + fusion, SI Joules &amp; TNT equivalent)">Yield: 0 J</span>
+                <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor &amp; Overlays (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
+                <div id="hud-fps" class="hud-chip">READY</div>
+                <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
+                <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
+              </div>
+              <div id="ws-viewport-lab-strip" class="ws-viewport-lab-strip hidden" role="toolbar" aria-label="Scale-Matched ULG Simulation Suite"></div>
+            </div>
+
+            <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
+              <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
+              <button id="btn-cam-zoom-out" class="btn" type="button" aria-label="Zoom Out" title="Zoom Out (-)">−</button>
+              <button id="btn-cam-frame" class="btn" type="button" aria-label="Reframe Camera" title="Reframe Camera (0)">⌖</button>
+            </div>
+
+            <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
+
+            <!-- Build-Mode Viewport Sculpting Toolbar (spawners moved to Left Create + Material Brush!) -->
+            <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Wings3D Modeling Toolbar">
+              <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body Mode (B)">Body</button>
+              <button class="btn" type="button" data-wings-mode="face" aria-pressed="false" title="Face Mode (F)">Face</button>
+              <button class="btn" type="button" data-wings-mode="edge" aria-pressed="false" title="Edge Mode (E)">Edge</button>
+              <button class="btn" type="button" data-wings-mode="vertex" aria-pressed="false" title="Vertex Mode (V)">Vert</button>
+              <span class="wings-sep"></span>
+              <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
+              <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
+              <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
+              <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box Marquee Multi-Select (Q) — or Shift/Ctrl+Drag anytime">Box Sel</button>
+              <span class="wings-sep"></span>
+              <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
+              <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
+              <button id="btn-wings-tweak" class="btn" type="button" aria-pressed="false" title="Tweak Direct Drag (T)">Tweak</button>
+              <button id="btn-wings-actions" class="btn cyan" type="button" title="Wings3D Context Commands (RMB)">Actions ▾</button>
+              <button id="btn-wings-convert" class="btn" type="button" title="Convert Selected Part to Editable Wings3D Mesh">To Mesh</button>
+              <span class="wings-sep"></span>
+              <button id="btn-wings-undo" class="btn" type="button" title="Undo (Ctrl+Z)">↶</button>
+              <button id="btn-wings-redo" class="btn" type="button" title="Redo (Ctrl+Y)">↷</button>
+              <span id="wings-sel-status" class="wings-sel-status">Body · RMB menu</span>
+            </div>
+
+            <!-- Simulate-Mode Viewport Interaction Toolbar (rescued from right sidebar!) -->
+            <div id="sim-tool-bar" class="sim-tool-bar hidden" role="toolbar" aria-label="Simulate Viewport Tools">
+              <div class="sim-tool-group" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
+                <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>
+                <button class="btn" type="button" data-tool="grab" aria-pressed="false">Grab</button>
+                <button class="btn" type="button" data-tool="heat" aria-pressed="false">Torch</button>
+                <button class="btn" type="button" data-tool="cryo" aria-pressed="false">Cryo</button>
+              </div>
+              <span class="wings-sep"></span>
+              <button id="sim-bar-dt-badge" class="btn sim-bar-dt-badge" type="button" title="Open Time Step (dt) &amp; Environment controls">dt: 16.7 ms · 1.00×</button>
+            </div>
+          </div>
+        </main>
+
+        <!-- RIGHT DOCK: Physics, Scale, Telemetry, EM/Overlays, Laws/Eshkol & Labs -->
+        <aside id="panel-right" class="right-dock" data-mode="build" aria-label="Physics, Scale, Telemetry and Observers">
+          <div class="drawer-hdr">
+            <span>Physics, Scale &amp; Observers</span>
+            <button id="btn-close-right" class="btn icon-btn" type="button" aria-label="Close Physics Drawer">×</button>
+          </div>
+          <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Physics &amp; Observer View">
+            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Sim</button>
+            <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
+            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
+            <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
+          </div>
+
+          <!-- Pane 1: Sim (Telemetry + dt + Environment — zero dangling overlay/tool clutter) -->
+          <div id="pane-sim" class="ws-tab-pane" role="tabpanel" aria-label="Simulation Controls and Telemetry">
+            <section id="card-telemetry" class="card">
+              <h3><span>Live GPU Multiphysics Telemetry</span></h3>
+              <div class="tel-grid">
+                <div class="tel-box"><span class="tel-k">Kinetic E</span><span id="tel-ke" class="tel-v">0.00 J</span></div>
+                <div class="tel-box"><span class="tel-k">Max ω / v</span><span id="tel-vel" class="tel-v">0.0 rad/s</span></div>
+                <div class="tel-box"><span class="tel-k">Peak T Solid</span><span id="tel-temp" class="tel-v">300 K</span></div>
+                <div class="tel-box"><span class="tel-k">PPF Contacts</span><span id="tel-contacts" class="tel-v">0</span></div>
+                <div class="tel-box"><span class="tel-k">EM |J| / |B|</span><span id="tel-em" class="tel-v">0 A/m²</span></div>
+                <div class="tel-box"><span class="tel-k">Lorentz τ</span><span id="tel-tau" class="tel-v">0.00 N·m</span></div>
+                <div class="tel-box"><span class="tel-k">FVM P / Comb</span><span id="tel-fvm" class="tel-v">1.01 bar</span></div>
+                <div class="tel-box"><span class="tel-k">Nuc / Fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
+              </div>
+            </section>
+
+            <section id="card-tools" class="card">
+              <h3><span>Time Step (dt) &amp; Environment</span></h3>
+              <div class="field-row">
+                <div class="dt-header">
+                  <label for="rng-sim-dt">Time Step (dt)</label>
+                  <span id="val-sim-dt" class="badge">16.7 ms · 1.00×</span>
+                </div>
+                <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
+                <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
+                  <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
+                  <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
+                  <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
+                  <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
+                </div>
+                <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="Custom dt: e.g. 1ms, 1d, 10yr, 5kyr, 1Myr" />
+              </div>
+              <div class="ws-subhdr">Drop Arena Environment</div>
+              <div class="field-row">
+                <label for="sel-env">Environment Preset</label>
+                <select id="sel-env"></select>
+              </div>
+              <div class="grid-2" id="row-env-toggles">
+                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable the y = 0 physical &amp; visual floor plane">
+                  <input id="chk-env-floor" type="checkbox" checked /> Floor Plane (y=0)
+                </label>
+                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable uniform downward global gravity (independent of Newtonian self-gravity)">
+                  <input id="chk-env-gravity" type="checkbox" checked /> Global Gravity
+                </label>
+              </div>
+            </section>
+          </div>
+
+          <!-- Pane 2: EM Sensor, 3D Volumetric Field Overlay & Lighting UNITED -->
+          <div id="pane-em" class="ws-tab-pane hidden" role="tabpanel" aria-label="EM Sensor, Overlays and Lighting">
+            <section id="card-em-sensor" class="card hidden">
+              <h3><span>🌈 EM Sensor, Overlays &amp; Lights</span><span id="em-card-badge" class="badge">VIS</span></h3>
+              <div class="field-row">
+                <label for="sel-overlay">3D Volumetric Field Overlay</label>
+                <select id="sel-overlay">
+                  <option value="0">Auto (All Active Fields)</option>
+                  <option value="1">EM Current |J|, |B| &amp; Plasma</option>
+                  <option value="2">FVM Steam &amp; Combustion</option>
+                  <option value="3">Cherenkov / Neutron Flux</option>
+                  <option value="4">Off (Solids Only)</option>
+                </select>
+              </div>
+              <div id="workshop-em-sensor-mount"></div>
+            </section>
+          </div>
+
+          <!-- Pane 3: Universal Law Graph + ALL Eshkol Closures UNITED -->
+          <div id="pane-laws" class="ws-tab-pane hidden" role="tabpanel" aria-label="Entity Law Graph and Eshkol Closures">
+            <section id="card-law-graph" class="card hidden">
+              <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
+              <button id="btn-expand-law-graph" class="btn cyan" type="button" title="Expand dedicated full-screen Universal Law Graph showing all 19 ULG law families at once">⤢ All 19 Law Families Window</button>
+              <div class="law-graph-legend">
+                <span><i class="lg-dot active"></i>Active</span>
+                <span><i class="lg-dot scene"></i>Scene</span>
+                <span><i class="lg-dot dormant"></i>Dormant</span>
+              </div>
+              <svg id="law-graph-svg" class="law-graph-svg" viewBox="0 0 284 244" role="img" aria-label="Entity Physical Law DAG"></svg>
+              <div id="law-graph-detail" class="law-graph-detail"></div>
+            </section>
+
+            <section id="card-eshkol-distill" class="card">
+              <h3><span>Eshkol Tier-1 Distillation</span></h3>
+              <button id="btn-distill-eshkol" class="btn cyan" type="button">Distill Eshkol</button>
+              <div id="eshkol-status" class="note-muted"></div>
+            </section>
+
+            <details id="card-eshkol-live-law" class="card">
+              <summary>Live Eshkol Law Lab (.esk -&gt; WGSL + VM)</summary>
+              <div id="workshop-eshkol-law-readout" class="muted">Default canonical laws active</div>
+              <div id="workshop-eshkol-live-law-mount"></div>
+            </details>
+          </div>
+
+          <!-- Pane 4: In-Volume Scale Labs & Nuclear Facilities -->
+          <div id="pane-labs" class="ws-tab-pane hidden" role="tabpanel" aria-label="In-Volume Scale Lab Controls and Telemetry">
+            <section id="card-scale-lab" class="card hidden">
+              <h3><span>🧪 In-Volume Scale Lab</span><span id="scale-lab-card-badge" class="badge">OFF</span></h3>
+              <div id="workshop-scale-lab-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </section>
+          </div>
+
+          <!-- Shared 40-OOM Schroeder Scale Atlas (visible across Sim / EM / Laws / Labs tabs) -->
+          <details id="card-scale-atlas" class="card ws-section" open>
+            <summary><span>Schroeder Scale (40 OOM)</span><span id="scale-level-badge" class="badge">L=0 · 1.00 m</span></summary>
             <input id="rng-working-scale" type="range" min="-15" max="25" step="0.1" value="0" aria-label="Schroeder Working Scale (10^-15 m to 10^+25 m)" />
             <div class="grid-6" id="scale-regime-bar" role="group" aria-label="Schroeder 40-OOM Scale Regimes">
               <button class="btn scale-regime-btn" type="button" data-scale-m="1e-15" title="Nuclear scale (1 fm = 10^-15 m)">1 fm</button>
@@ -1128,323 +1649,12 @@
             </div>
             <div class="row" style="justify-content:space-between;">
               <span id="scale-atlas-readout" class="note-muted">Lab Bench · 1 chart · 0.0 OOM</span>
-              <button id="btn-scale-focus" class="btn" type="button" style="padding:2px 7px;min-height:22px;font-size:10px;" title="Focus camera onto current Schroeder scale">Focus Scale</button>
+              <button id="btn-scale-focus" class="btn" type="button" title="Focus camera onto current Schroeder scale">Focus Scale</button>
             </div>
             <div id="ws-scale-lab-strip" class="ws-scale-lab-strip" aria-label="In-Volume Scale-Matched ULG Simulation Labs"></div>
             <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="When enabled, clicking a scale-regime button or dragging the Scale Atlas slider automatically activates the matching in-volume lab inside Workshop's 3D viewport (mousewheel zoom never pops labs in uninvited)">
               <input id="chk-scale-auto-lab" type="checkbox" /> Auto-activate in-volume lab on scale-button jump
             </label>
-          </section>
-
-          <section class="card">
-            <h3><span>Add Pure Material Primitive</span></h3>
-            <button id="btn-open-add-mat-selector" class="btn cyan" type="button" title="Open reusable ULG Periodic Table, Compounds &amp; Material Polytope selector (define custom compounds, pick isotope &amp; crystal habit)">⚛ Periodic Table / Compounds / Polytope…</button>
-            <div class="grid-2">
-              <div class="field-row">
-                <label for="sel-add-mat">Material</label>
-                <select id="sel-add-mat" aria-label="New Primitive Material"></select>
-              </div>
-              <div class="field-row">
-                <label for="sel-add-isotope">Isotope (Z, A)</label>
-                <select id="sel-add-isotope" aria-label="New Primitive Isotope"></select>
-              </div>
-            </div>
-            <div class="field-row">
-              <label for="sel-add-polytope">Material Polytope (Ice9 Crystal)</label>
-              <select id="sel-add-polytope" aria-label="New Primitive Material Polytope"></select>
-            </div>
-            <div class="grid-4" id="shape-palette">
-              <button class="btn" type="button" data-add-shape="Box">Box</button>
-              <button class="btn" type="button" data-add-shape="Cylinder">Cyl</button>
-              <button class="btn" type="button" data-add-shape="Tube">Tube</button>
-              <button class="btn" type="button" data-add-shape="Sphere">Sphere</button>
-              <button class="btn" type="button" data-add-shape="Cone">Cone</button>
-              <button class="btn" type="button" data-add-shape="Torus">Torus</button>
-              <button class="btn" type="button" data-add-shape="Gear">Gear</button>
-              <button class="btn" type="button" data-add-shape="Blade">Blade</button>
-            </div>
-            <button id="btn-add-polytope-mesh" class="btn primary" type="button" title="Spawn exact watertight 3D Ice9 Wulff/Hopper crystal polytope mesh for the chosen material at the active Schroeder scale (ideal for nanoscale / atomic / crystal construction)">◇ Spawn Crystal Polytope Mesh</button>
-            <div class="row">
-              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                <input id="chk-grid-snap" type="checkbox" checked /> <span id="lbl-grid-snap">Gizmo Snap 0.05 m</span>
-              </label>
-            </div>
-            <div class="grid-2">
-              <button id="btn-snap-concentric" class="btn" type="button" title="Align selected part concentrically inside previous part bore">Center in Prev</button>
-              <button id="btn-snap-flush" class="btn" type="button" title="Snap selected part flush against previous part +X face">Flush +X</button>
-            </div>
-          </section>
-
-          <section class="card">
-            <h3><span>Parts &amp; Weld Groups</span><span id="parts-count-badge" class="badge">0</span></h3>
-            <div id="parts-list" class="parts-list" role="listbox" aria-multiselectable="true" aria-label="Assembly Parts"></div>
-            <div class="grid-3">
-              <button id="btn-weld-selected" class="btn cyan" type="button">Weld Selected</button>
-              <button id="btn-unweld-selected" class="btn" type="button">Unweld</button>
-              <button id="btn-copy-part" class="btn" type="button" title="Copy selected object(s) (Ctrl+C)">Copy</button>
-              <button id="btn-paste-part" class="btn" type="button" title="Paste copied object(s) (Ctrl+V)" disabled>Paste</button>
-              <button id="btn-dup-part" class="btn" type="button" title="Duplicate selected object(s) (Ctrl+D)">Duplicate</button>
-              <button id="btn-del-part" class="btn danger" type="button" title="Delete selected object(s) (Del)">Delete</button>
-            </div>
-            <div class="note-muted">Box drag / Shift+Click adds · Ctrl+Click toggles · Ctrl+A all · Ctrl+C / Ctrl+V copy &amp; paste · Ctrl+D duplicate.</div>
-          </section>
-
-          <section class="card">
-            <h3><span>Reusable Templates &amp; Eshkol</span></h3>
-            <div class="row">
-              <input id="inp-tpl-name" type="text" placeholder="Template name..." aria-label="Template Name" />
-            </div>
-            <div class="grid-2">
-              <button id="btn-save-tpl" class="btn primary" type="button">Save Template</button>
-              <button id="btn-distill-eshkol" class="btn cyan" type="button">Distill Eshkol</button>
-            </div>
-            <div id="eshkol-status" class="note-muted"></div>
-            <div id="tpl-list" class="tpl-list" aria-label="Saved Templates"></div>
-            <div class="grid-2">
-              <button id="btn-export-json" class="btn" type="button">Export JSON</button>
-              <button id="btn-import-json" class="btn" type="button">Import JSON</button>
-            </div>
-            <div id="json-io-box" class="json-io-box hidden">
-              <textarea id="txt-json-io" rows="3" aria-label="Assembly JSON" placeholder="Paste assembly JSON here and click Apply Import..."></textarea>
-              <div class="grid-2">
-                <button id="btn-apply-import" class="btn primary hidden" type="button">Apply Import</button>
-                <button id="btn-close-json" class="btn" type="button">Close JSON</button>
-              </div>
-            </div>
-          </section>
-        </aside>
-
-        <main class="viewport">
-          <canvas id="ws-canvas" aria-label="3D Emergent Material Workshop WebGPU Viewport"></canvas>
-          <div id="ws-marquee-box" class="ws-marquee-box hidden" aria-hidden="true">
-            <span id="ws-marquee-badge" class="ws-marquee-badge">0 parts</span>
-          </div>
-          <div class="hud-stack">
-            <div class="hud-bar">
-              <div id="hud-mode" class="hud-chip">MODE: BUILD CAD</div>
-              <div id="hud-bodies" class="hud-chip">BODIES: 0 · PRIMS: 0</div>
-              <div id="hud-scale" class="hud-chip">SS: L=0 · 1.00 m</div>
-              <button id="hud-physics" class="hud-chip hud-laws" type="button" title="Click to open Full 19-Family Universal Law Graph Window">LAWS: PPF</button>
-              <span id="hud-yield" class="hud-chip hud-yield" style="display:none" title="Cumulative first-principles nuclear reaction yield (fission + fusion, SI Joules &amp; TNT equivalent)">Yield: 0 J</span>
-              <button id="hud-em" class="hud-chip hud-em" type="button" title="Open Full-Spectrum EM Sensor Stack (10⁻¹³ m Gamma → 10 m Radio)">🌈 EM: VIS</button>
-              <div id="hud-fps" class="hud-chip">READY</div>
-              <button id="hud-track" class="hud-chip hud-track hidden" type="button" title="Orbit camera anchored to moving object — click or press Esc to unlock"></button>
-              <button id="hud-track-zoom" class="hud-chip hud-track hidden" type="button" title="Smoothly zoom in to frame tracked object (F / 0)">⌖ Zoom</button>
-            </div>
-            <div id="ws-viewport-lab-strip" class="ws-viewport-lab-strip hidden" role="toolbar" aria-label="Scale-Matched ULG Simulation Suite"></div>
-          </div>
-          <div class="cam-zoom-pad" role="group" aria-label="Camera Zoom Controls">
-            <button id="btn-cam-zoom-in" class="btn" type="button" aria-label="Zoom In" title="Zoom In (+)">+</button>
-            <button id="btn-cam-zoom-out" class="btn" type="button" aria-label="Zoom Out" title="Zoom Out (-)">−</button>
-            <button id="btn-cam-frame" class="btn" type="button" aria-label="Reframe Camera" title="Reframe Camera (0)">⌖</button>
-          </div>
-          <div id="wings-toolbar" class="wings-toolbar" role="toolbar" aria-label="Wings3D Modeling Toolbar">
-            <button class="btn active" type="button" data-wings-mode="body" aria-pressed="true" title="Body Mode (B)">Body</button>
-            <button class="btn" type="button" data-wings-mode="face" aria-pressed="false" title="Face Mode (F)">Face</button>
-            <button class="btn" type="button" data-wings-mode="edge" aria-pressed="false" title="Edge Mode (E)">Edge</button>
-            <button class="btn" type="button" data-wings-mode="vertex" aria-pressed="false" title="Vertex Mode (V)">Vert</button>
-            <span class="wings-sep"></span>
-            <button class="btn active" type="button" data-wings-gizmo="move" aria-pressed="true" title="Move Gizmo">Move</button>
-            <button class="btn" type="button" data-wings-gizmo="rotate" aria-pressed="false" title="Rotate Gizmo">Rot</button>
-            <button class="btn" type="button" data-wings-gizmo="scale" aria-pressed="false" title="Scale Gizmo">Scale</button>
-            <button id="btn-tool-box-select" class="btn" type="button" aria-pressed="false" title="Box Marquee Multi-Select (Q) — or Shift/Ctrl+Drag anytime">Box Sel</button>
-            <span class="wings-sep"></span>
-            <button id="btn-wings-wire" class="btn" type="button" aria-pressed="false" title="Wireframe Overlay (W)">Wire</button>
-            <button id="btn-wings-magnet" class="btn" type="button" aria-pressed="false" title="Magnet Soft Selection (M)">Magnet</button>
-            <button id="btn-wings-tweak" class="btn" type="button" aria-pressed="false" title="Tweak Direct Drag (T)">Tweak</button>
-            <button id="btn-wings-actions" class="btn cyan" type="button" title="Wings3D Context Commands (RMB)">Actions ▾</button>
-            <button id="btn-wings-convert" class="btn" type="button" title="Convert Selected Part to Editable Wings3D Mesh">To Mesh</button>
-            <span class="wings-sep"></span>
-            <select id="sel-wings-prim" aria-label="Wings3D Mesh Primitive"></select>
-            <button id="btn-add-wings-prim" class="btn primary" type="button">+ Mesh</button>
-            <span class="wings-sep"></span>
-            <button id="btn-wings-undo" class="btn" type="button" title="Undo (Ctrl+Z)">↶</button>
-            <button id="btn-wings-redo" class="btn" type="button" title="Redo (Ctrl+Y)">↷</button>
-            <span id="wings-sel-status" class="wings-sel-status">Body · RMB menu</span>
-          </div>
-          <div id="toast-msg" class="toast-msg hidden" role="status" aria-live="polite"></div>
-        </main>
-
-        <aside id="panel-right" class="right-dock" data-mode="build" aria-label="Physical Primitive Inspector and Telemetry">
-          <div class="drawer-hdr">
-            <span>Inspector &amp; Telemetry</span>
-            <button id="btn-close-right" class="btn" type="button" aria-label="Close Inspector Drawer">×</button>
-          </div>
-          <div id="right-dock-tabs" class="dock-tabs" role="tablist" aria-label="Inspector View">
-            <button id="tab-btn-inspector" class="btn active" type="button" role="tab" aria-selected="true">Inspect</button>
-            <button id="tab-btn-law-graph" class="btn" type="button" role="tab" aria-selected="false"><span>Laws</span><span id="tab-law-count" class="badge">0/12</span></button>
-            <button id="tab-btn-em" class="btn" type="button" role="tab" aria-selected="false"><span>EM</span><span id="tab-em-badge" class="badge">VIS</span></button>
-            <button id="tab-btn-scale-lab" class="btn" type="button" role="tab" aria-selected="false"><span>Labs</span><span id="tab-scale-lab-badge" class="badge">OFF</span></button>
-          </div>
-          <section id="card-scale-lab" class="card hidden" role="tabpanel" aria-label="In-Volume Scale Lab Controls and Telemetry">
-            <h3><span>🧪 In-Volume Scale Lab</span><span id="scale-lab-card-badge" class="badge">OFF</span></h3>
-            <div id="workshop-scale-lab-mount" style="display:flex;flex-direction:column;gap:6px;"></div>
-          </section>
-          <section id="card-em-sensor" class="card hidden" role="tabpanel" aria-label="Full-Spectrum EM Sensor Stack">
-            <h3><span>🌈 Full-Spectrum EM Sensor</span><span id="em-card-badge" class="badge">VIS</span></h3>
-            <div id="workshop-em-sensor-mount"></div>
-          </section>
-          <section id="card-law-graph" class="card hidden" role="tabpanel" aria-label="Entity Law Graph">
-            <h3><span>Entity Law Graph</span><span id="law-graph-entity-badge" class="badge">Scene</span></h3>
-            <button id="btn-expand-law-graph" class="btn cyan" type="button" title="Expand dedicated full-screen Universal Law Graph showing all 19 ULG law families at once">⤢ All 19 Law Families Window</button>
-            <div class="law-graph-legend">
-              <span><i class="lg-dot active"></i>Active</span>
-              <span><i class="lg-dot scene"></i>Scene</span>
-              <span><i class="lg-dot dormant"></i>Dormant</span>
-            </div>
-            <svg id="law-graph-svg" class="law-graph-svg" viewBox="0 0 284 244" role="img" aria-label="Entity Physical Law DAG"></svg>
-            <div id="law-graph-detail" class="law-graph-detail"></div>
-          </section>
-          <section id="card-inspector" class="card">
-            <h3><span>Physical Primitive Inspector</span><span id="inspector-sel-badge" class="badge hidden">1 sel</span></h3>
-            <div id="no-sel-msg" class="note-muted">Select a primitive in the 3D viewport or Parts list to edit its material, geometry, and physical initial conditions.</div>
-            <div id="part-form" class="part-form hidden">
-              <div class="field-row">
-                <label for="inp-part-name">Label (Cosmetic Only)</label>
-                <input id="inp-part-name" type="text" />
-              </div>
-              <div class="grid-2">
-                <div class="field-row">
-                  <label for="sel-part-shape">Shape</label>
-                  <select id="sel-part-shape"></select>
-                </div>
-                <div class="field-row">
-                  <label for="sel-part-mat">ULG Gate 1–2 Material</label>
-                  <select id="sel-part-mat"></select>
-                </div>
-              </div>
-              <div class="grid-2">
-                <div class="field-row">
-                  <label for="sel-part-isotope">Isotope (Gate 1 Z, A)</label>
-                  <select id="sel-part-isotope" aria-label="Selected Part Isotope"></select>
-                </div>
-                <div class="field-row">
-                  <label for="sel-part-polytope">Polytope (Ice9)</label>
-                  <select id="sel-part-polytope" aria-label="Selected Part Material Polytope"></select>
-                </div>
-              </div>
-              <div class="grid-2">
-                <button id="btn-open-part-mat-selector" class="btn cyan" type="button" title="Pick Element, Isotope, Compound/Molecule, or Material Polytope via shared selector">⚛ Pick Material…</button>
-                <button id="btn-apply-polytope-habit" class="btn" type="button" title="Replace this part's shape with its exact watertight Ice9 Wulff crystal polytope mesh">◇ Crystal Habit</button>
-              </div>
-              <div id="mat-physics-readout" class="mat-readout"></div>
-              <div class="grid-2">
-                <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                  <input id="chk-part-static" type="checkbox" /> Anchored / Bolted
-                </label>
-                <div class="field-row">
-                  <label for="inp-part-weld">Weld Group</label>
-                  <input id="inp-part-weld" type="text" placeholder="(standalone)" />
-                </div>
-              </div>
-              <div class="grid-3">
-                <div class="field-row"><label for="inp-px">Pos X (SI)</label><input id="inp-px" type="text" inputmode="decimal" placeholder="0 m" /></div>
-                <div class="field-row"><label for="inp-py">Pos Y (SI)</label><input id="inp-py" type="text" inputmode="decimal" placeholder="0.3 m" /></div>
-                <div class="field-row"><label for="inp-pz">Pos Z (SI)</label><input id="inp-pz" type="text" inputmode="decimal" placeholder="0 m" /></div>
-              </div>
-              <div class="grid-3">
-                <div class="field-row"><label for="inp-sx">Half X (SI)</label><input id="inp-sx" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-                <div class="field-row"><label for="inp-sy">Half Y (SI)</label><input id="inp-sy" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-                <div class="field-row"><label for="inp-sz">Half Z (SI)</label><input id="inp-sz" type="text" inputmode="decimal" placeholder="0.14 m" /></div>
-              </div>
-              <div class="grid-3">
-                <div class="field-row"><label for="inp-rx">Rot X (°)</label><input id="inp-rx" type="number" step="5" /></div>
-                <div class="field-row"><label for="inp-ry">Rot Y (°)</label><input id="inp-ry" type="number" step="5" /></div>
-                <div class="field-row"><label for="inp-rz">Rot Z (°)</label><input id="inp-rz" type="number" step="5" /></div>
-              </div>
-              <div id="row-shape-extras" class="grid-2">
-                <div id="field-inner" class="field-row"><label for="inp-inner">Tube Inner Ratio</label><input id="inp-inner" type="number" step="0.02" min="0.18" max="0.90" /></div>
-                <div id="field-teeth" class="field-row"><label for="inp-teeth">Gear Teeth</label><input id="inp-teeth" type="number" step="1" min="6" max="24" /></div>
-              </div>
-              <div class="grid-3">
-                <div class="field-row"><label for="inp-temp">Temp (K)</label><input id="inp-temp" type="number" step="10" min="1.8" /></div>
-                <div class="field-row"><label for="inp-density">Density (kg/m³)</label><input id="inp-density" type="text" inputmode="decimal" placeholder="Auto" /></div>
-                <div class="field-row"><label for="inp-wz">Spin ωz (rad/s)</label><input id="inp-wz" type="number" step="0.5" /></div>
-              </div>
-              <div id="row-em-mag" class="grid-3">
-                <div class="field-row"><label for="inp-mx">Mag Mx (T)</label><input id="inp-mx" type="number" step="0.1" /></div>
-                <div class="field-row"><label for="inp-my">Mag My (T)</label><input id="inp-my" type="number" step="0.1" /></div>
-                <div class="field-row"><label for="inp-mz">Mag Mz (T)</label><input id="inp-mz" type="number" step="0.1" /></div>
-              </div>
-              <div id="row-em-coil-cavity" class="grid-2">
-                <div id="field-coil" class="field-row"><label for="inp-coil">Coil Current (A)</label><input id="inp-coil" type="number" step="1000" /></div>
-                <div id="field-cavity" class="field-row">
-                  <label for="sel-cavity">Cavity Fill</label>
-                  <select id="sel-cavity">
-                    <option value="none">None (Air)</option>
-                    <option value="h2o">H₂O Water / Steam</option>
-                    <option value="fuel_air">Fuel + Air (C₈H₁₈+O₂)</option>
-                    <option value="dt_plasma">D–T Fusion Plasma</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section id="card-tools" class="card">
-            <h3><span>Environment &amp; Interactive Tools</span></h3>
-            <div class="field-row">
-              <label for="sel-env">Drop Arena Environment</label>
-              <select id="sel-env"></select>
-            </div>
-            <div class="grid-2" id="row-env-toggles">
-              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable the y = 0 physical &amp; visual floor plane">
-                <input id="chk-env-floor" type="checkbox" checked /> Floor Plane (y=0)
-              </label>
-              <label class="note-muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="Enable or disable uniform downward global gravity (independent of Newtonian self-gravity)">
-                <input id="chk-env-gravity" type="checkbox" checked /> Global Gravity
-              </label>
-            </div>
-            <div class="field-row">
-              <label for="sel-overlay">3D Volumetric Field Overlay</label>
-              <select id="sel-overlay">
-                <option value="0">Auto (All Active Fields)</option>
-                <option value="1">EM Current |J|, |B| &amp; Plasma</option>
-                <option value="2">FVM Steam &amp; Combustion</option>
-                <option value="3">Cherenkov / Neutron Flux</option>
-                <option value="4">Off (Solids Only)</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <div class="dt-header">
-                <label for="rng-sim-dt">Time Step (dt)</label>
-                <span id="val-sim-dt" class="badge">16.7 ms · 1.00×</span>
-              </div>
-              <input id="rng-sim-dt" type="range" min="0" max="1000" step="1" value="927" aria-label="Simulation Time Step dt (0.1 ms to 25 ms)" />
-              <div class="grid-4" id="dt-presets" role="group" aria-label="Time Step Presets">
-                <button class="btn" type="button" data-dt-ms="0.2" data-dt-s="0.0002" title="0.2 ms ultra slow-motion (0.012×)">0.2ms</button>
-                <button class="btn" type="button" data-dt-ms="1" data-dt-s="0.001" title="1.0 ms slow-motion (0.06×)">1ms</button>
-                <button class="btn" type="button" data-dt-ms="5" data-dt-s="0.005" title="5.0 ms slow-motion (0.30×)">5ms</button>
-                <button class="btn active" type="button" data-dt-ms="16.6667" data-dt-s="0.0166666667" title="16.7 ms real-time (1.00×)">1×</button>
-              </div>
-              <input id="inp-sim-dt" type="text" aria-label="Custom Simulation Time Step dt (SI)" placeholder="Custom dt: e.g. 1ms, 1d, 10yr, 5kyr, 1Myr" />
-            </div>
-            <div class="grid-4" id="tool-bar" role="group" aria-label="Interactive Viewport Tools">
-              <button class="btn active" type="button" data-tool="orbit" aria-pressed="true">Orbit</button>
-              <button class="btn" type="button" data-tool="grab" aria-pressed="false">Grab</button>
-              <button class="btn" type="button" data-tool="heat" aria-pressed="false">Torch</button>
-              <button class="btn" type="button" data-tool="cryo" aria-pressed="false">Cryo</button>
-            </div>
-          </section>
-
-          <section id="card-telemetry" class="card">
-            <h3><span>Live GPU Multiphysics Telemetry</span></h3>
-            <div class="tel-grid">
-              <div class="tel-box"><span class="tel-k">Kinetic E</span><span id="tel-ke" class="tel-v">0.00 J</span></div>
-              <div class="tel-box"><span class="tel-k">Max ω / v</span><span id="tel-vel" class="tel-v">0.0 rad/s</span></div>
-              <div class="tel-box"><span class="tel-k">Peak T Solid</span><span id="tel-temp" class="tel-v">300 K</span></div>
-              <div class="tel-box"><span class="tel-k">PPF Contacts</span><span id="tel-contacts" class="tel-v">0</span></div>
-              <div class="tel-box"><span class="tel-k">EM |J| / |B|</span><span id="tel-em" class="tel-v">0 A/m²</span></div>
-              <div class="tel-box"><span class="tel-k">Lorentz τ</span><span id="tel-tau" class="tel-v">0.00 N·m</span></div>
-              <div class="tel-box"><span class="tel-k">FVM P / Comb</span><span id="tel-fvm" class="tel-v">1.01 bar</span></div>
-              <div class="tel-box"><span class="tel-k">Nuc / Fusion</span><span id="tel-nuc" class="tel-v">0 W</span></div>
-            </div>
-          </section>
-
-          <details id="card-eshkol-live-law" class="card">
-            <summary>Live Eshkol Law Lab (.esk -&gt; WGSL + VM)</summary>
-            <div id="workshop-eshkol-law-readout" class="muted">Default canonical laws active</div>
-            <div id="workshop-eshkol-live-law-mount"></div>
           </details>
         </aside>
       </div>

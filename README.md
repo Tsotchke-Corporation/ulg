@@ -222,3 +222,13 @@ ULG_RUN_NATIVE_WEBGPU=1 node --test --test-concurrency=1 tests/mobileAndContextU
 - **GPU ABI & Closure Table Contracts:** [`ulg-gpu-abi/README.md`](ulg-gpu-abi/README.md)
 - **PeerCompute Distributed WAN Runbook:** [`plan/todo/peercompute-wan-runbook.md`](plan/todo/peercompute-wan-runbook.md)
 - **Service Asset Staging (Moonlab / Eshkol):** `npm run stage:service-assets`
+
+---
+
+## License
+
+Copyright © 2025–2027 **Tsotchke Corporation**.
+
+ULG is licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for full terms. Any modified version made available over a network (including browser-hosted or SaaS deployments) must make its complete corresponding source code available under AGPL-3.0-only.
+
+For commercial or closed-source licensing, contact `licensing@tsotchke.net`.
